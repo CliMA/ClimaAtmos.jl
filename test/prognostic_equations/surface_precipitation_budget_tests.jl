@@ -250,7 +250,8 @@ end
     J_ratio = J_c1 / J_f0
     lg1 = Fields.local_geometry_field(Fields.level(Y.c, 1))[]
     uvw_gm = Geometry.UVWVector(Fields.level(p.precomputed.ᶜu, 1)[], lg1)
-    uvw_up = Geometry.UVWVector(Fields.level(p.precomputed.ᶜuʲs.:(1), 1)[], lg1)
+    ᶜu_up = Base.materialize(CA.ᶜdraft_velocities(Y, p)[1])
+    uvw_up = Geometry.UVWVector(Fields.level(ᶜu_up, 1)[], lg1)
     uvw_en = Geometry.UVWVector(Fields.level(p.precomputed.ᶜu⁰, 1)[], lg1)
     T_gm = first_value(p.precomputed.ᶜT)
     T_up = first_value(p.precomputed.ᶜTʲs.:(1))

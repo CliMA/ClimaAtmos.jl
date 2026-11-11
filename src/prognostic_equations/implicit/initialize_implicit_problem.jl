@@ -479,8 +479,9 @@ function predict_sgs_tracers!(Y, p, dtγ)
         microphysics_model isa NonEquilibriumMicrophysics1M &&
         has_implicit_1m_microphysics(p)
     ) || return nothing
-    set_prognostic_edmf_precomputed_quantities_draft_thermo!(Y, p)
-    (; ᶜρʲs, ᶜTʲs, ᶜq_tot_nonnegʲs, ᶜmp_tendency_implicitʲs) = p.precomputed
+    set_draft_temperatures_and_densities!(Y, p)
+    (; ᶜρʲs, ᶜTʲs, ᶜmp_tendency_implicitʲs) = p.precomputed
+    (; ᶜq_tot_nonnegʲs) = ᶜdraft_thermo_tuples(Y, p)
     FT = eltype(p.params)
     thp = CAP.thermodynamics_params(p.params)
     cmp_i = CAP.microphysics_1m_implicit_params(p.params)

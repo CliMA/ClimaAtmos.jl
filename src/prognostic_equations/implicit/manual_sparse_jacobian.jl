@@ -1963,8 +1963,9 @@ Mutates `matrix` and returns `nothing`.
 """
 function update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
     p.atmos.turbconv_model isa PrognosticEDMFX || return nothing
-    (; ᶜρʲs, ᶠu³ʲs, ᶠwʲ_maxs, ᶜTʲs, ᶜT⁰) = p.precomputed
-    (; ᶜq_tot_nonnegʲs, ᶜq_liqʲs, ᶜq_iceʲs) = p.precomputed
+    (; ᶜρʲs, ᶠwʲ_maxs) = p.precomputed
+    (; ᶜT⁰) = ᶜenv_thermo_fields(Y, p)
+    ᶜstateʲ = ᶜdraft_thermo_state(Y, p, 1)
     (; ᶜΦ, ᶠ∂ξ³∂x³) = p.core
     FT = Spaces.undertype(axes(Y.c))
     turbconv_model = p.atmos.turbconv_model
@@ -2031,12 +2032,7 @@ function update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
             ),
         )
     end
-    thermo_inputs =
-        isempty(mass_names) ? () :
-        (
-            ᶜTʲs.:(1), ᶜT⁰, ᶜΦ, ᶜq_tot_nonnegʲs.:(1), ᶜq_liqʲs.:(1),
-            ᶜq_iceʲs.:(1),
-        )
+    thermo_inputs = isempty(mass_names) ? () : (ᶜstateʲ, ᶜT⁰, ᶜΦ)
 
     # One column loop: the advection of every updraft scalar, then the
     # sedimentation of each microphysics tracer (in the order of
@@ -2052,7 +2048,6 @@ function update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
         sgs_diag(@name(q_tot)),
         Y.c,
         ᶜρʲs.:(1),
-        ᶠu³ʲs.:(1),
         ᶠwʲ_maxs.:(1),
         ᶠ∂ξ³∂x³,
         unrolled_map(sgs_diag, sed_names),
@@ -2060,7 +2055,7 @@ function update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
         mse_cols,
         species,
         thermo_inputs,
-    ) do ∂ᶜmseʲ_diag, ∂ᶜq_totʲ_diag, Yc, ᶜρʲ, ᶠu³ʲ, ᶠwʲ_max, ᶠ∂ξ³∂x³,
+    ) do ∂ᶜmseʲ_diag, ∂ᶜq_totʲ_diag, Yc, ᶜρʲ, ᶠwʲ_max, ᶠ∂ξ³∂x³,
     water_diags, passive_diags, mse_col_blocks, species, thermo_inputs
         # Advect with the Jacobian updraft velocity (`jacobian_updraft_u³`),
         # an upper bound on the residual's, so each
@@ -2105,16 +2100,25 @@ function update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
         isempty(species) && return nothing
 
         ᶜJ = Fields.local_geometry_field(axes(ᶜρʲ)).J
-        ᶠJ = Fields.local_geometry_field(axes(ᶠu³ʲ)).J
+        ᶠJ = Fields.local_geometry_field(axes(ᶠ∂ξ³∂x³)).J
         ᶜsgsʲ = Yc.sgsʲs.:(1)
         ᶜa = @. draft_area(max(zero_FT, ᶜsgsʲ.ρa), ᶜρʲ)
         ᶜ∂a∂z = @. ᶜprecipdivᵥ(CT3(ᶠ∂ξ³∂x³ * (ᶠinterp(ᶜJ) / ᶠJ * ᶠtop_bias(ᶜa))))
         ᶜinv_ρ̂ = @. specific(one_FT, ᶜsgsʲ.ρa, zero_FT, ᶜρʲ, turbconv_model)
-        (ᶜTʲ, ᶜT⁰_col, ᶜΦ_col, ᶜq_tot_nonnegʲ, ᶜq_liqʲ, ᶜq_iceʲ) =
-            isempty(thermo_inputs) ? ntuple(Returns(nothing), 6) : thermo_inputs
+        (ᶜstateʲ_lazy, ᶜT⁰_col, ᶜΦ_col) =
+            isempty(thermo_inputs) ? ntuple(Returns(nothing), 3) : thermo_inputs
+        # (a register copy of the draft state evaluated from `Y`, which the blocks
+        # below read several times)
+        ᶜstateʲ_col = isempty(thermo_inputs) ? nothing : register_copy(ᶜstateʲ_lazy)
+        ᶜTʲ = isempty(thermo_inputs) ? nothing : (@. lazy(thermo_T(ᶜstateʲ_col)))
         ᶜinv_cp_mʲ =
             isempty(thermo_inputs) ? nothing :
-            (@. 1 / TD.cp_m(thermo_params, ᶜq_tot_nonnegʲ, ᶜq_liqʲ, ᶜq_iceʲ))
+            (@. 1 / TD.cp_m(
+                thermo_params,
+                thermo_q_tot_nonneg(ᶜstateʲ_col),
+                thermo_q_liq(ᶜstateʲ_col),
+                thermo_q_ice(ᶜstateʲ_col),
+            ))
 
         MatrixFields.unrolled_foreach(
             map(tuple, sed_names, species),
@@ -2277,8 +2281,8 @@ function update_sgs_diffusion_and_entr_detr_jacobian!(matrix, Y, p, dtγ, diffus
         ᶜturb_entrʲs,
         ᶜentr_vel_scaleʲs,
         ᶜentr_nonvel_rateʲs,
-        ᶜuʲs,
     ) = p.precomputed
+    ᶜuʲs = ᶜdraft_velocities(Y, p)
     ᶜlg = Fields.local_geometry_field(Y.c)
     turbconv_model = p.atmos.turbconv_model
 
@@ -2480,7 +2484,7 @@ function update_sgs_massflux_jacobian!(matrix, Y, p, dtγ)
         p.atmos.edmfx_model.sgs_mass_flux
     ) || return nothing
     (; params) = p
-    (; ᶜρʲs, ᶠu³ʲs, ᶜKʲs) = p.precomputed
+    (; ᶜρʲs) = p.precomputed
     (; ᶠu³, ᶜT, ᶜh_tot) = p.precomputed
 
     FT = Spaces.undertype(axes(Y.c))
@@ -2547,14 +2551,16 @@ function update_sgs_massflux_jacobian!(matrix, Y, p, dtγ)
     # then the ∂/∂u₃ blocks.
     DataLayouts.foreach_column(∂ᶜρe_tot_err_∂ᶜρq_tot,
         ∂ᶜρe_tot_err_∂ᶜρe_tot, ∂ᶜρe_tot_err_∂ᶜmseʲ, ∂ᶜρq_tot_err_∂ᶜρq_tot,
-        ∂ᶜρq_tot_err_∂ᶜq_totʲ, Y.c, ᶜρʲs.:(1), ᶠu³ʲs.:(1), ᶠu³, ᶜT, ᶜh_tot,
+        ∂ᶜρq_tot_err_∂ᶜq_totʲ, Y.c, ᶜρʲs.:(1),
+        compute_ᶠu³(Y.c.uₕ, Y.c.ρ, Y.f.sgsʲs.:(1).u₃), ᶠu³, ᶜT, ᶜh_tot,
         ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice, ᶜJ, ᶠJ,
         (∂ᶜρe_tot_err_∂ᶜρq(TD.Liquid()), ∂ᶜρe_tot_err_∂ᶜρq(TD.Ice())),
         unrolled_map(
             s -> (matrix[s, s], matrix[s, get_χʲ_name_from_ρχ_name(s)]),
             tracer_state_names,
         ), matrix[@name(c.ρe_tot), @name(f.u₃)], matrix[@name(c.ρq_tot), @name(f.u₃)],
-        ᶜKʲs.:(1), ᶠgⁱʲ, unrolled_map(s -> matrix[s, @name(f.u₃)], tracer_state_names),
+        Y.f.sgsʲs.:(1).u₃, ᶠgⁱʲ,
+        unrolled_map(s -> matrix[s, @name(f.u₃)], tracer_state_names),
     ) do ∂ᶜρe_tot_err_∂ᶜρq_tot,
     ∂ᶜρe_tot_err_∂ᶜρe_tot,
     ∂ᶜρe_tot_err_∂ᶜmseʲ,
@@ -2575,9 +2581,11 @@ function update_sgs_massflux_jacobian!(matrix, Y, p, dtγ)
     tracer_groups,
     ∂ᶜρe_tot_err_∂ᶠu₃,
     ∂ᶜρq_tot_err_∂ᶠu₃,
-    ᶜKʲ,
+    ᶠu₃ʲ,
     ᶠgⁱʲ,
     tracer_u₃_cols
+        ᶠu³ʲ = register_copy(ᶠu³ʲ)
+        ᶠu³ = register_copy(ᶠu³)
         # aʲ/(1 - aʲ): the updraft area with the environment flux folded in
         ᶜaʲ_env = @inline @. lazy(
             draft_area(Yc.sgsʲs.:(1).ρa, ᶜρʲ) /
@@ -2632,6 +2640,7 @@ function update_sgs_massflux_jacobian!(matrix, Y, p, dtγ)
             @. ∂ᶜρχ_diag += ᶜtridiag * ᶜinv_ρ
         end
         ᶜsgsʲ = Yc.sgsʲs.:(1)
+        ᶜKʲ = compute_kinetic(Yc.uₕ, ᶠu₃ʲ)
         # J ρaʲ/(1 - aʲ), the weight of every updraft flux, as in the second loop
         ᶜρʲaʲJ = @. ᶜJ * ᶜsgsʲ.ρa /
                     clamp(1 - draft_area(ᶜsgsʲ.ρa, ᶜρʲ), 1 - a_max, one_FT)
@@ -2691,9 +2700,9 @@ function update_sgs_massflux_jacobian!(matrix, Y, p, dtγ)
     DataLayouts.foreach_column(
         Y.c,
         ᶜρʲs.:(1),
-        ᶠu³ʲs.:(1),
+        compute_ᶠu³(Y.c.uₕ, Y.c.ρ, Y.f.sgsʲs.:(1).u₃),
         ᶠu³,
-        ᶜKʲs.:(1),
+        Y.f.sgsʲs.:(1).u₃,
         ᶜh_tot,
         ᶜJ,
         ᶠJ,
@@ -2716,7 +2725,7 @@ function update_sgs_massflux_jacobian!(matrix, Y, p, dtγ)
     ᶜρʲ,
     ᶠu³ʲ,
     ᶠu³,
-    ᶜKʲ,
+    ᶠu₃ʲ,
     ᶜh_tot,
     ᶜJ,
     ᶠJ,
@@ -2729,6 +2738,7 @@ function update_sgs_massflux_jacobian!(matrix, Y, p, dtγ)
     tracer_u₃ʲ_groups,
     tracer_ρaʲ_groups
         ᶜsgsʲ = Yc.sgsʲs.:(1)
+        ᶜKʲ = compute_kinetic(Yc.uₕ, ᶠu₃ʲ)
         ᶜa⁰ = @. clamp(1 - draft_area(ᶜsgsʲ.ρa, ᶜρʲ), 1 - a_max, one_FT)
         # Updraft flux weight includes 1/(1−aʲ) from the environment correction
         # to the SGS mass flux: F_SGS = ρaʲ/(1−aʲ)·(u³ʲ−u³)·(χʲ−χ).
@@ -2849,7 +2859,7 @@ function update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
 
     (; params) = p
     (; rayleigh_sponge) = p.atmos
-    (; ᶜρʲs, ᶠu³ʲs, ᶠwʲ_maxs) = p.precomputed
+    (; ᶜρʲs, ᶠwʲ_maxs) = p.precomputed
     (; ᶜρ_ref_excess) = p.precomputed
     (;
         ᶜturb_entrʲs,
@@ -2941,7 +2951,7 @@ function update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
         ᶜρ_diffʲs.:(1),
         ᶜr_mass,
         ᶜρʲs.:(1),
-        ᶠu³ʲs.:(1),
+        compute_ᶠu³(Y.c.uₕ, Y.c.ρ, Y.f.sgsʲs.:(1).u₃),
         ᶠwʲ_maxs.:(1),
         ᶠdz,
         ᶜdz,

@@ -364,8 +364,8 @@ end
     # With the Jacobian velocity set to the iterate's, the advection blocks
     # are exact, and the `ρa` and `u₃` diagonals differ only by the barriers,
     # which add damping.
-    @. p.precomputed.ᶠwʲ_maxs.:(1) =
-        max(CA.w_component(CA.WVec(p.precomputed.ᶠu³ʲs.:(1), ᶠlg)), 0)
+    ᶠu³ʲ = CA.compute_ᶠu³(Y.c.uₕ, Y.c.ρ, Y.f.sgsʲs.:(1).u₃)
+    @. p.precomputed.ᶠwʲ_maxs.:(1) = max(CA.w_component(CA.WVec(ᶠu³ʲ, ᶠlg)), 0)
     CA.update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
     CA.update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
     flag = cache.derivative_flags.diffusion_flag
