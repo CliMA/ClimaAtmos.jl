@@ -337,22 +337,10 @@ atmos_name_map = (;
     cloud_parameters(FT)
     cloud_parameters(toml_dict)
 
-Assemble the cloud-microphysics parameters shared by all microphysics models.
-
-# Returns
-
-A `NamedTuple` with:
-
-  - `liquid`, `ice`: `CloudMicrophysics` cloud liquid and ice properties.
-  - `stokes`, `Ch2022`: Stokes-regime and Chen (2022) terminal-velocity
-    parameters.
-  - `N_cloud_liquid_droplets`: Prescribed cloud droplet number concentration
-    [1/m³].
-  - `aerosol_nd_reference_number`: Reference droplet number `N_0` [1/m³]
-    for `aerosol_N_cloud_liquid_droplets` (default `9.0e7`).
-  - `aerosol_nd_mass_exponent`: Power-law exponent `β_N` [-] on ambient
-    submicron CCN mass in `aerosol_N_cloud_liquid_droplets` (default `0.41`).
-  - `activation`: `CloudMicrophysics` aerosol-activation parameters.
+Assemble the cloud-microphysics parameters shared by all microphysics models, a
+`Parameters.CloudParameters`. The reference droplet number and the CCN mass
+exponent of `aerosol_N_cloud_liquid_droplets` default to `9.0e7` [1/m³] and
+`0.41` [-] when the TOML dictionary does not set them.
 """
 cloud_parameters(::Type{FT}) where {FT <: AbstractFloat} =
     cloud_parameters(create_toml_dict(FT))
@@ -370,7 +358,7 @@ function cloud_parameters(toml_dict::CP.ParamDict)
         isempty(nd_present) ? (;) :
         CP.get_parameter_values(toml_dict, String.(nd_present), "ClimaAtmos")
     nd_params = merge(nd_defaults, nd_overrides)
-    return (;
+    return CAP.CloudParameters(;
         liquid = CM.Parameters.CloudLiquid(toml_dict),
         ice = CM.Parameters.CloudIce(toml_dict),
         stokes = CM.Parameters.StokesRegimeVelType(toml_dict),

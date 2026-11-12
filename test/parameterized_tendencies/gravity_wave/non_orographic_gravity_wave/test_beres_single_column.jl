@@ -506,7 +506,7 @@ center_z = Array(Fields.field2array(ᶜz))[:, 1]
             @test bs_on.beres_steady_source  # default-on
             bs_off = CA.BeresSourceParams{FT}(;
                 (
-                    n => getfield(bs_on, n) for n in fieldnames(typeof(bs_on))
+                    n => getproperty(bs_on, n) for n in fieldnames(typeof(bs_on))
                 )...,
                 beres_steady_source = false,
             )

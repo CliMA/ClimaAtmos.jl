@@ -49,3 +49,6 @@ runs:
         restore-keys: |
           ${{ inputs.prefix }}-${{ inputs.cpu-target }}-${{ inputs.hash }}-
           ${{ inputs.prefix }}-${{ inputs.cpu-target }}-
+    # The cached depot's registry can predate the newest compat bounds of Project.toml.
+    - shell: bash
+      run: julia --color=yes -e 'using Pkg; Pkg.Registry.update()'
