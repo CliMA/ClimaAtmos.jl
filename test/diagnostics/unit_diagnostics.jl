@@ -225,7 +225,7 @@ p_1m_cosp.precomputed.cloudsat_tcc2 .= FT(12.5)
 ## Non-orographic gravity wave
 nogw_params = CA.NonOrographicGravityWaveParameters(FT)
 non_orographic_gravity_wave = CA.NonOrographicGravityWave(;
-    (f => getfield(nogw_params, f) for f in fieldnames(typeof(nogw_params)))...,
+    (f => getproperty(nogw_params, f) for f in fieldnames(typeof(nogw_params)))...,
 )
 microphysics_model = CA.EquilibriumMicrophysics0M()
 model_nogw = (; microphysics_model, non_orographic_gravity_wave)
@@ -238,7 +238,7 @@ beres_source = CA.BeresSourceParams{FT}(;
     detailed_diagnostics = true,  # unlock the nogw_* source-internal diagnostics
 )
 nogw_beres = CA.NonOrographicGravityWave(;
-    (f => getfield(nogw_params, f) for f in fieldnames(typeof(nogw_params)))...,
+    (f => getproperty(nogw_params, f) for f in fieldnames(typeof(nogw_params)))...,
     beres_source,
 )
 model_nogw_beres = (;
@@ -323,7 +323,7 @@ edmfx_model = CA.EDMFXModel(;
     detr_model = CA.BuoyancyVelocityDetrainment(),
     scale_blending_method = CA.SmoothMinimumBlending(),
 )
-pedmfx = CA.PrognosticEDMFX(; area_fraction = tcp.min_area)
+pedmfx = CA.PrognosticEDMFX{1, false}(tcp.min_area)
 
 model_0m_pedmfx = (; microphysics_model = CA.EquilibriumMicrophysics0M(),
     turbconv_model = pedmfx, edmfx_model)

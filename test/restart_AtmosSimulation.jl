@@ -317,7 +317,7 @@ if MANYTESTS
             reset_rng_seed = false,
             deep_atmosphere = true,
         )
-    prognostic_edmfx = CA.PrognosticEDMFX(; area_fraction = 1e-5)
+    prognostic_edmfx = CA.PrognosticEDMFX{1, false}(1e-5)
     topography = CA.EarthTopography()
     if comms_ctx isa ClimaComms.SingletonCommsContext
         grids = (

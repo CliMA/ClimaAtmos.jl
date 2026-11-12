@@ -978,7 +978,7 @@ function get_turbconv_model(FT, parsed_args, turbconv_params)
     prognostic_tke = parsed_args["prognostic_tke"]
     area_fraction = turbconv_params.min_area
     return if turbconv == "prognostic_edmfx"
-        PrognosticEDMFX(; n_updrafts, prognostic_tke, area_fraction)
+        PrognosticEDMFX{n_updrafts, prognostic_tke}(area_fraction)
     elseif turbconv == "edonly_edmfx"
         EDOnlyEDMFX()
     elseif isnothing(turbconv) || turbconv == "edmfx"

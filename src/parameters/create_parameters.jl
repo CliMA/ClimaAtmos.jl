@@ -342,22 +342,10 @@ atmos_name_map = (;
     cloud_parameters(FT)
     cloud_parameters(toml_dict)
 
-Assemble the cloud-microphysics parameters shared by all microphysics models.
-
-# Returns
-
-A `NamedTuple` with:
-
-  - `liquid`, `ice`: `CloudMicrophysics` cloud liquid and ice properties.
-  - `stokes`, `Ch2022`: Stokes-regime and Chen (2022) terminal-velocity
-    parameters.
-  - `N_cloud_liquid_droplets`: Prescribed cloud droplet number concentration
-    [1/m³].
-  - `aerosol_nd_reference_number`: Reference droplet number `N_0` [1/m³]
-    for `aerosol_N_cloud_liquid_droplets` (default `9.0e7`).
-  - `aerosol_nd_mass_exponent`: Power-law exponent `β_N` [-] on ambient
-    submicron CCN mass in `aerosol_N_cloud_liquid_droplets` (default `0.41`).
-  - `activation`: `CloudMicrophysics` aerosol-activation parameters.
+Assemble the cloud-microphysics parameters shared by all microphysics models, a
+`Parameters.CloudParameters`. The reference droplet number and the CCN mass
+exponent of `aerosol_N_cloud_liquid_droplets` default to `9.0e7` [1/m³] and
+`0.41` [-] when the TOML dictionary does not set them.
 """
 cloud_parameters(::Type{FT}) where {FT <: AbstractFloat} =
     cloud_parameters(create_toml_dict(FT))
@@ -375,7 +363,7 @@ function cloud_parameters(toml_dict::CP.ParamDict)
         isempty(nd_present) ? (;) :
         CP.get_parameter_values(toml_dict, String.(nd_present), "ClimaAtmos")
     nd_params = merge(nd_defaults, nd_overrides)
-    return (;
+    return CAP.CloudParameters(;
         liquid = CM.Parameters.CloudLiquid(toml_dict),
         ice = CM.Parameters.CloudIce(toml_dict),
         stokes = CM.Parameters.StokesRegimeVelType(toml_dict),
@@ -611,17 +599,20 @@ function trace_gas_parameters(toml_dict)
 end
 
 """
-    to_svec(x)
+    to_tuple(x)
 
-Convert arrays to `SVector`s, recursively through `NamedTuple`s, and leave
+Convert arrays to `Tuple`s, recursively through `NamedTuple`s, and leave
 everything else unchanged.
 
 Parameter vectors arrive from ClimaParams as `Vector`s, which are not `isbits`
-and so cannot be captured by GPU kernels.
+and so cannot be captured by GPU kernels. The "type" mode of
+`ClimaParams.@params` stores the values in a type parameter, which GPUCompiler
+prints to name kernels. It cannot print an `SVector` there if CUDA.jl is loaded
+before StaticArrays, so parameter vectors are `Tuple`s.
 """
-to_svec(x::AbstractArray) = SA.SVector{length(x)}(x)
-to_svec(x) = x
-to_svec(x::NamedTuple) = map(x -> to_svec(x), x)
+to_tuple(x::AbstractArray) = Tuple(x)
+to_tuple(x) = x
+to_tuple(x::NamedTuple) = map(x -> to_tuple(x), x)
 
 """
     TurbulenceConvectionParameters(FT, overrides = NamedTuple())
@@ -734,11 +725,11 @@ function TurbulenceConvectionParameters(
     entr_subsat_power >= 1 || throw(
         ArgumentError("entr_subsat_power must be at least 1; got $entr_subsat_power"),
     )
-    parameters = to_svec(parameters)
+    parameters = to_tuple(parameters)
     # Held in the type, which keeps it out of GPU kernel arguments.
     parameters = merge(
         parameters,
-        (; cloud_fraction_param_vec = Val(Tuple(parameters.cloud_fraction_param_vec))),
+        (; cloud_fraction_param_vec = Val(parameters.cloud_fraction_param_vec)),
     )
     VFT1 = typeof(parameters.entr_param_vec)
     VFT2 = typeof(parameters.turb_entr_param_vec)
