@@ -130,7 +130,7 @@ Return the draft area fraction `a = ρa / ρ` [-].
   - `ρa`: Area-weighted density of the subdomain, `ρ a` [kg/m³].
   - `ρ`: Density of the same subdomain [kg/m³].
 """
-function draft_area(ρa, ρ)
+@approx_ops function draft_area(ρa, ρ)
     return ρa / ρ
 end
 
@@ -189,7 +189,7 @@ and the TKE return-to-isotropy source
 (the pressure-drag term of `edmfx_tke_sources!`), so the kinetic energy the drag
 removes from the updraft is the energy the TKE budget receives.
 """
-@inline function pressure_drag_coefficient(
+@approx_ops @inline function pressure_drag_coefficient(
     α_d,
     scale_height,
     aʲ,

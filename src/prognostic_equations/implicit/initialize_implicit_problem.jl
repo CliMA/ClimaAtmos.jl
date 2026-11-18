@@ -195,7 +195,7 @@ are computed in one column loop, which writes `B` and `K` to `p.scratch.ᶠtemp_
 `ᶠtemp_scalar_2` and overwrites `u₃_old` in `u₃` with `C`; the sweep reads `C`
 at each face before overwriting it with the solution.
 """
-NVTX.@annotate function predict_sgs_u₃!(Y, p, dtγ)
+@approx_ops NVTX.@annotate function predict_sgs_u₃!(Y, p, dtγ)
 
     p.atmos.turbconv_model isa PrognosticEDMFX || return
 
@@ -358,7 +358,7 @@ inside them are evaluated once, at the stage-entering area. Each cell
 is clamped to `[0, ρʲ a_max]`. Writes `p.scratch.ᶜtemp_scalar`,
 `ᶜtemp_scalar_2`, and `ᶠtemp_CT3`.
 """
-NVTX.@annotate function predict_sgs_ρa!(Y, p, dtγ)
+@approx_ops NVTX.@annotate function predict_sgs_ρa!(Y, p, dtγ)
     (; turbconv_model) = p.atmos
     (; ᶜρʲs, sfc_mass_flux_sourceʲs, ᶜρ_diffʲs) = p.precomputed
     (; ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs) = p.precomputed
@@ -543,7 +543,7 @@ the factor of `χ[i−1]`, shared by all scalars, into `p.scratch.ᶜtemp_scalar
 each scalar is then swept with `Operators.column_accumulate!`. Writes
 `p.scratch.ᶜtemp_scalar` and `ᶠtemp_CT3`.
 """
-NVTX.@annotate function _sweep_sgs_updraft_tracers!(Y, p, dtγ)
+@approx_ops NVTX.@annotate function _sweep_sgs_updraft_tracers!(Y, p, dtγ)
     (; turbconv_model, microphysics_model) = p.atmos
     (; ᶜK, ᶜh_tot, ᶜρʲs, ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs, ᶜturb_entrʲs) =
         p.precomputed
