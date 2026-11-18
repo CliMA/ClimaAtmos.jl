@@ -101,7 +101,7 @@ include("../test_helpers.jl")
         )
         cmp = CAP.cloud_formation_1m_params(p.params)
         (; constant_timescales, τ_liquid, τ_ice) =
-            CA.cloud_species_blend_params(p)
+            CA.cloud_species_blend_params(p.params)
         τ_phase = phase isa TD.Liquid ? τ_liquid : τ_ice
         ᶜλ = @. CA.cloud_species_flux_blend(
             ᶜl_mix,
