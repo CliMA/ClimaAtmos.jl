@@ -2855,6 +2855,8 @@ function update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
         ᶜturb_entrʲs,
         ᶜentr_vel_scaleʲs,
         ᶜentr_nonvel_rateʲs,
+        ᶜdetr_buoy_scaleʲs,
+        ᶜdetr_nonbuoy_rateʲs,
         ᶜρ_diffʲs,
     ) = p.precomputed
     (; ᶠgradᵥ_ᶜΦ) = p.core
@@ -2917,7 +2919,10 @@ function update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
 
     rates = (
         ᶜentr_vel_scaleʲs.:(1),
-        ᶜentr_nonvel_rateʲs.:(1), ᶜturb_entrʲs.:(1),
+        ᶜentr_nonvel_rateʲs.:(1),
+        ᶜturb_entrʲs.:(1),
+        ᶜdetr_buoy_scaleʲs.:(1),
+        ᶜdetr_nonbuoy_rateʲs.:(1),
     )
     nonequilibrium_mp &&
         updraft_sedimentation_rate!(ᶜmass_source_rate, Y, p, 1, dtγ)
@@ -2982,7 +2987,13 @@ function update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
     (ᶜq_lclʲ, ᶜq_iclʲ),
     ᶜTʲ
         @inline
-        (ᶜentr_vel_scaleʲ, ᶜentr_nonvel_rateʲ, ᶜturb_entrʲ) = rates
+        (
+            ᶜentr_vel_scaleʲ,
+            ᶜentr_nonvel_rateʲ,
+            ᶜturb_entrʲ,
+            ᶜdetr_buoy_scaleʲ,
+            ᶜdetr_nonbuoy_rateʲ,
+        ) = rates
         ᶠu₃_data = @. ᶠu₃ʲ.components.data.:1
         ᶠlg = Fields.local_geometry_field(axes(ᶠu₃ʲ))
         ᶠw = @. get_physical_w(ᶠu₃ʲ, ᶠlg)
@@ -3126,6 +3137,7 @@ function update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
         ᶜentr_minus_detr = @. ρa_net_entr_detr_rate(
             ᶜentr_vel_scaleʲ, ᶜinterp(ᶠw), ᶜentr_nonvel_rateʲ,
             ᶜlower_limiter_factor, detr_buoy_coeff, ᶜbuoy_inv_time_scale,
+            ᶜdetr_buoy_scaleʲ, ᶜdetr_nonbuoy_rateʲ,
         ) + ᶜr_massʲ
         # Patankar barrier on the gross gain G of ρa (entrainment, condensate
         # mass source, and inflow at the Jacobian velocity: from below with the
