@@ -1303,3 +1303,447 @@ add_diagnostic_variable!(
     comments = "Concentration of passive gas tracer A in the first updraft",
     compute = compute_q_gas_Aup,
 )
+
+###
+# Mass-flux-weighted EDMF accumulations (default-off)
+# Activated explicitly via `short_names` in a `ScheduledDiagnosticTime`
+# or `ScheduledDiagnosticIterations` call. When disabled, their `compute`
+# functions are never called, so they contribute 0 ULP perturbation and
+# 0 B CPU allocations under `--check-bounds=no`.
+###
+
+###
+# Updraft density-area product ρ a_up [kg m^-3] (3d)
+###
+compute_rhoaaup(state, cache, time) =
+    compute_rhoaaup(state, cache, time, cache.atmos.turbconv_model)
+compute_rhoaaup(_, _, _, turbconv_model) =
+    error_diagnostic_variable("rhoaaup", turbconv_model)
+
+compute_rhoaaup(state, _, _, ::PrognosticEDMFX) = (state.c.sgsʲs.:1).ρa
+
+add_diagnostic_variable!(
+    short_name = "rhoaaup",
+    units = "kg m^-3",
+    long_name = "Updraft Density-Area Product",
+    comments = "Density-area product ρ aʲ of the first updraft, the " *
+               "normalization weight for mass-weighted EDMF accumulations.",
+    compute = compute_rhoaaup,
+)
+
+###
+# ρ a_up w_up — updraft mass flux [kg m^-2 s^-1] (3d)
+###
+compute_mfaup(state, cache, time) =
+    compute_mfaup(state, cache, time, cache.atmos.turbconv_model)
+compute_mfaup(_, _, _, turbconv_model) =
+    error_diagnostic_variable("mfaup", turbconv_model)
+
+function compute_mfaup(state, cache, _, ::PrognosticEDMFX)
+    ᶜρaʲ = (state.c.sgsʲs.:1).ρa
+    ᶜuʲ = cache.precomputed.ᶜuʲs.:1
+    ᶜlg = Fields.local_geometry_field(state.c)
+    # ρ a w = ρaʲ · wʲ where wʲ is the physical vertical velocity.
+    return @. lazy(ᶜρaʲ * get_physical_w(ᶜuʲ, ᶜlg))
+end
+
+add_diagnostic_variable!(
+    short_name = "mfaup",
+    units = "kg m^-2 s^-1",
+    long_name = "Updraft Mass Flux",
+    comments = "Density-area product times vertical velocity of the first " *
+               "updraft: ρ aʲ wʲ, the EDMF mass flux per unit horizontal area.",
+    compute = compute_mfaup,
+)
+
+###
+# ρ a_up ε — mass-flux-weighted entrainment rate [kg m^-3 s^-1] (3d)
+###
+compute_mfaentr(state, cache, time) =
+    compute_mfaentr(state, cache, time, cache.atmos.turbconv_model)
+compute_mfaentr(_, _, _, turbconv_model) =
+    error_diagnostic_variable("mfaentr", turbconv_model)
+
+function compute_mfaentr(state, cache, _, ::PrognosticEDMFX)
+    ᶜρaʲ = (state.c.sgsʲs.:1).ρa
+    (; ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs, ᶜuʲs) = cache.precomputed
+    ᶜlg = Fields.local_geometry_field(state.c)
+    # Entrainment rate ε [1/s] via compute_entrainment, weighted by ρ aʲ.
+    return @. lazy(
+        ᶜρaʲ * compute_entrainment(
+            ᶜentr_vel_scaleʲs.:1,
+            ᶜentr_nonvel_rateʲs.:1,
+            get_physical_w(ᶜuʲs.:1, ᶜlg),
+        ),
+    )
+end
+
+add_diagnostic_variable!(
+    short_name = "mfaentr",
+    units = "kg m^-3 s^-1",
+    long_name = "Mass-Flux-Weighted Updraft Entrainment Rate",
+    comments = "Product ρ aʲ εʲ of the first updraft: the EDMF entrainment " *
+               "rate ε [1/s] weighted by the density-area product ρ aʲ.",
+    compute = compute_mfaentr,
+)
+
+###
+# ρ a_up δ — mass-flux-weighted detrainment rate [kg m^-3 s^-1] (3d)
+###
+compute_mfadetr(state, cache, time) =
+    compute_mfadetr(state, cache, time, cache.atmos.turbconv_model)
+compute_mfadetr(_, _, _, turbconv_model) =
+    error_diagnostic_variable("mfadetr", turbconv_model)
+
+function compute_mfadetr(state, cache, _, ::PrognosticEDMFX)
+    ᶜρaʲ = (state.c.sgsʲs.:1).ρa
+    # Detrainment δ [1/s] via the 3-arg compute_detr dispatch on turbconv_model.
+    ᶜdetrʲ = compute_detr(state, cache, nothing)
+    return @. lazy(ᶜρaʲ * ᶜdetrʲ)
+end
+
+add_diagnostic_variable!(
+    short_name = "mfadetr",
+    units = "kg m^-3 s^-1",
+    long_name = "Mass-Flux-Weighted Updraft Detrainment Rate",
+    comments = "Product ρ aʲ δʲ of the first updraft: the EDMF detrainment " *
+               "rate δ [1/s] weighted by the density-area product ρ aʲ.",
+    compute = compute_mfadetr,
+)
+
+###
+# ρ a_up-weighted updraft temperature [kg K m^-3] (3d)
+###
+compute_mfataup(state, cache, time) =
+    compute_mfataup(state, cache, time, cache.atmos.turbconv_model)
+compute_mfataup(_, _, _, turbconv_model) =
+    error_diagnostic_variable("mfataup", turbconv_model)
+
+function compute_mfataup(state, cache, _, ::PrognosticEDMFX)
+    ᶜρaʲ = (state.c.sgsʲs.:1).ρa
+    ᶜTʲ = cache.precomputed.ᶜTʲs.:1
+    return @. lazy(ᶜρaʲ * ᶜTʲ)
+end
+
+add_diagnostic_variable!(
+    short_name = "mfataup",
+    units = "kg K m^-3",
+    long_name = "Mass-Flux-Weighted Updraft Temperature",
+    comments = "Product ρ aʲ Tʲ of the first updraft: updraft temperature " *
+               "weighted by the density-area product ρ aʲ, for computing " *
+               "mass-flux-weighted thermodynamic budgets.",
+    compute = compute_mfataup,
+)
+
+###
+# ρ a_up-weighted updraft total specific humidity [kg^2 kg^-1 m^-3] (3d)
+###
+compute_mfahusup(state, cache, time) = compute_mfahusup(
+    state, cache, time,
+    cache.atmos.microphysics_model, cache.atmos.turbconv_model,
+)
+compute_mfahusup(_, _, _, mp_model, tc_model) =
+    error_diagnostic_variable("mfahusup", (mp_model, tc_model))
+
+function compute_mfahusup(
+    state, cache, _, mp_model::MoistMicrophysics, ::PrognosticEDMFX,
+)
+    ᶜρaʲ = (state.c.sgsʲs.:1).ρa
+    ᶜqʲ = _updraft_q_tot(state, cache, mp_model, Val(1))
+    return @. lazy(ᶜρaʲ * ᶜqʲ)
+end
+
+add_diagnostic_variable!(
+    short_name = "mfahusup",
+    units = "kg^2 kg^-1 m^-3",
+    long_name = "Mass-Flux-Weighted Updraft Total Specific Humidity",
+    comments = "Product ρ aʲ q_totʲ of the first updraft.",
+    compute = compute_mfahusup,
+)
+
+###
+# ρ a_up-weighted updraft cloud liquid specific humidity [kg^2 kg^-1 m^-3] (3d)
+###
+compute_mfahuslup(state, cache, time) = compute_mfahuslup(
+    state, cache, time,
+    cache.atmos.microphysics_model, cache.atmos.turbconv_model,
+)
+compute_mfahuslup(_, _, _, mp_model, tc_model) =
+    error_diagnostic_variable("mfahuslup", (mp_model, tc_model))
+
+function compute_mfahuslup(
+    state, cache, _, mp_model::MoistMicrophysics, ::PrognosticEDMFX,
+)
+    ᶜρaʲ = (state.c.sgsʲs.:1).ρa
+    ᶜqlʲ = _updraft_q_lcl(state, cache, mp_model, Val(1))
+    return @. lazy(ᶜρaʲ * ᶜqlʲ)
+end
+
+add_diagnostic_variable!(
+    short_name = "mfahuslup",
+    units = "kg^2 kg^-1 m^-3",
+    long_name = "Mass-Flux-Weighted Updraft Cloud Liquid Specific Humidity",
+    comments = "Product ρ aʲ q_liqʲ of the first updraft.",
+    compute = compute_mfahuslup,
+)
+
+###
+# ρ a_up-weighted updraft cloud ice specific humidity [kg^2 kg^-1 m^-3] (3d)
+###
+compute_mfahusiup(state, cache, time) = compute_mfahusiup(
+    state, cache, time,
+    cache.atmos.microphysics_model, cache.atmos.turbconv_model,
+)
+compute_mfahusiup(_, _, _, mp_model, tc_model) =
+    error_diagnostic_variable("mfahusiup", (mp_model, tc_model))
+
+function compute_mfahusiup(
+    state, cache, _, mp_model::MoistMicrophysics, ::PrognosticEDMFX,
+)
+    ᶜρaʲ = (state.c.sgsʲs.:1).ρa
+    ᶜqiʲ = _updraft_q_icl(state, cache, mp_model, Val(1))
+    return @. lazy(ᶜρaʲ * ᶜqiʲ)
+end
+
+add_diagnostic_variable!(
+    short_name = "mfahusiup",
+    units = "kg^2 kg^-1 m^-3",
+    long_name = "Mass-Flux-Weighted Updraft Cloud Ice Specific Humidity",
+    comments = "Product ρ aʲ q_iceʲ of the first updraft.",
+    compute = compute_mfahusiup,
+)
+
+###
+# 1M convective (updraft) and grid-scale (environment) surface precipitation
+# [kg m^-2 s^-1] (surface)
+###
+@inline function _sfc_updraft_precip_pair(J_ratio, ρaʲ, qₐʲ, wₐʲ, qᵦʲ, wᵦʲ)
+    zero_FT = zero(J_ratio)
+    ρaʲ_pos = max(zero_FT, ρaʲ)
+    return -J_ratio * ρaʲ_pos * (max(zero_FT, qₐʲ) * wₐʲ + max(zero_FT, qᵦʲ) * wᵦʲ)
+end
+
+@inline function _sfc_env_precip_pair(
+    J_ratio, ρaʲ, ρqₐ, wₐ, qₐʲ, wₐʲ, ρqᵦ, wᵦ, qᵦʲ, wᵦʲ,
+)
+    zero_FT = zero(J_ratio)
+    ρaʲ_pos = max(zero_FT, ρaʲ)
+    flux_a = max(zero_FT, max(zero_FT, ρqₐ) * wₐ - ρaʲ_pos * max(zero_FT, qₐʲ) * wₐʲ)
+    flux_b = max(zero_FT, max(zero_FT, ρqᵦ) * wᵦ - ρaʲ_pos * max(zero_FT, qᵦʲ) * wᵦʲ)
+    return -J_ratio * (flux_a + flux_b)
+end
+
+@inline _sfc_lev(x, sfc_space) =
+    Fields.Field(Fields.field_values(Fields.level(x, 1)), sfc_space)
+
+compute_pr1mup(state, cache, time) =
+    compute_pr1mup(state, cache, time,
+        cache.atmos.microphysics_model, cache.atmos.turbconv_model)
+compute_pr1mup(_, _, _, _, _) =
+    error_diagnostic_variable(
+        "Can only compute pr1mup with 1M microphysics and PrognosticEDMFX")
+
+function compute_pr1mup(
+    state, cache, _, ::NonEquilibriumMicrophysics1M, ::PrognosticEDMFX,
+)
+    out = cache.scratch.ᶠtemp_field_level
+    sfc_space = axes(out)
+    int_J = _sfc_lev(Fields.local_geometry_field(state.c).J, sfc_space)
+    sfc_J = Fields.level(Fields.local_geometry_field(state.f).J, half)
+    J_ratio = @. lazy(int_J / sfc_J)
+    ᶜsgs¹ = state.c.sgsʲs.:1
+    (; ᶜwᵣʲs, ᶜwₛʲs, ᶜwₗʲs, ᶜwᵢʲs) = cache.precomputed
+    int_ρaʲ = _sfc_lev(ᶜsgs¹.ρa, sfc_space)
+    int_q_raiʲ = _sfc_lev(ᶜsgs¹.q_rai, sfc_space)
+    sfc_wᵣʲ = _sfc_lev(ᶜwᵣʲs.:1, sfc_space)
+    int_q_snoʲ = _sfc_lev(ᶜsgs¹.q_sno, sfc_space)
+    sfc_wₛʲ = _sfc_lev(ᶜwₛʲs.:1, sfc_space)
+    int_q_lclʲ = _sfc_lev(ᶜsgs¹.q_lcl, sfc_space)
+    sfc_wₗʲ = _sfc_lev(ᶜwₗʲs.:1, sfc_space)
+    int_q_iclʲ = _sfc_lev(ᶜsgs¹.q_icl, sfc_space)
+    sfc_wᵢʲ = _sfc_lev(ᶜwᵢʲs.:1, sfc_space)
+    @. out = _sfc_updraft_precip_pair(
+        J_ratio,
+        int_ρaʲ,
+        int_q_raiʲ,
+        sfc_wᵣʲ,
+        int_q_snoʲ,
+        sfc_wₛʲ,
+    )
+    @. out += _sfc_updraft_precip_pair(
+        J_ratio,
+        int_ρaʲ,
+        int_q_lclʲ,
+        sfc_wₗʲ,
+        int_q_iclʲ,
+        sfc_wᵢʲ,
+    )
+    return out
+end
+
+add_diagnostic_variable!(
+    short_name = "pr1mup",
+    units = "kg m^-2 s^-1",
+    long_name = "1M Updraft (Convective) Surface Precipitation Rate",
+    comments = "Bottom-face updraft sedimentation mass flux across " *
+               "q_rai, q_sno, q_lcl, and q_icl using Jacobian-extrapolated " *
+               "level-1 values (upward-positive, negative on precip). " *
+               "Requires 1M microphysics and PrognosticEDMFX.",
+    compute = compute_pr1mup,
+)
+
+compute_pr1men(state, cache, time) =
+    compute_pr1men(state, cache, time,
+        cache.atmos.microphysics_model, cache.atmos.turbconv_model)
+compute_pr1men(_, _, _, _, _) =
+    error_diagnostic_variable(
+        "Can only compute pr1men with 1M microphysics and PrognosticEDMFX")
+
+function compute_pr1men(
+    state, cache, _, ::NonEquilibriumMicrophysics1M, ::PrognosticEDMFX,
+)
+    out = cache.scratch.ᶠtemp_field_level
+    sfc_space = axes(out)
+    int_J = _sfc_lev(Fields.local_geometry_field(state.c).J, sfc_space)
+    sfc_J = Fields.level(Fields.local_geometry_field(state.f).J, half)
+    J_ratio = @. lazy(int_J / sfc_J)
+    ᶜsgs¹ = state.c.sgsʲs.:1
+    (; ᶜwᵣ, ᶜwₛ, ᶜwₗ, ᶜwᵢ, ᶜwᵣʲs, ᶜwₛʲs, ᶜwₗʲs, ᶜwᵢʲs) = cache.precomputed
+    int_ρaʲ = _sfc_lev(ᶜsgs¹.ρa, sfc_space)
+    int_ρq_rai = _sfc_lev(state.c.ρq_rai, sfc_space)
+    sfc_wᵣ = _sfc_lev(ᶜwᵣ, sfc_space)
+    int_q_raiʲ = _sfc_lev(ᶜsgs¹.q_rai, sfc_space)
+    sfc_wᵣʲ = _sfc_lev(ᶜwᵣʲs.:1, sfc_space)
+    int_ρq_sno = _sfc_lev(state.c.ρq_sno, sfc_space)
+    sfc_wₛ = _sfc_lev(ᶜwₛ, sfc_space)
+    int_q_snoʲ = _sfc_lev(ᶜsgs¹.q_sno, sfc_space)
+    sfc_wₛʲ = _sfc_lev(ᶜwₛʲs.:1, sfc_space)
+    int_ρq_lcl = _sfc_lev(state.c.ρq_lcl, sfc_space)
+    sfc_wₗ = _sfc_lev(ᶜwₗ, sfc_space)
+    int_q_lclʲ = _sfc_lev(ᶜsgs¹.q_lcl, sfc_space)
+    sfc_wₗʲ = _sfc_lev(ᶜwₗʲs.:1, sfc_space)
+    int_ρq_icl = _sfc_lev(state.c.ρq_icl, sfc_space)
+    sfc_wᵢ = _sfc_lev(ᶜwᵢ, sfc_space)
+    int_q_iclʲ = _sfc_lev(ᶜsgs¹.q_icl, sfc_space)
+    sfc_wᵢʲ = _sfc_lev(ᶜwᵢʲs.:1, sfc_space)
+    @. out = _sfc_env_precip_pair(
+        J_ratio,
+        int_ρaʲ,
+        int_ρq_rai,
+        sfc_wᵣ,
+        int_q_raiʲ,
+        sfc_wᵣʲ,
+        int_ρq_sno,
+        sfc_wₛ,
+        int_q_snoʲ,
+        sfc_wₛʲ,
+    )
+    @. out += _sfc_env_precip_pair(
+        J_ratio,
+        int_ρaʲ,
+        int_ρq_lcl,
+        sfc_wₗ,
+        int_q_lclʲ,
+        sfc_wₗʲ,
+        int_ρq_icl,
+        sfc_wᵢ,
+        int_q_iclʲ,
+        sfc_wᵢʲ,
+    )
+    return out
+end
+
+add_diagnostic_variable!(
+    short_name = "pr1men",
+    units = "kg m^-2 s^-1",
+    long_name = "1M Environment (Grid-Scale) Surface Precipitation Rate",
+    comments = "Bottom-face environment sedimentation mass flux residual " *
+               "(grid-mean minus updraft, clamped non-positive) across " *
+               "q_rai, q_sno, q_lcl, and q_icl, matching water_advection.jl " *
+               "subdomain flux split (upward-positive, negative on precip). " *
+               "Together with pr1mup, decomposes surface `pr` into " *
+               "convective and grid-scale contributions.",
+    compute = compute_pr1men,
+)
+
+###
+# 1M column-integrated convective vs grid-scale net precipitation production
+# [kg m^-2 s^-1] (surface)
+###
+compute_prprod1mup(state, cache, time) =
+    compute_prprod1mup(state, cache, time,
+        cache.atmos.microphysics_model, cache.atmos.turbconv_model)
+compute_prprod1mup(_, _, _, _, _) =
+    error_diagnostic_variable(
+        "Can only compute prprod1mup with 1M microphysics and PrognosticEDMFX")
+
+function compute_prprod1mup(
+    state, cache, _, ::NonEquilibriumMicrophysics1M, ::PrognosticEDMFX,
+)
+    ClimaAtmos.ensure_1m_tendencies!(state, cache)
+    (; ᶜmp_tendencyʲs, ᶜmp_tendency_implicitʲs) = cache.precomputed
+    ᶜρaʲ = (state.c.sgsʲs.:1).ρa
+    ᶜtendup = ᶜmp_tendencyʲs.:1
+    ᶜtendimp_up = ᶜmp_tendency_implicitʲs.:1
+    # Negative sign matches upward-positive `pr` and 0M `prup`.
+    ᶜρa_precip_up = cache.scratch.ᶜtemp_scalar
+    @. ᶜρa_precip_up =
+        -(ᶜρaʲ) * (
+            ᶜtendup.dq_rai_dt + ᶜtendup.dq_sno_dt +
+            ᶜtendimp_up.dq_rai_dt + ᶜtendimp_up.dq_sno_dt
+        )
+    out = cache.scratch.ᶠtemp_field_level
+    Operators.column_integral_definite!(out, ᶜρa_precip_up)
+    return out
+end
+
+add_diagnostic_variable!(
+    short_name = "prprod1mup",
+    units = "kg m^-2 s^-1",
+    long_name = "1M Updraft Column Net Precipitation Production",
+    comments = "Negative column integral of ρ aʲ (dq_raiʲ/dt + dq_snoʲ/dt) " *
+               "over the first updraft, summing the bulk and implicit 1M " *
+               "tendency caches (upward-positive: negative where rain/snow " *
+               "forms). Analogous to 0M `prup` prior to lateral shedding.",
+    compute = compute_prprod1mup,
+)
+
+compute_prprod1men(state, cache, time) =
+    compute_prprod1men(state, cache, time,
+        cache.atmos.microphysics_model, cache.atmos.turbconv_model)
+compute_prprod1men(_, _, _, _, _) =
+    error_diagnostic_variable(
+        "Can only compute prprod1men with 1M microphysics and PrognosticEDMFX")
+
+function compute_prprod1men(
+    state, cache, _, ::NonEquilibriumMicrophysics1M, turbconv_model::PrognosticEDMFX,
+)
+    ClimaAtmos.ensure_1m_tendencies!(state, cache)
+    (; ᶜmp_tendency⁰, ᶜmp_tendency_implicit⁰) = cache.precomputed
+    ᶜρ = state.c.ρ
+    ᶜsgsʲs = state.c.sgsʲs
+    # Negative sign matches upward-positive `pr`; weighted by ρa⁰.
+    ᶜρa_precip_en = cache.scratch.ᶜtemp_scalar
+    @. ᶜρa_precip_en =
+        -(ρa⁰(ᶜρ, ᶜsgsʲs, turbconv_model)) * (
+            ᶜmp_tendency⁰.dq_rai_dt +
+            ᶜmp_tendency⁰.dq_sno_dt +
+            ᶜmp_tendency_implicit⁰.dq_rai_dt +
+            ᶜmp_tendency_implicit⁰.dq_sno_dt
+        )
+    out = cache.scratch.ᶠtemp_field_level
+    Operators.column_integral_definite!(out, ᶜρa_precip_en)
+    return out
+end
+
+add_diagnostic_variable!(
+    short_name = "prprod1men",
+    units = "kg m^-2 s^-1",
+    long_name = "1M Environment Column Net Precipitation Production",
+    comments = "Negative column integral of ρ a⁰ (dq_rai⁰/dt + dq_sno⁰/dt) " *
+               "in the environment, summing the bulk and implicit 1M " *
+               "tendency caches (upward-positive, negative where precip " *
+               "forms). Together with prprod1mup, partitions total 1M column " *
+               "rain+snow production between updraft and environment.",
+    compute = compute_prprod1men,
+)
