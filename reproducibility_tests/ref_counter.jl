@@ -1,4 +1,4 @@
-486
+487
 
 # **README**
 #
@@ -32,6 +32,12 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+487
+- Models without `PrognosticEDMFX` or the stage-weighted precipitation
+  accumulator register no `initialize_imp!` hook, which removes one state DSS
+  per implicit stage. Changes the output of such jobs with horizontal DSS at
+  roundoff.
+
 486
 - Drop the `(ρe_tot, ρ)` and `(ρq_tot, ρ)` Jacobian blocks of the SGS mass flux
   and diffusion. Changes the output of `PrognosticEDMFX` jobs with

@@ -64,7 +64,10 @@ Two stage hooks surround the Newton solve on each implicit stage:
     opens the stage for the stage-weighted precipitation accumulator and, for
     prognostic PROPHET (`PrognosticEDMFX`), clamps the draft area and
     warm-starts the draft velocity with its closed-form column solve; see
-    [PROPHET Discretization and Time Stepping](prophet_numerics.md).
+    [PROPHET Discretization and Time Stepping](prophet_numerics.md). Models
+    without the accumulator or `PrognosticEDMFX` register no `initialize_imp!`
+    hook, and the solve starts from
+    the stage state after its pre-implicit DSS.
   - After the solve, the `cache!` call at the Newton-solved state ``U^*``
     (`set_precomputed_quantities!`) adds the stage-weighted surface
     precipitation flux ``F(U^*)`` to the accumulator.

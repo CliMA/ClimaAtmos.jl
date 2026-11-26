@@ -109,6 +109,28 @@ NVTX.@annotate function initialize_implicit_stage_problem!(Y, p, dtγ)
 end
 
 """
+    initialize_implicit_stage_hook(p)
+
+The `initialize_imp!` hook of `ClimaODEFunction`:
+`initialize_implicit_stage_problem!` when it acts on the stage, that is, for
+`PrognosticEDMFX` or with an active stage-weighted precipitation accumulator
+(`has_precip_stage_accumulator`), and `nothing` otherwise.
+
+After a non-`nothing` hook, ClimaTimeSteppers applies `dss!` to the stage state,
+then `constrain_state!` (for `update_constrain_state_every = "dss"`), then
+`cache_imp!`. With `nothing`, it calls only `cache_imp!`, from the second stage
+on, and the Newton solve starts from the state after the pre-implicit `dss!`
+and `constrain_state!`. A first-stage solve (SSP222, SSP322, SSP332, SSP433)
+then uses the cache of the end-of-step `cache!` call, at the same state. The
+starting state is continuous unless `TracerNonnegativityElementConstraint`
+limits tracers element by element under `"dss"` or before an implicit first
+stage; the `dss!` after the Newton solve restores continuity.
+"""
+initialize_implicit_stage_hook(p) =
+    p.atmos.turbconv_model isa PrognosticEDMFX || has_precip_stage_accumulator(p) ?
+    initialize_implicit_stage_problem! : nothing
+
+"""
     predict_sgs_u₃!(Y, p, dtγ)
 
 Solve the IMEX/ARK implicit-stage equation for the SGS/updraft vertical

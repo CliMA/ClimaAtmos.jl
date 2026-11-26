@@ -78,6 +78,9 @@ config = CA.AtmosConfig(
 t = simulation.integrator.t
 FT = eltype(Y)
 dtγ = FT(p.dtγ)
+
+@test simulation.integrator.sol.prob.f.initialize_imp! ===
+      CA.initialize_implicit_stage_problem!
 turbconv_params = CAP.turbconv_params(p.params)
 a_max = CAP.max_area(turbconv_params)
 ᶜz = Fields.coordinate_field(Y.c).z
