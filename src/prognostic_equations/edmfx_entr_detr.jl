@@ -25,8 +25,8 @@ entrainment closure.
   - `ᶜRHʲ`: Updraft relative humidity [-].
   - `ᶜbuoyʲ`: Updraft buoyancy [m/s²].
   - `ᶜw⁰`: Environment physical vertical velocity [m/s].
-  - `ᶜRH⁰ʲ`: Environment relative humidity against the saturation reference of
-    the updraft condensate (`environment_relative_humidity_draft_phase`) [-].
+  - `ᶜRH⁰ʲ`: Environment relative humidity
+    (`entrainment_environment_relative_humidity`) [-].
   - `ᶜbuoy⁰`: Environment buoyancy [m/s²].
   - `ᶜtke`: Turbulent kinetic energy [m²/s²].
 
@@ -385,7 +385,7 @@ where the second term comes from `entrainment_nonvel_rate`.
   - `InvZEntrainment`:
     `entr_vel_scale = limiter · (entr_inv_length + entr_coeff / Δz + S)` with
     `Δz = ᶜz - z_sfc` and the subsaturation term
-    `S = (c_subsat / ref_H) max(0, ᶜRHʲ - ᶜRH⁰ʲ)^p`
+    `S = (c_subsat / ref_H) G_z max(0, ᶜRHʲ - ᶜRH⁰ʲ)^p`
     (`subsaturation_entrainment_inv_length`) raises entrainment where the draft
     is moister than its environment: mixtures with drier air evaporate draft
     condensate and lose buoyancy. Here, `ref_H = ᶜp / (ᶜρ g)` is the pressure
@@ -409,8 +409,8 @@ All state arguments are cell-centered.
   - `ᶜRHʲ`: Updraft relative humidity [-].
   - `ᶜbuoyʲ`: Updraft buoyancy [m/s²].
   - `ᶜw⁰`: Environment physical vertical velocity [m/s].
-  - `ᶜRH⁰ʲ`: Environment relative humidity against the saturation reference of
-    the updraft condensate (`environment_relative_humidity_draft_phase`) [-].
+  - `ᶜRH⁰ʲ`: Environment relative humidity
+    (`entrainment_environment_relative_humidity`) [-].
   - `ᶜbuoy⁰`: Environment buoyancy [m/s²].
   - `ᶜtke`: Turbulent kinetic energy [m²/s²].
   - `model_option`: Entrainment model dispatch tag.
@@ -507,6 +507,7 @@ function entrainment_velocity_scale(
     subsat_inv_length = subsaturation_entrainment_inv_length(
         thermo_params,
         turbconv_params,
+        elev_above_sfc,
         ᶜp,
         ᶜρ,
         ᶜRHʲ,
@@ -520,15 +521,16 @@ end
 
 """
     subsaturation_entrainment_inv_length(
-        thermo_params, turbconv_params, ᶜp, ᶜρ, ᶜRHʲ, ᶜRH⁰ʲ,
+        thermo_params, turbconv_params, elev_above_sfc, ᶜp, ᶜρ, ᶜRHʲ, ᶜRH⁰ʲ,
     )
 
 Subsaturation term [1/m] of the `InvZEntrainment` velocity-scaling prefactor,
 
-    (c_subsat / ref_H) max(0, ᶜRHʲ - ᶜRH⁰ʲ)^p,
+    (c_subsat / ref_H) G_z max(0, ᶜRHʲ - ᶜRH⁰ʲ)^p,
 
 with `ref_H = ᶜp / (ᶜρ g)` the pressure scale height, `c_subsat` =
-`entr_subsat_coeff`, and `p` = `entr_subsat_power`.
+`entr_subsat_coeff`, `p` = `entr_subsat_power`, and `G_z` the height gate
+(`subsaturation_height_gate`) at the height `elev_above_sfc / ref_H`.
 
 The humidity factor is the updraft–environment relative-humidity contrast, with
 both relative humidities taken against saturation over the updraft condensate
@@ -538,10 +540,14 @@ air, including supercooled liquid mixed with air at ice saturation. The factor
 vanishes where the updraft is no moister than its environment and inside
 overcast layers, and it is small below cloud base, where the updraft is only
 slightly moister than its environment.
+
+With `edmf_subsat_uses_grid_mean_rh`, the humidity factor is the environment
+deficit `max(0, 1 - ᶜRH⁰ʲ)`.
 """
 function subsaturation_entrainment_inv_length(
     thermo_params,
     turbconv_params,
+    elev_above_sfc,
     ᶜp,
     ᶜρ,
     ᶜRHʲ,
@@ -554,8 +560,28 @@ function subsaturation_entrainment_inv_length(
     c_subsat == 0 && return zero(FT)
     p_subsat = CAP.entr_subsat_power(turbconv_params)
     ref_H = ᶜp / (ᶜρ * TDP.grav(thermo_params))
-    ΔRH = max(0, ᶜRHʲ - ᶜRH⁰ʲ)
-    return (c_subsat / ref_H) * ΔRH^p_subsat
+    G_z = subsaturation_height_gate(turbconv_params, elev_above_sfc / ref_H)
+    ΔRH =
+        CAP.edmf_subsat_uses_grid_mean_rh(turbconv_params) ?
+        max(0, 1 - ᶜRH⁰ʲ) : max(0, ᶜRHʲ - ᶜRH⁰ʲ)
+    return (c_subsat / ref_H) * G_z * ΔRH^p_subsat
+end
+
+"""
+    subsaturation_height_gate(turbconv_params, Π₅)
+
+Height gate `G_z = δΠ₅² / (δΠ₅² + ΔΠ₅²)` [-] of the subsaturation term, with
+`δΠ₅ = max(0, Π₅ - Π₅_min)`, `Π₅` the height above the surface in pressure
+scale heights, `Π₅_min` = `entr_subsat_height_min`, and `ΔΠ₅` =
+`entr_subsat_height_width`. The gate is `0` up to `Π₅_min`, `1/2` at
+`Π₅_min + ΔΠ₅`, and approaches `1` above. For `ΔΠ₅ = 0` the gate is off and
+`G_z = 1` at all heights.
+"""
+@inline function subsaturation_height_gate(turbconv_params, Π₅)
+    ΔΠ₅ = CAP.entr_subsat_height_width(turbconv_params)
+    ΔΠ₅ > 0 || return one(Π₅)
+    δΠ₅ = max(0, Π₅ - CAP.entr_subsat_height_min(turbconv_params))
+    return δΠ₅^2 / max(δΠ₅^2 + ΔΠ₅^2, eps(typeof(ΔΠ₅)))
 end
 
 """
@@ -589,6 +615,38 @@ liquid.
     p_vap = TD.partial_pressure_vapor(thermo_params, ᶜp, ᶜq_tot⁰, ᶜq_liq⁰, ᶜq_ice⁰)
     p_vap_sat = TD.saturation_vapor_pressure(thermo_params, ᶜT⁰, ᶜq_liqʲ, ᶜq_iceʲ)
     return clamp(p_vap / (p_vap_sat + ϵ_numerics(FT)), 0, 1)
+end
+
+"""
+    entrainment_environment_relative_humidity(
+        thermo_params, turbconv_params, ᶜT⁰, ᶜp, ᶜq_tot⁰, ᶜq_liq⁰, ᶜq_ice⁰,
+        ᶜq_liqʲ, ᶜq_iceʲ,
+    )
+
+Environment relative humidity [-] of the entrainment closures: against
+saturation over the updraft condensate
+(`environment_relative_humidity_draft_phase`) or, with
+`edmf_subsat_uses_grid_mean_rh`, against saturation over the environment
+condensate (`TD.relative_humidity`).
+"""
+@inline function entrainment_environment_relative_humidity(
+    thermo_params,
+    turbconv_params,
+    ᶜT⁰,
+    ᶜp,
+    ᶜq_tot⁰,
+    ᶜq_liq⁰,
+    ᶜq_ice⁰,
+    ᶜq_liqʲ,
+    ᶜq_iceʲ,
+)
+    CAP.edmf_subsat_uses_grid_mean_rh(turbconv_params) &&
+        return TD.relative_humidity(
+            thermo_params, ᶜT⁰, ᶜp, ᶜq_tot⁰, ᶜq_liq⁰, ᶜq_ice⁰,
+        )
+    return environment_relative_humidity_draft_phase(
+        thermo_params, ᶜT⁰, ᶜp, ᶜq_tot⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜq_liqʲ, ᶜq_iceʲ,
+    )
 end
 
 """

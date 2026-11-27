@@ -694,10 +694,19 @@ function TurbulenceConvectionParameters(
         # reference density (`set_updraft_reference_density_excess!`): 0 = the
         # grid-mean density, 1 = the clear-fraction blend.
         edmf_buoyancy_clear_env_weight = FT(1),
+        # Gaussian height taper of the clear-environment weight; 0 = no taper.
+        edmf_shallow_support_height_scale = FT(0),
         # Subsaturation term of the `InvZEntrainment` dynamical entrainment
         # (`subsaturation_entrainment_inv_length`); coefficient 0 = off.
         entr_subsat_coeff = FT(0),
         entr_subsat_power = FT(2),
+        # Height gate of the subsaturation term (`subsaturation_height_gate`);
+        # width 0 = no gate.
+        entr_subsat_height_min = FT(0),
+        entr_subsat_height_width = FT(0),
+        # Environment relative humidity of the entrainment closures: false =
+        # against saturation over the updraft condensate.
+        edmf_subsat_uses_grid_mean_rh = false,
         turb_entr_height_scale = FT(0),
         turb_entr_tke_coeff = FT(0),
         pressure_drag_plume_radius_slope = FT(0),
@@ -741,6 +750,21 @@ function TurbulenceConvectionParameters(
     # the draft and environment humidities meet.
     entr_subsat_power >= 1 || throw(
         ArgumentError("entr_subsat_power must be at least 1; got $entr_subsat_power"),
+    )
+    for name in (
+        :edmf_shallow_support_height_scale,
+        :entr_subsat_height_min,
+        :entr_subsat_height_width,
+    )
+        value = parameters[name]
+        value >= 0 ||
+            throw(ArgumentError("$name must be nonnegative; got $value"))
+    end
+    parameters.edmf_subsat_uses_grid_mean_rh isa Bool || throw(
+        ArgumentError(
+            "edmf_subsat_uses_grid_mean_rh must be a Bool; got " *
+            "$(parameters.edmf_subsat_uses_grid_mean_rh)",
+        ),
     )
     parameters.edmf_condensate_detr_coeff >= 0 || throw(
         ArgumentError(
