@@ -83,7 +83,17 @@ sequence in `post_step_physics.jl`:
     (`energy_humidity_upwinding` / `tracer_upwinding`: `first_order`,
     `third_order`, or `vanleer_limiter` via shared-limiter Zalesak FCT; `none`
     keeps central transport). `PrognosticEDMFX` draft states (`sgsʲs`) stay
-    unchanged here and evolve in `step_column_physics!`.
+    unchanged here and evolve in `step_column_physics!`. The stage tendencies
+    of ``q_t`` and the condensates are subtracted in full. The stage transport
+    of ``e_{tot} - \Phi`` is rebuilt from the stage mass flux and the face
+    energy recorded at stage entry, which is the energy the stage transported
+    when it takes one Newton iteration with a `ManualSparseJacobian` evaluated
+    at the stage-entry state (`max_newton_iters_ode: 1` and
+    `update_jacobian_every: solve` or `stage`). With more Newton iterations, a
+    Jacobian kept for the whole step (`dt`), or an automatic-differentiation
+    Jacobian, the stage transports energy at a later iterate, and the
+    difference remains in the state as central transport of
+    ``e_{tot} - \Phi``.
  2. **Precomputed cache refresh (`set_precomputed_quantities!`).** Updates
     thermodynamics, closures, and face diffusivities ahead of column physics.
  3. **Column physics (`step_column_physics!`).**

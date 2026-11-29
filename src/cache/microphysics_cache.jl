@@ -103,8 +103,8 @@ is_cloud_condensate(
 Whether `set_precipitation_velocities!` reads the cloud fraction: the 1M scheme
 with `sgs_cloud_sedimentation_cf_floor < 1`, which evaluates the cloud liquid
 and cloud ice velocities at the in-cloud specific humidity.
-`set_explicit_precomputed_quantities!` then sets the velocities after it has
-updated the cloud fraction.
+`set_precomputed_quantities!` then sets the velocities after
+`set_explicit_precomputed_quantities!` has updated the cloud fraction.
 """
 sedimentation_reads_cloud_fraction(atmos, params) =
     atmos.microphysics_model isa NonEquilibriumMicrophysics1M &&

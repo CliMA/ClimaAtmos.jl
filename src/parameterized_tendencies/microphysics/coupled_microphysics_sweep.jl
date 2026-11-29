@@ -420,13 +420,32 @@ rounding because the eigenvalue half-splitting `δ` is computed from
         return (E, Phi1, Phi2)
     end
 
-    return _metzler_2x2_exp_phi1_phi2_general(
-        a1,
-        a2,
-        b21,
-        b12,
-        det_negA_override,
-    )
+    det_negA = if isnothing(det_negA_override)
+        _metzler_det_negA(D1, D2, D12, D21, dt)
+    else
+        max(zero(FT), det_negA_override)
+    end
+    return _metzler_2x2_exp_phi1_phi2_general(a1, a2, b21, b12, det_negA)
+end
+
+# `det(-dt * M) = dt² (D1 D2 - D12 D21)` for non-negative rates, with the
+# differences of nearly equal rates taken before the multiplication by `dt`:
+# the products `D * dt` round separately, and their difference would keep
+# only the rounding errors when the rates agree to a few units in the last
+# place.
+@inline function _metzler_det_negA(D1::FT, D2::FT, D12::FT, D21::FT, dt::FT) where {FT}
+    d1 = max(zero(FT), D1)
+    d2 = max(zero(FT), D2)
+    d12 = max(zero(FT), D12)
+    d21 = max(zero(FT), D21)
+    det = if (d1 >= d12) & (d2 >= d21)
+        (d1 - d12) * d2 + d12 * (d2 - d21)
+    elseif (d1 >= d21) & (d2 >= d12)
+        (d1 - d21) * d2 + d21 * (d2 - d12)
+    else
+        max(zero(FT), muladd(d1, d2, -(d12 * d21)))
+    end
+    return det * dt * dt
 end
 
 @inline function _metzler_2x2_exp_phi1_phi2_general(
@@ -434,7 +453,7 @@ end
     a2::FT,
     b21::FT,
     b12::FT,
-    det_negA_override::Union{Nothing, FT},
+    det_negA::FT,
 ) where {FT <: AbstractFloat}
     μ = FT(0.5) * (a1 + a2)
     d = FT(0.5) * (a1 - a2)
@@ -442,15 +461,6 @@ end
     δ = hypot(d, sqrt(off_prod))
 
     x_plus = μ + δ
-    det_negA = if !isnothing(det_negA_override)
-        max(zero(FT), det_negA_override)
-    elseif (a1 >= b21) & (a2 >= b12)
-        (a1 - b21) * a2 + b21 * (a2 - b12)
-    elseif (a1 >= b12) & (a2 >= b21)
-        (a1 - b12) * a2 + b12 * (a2 - b21)
-    else
-        max(zero(FT), muladd(a1, a2, -off_prod))
-    end
     x_minus = ifelse(
         x_plus > zero(FT),
         min(x_plus, det_negA / max(x_plus, floatmin(FT))),
@@ -2351,8 +2361,9 @@ end
 
     dqsl_dT_cm = CMNe.dqcld_dT(q_sl, L_v, R_v, T0)
     dqsi_dT_cm = CMNe.dqcld_dT(q_si, L_s, R_v, T0)
-    # `CMNe` embeds `1 + (L / c_pm) * dqcld_dT` in `S_vap_lcl/icl`; recover `1 / τ`
-    # with `Γ_*_cm`, then evolve excess with fixed-`ρ` or fixed-`p` `dq_sat / dT`.
+    # `CMNe` embeds `1 + (L / c_pm) * dqcld_dT` in `S_vap_lcl/icl`; recover
+    # `1 / τ` with `Γ_*_cm`, then evolve excess with fixed-`ρ` or fixed-`p`
+    # `dq_sat / dT`.
     Γ_l_cm = CMNe.gamma_helper(L_v, c_pm, dqsl_dT_cm)
     Γ_i_cm = CMNe.gamma_helper(L_s, c_pm, dqsi_dT_cm)
     if is_constant_p
@@ -2436,7 +2447,8 @@ end
         q_tol,
     )
 
-    # Residence-limited rain evaporation coefficient `c_r^eff = E_r(D_e,r^0) / (|δ_l| dt)`.
+    # Residence-limited rain evaporation coefficient
+    # `c_r^eff = E_r(D_e,r^0) / (|δ_l| dt)`.
     δ_l_mag_r = max(abs(δ_l0), FT(16) * q_tol)
     c_r_sink =
         if (rates.c_rai_raw > zero(FT)) & ((q0_p[3] > zero(FT)) | (S_in_eff_rai > zero(FT)))
@@ -2512,7 +2524,8 @@ end
     D_comp_icl = D_sed_p[2] + D_icl_sno
 
     # Pass 2: refine sink/source branch selection on the step-averaged excesses
-    # `(δ̄_l1, δ̄_i1)`, handling WBF sign flips (`δ_i0 < 0 < δ̄_i` or `δ_l0 > 0 > δ̄_l`).
+    # `(δ̄_l1, δ̄_i1)`, handling WBF sign flips (`δ_i0 < 0 < δ̄_i` or
+    # `δ_l0 > 0 > δ̄_l`).
     T_hom = _liq_hom_temp(mp.processes.cloud_liquid_formation, mp, FT)
     c_l_sink = if (δ_l0 < -q_tol) & (rates.S_vap_lcl < zero(FT))
         D_el0 = -rates.S_vap_lcl / max(q_sed_p[1], q_min)
@@ -2538,7 +2551,8 @@ end
     c_s = ifelse(δ_bar_i1 > zero(FT), c_s_dep, c_s_sink)
 
     # Coupled `(δ_l, θ = T - T_freeze)` relaxation with `θ(t*) = 0` crossing
-    # and residence-supply arrest when `T0 > T_freeze` and warm melting is active.
+    # and residence-supply arrest when `T0 > T_freeze` and warm melting is
+    # active.
     S_melt_tot_raw = S_melt_icl_raw + S_melt_sno_raw
     Δθ_sup_max = L_f_over_c * S_melt_tot_eff * dt
     ν_melt = ifelse(
@@ -2605,7 +2619,8 @@ end
     Δq_vap_rai = min(zero(FT), c_r_sink * δ_bar_l) * dt
     Δq_vap_sno = ifelse(δ_bar_i > zero(FT), c_s_dep, c_s_sink) * δ_bar_i * dt
 
-    # Cloud vapor sources (`Δq ≥ 0`) vs residence-inverted evaporation (`Δq < 0`).
+    # Cloud vapor sources (`Δq ≥ 0`) vs residence-inverted evaporation
+    # (`Δq < 0`).
     s_vap_lcl = max(zero(FT), Δq_vap_lcl) / max(dt, floatmin(FT))
     D_e_lcl = if Δq_vap_lcl < zero(FT)
         invert_residence_supply(-Δq_vap_lcl, q0_p[1], S_in_p[1], D_comp_lcl, dt)
@@ -2621,7 +2636,8 @@ end
     s_vap_rai = zero(FT)
     s_vap_sno = max(zero(FT), Δq_vap_sno) / max(dt, floatmin(FT))
 
-    # Thermally arrested cloud-ice melting (`S_melt_icl_lcl + S_accr_icl_rai_warm`).
+    # Thermally arrested cloud-ice melting
+    # (`S_melt_icl_lcl + S_accr_icl_rai_warm`).
     D_other_icl = D_comp_icl + D_e_icl
     target_melt_icl =
         min(f_melt * S_melt_icl_raw * dt, S_melt_icl_eff * dt)
@@ -2713,8 +2729,9 @@ end
     q_bar = SA.SVector{4, FT}(c_bar[1], c_bar[2], p_bar[1], p_bar[2])
     q_out = (D_sed_p .* q_bar) .* dt
 
-    # Saturation-floor (`α_cap`), vapor-positivity, and latent-heating checks on
-    # the realized phase-change increments (leaving `S_in` and `D_sed` unscaled).
+    # Saturation-floor (`α_cap`), vapor-positivity, and latent-heating checks
+    # on the realized phase-change increments (leaving `S_in` and `D_sed`
+    # unscaled).
     Δq_mp_liq =
         (q_new[1] - q0_p[1] - S_in_p[1] * dt + q_out[1]) +
         (q_new[3] - q0_p[3] - S_in_p[3] * dt + q_out[3])
@@ -5651,7 +5668,11 @@ them up.
         ρ_dq_dt1 = ifelse(ρa1_old > ϵ_numerics(FT), ρa1_old * dq1_dt_eff, zero(FT))
         ρ_dq_dt = ρ_dq_dt0 + ρ_dq_dt1
         ρ_de_dt0 = ρ_dq_dt0 * mp0.e_tot_hlpr
-        ρ_de_dt1 = ρ_dq_dt1 * mp1.e_tot_hlpr
+        ρ_de_dt1 = ifelse(
+            ρa1_old > ϵ_numerics(FT),
+            ρ_dq_dt1 * mp1.e_tot_hlpr,
+            zero(FT),
+        )
         ρ_de_dt = ρ_de_dt0 + ρ_de_dt1
 
         # Each subdomain's removal falls as rain or snow according to its
@@ -6706,6 +6727,12 @@ the bottom-face surface fluxes written to `p.precomputed.surface_rain_flux`,
 `p.precomputed.surface_snow_flux`, and
 `p.precomputed.col_integrated_precip_energy_tendency`.
 
+Under `NonEquilibriumMicrophysics2M`, the sweep takes equal substeps of at most
+`dt_sub_2m` [s] and at most the cloud condensation timescale
+(`condensation_evaporation_timescale`): the substeps add the relaxation of
+cloud liquid toward saturation explicitly, which is non-oscillatory up to that
+timescale.
+
 When `skip_updraft_cloud_formation` is `true` under
 `NonEquilibriumMicrophysics1M` with `PrognosticEDMFX`, updraft cloud liquid and
 ice phase relaxation is omitted because it is coupled into the updraft scalar
@@ -7526,7 +7553,15 @@ function _step_coupled_microphysics_sedimentation!(
         nothing, ()
     end
 
-    n_sub = max(1, Int(cld(dt, max(dt_sub_max, eps(FT)))))
+    # Each substep adds the net bulk tendency explicitly where it is a gain.
+    # That tendency contains the relaxation of cloud liquid toward saturation,
+    # which overshoots saturation for substeps longer than its timescale and
+    # grows for substeps longer than about twice the timescale, so the
+    # timescale bounds the substep.
+    τ_cond = FT(
+        CAP.microphysics_2m_params(p.params).warm_rain.condevap.τ_relax,
+    )
+    n_sub = max(1, Int(cld(dt, max(min(dt_sub_max, τ_cond), eps(FT)))))
     dt_sub = dt / FT(n_sub)
 
     ᶜlg = Fields.local_geometry_field(Y.c)

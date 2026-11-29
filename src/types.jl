@@ -1845,9 +1845,8 @@ symbols or strings.
     `ρe_tot` (`e_tot - Φ`, with central geopotential and pressure work),
     `ρq_tot`, and the sedimenting microphysics species
     (`sedimenting_tracer_names`).
-  - `tracer_upwinding`: Upwinding for the explicit vertical advection of passive
-    non-water grid-scale tracers (`passive_gs_tracer_names`; `ρtke` uses
-    implicit first-order upwind advection in the Newton residual).
+  - `tracer_upwinding`: Upwinding for the post-ARK vertical transport of
+    passive non-water grid-scale tracers (`passive_gs_tracer_names`).
   - `edmfx_mse_humidity_upwinding`: Upwinding for the EDMF subdomain `mse`,
     `q_tot`, and sedimenting microphysics species (`sedimenting_sgs_tracer_names`).
   - `edmfx_sgsflux_upwinding`: Upwinding for the EDMF subgrid-scale mass flux.
@@ -1920,8 +1919,8 @@ types for compile-time dispatch.
     limited scheme. `ρtke` uses the implicit upwind solve for `:first_order`
     and the limited scheme otherwise.
   - `tracer_upwinding = :vanleer_limiter`: Upwinding for passive non-water
-    grid-scale tracers and `PrognosticEDMFX` `ρaʲ` in post-ARK vertical
-    transport (`step_vertical_scalar_transport!`), using the same four modes;
+    grid-scale tracers in post-ARK vertical transport
+    (`step_vertical_scalar_transport!`), using the same four modes;
     `:none` is explicit central transport, which is unstable for any time step.
   - `edmfx_mse_humidity_upwinding = :first_order`: Upwinding for the EDMF
     subdomain `mse`, `q_tot`, and sedimenting microphysics species; `:none` or
@@ -2739,7 +2738,7 @@ struct's docstring for the full list of admissible values.
   - [`AtmosSurface`](@ref): `flux_scheme`, `temperature`, `boundary_overrides`,
     `surface_albedo`.
   - `AtmosNumerics`: the five `*_upwinding` options,
-    `test_dycore_consistency`, `reproducible_restart`, `limiter`, `hyperdiff`,, `vertical_water_borrowing_species`.
+    `test_dycore_consistency`, `reproducible_restart`, `limiter`, `hyperdiff`, `vertical_water_borrowing_species`.
   - [`AtmosChem`](@ref): `chemistry_model`.
   - Ungrouped `AtmosModel` fields: `vertical_diffusion`, `prescribed_flow`,
     `cosp`, and `disable_surface_flux_tendency`.

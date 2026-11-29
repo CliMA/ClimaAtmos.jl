@@ -805,24 +805,46 @@ end
         ρe_mid_k = ᶜρe_fv[k] - (Δt / J_k) * (jf_w_fv[k + 1] - jf_w_fv[k])
         ᶜρe_fv[k] = ρe_mid_k
 
-        ts_mid = _cell_thermo_state(
-            tps,
-            Val(HasNonEquil),
-            Val(HasQ),
-            ρ_new_k,
-            ρe_mid_k,
-            ᶜΦ_fv[k],
-            ᶜK_fv[k],
-            qt_new_full,
-            ql_k,
-            qi_k,
-            qr_k,
-            qs_k,
-        )
-        T_star_k = ts_mid.T
-        cv_k =
-            HasQ ? TD.cv_m(tps, qt_new_full, ts_mid.q_liq, ts_mid.q_ice) :
-            TD.Parameters.cv_d(tps)
+        # Temperature and heat capacity at the phase partition whose
+        # gradients set the condensate enthalpy flux above. With equilibrium
+        # microphysics, that is the pre-step saturation-adjusted condensate
+        # in `ql_diff`/`qi_diff`: a saturation adjustment of `ρe_mid` would
+        # absorb the energy that flux moved into phase change, and the
+        # temperature solve could not balance it. Holding the condensate
+        # fixed keeps a layer well mixed in `(s_l, q_t)` a fixed point and
+        # the step stable for every diffusion number.
+        T_star_k, cv_k = if HasQ && !HasNonEquil
+            ql_frozen = ql_diff_fv[k]
+            qi_frozen = qi_diff_fv[k]
+            qt_frozen = max(zero(FT), qt_new_full)
+            e_int_mid = ρe_mid_k * inv_ρ_new - ᶜK_fv[k] - ᶜΦ_fv[k]
+            (
+                TD.air_temperature(
+                    tps, e_int_mid, qt_frozen, ql_frozen, qi_frozen,
+                ),
+                TD.cv_m(tps, qt_frozen, ql_frozen, qi_frozen),
+            )
+        else
+            ts_mid = _cell_thermo_state(
+                tps,
+                Val(HasNonEquil),
+                Val(HasQ),
+                ρ_new_k,
+                ρe_mid_k,
+                ᶜΦ_fv[k],
+                ᶜK_fv[k],
+                qt_new_full,
+                ql_k,
+                qi_k,
+                qr_k,
+                qs_k,
+            )
+            (
+                ts_mid.T,
+                HasQ ? TD.cv_m(tps, qt_new_full, ts_mid.q_liq, ts_mid.q_ice) :
+                TD.Parameters.cv_d(tps),
+            )
+        end
 
         G_top = k < nz ? face_conductance(ᶠlg_fv[k + 1], ᶠw_h_fv[k + 1]) : zero(FT)
         G_bot = k > 1 ? face_conductance(ᶠlg_fv[k], ᶠw_h_fv[k]) : zero(FT)
@@ -1102,7 +1124,8 @@ end
     return nothing
 end
 
-# Apply vertical diffusion to each entry in `species` (`diffused_water_species(precipitation)`).
+# Apply vertical diffusion to each entry in `species`
+# (`diffused_water_species(precipitation)`).
 function _diffuse_water_species!(
     Y,
     p,
@@ -2508,11 +2531,15 @@ function _step_edmf_u3_and_rhoa!(
         end
         te_lo = turbulent_entrainment(tcp, a1_cur_lo, z_lo, z_sfc_val, tke_lo, R_lo)
         b_lo = (ᶜenr_fv[1] + te_lo) * a0_inv_lo
-        w_prev = zero(FT)
+        # Vertical kinetic energy `g³³ u₃² / 2` of the draft at the face
+        # below, the quantity `ᶠKᵥʲs` that the explicit stage removes from
+        # its kinetic-energy gradient.
+        Kᵥ_prev = zero(FT)
 
         for f in 2:nz
             dz_f = ᶠdz_fv[f]
             inv_dz_f = inv(dz_f)
+            g³³_f = parent(ᶠlg_fv[f].gⁱʲ)[end]
             ρ_hi = max(ᶜρ1_fv[f], ε)
             a1_cur_hi = draft_area(ᶜρa1_fv[f], ρ_hi)
             a0_hi = clamp(one(FT) - a1_cur_hi, a0_floor, one(FT))
@@ -2534,9 +2561,9 @@ function _step_edmf_u3_and_rhoa!(
                 FT(0.5) *
                 (
                     ᶜevs_fv[f - 1] * a0_inv_lo * a0_inv_lo +
-                    ᶜevs_fv[f] * a0_inv_hi * a0_inv_hi +
-                    inv_dz_f
-                ) * inv_dz_f
+                    ᶜevs_fv[f] * a0_inv_hi * a0_inv_hi
+                ) *
+                inv_dz_f + FT(0.5) * g³³_f
             dc_hi = if sw.has_nh_drag
                 pressure_drag_coefficient(
                     sw.α_d,
@@ -2570,8 +2597,7 @@ function _step_edmf_u3_and_rhoa!(
             ρ_diff_f = (ᶜρ_diff1_fv[f - 1] + ᶜρ_diff1_fv[f]) / 2
             c_f =
                 -u3_in[f] * inv_Δt +
-                (one(FT) - sw.α_b) * ρ_diff_f * gradΦ_f -
-                (w_prev * w_prev) / 2
+                (one(FT) - sw.α_b) * ρ_diff_f * gradΦ_f - Kᵥ_prev
             # Positive root of `a u² + b u + c = 0` for `c ≤ 0`, avoiding
             # cancellation in `-b + √disc` when `4a|c| ≪ b²`.
             c_neg = min(zero(FT), c_f)
@@ -2579,7 +2605,7 @@ function _step_edmf_u3_and_rhoa!(
             u3_new_f = max(zero(FT), -2 * c_neg / (b_f + sqrt(disc)))
             u3_new[f] = u3_new_f
 
-            w_prev = u3_new_f * inv_dz_f
+            Kᵥ_prev = g³³_f * u3_new_f * u3_new_f / 2
             a0_inv_lo = a0_inv_hi
             dc_lo = dc_hi
             b_lo = b_hi
@@ -4187,7 +4213,8 @@ function (sw::EDMFTwoStreamScalarSweep{
             ᶜqr1_fv = Fields.field_values(sgs1.q_rai)
             ᶜqs1_fv = Fields.field_values(sgs1.q_sno)
 
-            # Compute conservative entry specific vapor `qv1_p` for the q_tot_eff projection.
+            # Conservative entry specific vapor `qv1_p` for the q_tot_eff
+            # projection.
             @inbounds for k in 1:nz
                 ρqv_gs = max(
                     zero(FT),
@@ -4210,7 +4237,8 @@ function (sw::EDMFTwoStreamScalarSweep{
                 qv1_p =
                     ρa1_in[k] > ε_num ? min(qv1_raw, ρqv_gs / ρa1_in[k]) : qv1_raw
 
-                # Reduce grid-mean ρq_tot to ρq_tot_eff before the flux-divergence solve.
+                # Reduce grid-mean ρq_tot to ρq_tot_eff before the
+                # flux-divergence solve.
                 ρqte_k = ᶜρqt_fv[k] - (ᶜρqr_fv[k] + ᶜρqs_fv[k])
                 ᶜρqt_fv[k] = ρqte_k
                 ql1_p = if ᶜρql_fv[k] >= zero(FT) && ρa1_in[k] > ε_num
@@ -4599,7 +4627,8 @@ function (sw::EDMFTwoStreamScalarSweep{
         ᶜqr1_fv = Fields.field_values(sgs1.q_rai)
         ᶜqs1_fv = Fields.field_values(sgs1.q_sno)
 
-        # 3) q_lcl, q_icl (with optional donor-limited blended flux when 1M + ρtke)
+        # 3) q_lcl, q_icl (with optional donor-limited blended flux when
+        # 1M + ρtke)
         _solve_edmf_cloud_species!(
             Val(true), Val(HasBlend), sw, ᶜql1_fv, ᶜρql_fv, A0_ql_fv,
             Yc_col, edmf_col, pre_col, ᶜΦ_fv,
@@ -5026,7 +5055,7 @@ end
         opts.use_const_tau,
         opts.couple_updraft_cond,
     )
-    # Trim each launch to the fields its sweep actually accesses so kernel
+    # Trim each launch to the fields its sweep accesses so kernel
     # arguments stay within the 4 KiB sm_60 parameter limit.
     geom_picard = (;
         geom.ᶠdz,
@@ -5906,8 +5935,9 @@ function step_prognostic_tke!(Y, p, Δt; refresh_diffusivities::Bool = true)
     turbconv_model = p.atmos.turbconv_model
     turbconv_params = CAP.turbconv_params(p.params)
 
-    # Precompute shear production at faces from updated horizontal velocity
-    # so implicit shear production stays bounded by dissipated mean kinetic energy.
+    # Precompute shear production at faces from updated horizontal velocity,
+    # so implicit shear production stays bounded by dissipated mean kinetic
+    # energy.
     ᶜshear_prod = p.scratch.ᶜtemp_scalar
     ᶜu_cur = p.scratch.ᶜtemp_UVW
     @. ᶜu_cur = Geometry.UVWVector(Y.c.uₕ) + Geometry.UVWVector(ᶜinterp(Y.f.u₃))
@@ -6317,15 +6347,18 @@ function refresh_pre_microphysics_thermo!(Y, p, t)
 end
 
 # Maximum substep duration [s] for coupled EDMFX turbulence + microphysics
-# subcycling, bounding operator-splitting error between updraft ascent/detrainment
-# and microphysical condensation/sedimentation at coarse GCM steps (`Δt > 60 s`).
+# subcycling, bounding operator-splitting error between updraft ascent and
+# detrainment and microphysical condensation and sedimentation at coarse GCM
+# steps (`Δt > 60 s`).
 const _EDMFX_MAX_SUBSTEP_DT = 60
 
 """
     step_column_physics!(Y, p, t, Δt; ᶠF̃ = nothing)
 
 Advance column turbulence, convection, microphysics, sedimentation, and slab
-ocean exchange over `Δt` [s]:
+ocean exchange over `Δt` [s]. `t` is the time of the state `Y` that the step
+produces (`integrator.t` in `post_step_callback!`) and labels every cache
+refresh of the step, including those between substeps:
 
  1. Column turbulence/convection (`step_edmf_and_env_turbulence!` or
     `step_vertical_diffusion_and_surface!`) and `step_prognostic_tke!`.
@@ -6368,11 +6401,10 @@ function step_column_physics!(Y, p, t, Δt; ᶠF̃ = nothing)
         end
         couple_1m_updraft = true
         for m in 1:n_sub
-            t_sub = t isa Real ? t + FT(m - 1) * Δt_sub : t
             step_edmf_and_env_turbulence!(
                 Y,
                 p,
-                t_sub,
+                t,
                 Δt_sub;
                 ᶠF̃,
                 couple_updraft_condensation = couple_1m_updraft,
@@ -6387,9 +6419,9 @@ function step_column_physics!(Y, p, t, Δt; ᶠF̃ = nothing)
             repair_column_water_conservatively!(Y, p)
             record_realized_increment!(Y, p, :wrepair)
             p.atmos.edmfx_model.filter &&
-                enforce_edmf_updraft_constraints!(Y, p, t_sub, turbconv_model)
+                enforce_edmf_updraft_constraints!(Y, p, t, turbconv_model)
             record_realized_increment!(Y, p, :fixer)
-            refresh_pre_microphysics_thermo!(Y, p, t_sub)
+            refresh_pre_microphysics_thermo!(Y, p, t)
             step_coupled_microphysics_sedimentation!(
                 Y,
                 p,
@@ -6409,10 +6441,9 @@ function step_column_physics!(Y, p, t, Δt; ᶠF̃ = nothing)
                     inv_n * p.precomputed.col_integrated_precip_energy_tendency
             end
             if m < n_sub
-                t_next = t isa Real ? t + FT(m) * Δt_sub : t
-                enforce_physical_constraints!(Y, p, t_next, p.atmos)
+                enforce_physical_constraints!(Y, p, t, p.atmos)
                 record_realized_increment!(Y, p, :fixer)
-                set_implicit_precomputed_quantities_core!(Y, p, t_next)
+                set_implicit_precomputed_quantities_core!(Y, p, t)
                 if p.atmos.surface.temperature isa
                    SurfaceConditions.SlabOceanTemperature &&
                    !isnothing(p.atmos.surface.flux_scheme)
@@ -6422,7 +6453,7 @@ function step_column_physics!(Y, p, t, Δt; ᶠF̃ = nothing)
                 set_prognostic_edmf_precomputed_quantities_explicit_closures!(
                     Y,
                     p,
-                    t_next,
+                    t,
                 )
                 set_covariance_cache_and_cloud_fraction!(Y, p)
                 set_prognostic_edmf_draft_closures!(Y, p)
@@ -6442,8 +6473,7 @@ function step_column_physics!(Y, p, t, Δt; ᶠF̃ = nothing)
                     p.scratch.temp_sfc_uₕ_level
             end
         end
-        t_end = t isa Real ? t + FT(Δt) : t
-        set_implicit_precomputed_quantities_core!(Y, p, t_end)
+        set_implicit_precomputed_quantities_core!(Y, p, t)
     else
         step_vertical_diffusion_and_surface!(Y, p, t, Δt)
         step_prognostic_tke!(Y, p, Δt)
@@ -6456,8 +6486,7 @@ function step_column_physics!(Y, p, t, Δt; ᶠF̃ = nothing)
             step_coupled_microphysics_sedimentation!(Y, p, Δt)
             _step_slab_ocean_precip!(Y, p, Δt)
             record_realized_increment!(Y, p, :micro)
-            t_end = t isa Real ? t + FT(Δt) : t
-            set_implicit_precomputed_quantities_core!(Y, p, t_end)
+            set_implicit_precomputed_quantities_core!(Y, p, t)
         end
     end
 

@@ -168,9 +168,12 @@ mean of the terminal velocities in the shaft and in the rest of the cell
 with the specific humidity of the species, precipitation concentrated in the
 shaft falls faster than the same mass spread over the cell.
 
-Sedimentation is treated implicitly per column via backward-Euler first-order
-upwinding in the post-ARK coupled microphysics-sedimentation sweep
-(`step_coupled_microphysics_sedimentation!`). Because all tracers are part of
+Sedimentation is integrated per column in the post-ARK coupled
+microphysics-sedimentation sweep (`step_coupled_microphysics_sedimentation!`),
+from the top cell down. The 1-moment sweep integrates the loss of each cell by
+sedimentation exactly over the step, as a decay at the rate ``w / \Delta z``, and
+the 2-moment sweep takes donor-implicit (backward-Euler upwind) substeps; both
+are positive at any sedimentation Courant number. Because all tracers are part of
 the working fluid, their sedimentation produces corresponding mass and
 total-energy fluxes, surface precipitation diagnostics (`surface_rain_flux`,
 `surface_snow_flux`, `col_integrated_precip_energy_tendency`), and precipitation
@@ -198,10 +201,10 @@ Our strategy is to minimize the effects of those errors.
 ### Implicit treatment of microphysics sinks
 
 Microphysical processes can produce large negative tendencies (sinks) for
-tracer variables. These are handled through a time-averaged formulation in
-CloudMicrophysics.jl, in which sink terms are locally linearized and folded
-into the time integration scheme; see the [CloudMicrophysics.jl bulk-tendency
-documentation](https://clima.github.io/CloudMicrophysics.jl/dev/BulkTendencies/).
+tracer variables. The coupled sweep writes each sink as a decay of its donor
+species. The 1-moment cell step integrates these decays exactly over the step,
+together with sedimentation, and the 2-moment cell step integrates them with
+donor-implicit substeps, so a sink removes at most what its donor holds.
 
 ### Coupled microphysics and sedimentation
 
@@ -210,16 +213,17 @@ In `step_coupled_microphysics_sedimentation!`
 sedimentation are solved jointly per column in a top-down sweep. For 1-moment
 microphysics, `_combined_microphysics_1m_params` merges `microphysics_1m_params`
 and `microphysics_1m_implicit_params` so cloud condensation, sublimation, and
-precipitation formation solve together with sedimentation. For 1-moment subgrid-scale
-quadrature (`LogNormalQuad`, `GaussQuad`), `_CompactConditionalRule`
+precipitation formation solve together with sedimentation. For 1-moment
+subgrid-scale quadrature (`SGSQuadrature`), `_CompactConditionalRule`
 (`conditional_nodes.jl`) packs the active conditional intervals into a dense
 list of at most eight wet nodes, skipping inactive slots and dry clear-air
-branches. On GPUs, 1-moment sweeps pre-scan horizontal columns into active
-vertical-extent and SGS buckets via `DataLayouts.IJHMask`, skipping clear dry
-columns and grouping active columns for warp-coherent, deterministic column
-updates. For 2-moment microphysics, the sweep subcycles at
-``\Delta t_{\mathrm{sub,2M}} \le 30\,\mathrm{s}`` when
-``\Delta t > 30\,\mathrm{s}``.
+branches. On GPUs, the grid-mean 1-moment sweep (without `PrognosticEDMFX`)
+pre-scans horizontal columns into active vertical-extent and SGS buckets via
+`DataLayouts.IJHMask`, skipping clear dry columns and grouping active columns
+for warp-coherent, deterministic column updates. For 2-moment microphysics, the
+sweep takes equal substeps of at most 30 s and at most the cloud condensation
+timescale (`condensation_evaporation_timescale`, 10 s by default), because the
+substeps add the relaxation of cloud liquid toward saturation explicitly.
 
 ### Enforcing physical constraints
 
@@ -379,7 +383,7 @@ there the water species are written ``q_l^{cl}``, ``q_i^{cl}``, ``q_r``, ``q_s``
 |:---------------------------------------------------------- |:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Coupled microphysics and sedimentation sweeps              | [coupled_microphysics_sweep.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/coupled_microphysics_sweep.jl), [conditional_nodes.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/conditional_nodes.jl) |
 | CloudMicrophysics.jl wrappers and subgrid-scale quadrature | [microphysics_wrappers.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/microphysics_wrappers.jl), [sgs_quadrature.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/sgs_quadrature.jl)                 |
-| Sedimentation of water and its enthalpy                    | [src/prognostic_equations/water_advection.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/water_advection.jl)                                                                                                                                                        |
+| Kinetic energy of sedimenting water                        | [src/prognostic_equations/water_advection.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/water_advection.jl)                                                                                                                                                        |
 | State-constraint hook                                      | [src/prognostic_equations/constrain_state.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/constrain_state.jl)                                                                                                                                                        |
 | Vapor-borrowing tendency fixer                             | [src/parameterized_tendencies/microphysics/moisture_fixers.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/moisture_fixers.jl)                                                                                                                      |
 | Element and vertical-borrowing limiters                    | [src/prognostic_equations/limited_tendencies.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/limited_tendencies.jl)                                                                                                                                                  |

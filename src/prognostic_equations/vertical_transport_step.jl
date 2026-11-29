@@ -26,6 +26,14 @@ end
 
 Record the stage-entry face specific internal-plus-kinetic energy
 `ê_i = ᶠinterp(e_{tot,i} - Φ)` on implicit stages with `a_imp[i, i] != 0`.
+
+`_reconstruct_pre_transport_energy!` removes the stage energy transport as
+`ᶠF̃_i ê_i`. That is the transport the stage applied when it takes one Newton
+iteration with the `ManualSparseJacobian` evaluated at the stage-entry state,
+whose `ρe_tot` row is linear in the velocity at fixed `ê_i`. With more Newton
+iterations, a Jacobian kept from an earlier state, or an automatic-
+differentiation Jacobian, the stage transports energy at a later iterate, and
+the difference stays in `ρe_tot` as central transport.
 """
 @inline function record_implicit_stage_entry_energy!(Y, p)
     hasproperty(p, :scratch) && hasproperty(p.scratch, :post_step) ||
@@ -737,7 +745,8 @@ end
     FT = typeof(Δt)
     if C == _UPW_NONE
         # Central reconstruction `-Δt ᶜadvdivᵥ(ᶠF̃ * ᶠinterp(χ⁰))` on `(ρχ)⁰`,
-        # preserving `χ ≡ 1` to round-off when `ρ⁰ = ρ^{n+1} + Δt ᶜadvdivᵥ(ᶠF̃)`.
+        # preserving `χ ≡ 1` to round-off when
+        # `ρ⁰ = ρ^{n+1} + Δt ᶜadvdivᵥ(ᶠF̃)`.
         z = zero(FT)
         @inbounds if nz >= 1
             Φ_bot = z

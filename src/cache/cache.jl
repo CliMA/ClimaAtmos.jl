@@ -191,12 +191,6 @@ function build_cache(
     FT = eltype(params)
     dt = FT(dt)
     γ = imex_gamma(ode_algo)
-    if ode_algo isa CTS.IMEXAlgorithm &&
-       any(!iszero, LinearAlgebra.diag(ode_algo.tableau.a_imp))
-        !isnothing(γ) || error(
-            "IMEX tableau must have a single non-zero diagonal γ for p.dtγ",
-        )
-    end
     dtγ = isnothing(γ) ? zero(dt) : FT(γ) * dt
 
     aerosol_names = atmos.radiation.aerosol_names

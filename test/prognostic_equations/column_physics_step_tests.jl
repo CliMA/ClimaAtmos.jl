@@ -333,6 +333,68 @@ _surface_area(ᶠlg) = ᶠlg.J * parent(ᶠlg.∂ξ∂x)[end]
         CA.set_precomputed_quantities!(Y_0m, p_0m, FT(0))
         @test maximum(abs.(Array(parent(p_0m.precomputed.ᶜT)) .- T_0m_before)) < FT(0.05)
 
+        # 2c. Saturated EquilibriumMicrophysics0M() layer at diffusion numbers
+        # `K Δt / Δz²` of about 3 and 100. Repeated steps at the larger one
+        # converge to the discrete state well mixed in `(mse, q_tot)`. That
+        # state is a fixed point at both diffusion numbers, and a ±0.5 K
+        # two-grid-interval temperature perturbation of it decays.
+        ᶜJ_0m = Fields.local_geometry_field(Y_0m.c).J
+        stiff_cache(D₀) = _with_cache(
+            p_0m;
+            atmos = CA.AtmosModel(
+                p_0m.atmos;
+                vertical_diffusion = CA.DecayWithHeightDiffusion{FT}(;
+                    disable_momentum_vertical_diffusion = false,
+                    H = FT(1e6),
+                    D₀,
+                ),
+            ),
+        )
+        p_0m_mix = stiff_cache(FT(3e4))
+        CA.set_precomputed_quantities!(Y_0m, p_0m_mix, FT(0))
+        for _ in 1:60
+            CA.step_vertical_diffusion_and_surface!(Y_0m, p_0m_mix, FT(0), FT(300))
+            CA.set_precomputed_quantities!(Y_0m, p_0m_mix, FT(0))
+        end
+        Y_0m_fp = deepcopy(Y_0m)
+        T_0m_fp = Array(parent(p_0m_mix.precomputed.ᶜT))
+        @test all(isfinite, T_0m_fp)
+        @test minimum(
+            Array(parent(p_0m_mix.precomputed.ᶜq_liq .+ p_0m_mix.precomputed.ᶜq_ice)),
+        ) > FT(1e-4)
+        cv_d_0m = TD.Parameters.cv_d(tps_0m)
+        T_deviation(p_cache) =
+            maximum(abs.(Array(parent(p_cache.precomputed.ᶜT)) .- T_0m_fp))
+        for D₀ in (FT(1e3), FT(3e4)), δT in (FT(0), FT(0.5))
+            p_0m_stiff = stiff_cache(D₀)
+            copyto!(Y_0m, Y_0m_fp)
+            ρe_0m = parent(Y_0m.c.ρe_tot)
+            ρ_0m = parent(Y_0m.c.ρ)
+            for k in axes(ρe_0m, 1)
+                ρe_0m[k, :] .+=
+                    ρ_0m[k, :] .* cv_d_0m .* δT .* (isodd(k) ? 1 : -1)
+            end
+            CA.set_precomputed_quantities!(Y_0m, p_0m_stiff, FT(0))
+            e_0m_before = _col_sum(Y_0m.c.ρe_tot, ᶜJ_0m)
+            ΔT_initial = T_deviation(p_0m_stiff)
+            ΔT_max = ΔT_initial
+            for _ in 1:20
+                CA.step_vertical_diffusion_and_surface!(
+                    Y_0m, p_0m_stiff, FT(0), FT(300),
+                )
+                CA.set_precomputed_quantities!(Y_0m, p_0m_stiff, FT(0))
+                ΔT_max = max(ΔT_max, T_deviation(p_0m_stiff))
+            end
+            if iszero(δT)
+                @test ΔT_max < FT(1e-8)
+            else
+                @test ΔT_max <= ΔT_initial * (1 + FT(1e-8))
+                @test T_deviation(p_0m_stiff) < FT(0.02)
+            end
+            @test abs(_col_sum(Y_0m.c.ρe_tot, ᶜJ_0m) - e_0m_before) <
+                  100 * eps(FT) * abs(e_0m_before)
+        end
+
         # 3. Standalone implicit Robin drag over large Δt: uₕ stays bounded,
         # does not reverse sign, realized flux written back, and momentum budget holds.
         copyto!(Y, Y0)

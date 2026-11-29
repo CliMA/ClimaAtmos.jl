@@ -632,7 +632,7 @@ function _update_u₃_advection_jacobian!(
 
         # The -R_v T term is ∂p/∂q_c at fixed q_tot: condensate replaces vapor,
         # ∂R_m/∂q_c = -R_v (R_m = (1 - q_tot) R_d + q_vap R_v). Non-equilibrium
-        # condensates retain full frozen loading matching the wave-core residual.
+        # condensates keep the frozen loading of the wave-core residual.
         MatrixFields.unrolled_foreach(
             map(tuple, mass_phase_cols, phase_consts),
         ) do (mass_cols, (e_int_q, ∂cv∂q))

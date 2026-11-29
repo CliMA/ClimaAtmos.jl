@@ -152,10 +152,8 @@ Only negative buoyancy contributes (positive buoyancy doesn't detrain), and
 the rate is capped at `entr_detr_buoy_inv_tau_max` so a vanishing `Δwʲ` doesn't
 produce an unbounded rate.
 
-Extracted as a helper so it can be reused by `detrainment_rate` (the
-explicit detrainment closure) and the `ρa` Newton residual
-`sgs_ρa_implicit_tendency!` (where the same buoyancy-detrainment piece appears
-in `(ε − δ)`).
+Shared by `detrainment_rate`, the updraft and TKE sweeps of the column
+physics (`column_physics_step.jl`), and the detrainment diagnostics.
 """
 @inline function detr_buoy_inv_time_scale(Δwʲ, Δbuoyʲ, entr_detr_buoy_inv_tau_max)
     FT = typeof(Δwʲ)

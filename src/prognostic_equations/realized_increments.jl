@@ -55,7 +55,7 @@ end
 # field named `rc`, which `ClimaCoupler`'s `Checkpointer.CacheIterator` skips,
 # keeping the recorder's state-sized buffers out of coupled checkpoints. The
 # callers compare `rc` with `nothing` before dispatching on it, so a disabled
-# recorder costs no dynamic dispatch or allocation.
+# recorder adds no dynamic dispatch or allocation.
 mutable struct RealizedIncrementsBox
     rc::Any
 end
@@ -87,7 +87,7 @@ Return the `RealizedIncrements` recorder bound to `p.scratch.post_step`, or
 Return the `RealizedIncrements` recorder of `p`, allocating one with its mark
 at the state `Y` if none is enabled. Recording starts with the next time step;
 until then all tendencies are zero. Called by the realized tendency
-diagnostics, so the recorder costs nothing unless such a diagnostic is
+diagnostics, so the recorder is allocated only when such a diagnostic is
 requested.
 """
 function enable_realized_increments!(p, Y)

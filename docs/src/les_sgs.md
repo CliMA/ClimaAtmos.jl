@@ -188,10 +188,11 @@ but the horizontal gradients still contribute to the boundary stress, and the
 horizontal-momentum divergence applies that stress as computed; the
 vertical-momentum operator imposes zero divergence at the boundaries rather than
 zero flux. Either way the closure supplies no wall-layer stress of its own.
-Surface fluxes do not enter through these boundary conditions. They are added as
-a separate explicit tendency confined to the surface-adjacent cell, so surface
-drag and the surface enthalpy and moisture fluxes are applied whether or not an
-LES closure is active; see [Surface Conditions](surface_conditions.md).
+Surface fluxes do not enter through these boundary conditions. They are the
+bottom boundary fluxes of the implicit column solve in
+`step_vertical_diffusion_and_surface!`, so surface drag and the surface enthalpy
+and moisture fluxes are applied whether or not an LES closure is active; see
+[Surface Conditions](surface_conditions.md).
 
 ## Relation to the other diffusion schemes
 

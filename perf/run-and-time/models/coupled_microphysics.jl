@@ -8,10 +8,10 @@ Random.seed!(1234)
 # Minimal setup to call `step_coupled_microphysics_sedimentation!`, exposed as
 # the `case_setup`/`case_run` functions expected by the timing harness.
 #
-# It only needs `Y` (state), `p` (cache), and `dt`, so we skip
-# `CA.get_simulation` (integrator, Jacobian, callbacks, diagnostics, output
-# writers) and build just `Y`/`p`/`dt` — this mirrors the `Y`/`p`/`t`-producing
-# subset of `AtmosSimulation{FT}(...)` (see src/simulation/AtmosSimulations.jl).
+# It needs only `Y` (state), `p` (cache), and `dt`, so it builds those three,
+# the `Y`/`p`/`t`-producing subset of `AtmosSimulation{FT}(...)` (see
+# src/simulation/AtmosSimulations.jl), and skips `CA.get_simulation`
+# (integrator, Jacobian, callbacks, diagnostics, output writers).
 #
 # `step_coupled_microphysics_sedimentation!` reads the thermodynamic,
 # microphysics, and SGS parts of `p.precomputed` and ignores radiation, aerosol,

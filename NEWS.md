@@ -138,8 +138,9 @@ main
   microphysics and unbounded-Courant sedimentation
   (`step_coupled_microphysics_sedimentation!`, with compact conditional-moment
   quadrature for 1-moment schemes, GPU active-column compaction via
-  `DataLayouts.IJHMask` for grid-mean 1-moment sweeps, and subcycling at
-  `dt_sub_2m = 30 s` with prescribed-aerosol activation for 2-moment schemes),
+  `DataLayouts.IJHMask` for grid-mean 1-moment sweeps, and subcycling at the
+  smaller of `dt_sub_2m = 30 s` and the cloud condensation timescale, with
+  prescribed-aerosol activation, for 2-moment schemes),
   and (4) flux-exact `SlabOceanTemperature` coupling. Re-enables 2M microphysics
   configurations, restores `max_newton_iters_ode` to `1` for the wave-core ARK
   solve, and restores `edmfx_updraft_picard_rounds` (default `2`) for the
@@ -160,7 +161,8 @@ main
   `NonEquilibriumMicrophysics1M` loses `n_substeps` and `n_substeps_quad`.
   Rosenbrock algorithms (e.g. `SSPKnoth`) raise an `ArgumentError`.
   `ManualSparseJacobian` and `AutoSparseJacobian` lose the
-  `approximate_solve_iters` keyword.
+  `approximate_solve_iters` keyword. IMEX tableaus with a non-uniform implicit
+  diagonal (e.g. `HOMMEM1`) are accepted; `p.dtγ` is zero for them.
 - ![][badge-🔥behavioralΔ] The `tn_<field>_<process>` tendency diagnostics
   report realized per-operator tendencies `(Y_after - Y_before) / Δt` of the
   most recent step for the operators `ark`, `vtrans`, `turb`, `wrepair`,

@@ -41,9 +41,10 @@ function surface_temp_tendency!(Yₜ, Y, p, t, slab::SlabOceanTemperature)
         sfc_rad_e_flux = 0
     end
 
-    # 2. Idealized Q-fluxes (parameterization of horizontal ocean energy flux divergence),
-    # following Merlis et al. (2013), "Hadley Circulation Response to Orbital Precession.
-    # Part II: Subtropical Continent.", J. Climate, 26, https://doi.org/10.1175/JCLI-D-12-00149.1
+    # 2. Idealized Q-fluxes (parameterization of horizontal ocean energy flux
+    # divergence), following Merlis et al. (2013), "Hadley Circulation Response
+    # to Orbital Precession. Part II: Subtropical Continent.", J. Climate, 26,
+    # https://doi.org/10.1175/JCLI-D-12-00149.1
     if q_flux_enabled
         ϕ₀ = slab.ϕ₀
         Q₀ = slab.Q₀

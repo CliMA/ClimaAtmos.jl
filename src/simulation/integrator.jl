@@ -13,9 +13,8 @@ import StaticArrays: SVector
 
 Return the single-`γ` DIRK diagonal of `ode_algo`'s implicit Butcher tableau, or
 `nothing` when `ode_algo` is not a single-`γ` `IMEXAlgorithm` with at least one
-implicit stage (`build_cache` rejects an `IMEXAlgorithm` that has a non-zero
-implicit diagonal with non-uniform `γ`). Explicit zero-diagonal stages are
-skipped. Used by `build_cache` to resolve `dtγ`.
+implicit stage. Explicit zero-diagonal stages are skipped. Used by `build_cache`
+to resolve `dtγ`, which is zero when this returns `nothing`.
 """
 imex_gamma(_) = nothing
 function imex_gamma(alg::CTS.IMEXAlgorithm)

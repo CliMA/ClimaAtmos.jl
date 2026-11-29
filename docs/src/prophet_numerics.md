@@ -1,11 +1,11 @@
 # PROPHET: Discretization and Time Stepping
 
 The [PROPHET equations](prophet.md) are continuous. This page gives their
-discrete form: the spatial discretization, the implicit–explicit split, and the
-two analytic implicit-stage solves that make the scheme run at the dynamical
-core's timestep rather than at the updraft CFL limit. It also collects the
-regularizations that keep the scheme well behaved where the drafts are nearly
-empty or nearly fill the cell.
+discrete form: the spatial discretization, the split between the ARK stages and
+the post-ARK column physics, and the implicit column sweeps that let the scheme
+run at the dynamical core's timestep. It also collects the regularizations that
+keep the scheme well behaved where the drafts are nearly empty or nearly fill
+the cell.
 
 Two things make the draft equations harder to time-step than the resolved ones.
 Updraft vertical velocities are large, ``O(10)`` m s⁻¹, while the vertical grid
@@ -53,9 +53,9 @@ and the purely vertical part
 \kappa_v^j = \tfrac{1}{2} \, \boldsymbol{u}_v^j \cdot \boldsymbol{u}_v^j
 ```
 
-is kept separately at faces (`ᶠKᵥʲs`), because the vertical advection it
-generates is treated implicitly and must be excluded from the explicit
-kinetic-energy gradient.
+is kept separately at faces (`ᶠKᵥʲs`): the post-ARK column sweep integrates
+the vertical advection it generates, so the explicit kinetic-energy gradient
+excludes it.
 
 No-flux boundary conditions are imposed exactly as for the resolved velocity.
 The third contravariant component of the face velocity is required to vanish at
@@ -151,9 +151,9 @@ contributions and dropping the terms that vanish
 ```
 
 Subtracting ``I^c(\kappa_v^j)`` removes the purely vertical kinetic-energy
-gradient, the ``\partial_z(w^2/2)`` advection, which the implicit stage solve
-below carries instead. Buoyancy, the pressure drag, and the entrainment sink are
-likewise in the implicit solve.
+gradient, the ``\partial_z(w^2/2)`` advection, which the post-ARK column sweep
+integrates together with buoyancy, the pressure drag, and the entrainment sink
+(see [Split column integration](#Split-column-integration)).
 
 ### Subgrid-scale fluxes onto the grid mean
 
@@ -215,16 +215,18 @@ sensible-heat, geopotential, and water terms as in the grid mean. See
 [Hyperdiffusion](hyperdiffusion.md) for the operator and the reference-state
 subtraction.
 
-## The implicit–explicit split
+## The split between ARK stages and column physics
 
-PROPHET terms are distributed between the two halves of the IMEX splitting (see
-[Implicit Solver](implicit_solver.md)) like this.
+PROPHET terms are distributed between the explicit ARK stages and the post-ARK
+column physics (see [Implicit Solver](implicit_solver.md)) like this. The
+implicit ARK stage (`implicit_tendency!`) leaves the draft variables unchanged,
+and so does the post-ARK vertical scalar transport
+(`step_vertical_scalar_transport!`), which acts on the grid-mean scalars.
 
-**Post-ARK vertical transport and column physics** (`post_step_callback!`):
+**Post-ARK column physics** (`post_step_callback!`):
 
-  - resolved vertical transport of ``\hat{\rho}^j``
-    (`step_vertical_scalar_transport!`);
-  - vertical advection of the draft velocity and intensive scalars, buoyancy,
+  - vertical advection of the draft mass, velocity, and intensive scalars by
+    the full draft velocity, buoyancy,
     entrainment/detrainment, subgrid-scale mass fluxes onto the grid mean,
     surface mass-source relaxation, vertical diffusion, and prognostic TKE,
     subcycled at ``\Delta t_{\mathrm{sub}} \le 60\,\mathrm{s}``
@@ -250,10 +252,10 @@ PROPHET terms are distributed between the two halves of the IMEX splitting (see
 PROPHET column physics — vertical diffusion, updraft momentum and area,
 entrainment, detrainment, relative two-stream mass-flux transport, and
 prognostic TKE — runs per column in `step_column_physics!`
-(`column_physics_step.jl`), after `step_vertical_scalar_transport!` advances
-``\hat{\rho}^j`` with the same M-matrix factorization as the grid-mean scalars.
-When ``\Delta t > 60\,\mathrm{s}``, `step_column_physics!` subcycles
-``n_{\mathrm{sub}} = \lceil \Delta t / 60\,\mathrm{s} \rceil`` times with
+(`column_physics_step.jl`), after `step_vertical_scalar_transport!` has
+transported the grid-mean scalars. The draft states advance only here, under the
+full draft velocity. When ``\Delta t > 60\,\mathrm{s}``, `step_column_physics!`
+subcycles ``n_{\mathrm{sub}} = \lceil \Delta t / 60\,\mathrm{s} \rceil`` times with
 ``\Delta t_{\mathrm{sub}} = \Delta t / n_{\mathrm{sub}}``. Each substep runs:
 
  1. `step_edmf_and_env_turbulence!`: solves the draft vertical velocity,
@@ -315,7 +317,8 @@ sets to the minimum draft area `EDMF_min_area`.
 ### State filters
 
 With `edmfx_filter: true`, `enforce_edmf_updraft_constraints!` runs after every
-timestepper stage (from `constrain_state!`) and, for each draft:
+timestepper stage and at the end of the step (from `constrain_state!`) and in
+every column-physics substep, and, for each draft:
 
   - clips ``\hat{\rho}^j`` to ``[0, \rho^j a_{\max}]`` and ``u_3^j`` to
     non-negative values, and zeroes ``u_3^j`` where the face-interpolated
@@ -338,8 +341,8 @@ grid mean is not. `edmfx_filter` is enabled in all PROPHET configurations in
     [Closures](prophet_closures.md#Entrainment-and-detrainment).
   - A floor of 1 m on the mixing length, which prevents division by zero in the
     TKE dissipation.
-  - Negative TKE is relaxed to zero within one timestep rather than being
-    clipped, in `step_edmf_and_env_turbulence!` (`column_physics_step.jl`).
+  - The implicit TKE solve clips its solution at zero, in
+    `step_prognostic_tke!` (`column_physics_step.jl`).
   - The subgrid total-water standard deviation is bounded by
     ``\sigma_q \le r_{\max} q_t`` (`sgs_variance_max_rel_std`, default 0.5),
     with ``q_t`` the mean of the subdomain on which the quadrature is centred,
@@ -350,22 +353,29 @@ grid mean is not. `edmfx_filter` is enabled in all PROPHET configurations in
 
 ## Update order within a timestep
 
-The precomputed quantities the tendencies read are set in two passes, and the
-order matters because the closures depend on each other:
+The precomputed quantities the tendencies and the column physics read are set
+in two passes, and the order matters because the closures depend on each other:
 
- 1. `set_implicit_precomputed_quantities!`: grid-mean velocities, thermodynamics
-    and pressure, then the draft diagnosed quantities
+ 1. `set_implicit_precomputed_quantities_core!`: grid-mean velocities,
+    thermodynamics and pressure, then the draft diagnosed quantities
     (`set_prognostic_edmf_precomputed_quantities_draft!`: draft velocities,
     kinetic energies, temperatures, densities) and the environment residuals
-    (`..._environment!`). Called before every implicit tendency evaluation, so
-    these are consistent with the current Newton iterate.
+    (`..._environment!`). The wave-core Newton solve refreshes only the
+    grid-mean part (`set_implicit_precomputed_quantities!`), since the implicit
+    tendency reads no draft quantity.
  2. `set_explicit_precomputed_quantities!`: surface conditions, then the
     PROPHET explicit closures (the entrainment rates and the surface
     mass-source terms; detrainment itself is
     assembled at each call site), then the coupled covariance/cloud-fraction
     Picard iteration, then the face diffusivities (which need the final cloud
-    fraction), then the center mixing length, terminal velocities, and the
-    microphysics tendency cache. Called before every explicit tendency evaluation.
+    fraction), then the center mixing length.
+
+Both passes run in full before the column physics and at the end of the step
+(`post_step_callback!`); the end-of-step pass keeps the surface fluxes that the
+column physics realized. On the intermediate ARK stages, the second pass
+updates only the horizontal diffusivities that `remaining_tendency!` reads.
+Within the column physics, the passes are repeated between substeps. The
+terminal velocities are set by the coupled microphysics sweep.
 
 The face diffusivities are computed *after* the cloud fraction because the
 buoyancy gradient that enters ``N_e^2`` depends on it; the
@@ -375,15 +385,15 @@ shared predicate that keeps the two paths from disagreeing.
 
 ## Where this is implemented
 
-| Component                                                | Source                                                                                                                                                                                                                                                                           |
-|:-------------------------------------------------------- |:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Implicit/explicit split                                  | [implicit/implicit_tendency.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/implicit_tendency.jl), [remaining_tendency.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/remaining_tendency.jl)               |
-| Analytic stage solves for ``u_3^j`` and ``\hat{\rho}^j`` | [implicit/initialize_implicit_problem.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/initialize_implicit_problem.jl)                                                                                                                     |
-| Horizontal advection of draft variables                  | [advection.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/advection.jl)                                                                                                                                                                           |
-| Vertical advection, buoyancy, sedimentation              | [advection.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/advection.jl), [water_advection.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/water_advection.jl)                                                       |
-| Subgrid-scale flux discretization                        | [edmfx_sgs_flux.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/edmfx_sgs_flux.jl)                                                                                                                                                                 |
-| Draft hyperdiffusion                                     | [hyperdiffusion.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/hyperdiffusion.jl)                                                                                                                                                                 |
-| Jacobian blocks                                          | [implicit/manual_sparse_jacobian.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/manual_sparse_jacobian.jl)                                                                                                                               |
-| State filters                                            | [mass_flux_closures.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/mass_flux_closures.jl), [constrain_state.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/constrain_state.jl)                                     |
-| Environment reconstruction and the blend weight          | [utils/variable_manipulations.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/utils/variable_manipulations.jl)                                                                                                                                                          |
-| Precomputed-quantity ordering                            | [cache/precomputed_quantities.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/cache/precomputed_quantities.jl), [cache/prognostic_edmf_precomputed_quantities.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/cache/prognostic_edmf_precomputed_quantities.jl) |
+| Component                                         | Source                                                                                                                                                                                                                                                                           |
+|:------------------------------------------------- |:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ARK stages and post-ARK sequence                  | [remaining_tendency.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/remaining_tendency.jl), [post_step_physics.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/post_step_physics.jl)                                 |
+| Column sweeps for the drafts, SGS fluxes, and TKE | [column_physics_step.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/column_physics_step.jl)                                                                                                                                                       |
+| Horizontal advection of draft variables           | [advection.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/advection.jl)                                                                                                                                                                           |
+| Draft microphysics and sedimentation              | [coupled_microphysics_sweep.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/coupled_microphysics_sweep.jl)                                                                                                                        |
+| Horizontal subgrid-scale fluxes                   | [edmfx_sgs_flux.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/edmfx_sgs_flux.jl)                                                                                                                                                                 |
+| Draft hyperdiffusion                              | [hyperdiffusion.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/hyperdiffusion.jl)                                                                                                                                                                 |
+| Jacobian blocks                                   | [implicit/manual_sparse_jacobian.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/manual_sparse_jacobian.jl)                                                                                                                               |
+| State filters                                     | [mass_flux_closures.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/mass_flux_closures.jl), [constrain_state.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/constrain_state.jl)                                     |
+| Environment reconstruction and the blend weight   | [utils/variable_manipulations.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/utils/variable_manipulations.jl)                                                                                                                                                          |
+| Precomputed-quantity ordering                     | [cache/precomputed_quantities.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/cache/precomputed_quantities.jl), [cache/prognostic_edmf_precomputed_quantities.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/cache/prognostic_edmf_precomputed_quantities.jl) |

@@ -97,7 +97,7 @@ Accumulates contributions from:
   - Idealized Held-Suarez forcing (when `radiation_mode isa HeldSuarezForcing`).
   - Single-column Coriolis forcing, prescribed large-scale advection, subsidence,
     and external forcings (see `external_forcing_tendency!`).
-  - Surface fluxes, radiation, EDMFX TKE, and chemistry.
+  - Radiation and chemistry.
   - Non-orographic and orographic gravity-wave drag.
   - Surface temperature evolution, horizontal Smagorinsky-Lilly and the
     vertical Smagorinsky-Lilly momentum terms not solved in the column

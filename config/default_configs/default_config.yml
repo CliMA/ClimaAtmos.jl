@@ -362,7 +362,7 @@ viscous_sponge:
   help: "Viscous sponge [`true`, `false` (default)]"
   value: false
 tracer_upwinding:
-  help: "Upwinding mode for passive tracers in the post-ARK vertical transport; `none` is explicit central transport, which is unstable for any time step. Prognostic `ρtke` and the sedimenting microphysics species follow `energy_humidity_upwinding` [`none`, `first_order`, `third_order`, `vanleer_limiter` (default)]"
+  help: "Upwinding mode for passive tracers in the post-ARK vertical transport; `none` is explicit central transport, which is unstable for any time step. The sedimenting microphysics species follow `energy_humidity_upwinding`; prognostic `ρtke` uses first-order upwind transport when `energy_humidity_upwinding` is `first_order` and flux-corrected transport otherwise [`none`, `first_order`, `third_order`, `vanleer_limiter` (default)]"
   value: vanleer_limiter
 energy_humidity_upwinding:
   help: "Upwinding mode for energy, total water, and (with non-equilibrium microphysics) the sedimenting microphysics species in post-ARK vertical scalar transport [`none`, `first_order`, `third_order`, `vanleer_limiter` (default)]. `first_order` gives positive backward-Euler upwind transport of `e_tot - Φ`, `q_tot`, and the sedimenting species; `third_order` is unlimited 3rd-order finite-volume transport (not positive or monotone on sharp fronts); `vanleer_limiter` applies the shared Zalesak FCT limiter; `none` uses central vertical transport."

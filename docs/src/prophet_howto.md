@@ -20,8 +20,8 @@ turbconv: "prognostic_edmfx"
 ```
 
 but that alone gives you subdomains that do not feed back on the resolved state.
-A working configuration also needs the fluxes, the prognostic turbulence
-kinetic energy, and an implicit treatment of diffusion:
+A working configuration also needs the fluxes and the prognostic turbulence
+kinetic energy:
 
 ```yaml
 turbconv: "prognostic_edmfx"
