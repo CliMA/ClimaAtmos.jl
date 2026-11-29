@@ -1,0 +1,6 @@
+# Overrides of the default parameters, shared by every cloud model.
+
+# Large and Yeager (2009)
+[idealized_ocean_albedo]
+value = 0.06
+type = "float"
