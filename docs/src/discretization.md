@@ -256,9 +256,10 @@ Each operator below has a short name in the ClimaAtmos source, documented under
     zero Courant step so the MUSCL slope reconstruction is purely spatial). The
     van Leer limiter is the default for grid-mean energy and tracer vertical
     transport, set by the `energy_humidity_upwinding` and `tracer_upwinding`
-    configuration keys (`energy_humidity_upwinding` governs `ρe_tot`, `ρq_tot`,
-    and the non-equilibrium microphysics tracers in the implicit residual, so
-    that parcel energy and water cross each face with one reconstruction).
+    configuration keys (applied via `step_vertical_scalar_transport!` for
+    `ρe_tot`, `ρq_tot`, and any sedimenting microphysics tracers, all governed by
+    `energy_humidity_upwinding` so that parcel energy and water cross each face
+    with one reconstruction).
 
 ### Horizontal differential operators
 
@@ -372,22 +373,27 @@ generally follows this pattern.
     decomposition stays energetically consistent. See
     [Diffusion](diffusion.md) and
     [Thermodynamics and the Working Fluid](thermodynamics.md).
- 5. If the term is vertical and fast, add it to the implicit tendency and to the
-    Jacobian; see [Implicit Solver](implicit_solver.md).
+ 5. If the term is a vertical acoustic or gravity-wave term, add it to the
+    implicit tendency and to the Jacobian. If it is vertical scalar transport,
+    vertical diffusion, or a column source that would limit the timestep, add
+    it to the post-ARK column operators. See
+    [Implicit Solver](implicit_solver.md).
 
 The semi-discrete equations at the end of this page show these patterns applied
 to each governing equation.
 
 ## Timestepping
 
-Tendencies are split into an explicit part and an implicit part and advanced
-with a horizontally explicit, vertically implicit (HEVI) additive Runge–Kutta
-method [Ascher1997, Gardner2018](@cite). The implicit part takes the vertical
-terms responsible for sound and gravity waves, falling and sedimenting
-condensate, the Rayleigh damping of ``u_3``, and, when `implicit_diffusion` is
-enabled, the vertical diffusion; the viscous sponge stays explicit. Because the
-implicit part involves no horizontal derivatives, it can be solved independently
-in each column, with no horizontal communication.
+The wave core is advanced with a horizontally explicit, vertically implicit
+(HEVI) additive Runge–Kutta method [Ascher1997, Gardner2018](@cite). Its
+implicit part takes the vertical terms responsible for sound and gravity waves
+and the Rayleigh damping of ``u_3``; the viscous sponge stays explicit. Vertical
+scalar transport, vertical diffusion and surface fluxes, the subgrid-scale
+turbulence and convection, and microphysics with sedimentation follow the ARK
+step as implicit column operators (see
+[Implicit Solver](implicit_solver.md#Post-ARK-Lie-split-column-physics)).
+Because neither part involves horizontal derivatives, each is solved
+independently in each column, with no horizontal communication.
 
 This lifts the timestep restriction from fast vertical dynamics and leaves the
 horizontal propagation of sound waves as the limit, so the maximum timestep
@@ -468,42 +474,21 @@ Laplacian. Reading the terms in order:
     along an adiabat and ``dp / \rho + d\Phi = 0`` in hydrostatic balance, so
     ``-c_p \Gamma z`` cancels ``+\Phi`` in ``h`` along an adiabat). Because
     continuity ``-D^c[\mathcal{M}^f(\rho)]`` uses central ``I^f(\rho J) / J^f``,
-    pairing central ``I^f(\rho)`` with an
-    upwind ``p / \rho = R_m T`` across a moisture or temperature jump at
-    continuous ``p`` misses ``p`` by ``\tfrac{1}{2}\rho \Delta(R_m T)``;
-    evaluating ``\tilde{\boldsymbol{u}}^v \, I^f(p)`` centrally avoids that
-    pressure-work dipole and gives the upwinded energy density unit derivative
-    with respect to prognostic ``\rho e_{tot}`` at fixed ``\rho``, so it is
-    upwinded consistently with ``\rho q_t`` and the condensates. Once ``p / \rho`` is split off centrally,
-    ``e_{tot} = e_{int} + \Phi + K`` lacks ``+R_m T`` to cancel ``+\Phi`` along
-    an adiabat; excluding ``\Phi`` from the upwinded reconstruction keeps
-    ``(p, \Phi)`` together on one central stencil (matching central mass
-    continuity via the discrete product rule
-    ``-D^c[\mathcal{M}^f(\rho) \, I^f(\Phi)] - \Phi \, (-D^c[\mathcal{M}^f(\rho)]) = -I^c[J^f \mathcal{M}^f(\rho) \, G^f(\Phi)] / J``
-    at ``\partial_t \Phi = 0``) and leaves ``e_{tot} - \Phi = e_{int} + K``
-    affine in ``(1, q_t, q_l, q_i)`` at uniform ``(T, \boldsymbol{u})``.
-    Upwinding of ``e_{tot} - \Phi``, ``q_t``, and the sedimenting condensates is
-    applied directly in the Newton residual by `add_energy_transport!` and
-    `add_vertical_transport!`, using the `energy_humidity_upwinding` scheme (van
-    Leer limiter by default, `first_order`, `third_order`, or `none`). The
-    geopotential ``\Phi`` and the pressure-work term ``\tilde{\boldsymbol{u}}^v I^f(p)`` remain central on every iterate. The Jacobian carries a
-    central ``-I`` scalar diagonal, because an upwinded diagonal would make the
-    effective sound speed of the linear solve inconsistent and can make the
-    preconditioner singular. For these transports each Newton iteration is then
-    the fixed-point update ``x_{k+1} = x_0 + \Delta t \gamma \, T(x_k)``, and
-    ``n`` iterations give the truncated series
-    ``\sum_{m \le n} (\Delta t \gamma \, A)^m x_0`` of backward-Euler upwind
-    rather than backward Euler itself. With the Courant number
-    ``c = \Delta t \gamma \, |w| / \Delta z`` and first-order upwinding, the
-    default two iterations are stable and positive for ``c \le 1/2``; three are
-    stable to ``c \approx 0.62`` and positive to ``c = 1/3``, and positivity
-    degrades roughly as ``1/n`` with more iterations. The series converges to
-    backward Euler only for ``c < 1/2``. The bound is no stricter than the one
-    the explicit vertical advection of horizontal momentum already sets.
-    ``\rho e_{\mathrm{tke}}`` uses first-order upwinding directly in
-    the residual, sharing its tridiagonal diagonal block with eddy diffusion and
-    TKE dissipation when diffusion is implicit and omitting velocity blocks so
-    ``u^3`` sign reversals preserve M-matrix positivity.
+    evaluating ``\tilde{\boldsymbol{u}}^v \, I^f(p)`` centrally avoids pairing
+    central ``I^f(\rho)`` with an upwind ``p / \rho = R_m T`` across moisture
+    or temperature jumps at continuous ``p``. In the ARK implicit stage,
+    `implicit_tendency!` evaluates central vertical transport on
+    ``\rho e_{tot}``, ``\rho q_t``, and condensate mass tracers while
+    the post-ARK vertical scalar transport (`step_vertical_scalar_transport!`)
+    recovers the DSS-consistent step-integrated mass flux ``\tilde{F}`` from the
+    ARK stage tendencies, removes the central stage transport of ``e_{tot} - \Phi``
+    (preserving the central `(p, \Phi)` hydrostatic pair), ``q_t``, and tracers,
+    and advances all scalars over ``\Delta t`` using a single column tridiagonal
+    M-matrix factorization (`first_order`, `third_order`, or `vanleer_limiter`
+    via Zalesak FCT; `none` keeps central transport). One linear operator and
+    a shared Zalesak FCT limiter act across ``e_{tot} - \Phi``, ``q_t``, and
+    condensates so uniform ``(T, \boldsymbol{u})`` and affine relations among
+    water species are preserved.
   - The radiative flux divergence is explicit and applied separately.
   - Hyperdiffusion is two Laplacians with the completion ``\mathcal{P}`` in
     between, each a weak divergence of a strong gradient.
@@ -511,19 +496,20 @@ Laplacian. Reading the terms in order:
 ### The other equations
 
 The remaining equations follow the same template; the table gives the operator
-each term uses and where it lives. Everything in the "Implicit" column is
-solved column by column as described under [Timestepping](@ref); everything
-else is explicit.
+each term uses and where it lives. Everything in the "Implicit part" column is
+in the wave-core solve described under [Timestepping](@ref). Vertical scalar
+transport that runs after the ARK step (`step_vertical_scalar_transport!`) is
+marked in the "Vertical" column. Everything else is explicit.
 
-| Equation                                 | Horizontal                                                                                                                                        | Vertical                                                                                                                                                                             | Implicit part                                               | Source                                                                                                                          |
-|:---------------------------------------- |:------------------------------------------------------------------------------------------------------------------------------------------------- |:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |:----------------------------------------------------------- |:------------------------------------------------------------------------------------------------------------------------------- |
-| Mass ``\rho``                            | ``\hat{\mathcal{D}}_h[\rho \bar{\boldsymbol{u}}]``, which is ``\mathcal{D}^{split}_h`` with unit scalar                                           | ``D^c[\mathcal{M}^f(\rho)]``                                                                                                                                                         | the vertical flux, with the full ``\tilde{\boldsymbol{u}}`` | [advection.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/advection.jl)                          |
-| Horizontal momentum ``\boldsymbol{u}_h`` | strong gradient ``\mathcal{G}_h`` of ``\Phi - \Phi_r + K`` and the split-form pressure gradient; weak curls ``\hat{\mathcal{C}}_h`` for vorticity | ``I^c\{\boldsymbol{\omega}^h \times I^f(\rho J)\tilde{\boldsymbol{u}}^v\} / \rho J``, with ``\boldsymbol{\omega}^h = C^f[\boldsymbol{u}_h] + \hat{\mathcal{C}}_h[\boldsymbol{u}_v]`` | none                                                        | [advection.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/advection.jl)                          |
-| Vertical momentum ``u_3``                | the same vorticity terms, ``\times I^f(\boldsymbol{u}^h)``                                                                                        | ``G^f[K]``, and ``I^f[c_{pd}\theta_v'] \, G^f[\Pi] + G^f[\Phi - \Phi_r]``                                                                                                            | the pressure-gradient and geopotential term                 | [implicit_tendency.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/implicit_tendency.jl) |
-| Total water ``\rho q_t``                 | ``\mathcal{D}^{split}_h[\rho \bar{\boldsymbol{u}}, q_t]``                                                                                         | ``D^c[\mathcal{M}^f(\rho) \, I^f(q_t)]`` with `energy_humidity_upwinding` applied in the Newton residual                                                                             | the vertical flux                                           | [implicit_tendency.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/implicit_tendency.jl) |
-| Sedimenting microphysics tracers         | ``\mathcal{D}^{split}_h[\rho \bar{\boldsymbol{u}}, \chi]``                                                                                        | ``D^c[\mathcal{M}^f(\rho) \, I^f(\chi)]`` with `energy_humidity_upwinding` applied in the Newton residual                                                                            | the vertical flux and sedimentation                         | [implicit_tendency.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/implicit_tendency.jl) |
-| ``\rho e_{\mathrm{tke}}``                | ``\mathcal{D}^{split}_h[\rho \bar{\boldsymbol{u}}, \chi]``                                                                                        | ``D^c\left[\tfrac{I^f(\rho J)}{J^f} U_1^f(\tilde{\boldsymbol{u}}^v, \chi)\right]`` with first-order upwinding                                                                        | the vertical flux                                           | [implicit_tendency.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/implicit_tendency.jl) |
-| Passive non-water tracers ``\rho \chi``  | ``\mathcal{D}^{split}_h[\rho \bar{\boldsymbol{u}}, \chi]``                                                                                        | ``D^c\left[\tfrac{I^f(\rho J)}{J^f} U^f(\tilde{\boldsymbol{u}}, \chi)\right]`` with `tracer_upwinding`                                                                               | none                                                        | [advection.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/advection.jl)                          |
+| Equation                                 | Horizontal                                                                                                                                        | Vertical                                                                                                                                                                             | Implicit part                                               | Source                                                                                                                                                                                                                                                              |
+|:---------------------------------------- |:------------------------------------------------------------------------------------------------------------------------------------------------- |:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |:----------------------------------------------------------- |:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Mass ``\rho``                            | ``\hat{\mathcal{D}}_h[\rho \bar{\boldsymbol{u}}]``, which is ``\mathcal{D}^{split}_h`` with unit scalar                                           | ``D^c[\mathcal{M}^f(\rho)]``                                                                                                                                                         | the vertical flux, with the full ``\tilde{\boldsymbol{u}}`` | [advection.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/advection.jl)                                                                                                                                                              |
+| Horizontal momentum ``\boldsymbol{u}_h`` | strong gradient ``\mathcal{G}_h`` of ``\Phi - \Phi_r + K`` and the split-form pressure gradient; weak curls ``\hat{\mathcal{C}}_h`` for vorticity | ``I^c\{\boldsymbol{\omega}^h \times I^f(\rho J)\tilde{\boldsymbol{u}}^v\} / \rho J``, with ``\boldsymbol{\omega}^h = C^f[\boldsymbol{u}_h] + \hat{\mathcal{C}}_h[\boldsymbol{u}_v]`` | none                                                        | [advection.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/advection.jl)                                                                                                                                                              |
+| Vertical momentum ``u_3``                | the same vorticity terms, ``\times I^f(\boldsymbol{u}^h)``                                                                                        | ``G^f[K]``, and ``I^f[c_{pd}\theta_v'] \, G^f[\Pi] + G^f[\Phi - \Phi_r]``                                                                                                            | the pressure-gradient and geopotential term                 | [implicit_tendency.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/implicit_tendency.jl)                                                                                                                                     |
+| Total water ``\rho q_t``                 | ``\mathcal{D}^{split}_h[\rho \bar{\boldsymbol{u}}, q_t]``                                                                                         | ``D^c[\mathcal{M}^f(\rho) \, I^f(q_t)]`` in the ARK stages, replaced after the step by the transport selected with `energy_humidity_upwinding`, as for ``e_{tot} - \Phi``            | the vertical flux                                           | [implicit_tendency.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/implicit_tendency.jl), [vertical_transport_step.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/vertical_transport_step.jl) |
+| Sedimenting microphysics tracers         | ``\mathcal{D}^{split}_h[\rho \bar{\boldsymbol{u}}, \chi]``                                                                                        | the condensate masses as for ``\rho q_t``; number and rime species only in the post-ARK transport                                                                                    | the vertical flux of the condensate masses                  | [implicit_tendency.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/implicit_tendency.jl), [vertical_transport_step.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/vertical_transport_step.jl) |
+| ``\rho e_{\mathrm{tke}}``                | ``\mathcal{D}^{split}_h[\rho \bar{\boldsymbol{u}}, \chi]``                                                                                        | post-ARK transport with the step-mean mass flux: first-order upwind when `energy_humidity_upwinding` is `first_order`, flux-corrected otherwise                                      | none                                                        | [vertical_transport_step.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/vertical_transport_step.jl)                                                                                                                                  |
+| Passive non-water tracers ``\rho \chi``  | ``\mathcal{D}^{split}_h[\rho \bar{\boldsymbol{u}}, \chi]``                                                                                        | post-ARK transport with the step-mean mass flux, with `tracer_upwinding`                                                                                                             | none                                                        | [advection.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/advection.jl), [vertical_transport_step.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/vertical_transport_step.jl)                          |
 
 Two details of the momentum rows are worth spelling out. The pressure-gradient
 and geopotential terms in the momentum equation are written as a departure from
@@ -541,13 +527,14 @@ and in Appendix B of [Yatunin2026](@cite).
 
 ## Where this is implemented
 
-| Concept                           | Source                                                                                                                                           |
-|:--------------------------------- |:------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Operator short names              | [Discrete operators](@ref), defined in [src/utils/abbreviations.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/utils/abbreviations.jl) |
-| Horizontal and vertical advection | [src/prognostic_equations/advection.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/advection.jl)                  |
-| Sedimentation and water transport | [src/prognostic_equations/water_advection.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/water_advection.jl)      |
-| Implicit/explicit tendency split  | [src/prognostic_equations/implicit/](https://github.com/CliMA/ClimaAtmos.jl/tree/main/src/prognostic_equations/implicit)                         |
-| Grid construction                 | [src/simulation/grids.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/simulation/grids.jl)                                              |
+| Concept                                    | Source                                                                                                                                                      |
+|:------------------------------------------ |:----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Operator short names                       | [Discrete operators](@ref), defined in [src/utils/abbreviations.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/utils/abbreviations.jl)            |
+| Horizontal and explicit vertical advection | [src/prognostic_equations/advection.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/advection.jl)                             |
+| Post-ARK vertical scalar transport         | [src/prognostic_equations/vertical_transport_step.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/vertical_transport_step.jl) |
+| Post-ARK step sequence                     | [src/prognostic_equations/post_step_physics.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/post_step_physics.jl)             |
+| Wave-core implicit tendency and Jacobian   | [src/prognostic_equations/implicit/](https://github.com/CliMA/ClimaAtmos.jl/tree/main/src/prognostic_equations/implicit)                                    |
+| Grid construction                          | [src/simulation/grids.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/simulation/grids.jl)                                                         |
 
 The upwinding and limiter choices are exposed as configuration keys; see
 [Configuration Options](configuration_options.md) for `energy_humidity_upwinding`,

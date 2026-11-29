@@ -54,26 +54,30 @@ A = FT(1.0)  # constant initial concentration
 
 No tendency code changes are needed.
 
-## Step 4 (if using implicit solver): Jacobian
+## Step 4: Time stepping
 
-No Jacobian changes are needed for a passive tracer. The implicit solver's
-Jacobian (`manual_sparse_jacobian.jl`) discovers tracers through the process
-classification in `src/utils/tracer_processes.jl`; a passive tracer is matched
-by `passive_gs_tracer_names`/`passive_sgs_tracer_names` automatically.
+A passive tracer needs no changes to the time stepping. The wave-core Jacobian
+(`manual_sparse_jacobian.jl`) gives every variable outside the wave core an
+identity block, the post-ARK vertical transport (`_unpack_vt_yc` in
+`vertical_transport_step.jl`) transports every `ρ`-prefixed field of `Y.c`
+outside the thermodynamic and microphysics sets, and the column physics loops
+over `sgs_tracer_names(Y)`.
 
-Only a tracer that **sediments** requires edits: add it to
-`gs_sedimenting_tracer_candidates`/`sgs_sedimenting_tracer_candidates` and to
-`sedimentation_velocity_name`/`sgs_sedimentation_velocity_name` in
-`tracer_processes.jl`, so the sedimentation Jacobian blocks pick it up.
+A tracer that **sediments** requires edits: add it to
+`gs_sedimenting_tracer_candidates`/`sgs_sedimenting_tracer_candidates` in
+`tracer_processes.jl`, to the species lists of `_vt_cond_names` and
+`_unpack_vt_yc` in `vertical_transport_step.jl`, and to the coupled
+microphysics sweep (`coupled_microphysics_sweep.jl`), which integrates
+sedimentation together with the microphysical sources.
 
 ## Operations that remain manual
 
-| Operation                      | Reason                                      |
-|:------------------------------ |:------------------------------------------- |
-| Initial / boundary conditions  | Problem-specific                            |
-| Source / sink terms            | Physics-specific                            |
-| Sedimentation Jacobian entries | See Step 4 above (sedimenting tracers only) |
-| Diagnostics output             | User must define short names                |
+| Operation                     | Reason                                      |
+|:----------------------------- |:------------------------------------------- |
+| Initial / boundary conditions | Problem-specific                            |
+| Source / sink terms           | Physics-specific                            |
+| Sedimentation                 | See Step 4 above (sedimenting tracers only) |
+| Diagnostics output            | User must define short names                |
 
 ## Implementation details
 

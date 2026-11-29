@@ -12,10 +12,7 @@ The cache is built once by `build_cache` and mutated in place thereafter: no
 lazy broadcasting instead). Entries of `p.precomputed` are refreshed from the
 current state `Y` by the `set_*_precomputed_quantities!` family of functions
 (see `set_precomputed_quantities!`); entries of `p.scratch` hold no persistent
-state and may be overwritten by any function, except the stage-weighted surface
-precipitation accumulator (`precip_stage_idx` and the `*_accum` fields), which
-carries the fluxes of the last completed step (see
-`seed_precip_stage_accumulator!`).
+state and may be overwritten by any function.
 
 # Fields
 
@@ -53,7 +50,6 @@ carries the fluxes of the last completed step (see
 """
 mutable struct AtmosCache{
     FT,
-    MAW,
     AM,
     NUM,
     CAP,
@@ -78,14 +74,8 @@ mutable struct AtmosCache{
 
     # Implicit stage window `γ · dt`, resolved from the ODE scheme at
     # construction (`imex_gamma`); zero for schemes without a single-γ DIRK
-    # diagonal (fully explicit, variable-γ ESDIRK). Read by the 1M microphysics
-    # cache when `mp_averaging isa StageAveraging`.
+    # diagonal (fully explicit, variable-γ ESDIRK).
     const dtγ::FT
-
-    # Dispatch tag selecting the 1M bulk-tendency averaging window
-    # (`StepAveraging` ⇒ `dt`, `StageAveraging` ⇒ `dtγ`). Baked in at
-    # construction from `update_cache_every` and the scheme's γ availability.
-    const mp_averaging::MAW
 
     # AtmosModel
     const atmos::AM
@@ -158,9 +148,7 @@ configuration `atmos`.
 All fields needed during time stepping are allocated here; subsequent code only
 mutates them in place. After allocating the precomputed quantities, this calls
 `set_precomputed_quantities!(Y, ..., 0)` once so that the cache is consistent
-with the initial state, seeds the stage-weighted surface precipitation
-accumulator with the resulting fluxes (`seed_precip_stage_accumulator!`), and
-then builds the component caches (hyperdiffusion,
+with the initial state, and then builds the component caches (hyperdiffusion,
 gravity waves, radiation, tracers).
 
 # Arguments
@@ -177,11 +165,12 @@ gravity waves, radiation, tracers).
 # Keyword Arguments
 
   - `ode_algo = nothing`: Time-stepping algorithm (`CTS.IMEXAlgorithm` or
-    explicit), used to extract `dtγ` and `b_imp` stage weights.
-  - `jacobian = ManualSparseJacobian()`: Implicit Jacobian algorithm, gating the
-    stage-weighted surface precipitation accumulator.
+    explicit), used to extract `dtγ` and the number of tableau stages.
+  - `jacobian = ManualSparseJacobian()`: Implicit Jacobian algorithm.
   - `update_cache_every = "step"`: Precomputed-quantity refresh cadence (`"step"`
-    or `"stage"`), selecting `StepAveraging()` or `StageAveraging()`.
+    or `"stage"`).
+  - `post_step_hook! = Returns(nothing)`: Optional callable invoked inside
+    `step_post_ark_physics!`.
 
 # Returns
 
@@ -197,53 +186,12 @@ function build_cache(
     ode_algo = nothing,
     jacobian = ManualSparseJacobian(),
     update_cache_every = "step",
+    post_step_hook! = Returns(nothing),
 )
     FT = eltype(params)
     dt = FT(dt)
     γ = imex_gamma(ode_algo)
-    if ode_algo isa CTS.IMEXAlgorithm &&
-       any(!iszero, LinearAlgebra.diag(ode_algo.tableau.a_imp))
-        !isnothing(γ) || error(
-            "IMEX tableau must have a single non-zero diagonal γ for p.dtγ",
-        )
-    end
-    # A stage with a zero implicit diagonal whose implicit tendency enters a
-    # later stage or the update has that tendency evaluated explicitly by
-    # ClimaTimeSteppers (stage 1 of SSP333, ARK437L2SA1, ARK548L2SA2, and
-    # IMKG343a). The 1 s⁻¹ bounds-restoring terms of the updraft `ρa` and `u₃`
-    # overshoot there unless they vanish, which the updraft filter ensures.
-    if ode_algo isa CTS.IMEXAlgorithm &&
-       atmos.turbconv_model isa PrognosticEDMFX &&
-       !atmos.edmfx_model.filter &&
-       !(atmos.prescribed_flow isa PrescribedFlow)
-        (; a_imp, b_imp) = ode_algo.tableau
-        n_stages = length(b_imp)
-        explicit_stages = filter(
-            i ->
-                iszero(a_imp[i, i]) && (
-                    !iszero(b_imp[i]) ||
-                    any(k -> !iszero(a_imp[k, i]), (i + 1):n_stages)
-                ),
-            1:n_stages,
-        )
-        isempty(explicit_stages) || error(
-            "Prognostic EDMF with this IMEX tableau requires `edmfx_filter: \
-            true`. The tableau evaluates the implicit tendency explicitly at \
-            stage(s) $explicit_stages, which includes the bounds-restoring \
-            terms of the updraft area and velocity (relaxation of `ρa` into \
-            `[0, ρʲ a_max]` and of `u₃` to `u₃ ≥ 0` at 1 s⁻¹). Evaluated \
-            explicitly with a step longer than 2 s, these terms overshoot, and \
-            only the later implicit stages can damp them. The filter clips \
-            `ρa` and `u₃` into those bounds at the end of every step, so the \
-            terms vanish at the state those stages evaluate. Enable \
-            `edmfx_filter`, or use a tableau whose implicit tendency is never \
-            evaluated explicitly (e.g. ARS222).",
-        )
-    end
     dtγ = isnothing(γ) ? zero(dt) : FT(γ) * dt
-    mp_averaging =
-        (update_cache_every == "stage" && !isnothing(γ)) ?
-        StageAveraging() : StepAveraging()
 
     aerosol_names = atmos.radiation.aerosol_names
     time_varying_trace_gas_names = atmos.radiation.time_varying_trace_gases
@@ -320,26 +268,13 @@ function build_cache(
     )
     external_forcing = external_forcing_cache(Y, atmos, params, start_date)
     sfc_setup = atmos.surface.boundary_overrides
-    has_noneq_precip =
-        atmos.microphysics_model isa Union{
-            NonEquilibriumMicrophysics1M,
-            NonEquilibriumMicrophysics2M,
-            NonEquilibriumMicrophysics2MP3,
-        }
-    # The accumulator samples the post-Newton `cache!` call of each implicit
-    # stage, which CTS makes only when the cache is updated every stage.
-    b_imp_stages, n_imp_stages =
-        (
-            jacobian isa ManualSparseJacobian &&
-            has_noneq_precip &&
-            update_cache_every == "stage"
-        ) ?
-        imex_b_imp_stages(ode_algo, FT) : (zero(SVector{8, FT}), 0)
+    n_tableau_stages =
+        ode_algo isa CTS.IMEXAlgorithm ? length(ode_algo.tableau.b_imp) : 8
     scratch = temporary_quantities(
         Y,
         atmos;
-        b_imp_stages,
-        n_imp_stages,
+        n_tableau_stages,
+        post_step_hook!,
     )
 
     precomputed = precomputed_quantities(Y, atmos)
@@ -352,7 +287,6 @@ function build_cache(
         scratch,
         dt,
         dtγ,
-        mp_averaging,
         conservation_check,
         external_forcing,
     )
@@ -363,12 +297,6 @@ function build_cache(
         SurfaceConditions.init_sfc_conditions_zero!(precomputing_arguments)
 
     set_precomputed_quantities!(Y, precomputing_arguments, FT(0))
-    seed_precip_stage_accumulator!(precomputing_arguments)
-    # Match the step-boundary state that `cache!` leaves, so that a fresh cache
-    # matches a checkpoint; the tendency is current, so marking it stale costs
-    # one extra evaluation at most.
-    precomputing_arguments.scratch.implicit_1m_tendency_is_stale[] =
-        has_implicit_1m_microphysics(precomputing_arguments)
 
     radiation_args =
         atmos.radiation_mode isa RRTMGPI.AbstractRRTMGPMode ?
@@ -385,8 +313,8 @@ function build_cache(
     radiation = radiation_model_cache(Y, atmos, radiation_args...)
     tracers = tracer_cache(Y, aerosol_names, time_varying_trace_gas_names, start_date)
 
-    # `dt` and `dtγ` share `FT`; `mp_averaging`'s type is its own parameter.
-    # The remaining 18 args supply the parametric slots of `AtmosCache`.
+    # `dt` and `dtγ` share `FT`. The remaining 18 args supply the parametric
+    # slots of `AtmosCache`.
     parametric_args = (
         atmos,
         numerics,
@@ -408,8 +336,8 @@ function build_cache(
         conservation_check,
     )
 
-    return AtmosCache{FT, typeof(mp_averaging), map(typeof, parametric_args)...}(
-        dt, dtγ, mp_averaging, parametric_args...,
+    return AtmosCache{FT, map(typeof, parametric_args)...}(
+        dt, dtγ, parametric_args...,
     )
 end
 

@@ -4,6 +4,7 @@
 import NVTX
 import Thermodynamics as TD
 import ClimaCore: DataLayouts, Spaces, Fields
+import UnrolledUtilities: StaticOneTo, unrolled_foreach, unrolled_map
 
 """
     saturation_adjustment_tuple(thermo_params, ::TD.ph, p, h, q_tot)
@@ -186,12 +187,11 @@ NVTX.@annotate function set_prognostic_edmf_precomputed_quantities_draft!(
     # thermodynamic state.
     for j in 1:n
         DataLayouts.foreach_column(
-            ᶜuʲs.:($j), ᶠu³ʲs.:($j), ᶜKʲs.:($j), ᶠKᵥʲs.:($j),
-            ᶜTʲs.:($j), ᶜq_tot_nonnegʲs.:($j), ᶜq_liqʲs.:($j), ᶜq_iceʲs.:($j),
-            ᶜρʲs.:($j), Y.c.sgsʲs.:($j), Y.f.sgsʲs.:($j).u₃, Y.c.uₕ, ᶠuₕ³, ᶜΦ,
-            ᶜp,
-        ) do ᶜuʲ, ᶠu³ʲ, ᶜKʲ, ᶠKᵥʲ, ᶜTʲ, ᶜq_tot_nonnegʲ, ᶜq_liqʲ,
-        ᶜq_iceʲ, ᶜρʲ, ᶜsgsʲ, ᶠu₃ʲ, ᶜuₕ, ᶠuₕ³, ᶜΦ, ᶜp
+            ᶜuʲs.:($j), ᶠu³ʲs.:($j), ᶜKʲs.:($j), ᶠKᵥʲs.:($j), ᶜTʲs.:($j),
+            ᶜq_tot_nonnegʲs.:($j), ᶜq_liqʲs.:($j), ᶜq_iceʲs.:($j), ᶜρʲs.:($j),
+            Y.c.sgsʲs.:($j), Y.f.sgsʲs.:($j).u₃, Y.c.uₕ, ᶠuₕ³, ᶜΦ, ᶜp,
+        ) do ᶜuʲ, ᶠu³ʲ, ᶜKʲ, ᶠKᵥʲ, ᶜTʲ, ᶜq_tot_nonnegʲ, ᶜq_liqʲ, ᶜq_iceʲ, ᶜρʲ,
+        ᶜsgsʲ, ᶠu₃ʲ, ᶜuₕ, ᶠuₕ³, ᶜΦ, ᶜp
             set_velocity_quantities!(ᶜuʲ, ᶠu³ʲ, ᶜKʲ, ᶠu₃ʲ, ᶜuₕ, ᶠuₕ³)
             @. ᶠKᵥʲ = (adjoint(CT3(ᶠu₃ʲ)) * ᶠu₃ʲ) / 2
             set_draft_thermo_column!(
@@ -258,48 +258,6 @@ adjustment. The density is diagnosed at the grid-mean pressure.
         ᶜq_liqʲ,
         ᶜq_iceʲ,
     )
-    return nothing
-end
-
-"""
-    set_prognostic_edmf_precomputed_quantities_draft_thermo!(Y, p)
-
-Update the per-updraft thermodynamic precomputed quantities — for every
-subdomain `j`, `ᶜq_tot_nonnegʲs.:(j)`, `ᶜq_liqʲs.:(j)`, `ᶜq_iceʲs.:(j)`,
-`ᶜTʲs.:(j)`, `ᶜρʲs.:(j)` — from `Y`, the cached pressure `ᶜp`, and the
-geopotential `ᶜΦ`. Does not touch velocity, kinetic energy, or the
-subdomain-density difference `ᶜρ_diffʲs`.
-
-For `NonEquilibriumMicrophysics1M`/`2M`, draft condensate is taken from the
-prognostic subdomain tracers and `ᶜTʲ` follows from the enthalpy `mse - Φ`,
-floored at `T_min_sgs`; for `EquilibriumMicrophysics0M`, `ᶜTʲ` and the phase
-partition come from a pressure-enthalpy saturation adjustment. `ᶜρʲ` is
-diagnosed at the shared `ᶜp`.
-
-`set_prognostic_edmf_precomputed_quantities_draft!` computes the same
-thermodynamics (`set_draft_thermo_column!`) in its fused column loop.
-"""
-function set_prognostic_edmf_precomputed_quantities_draft_thermo!(Y, p)
-    (; microphysics_model, turbconv_model) = p.atmos
-    thermo_params = CAP.thermodynamics_params(p.params)
-    (; ᶜΦ) = p.core
-    (; ᶜp, ᶜTʲs, ᶜq_tot_nonnegʲs, ᶜq_liqʲs, ᶜq_iceʲs, ᶜρʲs) = p.precomputed
-    T_min_sgs = CAP.T_min_sgs(p.params)
-    drafts = unrolled_map(StaticOneTo(n_mass_flux_subdomains(turbconv_model))) do j
-        @inline
-        (
-            ᶜTʲs.:($j), ᶜq_tot_nonnegʲs.:($j), ᶜq_liqʲs.:($j), ᶜq_iceʲs.:($j),
-            ᶜρʲs.:($j), Y.c.sgsʲs.:($j),
-        )
-    end
-    DataLayouts.foreach_column(drafts, ᶜΦ, ᶜp) do drafts, ᶜΦ, ᶜp
-        for (ᶜTʲ, ᶜq_tot_nonnegʲ, ᶜq_liqʲ, ᶜq_iceʲ, ᶜρʲ, ᶜsgsʲ) in drafts
-            set_draft_thermo_column!(
-                ᶜTʲ, ᶜq_tot_nonnegʲ, ᶜq_liqʲ, ᶜq_iceʲ, ᶜρʲ, ᶜsgsʲ, ᶜΦ, ᶜp,
-                microphysics_model, thermo_params, T_min_sgs,
-            )
-        end
-    end
     return nothing
 end
 
@@ -380,7 +338,7 @@ temperature includes the latent heat of the cloudy part. The reference enters
 the buoyancy of the momentum and area solves and the entrainment closures; the
 pressure work in the updraft `mse` equation adds `ᶜρ_ref_excess / ρʲ` back to
 `ᶜρ_diffʲs`, so it uses the grid-mean density
-(`edmfx_sgs_vertical_advection_tendency!`).
+(`step_edmf_and_env_turbulence!`).
 """
 function set_updraft_reference_density_excess!(Y, p)
     (; ᶜρ_ref_excess) = p.precomputed
@@ -594,6 +552,7 @@ NVTX.@annotate function set_prognostic_edmf_draft_closures!(Y, p)
                 ᶜtke,
                 plume_radius(scale_height, ᶜaʲ, a_min, a_max, ᶜz, z_sfc, c_R, R_max),
             )
+
             @. ᶜρ_diffʲ = (ᶜρʲ - Yc.ρ - ᶜρ_ref_excess) / ᶜρʲ
         end
     end
