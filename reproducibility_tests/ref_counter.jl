@@ -1,4 +1,4 @@
-484
+485
 
 # **README**
 #
@@ -32,6 +32,12 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+485
+- Orographic gravity-wave drag matched to GFDL `topo_drag` with AM4 production
+  settings and new `raw_topo` drag files (smoothing fraction 1.0, 7.5 km sampling,
+  cell-averaged tensor and hpos, Float64 preprocessing, and build record). Changes
+  the output of every run with orographic gravity-wave drag.
+
 484
 - Move energy/humidity/condensate upwinding into the Newton residual (2 Newton
   iterations by default) and delete the post-Newton advection correction.
