@@ -93,6 +93,7 @@ if TEST_GROUP in ("dynamics_edmfx", "all")
     @safetestset "Eddy diffusion closures" begin @time include("prognostic_equations/eddy_diffusion_closures_tests.jl") end
     @safetestset "EDMFX tail entrainment" begin @time include("prognostic_equations/edmfx_tail_entrainment_tests.jl") end
     @safetestset "EDMFX GP entrainment/detrainment and hydrometeor shedding" begin @time include("prognostic_equations/edmfx_gp_entr_detr_tests.jl") end
+    @safetestset "EDMFX updraft cloud ice number ceiling" begin @time include("prognostic_equations/edmfx_updraft_ice_number_tests.jl") end
 end
 
 # ============================================================================

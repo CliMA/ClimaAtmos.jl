@@ -296,8 +296,8 @@ Evaluate the instantaneous (`t = 0` potential rate) 1-moment source term `F` on
 the first updraft subdomain (in-draft specific rate).
 """
 function compute_mp1m_source_updraft(state, cache, ::Val{F}) where {F}
-    cmp = CAP.microphysics_1m_params(cache.params)
-    cmp_i = CAP.microphysics_1m_implicit_params(cache.params)
+    cmp = CAP.microphysics_1m_updraft_params(cache.params)
+    cmp_i = CAP.microphysics_1m_implicit_updraft_params(cache.params)
     thp = CAP.thermodynamics_params(cache.params)
     ᶜρʲ = cache.precomputed.ᶜρʲs.:1
     ᶜTʲ = cache.precomputed.ᶜTʲs.:1
@@ -336,8 +336,8 @@ Evaluate the substep-averaged (`LinearizedAverageVerbose`) 1-moment source term
 species sum of these process rates equals `mp1mup_dq_*_dt` to machine precision.
 """
 function compute_mp1m_linearized_source_updraft(state, cache, ::Val{F}) where {F}
-    cmp = CAP.microphysics_1m_params(cache.params)
-    cmp_i = CAP.microphysics_1m_implicit_params(cache.params)
+    cmp = CAP.microphysics_1m_updraft_params(cache.params)
+    cmp_i = CAP.microphysics_1m_implicit_updraft_params(cache.params)
     thp = CAP.thermodynamics_params(cache.params)
     dt = ClimaAtmos.mp_averaging_dt(cache, cache.mp_averaging)
     nsubs = cache.atmos.microphysics_model.n_substeps
