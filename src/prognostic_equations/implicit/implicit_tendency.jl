@@ -22,7 +22,11 @@ and surface precipitation deposition are always applied here; the
 `ᶜmp_tendency_implicit` (refreshed per Newton iterate with a `−dtγ/τ`
 Jacobian) or stay in the frozen bulk `ᶜmp_tendency`. Vertical diffusion is
 included only when `p.atmos.diff_mode == Implicit()`. All non-EDMFX
-configurations dispatch the SGS tendencies to no-ops.
+configurations dispatch the SGS tendencies to no-ops. Terms that read the same
+inputs share column loops (`implicit_vertical_transport_tendency!` with the
+microphysics, `implicit_u₃_and_updraft_tendency!`, and
+`edmfx_entr_and_mass_flux_tendency!`), and each component of `Yₜ` receives its
+terms in the order of the separate functions.
 
 The linearization of this tendency is the Jacobian ``∂Yₜ/∂Y`` computed by the
 [`JacobianAlgorithm`](@ref) subtypes; the residual applies the
@@ -53,36 +57,36 @@ NVTX.@annotate function implicit_tendency!(Yₜ, Y, p, t)
     fill_with_nans!(p)
     ensure_1m_tendencies!(Y, p)
     Yₜ .= zero(eltype(Yₜ))
-    implicit_vertical_advection_tendency!(Yₜ, Y, p, t)
+    (; microphysics_model, turbconv_model) = p.atmos
 
-    # Microphysics tendencies are always applied here. `implicit_microphysics`
-    # only decides whether cond/subl flows through `ᶜmp_tendency_implicit`
-    # (refreshed per Newton iter via `ensure_1m_tendencies!` with a `-dtγ/τ`
-    # Jacobian) or stays in the frozen bulk `ᶜmp_tendency`.
-    microphysics_tendency!(
-        Yₜ,
-        Y,
-        p,
-        t,
-        p.atmos.microphysics_model,
-        p.atmos.turbconv_model,
-    )
+    # The terms of `implicit_vertical_advection_tendency!`, with the loop of its
+    # `u₃` tendency fused below with those of the updraft `u₃` and `ρa`.
+    # Microphysics tendencies are always applied here, in the column loop of the
+    # vertical transport when `microphysics_column_fields` has their fields.
+    # `implicit_microphysics` only decides whether cond/subl flows through
+    # `ᶜmp_tendency_implicit` (refreshed per Newton iter via
+    # `ensure_1m_tendencies!` with a `-dtγ/τ` Jacobian) or stays in the frozen
+    # bulk `ᶜmp_tendency`.
+    mp_fields = microphysics_column_fields(p, microphysics_model, turbconv_model)
+    implicit_vertical_transport_tendency!(Yₜ, Y, p, mp_fields)
+    vertical_advection_of_water_tendency!(Yₜ, Y, p, t)
+    isempty(mp_fields) &&
+        microphysics_tendency!(Yₜ, Y, p, t, microphysics_model, turbconv_model)
     surface_precipitation_tendency!(
         Yₜ,
         Y,
         p,
         t,
         p.atmos.surface.temperature,
-        p.atmos.microphysics_model,
+        microphysics_model,
     )
 
-    edmfx_sgs_vertical_advection_tendency!(
-        Yₜ,
-        Y,
-        p,
-        t,
-        p.atmos.turbconv_model,
-    )
+    # The grid-mean `u₃` tendency and the updraft `u₃` and `ρa` tendencies in one
+    # column loop. The updraft tendencies are assigned, so they follow the
+    # microphysics, which also adds to `ρa` with 0-moment microphysics.
+    implicit_u₃_and_updraft_tendency!(Yₜ, Y, p, t, turbconv_model)
+
+    edmfx_sgs_vertical_advection_tendency!(Yₜ, Y, p, t, turbconv_model)
 
     if p.atmos.diff_mode == Implicit()
         vertical_diffusion_boundary_layer_tendency!(
@@ -99,21 +103,15 @@ NVTX.@annotate function implicit_tendency!(Yₜ, Y, p, t)
             t,
             p.atmos.smagorinsky_lilly,
         )
-        edmfx_sgs_diffusive_flux_tendency!(Yₜ, Y, p, t, p.atmos.turbconv_model)
-        edmfx_tke_tendency!(Yₜ, Y, p, t, p.atmos.turbconv_model)
+        edmfx_sgs_diffusive_flux_tendency!(Yₜ, Y, p, t, turbconv_model)
     end
 
-    edmfx_entr_detr_tendency!(Yₜ, Y, p, t, p.atmos.turbconv_model)
+    edmfx_entr_and_mass_flux_tendency!(Yₜ, Y, p, t, turbconv_model)
 
-    edmfx_sgs_mass_flux_tendency!(Yₜ, Y, p, t, p.atmos.turbconv_model)
-
-    edmfx_boundary_condition_tendency!(Yₜ, Y, p, t, p.atmos.turbconv_model)
+    edmfx_boundary_condition_tendency!(Yₜ, Y, p, t, turbconv_model)
 
     # NOTE: All ρa tendencies should be applied before calling this function
-    pressure_work_tendency!(Yₜ, Y, p, t, p.atmos.turbconv_model)
-
-    sgs_u₃_implicit_tendency!(Yₜ, Y, p, t, p.atmos.turbconv_model)
-    sgs_ρa_implicit_tendency!(Yₜ, Y, p, t, p.atmos.turbconv_model)
+    pressure_work_tendency!(Yₜ, Y, p, t, turbconv_model)
 
     # NOTE: This will zero out all momentum tendencies in the edmfx advection test
     # DO NOT add additional velocity tendencies after this function
@@ -318,17 +316,36 @@ and stiff nonlinear TKE dissipation in one M-matrix when diffusion is implicit
 interfaces, and omitting velocity blocks so `u³` sign reversals cannot turn a
 frozen-donor upwind flux downwind). Vertical advection of passive non-water
 tracers by the mean flow is treated explicitly. Returns `nothing`.
+
+The terms are added by three functions with their own column loops:
+`implicit_vertical_transport_tendency!`, `vertical_advection_of_water_tendency!`,
+and `implicit_u₃_tendency!`. `implicit_tendency!` calls the first two directly,
+and fuses the loop of the third with the updraft `u₃` and `ρa` tendencies.
 """
 function implicit_vertical_advection_tendency!(Yₜ, Y, p, t)
-    (; rayleigh_sponge) = p.atmos
-    (; params) = p
+    implicit_vertical_transport_tendency!(Yₜ, Y, p, ())
+    vertical_advection_of_water_tendency!(Yₜ, Y, p, t)
+    implicit_u₃_tendency!(Yₜ, Y, p)
+    return nothing
+end
+
+"""
+    implicit_vertical_transport_tendency!(Yₜ, Y, p, mp_fields)
+
+Add the center tendencies of `implicit_vertical_advection_tendency!` other than
+water sedimentation (mass, energy, total water, the sedimenting tracers, and
+`ρtke`) in one column loop, followed in the same loop by the microphysics
+tendencies of `add_microphysics_column_tendencies!` when `mp_fields` holds the
+fields of `microphysics_column_fields` (`implicit_tendency!`), and by nothing
+when `mp_fields` is `()`.
+"""
+function implicit_vertical_transport_tendency!(Yₜ, Y, p, mp_fields)
     ᶜJ = Fields.local_geometry_field(axes(Y.c)).J
     ᶠJ = Fields.local_geometry_field(axes(Y.f)).J
-    (; ᶠgradᵥ_ᶜΦ, ᶠ∂ξ³∂x³, ᶜΦ) = p.core
-    (; ᶠu³, ᶜp, ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice) = p.precomputed
-    thermo_params = CAP.thermodynamics_params(params)
-    cp_d = CAP.cp_d(params)
+    (; ᶠ∂ξ³∂x³, ᶜΦ) = p.core
+    (; ᶠu³, ᶜp) = p.precomputed
     (; energy_humidity_upwinding) = p.atmos.numerics
+    (; turbconv_model) = p.atmos
 
     # Non-equilibrium microphysics tracers are advected implicitly both by the
     # grid-mean vertical velocity (zero boundary flux) and by their sedimentation
@@ -351,8 +368,9 @@ function implicit_vertical_advection_tendency!(Yₜ, Y, p, t)
     # `ᶠlin_vanleer`'s `$(zero(FT))` escape resolves to a concrete literal.
     dt_zero = zero(eltype(Y))
     DataLayouts.foreach_column(
-        Yₜ.c, Y.c, ᶜJ, ᶠJ, ᶠu³, ᶜp, ᶜΦ, ᶠ∂ξ³∂x³, ᶜws,
-    ) do Yₜc, Yc, ᶜJ, ᶠJ, ᶠu³, ᶜp, ᶜΦ, ᶠ∂ξ³∂x³, ᶜws
+        Yₜ.c, Y.c, ᶜJ, ᶠJ, ᶠu³, ᶜp, ᶜΦ, ᶠ∂ξ³∂x³, ᶜws, mp_fields,
+        ; maxregs = Val(40),
+    ) do Yₜc, Yc, ᶜJ, ᶠJ, ᶠu³, ᶜp, ᶜΦ, ᶠ∂ξ³∂x³, ᶜws, mp_fields
         ᶠρ = @. ᶠinterp(Yc.ρ * ᶜJ) / ᶠJ
 
         # Mass advection with zero flux through the top and bottom
@@ -400,49 +418,61 @@ function implicit_vertical_advection_tendency!(Yₜ, Y, p, t)
                 Yₜc.ρtke, ᶠρ, ᶠu³, ᶜtke, dt_zero, Val(:first_order),
             )
         end
-        return nothing
-    end
 
-    vertical_advection_of_water_tendency!(Yₜ, Y, p, t)
-
-    # Pressure gradient, buoyancy, and Rayleigh sponge tendencies of u₃ in one
-    # fused column loop; the virtual potential temperature is a loop temporary.
-    # The sponge is a lazy broadcast when active and a `NullBroadcasted`
-    # otherwise, which cannot be sliced, so it is passed only when active.
-    rst_u₃ = rayleigh_sponge_tendency_u₃(Y.f.u₃, rayleigh_sponge)
-    DataLayouts.foreach_column(
-        Yₜ.f, ᶠgradᵥ_ᶜΦ, ᶜp, ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice,
-        rst_u₃ isa NullBroadcasted ? () : rst_u₃,
-    ) do Yₜf, ᶠgradᵥ_ᶜΦ, ᶜp, ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice, rst_u₃
-        add_implicit_u₃_tendency!(
-            Yₜf, ᶠgradᵥ_ᶜΦ, ᶜp, ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice,
-            thermo_params, cp_d,
-        )
-        rst_u₃ isa Tuple || @. Yₜf.u₃ += rst_u₃
+        isempty(mp_fields) ||
+            add_microphysics_column_tendencies!(Yₜc, Yc, mp_fields, turbconv_model)
         return nothing
     end
     return nothing
 end
 
 """
-    add_implicit_u₃_tendency!(Yₜf, ᶠgradᵥ_ᶜΦ, ᶜp, ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice,
-                              thermo_params, cp_d)
+    implicit_u₃_inputs(Y, p)
+
+The fields that `add_implicit_u₃_tendency!` reads in a column loop, and its
+constants `(thermo_params, cp_d)`. The Rayleigh sponge tendency is a lazy
+broadcast when the sponge is active and a `NullBroadcasted` otherwise, which
+cannot be sliced, so it is replaced by an empty tuple when inactive.
+"""
+function implicit_u₃_inputs(Y, p)
+    (; ᶠgradᵥ_ᶜΦ) = p.core
+    (; ᶜp, ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice) = p.precomputed
+    rst_u₃ = rayleigh_sponge_tendency_u₃(Y.f.u₃, p.atmos.rayleigh_sponge)
+    fields = (
+        ᶠgradᵥ_ᶜΦ, ᶜp, ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice,
+        rst_u₃ isa NullBroadcasted ? () : rst_u₃,
+    )
+    consts = (CAP.thermodynamics_params(p.params), CAP.cp_d(p.params))
+    return (fields, consts)
+end
+
+"""
+    implicit_u₃_tendency!(Yₜ, Y, p)
+
+Add the pressure gradient, buoyancy, and Rayleigh sponge tendencies of `u₃`
+(`add_implicit_u₃_tendency!`) in one column loop.
+"""
+function implicit_u₃_tendency!(Yₜ, Y, p)
+    (fields, consts) = implicit_u₃_inputs(Y, p)
+    DataLayouts.foreach_column(Yₜ.f, fields) do Yₜf, fields
+        add_implicit_u₃_tendency!(Yₜf, fields, consts)
+    end
+    return nothing
+end
+
+"""
+    add_implicit_u₃_tendency!(Yₜf, fields, consts)
 
 Add the Exner-form pressure gradient and buoyancy tendency
 `-(∂ᵥΦ - ∂ᵥΦ_r + cp_d (θ_v - θ_vr) ∂ᵥΠ)` to `Yₜf.u₃` for one column, which is
-equivalent to `grad_v(Φ) + grad_v(p) / ρ`. Called inside the fused column loop
-of `implicit_vertical_advection_tendency!`.
+equivalent to `grad_v(Φ) + grad_v(p) / ρ`, followed by the Rayleigh sponge
+tendency, with the fields and constants of `implicit_u₃_inputs`; the virtual
+potential temperature is a loop temporary.
 """
 @inline function add_implicit_u₃_tendency!(
     Yₜf,
-    ᶠgradᵥ_ᶜΦ,
-    ᶜp,
-    ᶜT,
-    ᶜq_tot_nonneg,
-    ᶜq_liq,
-    ᶜq_ice,
-    thermo_params,
-    cp_d,
+    (ᶠgradᵥ_ᶜΦ, ᶜp, ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice, rst_u₃),
+    (thermo_params, cp_d),
 )
     ᶜΦ_r = @. lazy(phi_r(thermo_params, ᶜp))
     ᶜθ_v = @. theta_v(thermo_params, ᶜT, ᶜp, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice)
@@ -450,5 +480,6 @@ of `implicit_vertical_advection_tendency!`.
     ᶜΠ = @. lazy(TD.exner_given_pressure(thermo_params, ᶜp))
     @. Yₜf.u₃ -= ᶠgradᵥ_ᶜΦ - ᶠgradᵥ(ᶜΦ_r) +
                  cp_d * (ᶠinterp(ᶜθ_v - ᶜθ_vr)) * ᶠgradᵥ(ᶜΠ)
+    rst_u₃ isa Tuple || @. Yₜf.u₃ += rst_u₃
     return nothing
 end

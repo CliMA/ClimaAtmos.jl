@@ -305,7 +305,7 @@ first-cell updraft `mse` and `q_tot` toward their buoyant surface values,
 
 The floor `ρʲ a_min` keeps the rate finite for a vanishing updraft area.
 Called from the implicit tendency (`edmfx_boundary_condition_tendency!`) and
-its Jacobian diagonal (`update_sgs_boundary_condition_jacobian!`).
+its Jacobian diagonal (`update_sgs_advection_jacobian!`).
 """
 @inline edmfx_sfc_relaxation_rate(mass_flux_source, ρaʲ, ρʲ, a_min) =
     mass_flux_source / max(ρaʲ, ρʲ * oftype(ρʲ, a_min))

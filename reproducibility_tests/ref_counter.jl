@@ -33,6 +33,8 @@
 
 #=
 487
+- Fusing the implicit tendency, Jacobian, and microphysics loops of the AMIP
+  configuration changes the order of floating-point operations.
 - More fused loops (the implicit-stage precomputed quantities, water advection,
   hyperdiffusion, explicit vertical advection, the microphysics Jacobian, surface
   and boundary statements) change the order of floating-point operations.

@@ -778,6 +778,7 @@ function _set_covariance_cache_loop!(
         ᶜenv_pack, ᶜinv_pack,
         ᶜlg, ᶜΔz, z_sfc, ᶜΔ_f,
         sfc_conditions, ᶜstrain_rate_norm,
+        ; maxregs = Val(32),
     ) do (; ᶜbuoygrad, ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜα, ᶜdisp_S),
     Yc, ᶜbg_coeffs, ᶜcloud_fraction, ᶜgradᵥ_θ_liq_ice, ᶜgradᵥ_q_tot,
     ᶠ∂θli∂z, ᶠ∂qt∂z,

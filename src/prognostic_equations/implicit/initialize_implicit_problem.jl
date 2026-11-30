@@ -91,8 +91,10 @@ NVTX.@annotate function initialize_implicit_stage_problem!(Y, p, dtγ)
     # (ClimaTimeSteppers passes dtγ as Float64 even when the state is Float32).
     dtγ = FT(dtγ)
     zero_FT = zero(FT)
-    # `t` is unused by the core refresh.
-    set_implicit_precomputed_quantities_core!(Y, p, zero_FT)
+    # `t` is unused by the core refresh. The microphysics quantities of
+    # `update_implicit_microphysics_cache!` are set again at the predicted state,
+    # before the Newton solve reads them.
+    set_implicit_precomputed_quantities_core!(Y, p, zero_FT, false)
     ᶜsnapshot = p.precomputed.ᶜsgsʲs_stage_snapshot
     @. ᶜsnapshot = Y.c.sgsʲs
     predict_sgs_u₃!(Y, p, dtγ)
@@ -462,29 +464,31 @@ function predict_sgs_tracers!(Y, p, dtγ)
     thp = CAP.thermodynamics_params(p.params)
     cmp_i = CAP.microphysics_1m_implicit_params(p.params)
     nsubs = microphysics_model.n_substeps
-    ϵ = ϵ_numerics(FT)
+    (dtγ, ϵ) = (FT(dtγ), ϵ_numerics(FT))
     ᶠlg = Fields.local_geometry_field(Y.f)
-    ᶜratio = p.scratch.ᶜtemp_scalar
     for j in 1:n_mass_flux_subdomains(turbconv_model)
-        ᶜsgsʲ = Y.c.sgsʲs.:($j)
-        ᶜSʲ = ᶜmp_tendency_implicitʲs.:($j)
-        ᶜwʲ = @. lazy(ᶜinterp(get_physical_w(Y.f.sgsʲs.:($$j).u₃, ᶠlg)))
-        @. ᶜSʲ = microphysics_tendencies_1m(
-            ᶜρʲs.:($$j), ᶜq_tot_nonnegʲs.:($$j),
-            ᶜsgsʲ.q_lcl, ᶜsgsʲ.q_icl, ᶜsgsʲ.q_rai, ᶜsgsʲ.q_sno,
-            ᶜTʲs.:($$j), ᶜwʲ, cmp_i, thp, FT(dtγ), nsubs,
-        )
-        ᶜq_lcl = @. lazy(max(zero(FT), ᶜsgsʲ.q_lcl + dtγ * ᶜSʲ.dq_lcl_dt))
-        ᶜq_icl = @. lazy(max(zero(FT), ᶜsgsʲ.q_icl + dtγ * ᶜSʲ.dq_icl_dt))
-        ᶜq_rai = @. lazy(max(zero(FT), ᶜsgsʲ.q_rai + dtγ * ᶜSʲ.dq_rai_dt))
-        ᶜq_sno = @. lazy(max(zero(FT), ᶜsgsʲ.q_sno + dtγ * ᶜSʲ.dq_sno_dt))
-        @. ᶜratio = condensate_rescale_ratio(
-            ᶜq_lcl + ᶜq_icl + ᶜq_rai + ᶜq_sno, ᶜsgsʲ.q_tot, ϵ,
-        )
-        @. ᶜsgsʲ.q_lcl = ᶜq_lcl * ᶜratio
-        @. ᶜsgsʲ.q_icl = ᶜq_icl * ᶜratio
-        @. ᶜsgsʲ.q_rai = ᶜq_rai * ᶜratio
-        @. ᶜsgsʲ.q_sno = ᶜq_sno * ᶜratio
+        DataLayouts.foreach_column(
+            Y.c.sgsʲs.:($j), ᶜmp_tendency_implicitʲs.:($j), Y.f.sgsʲs.:($j).u₃,
+            ᶜρʲs.:($j), ᶜq_tot_nonnegʲs.:($j), ᶜTʲs.:($j), ᶠlg,
+            ; maxregs = Val(64),
+        ) do ᶜsgsʲ, ᶜSʲ, ᶠu₃ʲ, ᶜρʲ, ᶜq_tot_nonnegʲ, ᶜTʲ, ᶠlg
+            ᶜwʲ = @. lazy(ᶜinterp(get_physical_w(ᶠu₃ʲ, ᶠlg)))
+            @. ᶜSʲ = microphysics_tendencies_1m(
+                ᶜρʲ, ᶜq_tot_nonnegʲ, ᶜsgsʲ.q_lcl, ᶜsgsʲ.q_icl, ᶜsgsʲ.q_rai,
+                ᶜsgsʲ.q_sno, ᶜTʲ, ᶜwʲ, cmp_i, thp, dtγ, nsubs,
+            )
+            ᶜq_lcl = @. max(zero(ϵ), ᶜsgsʲ.q_lcl + dtγ * ᶜSʲ.dq_lcl_dt)
+            ᶜq_icl = @. max(zero(ϵ), ᶜsgsʲ.q_icl + dtγ * ᶜSʲ.dq_icl_dt)
+            ᶜq_rai = @. max(zero(ϵ), ᶜsgsʲ.q_rai + dtγ * ᶜSʲ.dq_rai_dt)
+            ᶜq_sno = @. max(zero(ϵ), ᶜsgsʲ.q_sno + dtγ * ᶜSʲ.dq_sno_dt)
+            ᶜratio = @. condensate_rescale_ratio(
+                ᶜq_lcl + ᶜq_icl + ᶜq_rai + ᶜq_sno, ᶜsgsʲ.q_tot, ϵ,
+            )
+            @. ᶜsgsʲ.q_lcl = ᶜq_lcl * ᶜratio
+            @. ᶜsgsʲ.q_icl = ᶜq_icl * ᶜratio
+            @. ᶜsgsʲ.q_rai = ᶜq_rai * ᶜratio
+            @. ᶜsgsʲ.q_sno = ᶜq_sno * ᶜratio
+        end
     end
     return nothing
 end

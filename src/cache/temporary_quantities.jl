@@ -33,12 +33,15 @@ function implicit_temporary_quantities(Y, atmos)
         ᶜtemp_scalar_2 = Fields.Field(FT, center_space), # ᶜKᵥʲ
         ᶜtemp_scalar_3 = Fields.Field(FT, center_space), # ᶜK_h_scaled
         ᶜtemp_scalar_4 = Fields.Field(FT, center_space), # ᶜq_icl (in surface conditions)
-        ᶜtemp_scalar_5 = Fields.Field(FT, center_space), # updraft sedimentation mass rate in sgs_ρa_implicit_tendency!
-        ᶜtemp_scalar_6 = Fields.Field(FT, center_space), # column max of wʲ in updraft_sedimentation_rate!
-        temp_data = Fields.field_values(Fields.Field(FT, center_space)), # column max of wʲ in updraft_sedimentation_rate!
+        ᶜtemp_scalar_5 = Fields.Field(FT, center_space), # ᶜq_sno⁰ of the SGS-quadrature microphysics inputs
+        ᶜtemp_scalar_6 = Fields.Field(FT, center_space), # ᶜλ⁰ of the SGS-quadrature microphysics inputs
+        temp_data = Fields.field_values(Fields.Field(FT, center_space)), # ᶜmu_S⁰ of the SGS-quadrature microphysics inputs
         ᶠtemp_CT3 = Fields.Field(CT3{FT}, face_space), # ᶠuₕ³
         ᶜtemp_UVWxUVW = Fields.Field(typeof(uvw_vec * uvw_vec'), center_space), # ᶜτ_smag in the implicit Smagorinsky tendency
         ᶠtemp_UVWxUVW = Fields.Field(typeof(uvw_vec * uvw_vec'), face_space), # ᶠstrain_rate
+        # The flag of the dual `ᶜupdraft_sedimentation_rate`, so that the dual
+        # evaluations of the Jacobian do not reset the flag of the regular rate
+        updraft_sedimentation_rate_is_stale = Base.RefValue(true),
     )
 end
 
@@ -206,6 +209,10 @@ function temporary_quantities(
         # set the flags and the readers reset them (`ensure_1m_tendencies!`).
         sgs_moments_are_stale = Base.RefValue(false),
         implicit_1m_tendency_is_stale = Base.RefValue(false),
+        # Whether `ᶜupdraft_sedimentation_rate` is out of date: the implicit
+        # cache sets the flag and its readers reset it
+        # (`ensure_updraft_sedimentation_rate!`).
+        updraft_sedimentation_rate_is_stale = Base.RefValue(true),
         # DSS buffer for the element-filtered gradient invariant of the geometric SGS
         # variance (`hgrad_invariant!`); `nothing` on spaces that need no DSS (single columns).
         ᶜscalar_dss_buffer = (uses_covariances(atmos) && do_dss(center_space)) ?

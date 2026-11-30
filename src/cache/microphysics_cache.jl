@@ -76,22 +76,23 @@ long as it is small but safely above underflow.
 Base.@assume_effects :foldable ϵ_numerics(FT) = cbrt(floatmin(FT))
 
 """
-    fill_column_max!(ᶜw_max, ᶜw)
+    running_column_max(ᶜw)
 
-Fill `ᶜw_max[i]` with the running maximum of `ᶜw` over the levels at and above
-cell `i` (`max_{j ≥ i} ᶜw[j]`), using one top-down sweep of
-`Operators.column_accumulate!`. At the top this is just `ᶜw[top]`; at the
-bottom it is the full column max. Used by the implicit sedimentation
-Jacobian (`update_sedimentation_jacobian!`, `update_sgs_advection_jacobian!`)
-as a cheap overestimate of the upwind-donor rain velocity that stays nonzero
-wherever rain exists anywhere above the current cell — enough to keep the
-receiver-cell super-diagonal from collapsing without the cost of a second
-sweep to flatten the result to a true scalar column max. Device-portable
-(CPU/GPU).
+A temporary of a column loop that holds the running maximum of the column `ᶜw`
+over the levels at and above each cell `i` (`max_{j ≥ i} ᶜw[j]`), from one
+top-down sweep of `Operators.column_accumulate!`. At the top this is just
+`ᶜw[top]`; at the bottom it is the full column max. Used by the implicit
+sedimentation Jacobian (`update_sedimentation_jacobian!`,
+`update_sgs_advection_jacobian!`) and `updraft_sedimentation_rate!` as a cheap
+overestimate of the upwind-donor rain velocity that stays nonzero wherever rain
+exists anywhere above the current cell — enough to keep the receiver-cell
+super-diagonal from collapsing without the cost of a second sweep to flatten the
+result to a true scalar column max.
 """
-function fill_column_max!(ᶜw_max, ᶜw)
+@inline function running_column_max(ᶜw)
+    ᶜw_max = register_copy(ᶜw)
     Operators.column_accumulate!(max, ᶜw_max, ᶜw; reverse = true)
-    return nothing
+    return ᶜw_max
 end
 
 """
@@ -327,6 +328,7 @@ function set_precipitation_velocities!(
         ((ᶜwₗ, ᶜwₗʲs), (ᶜwᵢ, ᶜwᵢʲs), (ᶜwᵣ, ᶜwᵣʲs), (ᶜwₛ, ᶜwₛʲs)), ᶜwₕhₜ,
         Y.c, ᶜΦ, ᶜTʲs, ᶜρʲs, ᶜuʲs, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜu⁰,
         ᶜcloud_fraction⁰, ᶜa_p,
+        ; maxregs = Val(48),
     ) do ᶜw_pairs, ᶜwₕhₜ,
     Yc, ᶜΦ, ᶜTʲs, ᶜρʲs, ᶜuʲs, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜu⁰,
     ᶜcloud_fraction⁰, ᶜa_p
@@ -1030,6 +1032,21 @@ state_dependent_precipitation_velocities(::NonEquilibriumMicrophysics1M, atmos) 
     )
 
 """
+    explicit_cache_sets_precipitation_velocities(atmos, params)
+
+Whether `set_explicit_precomputed_quantities!` sets the sedimentation velocities
+and surface precipitation fluxes of a non-equilibrium scheme, overwriting those of
+`update_implicit_microphysics_cache!` before anything reads them: when the
+velocities are state-independent or read the cloud or precipitation fraction.
+"""
+explicit_cache_sets_precipitation_velocities(atmos, params) =
+    atmos.microphysics_model isa NonEquilibriumMicrophysics && (
+        !state_dependent_precipitation_velocities(atmos) ||
+        sedimentation_reads_cloud_fraction(atmos, params) ||
+        sedimentation_reads_precip_fraction(atmos, params)
+    )
+
+"""
     has_implicit_1m_microphysics(p)
 
 Whether the implicit 1M tendency is active: 1M microphysics with at least one
@@ -1361,10 +1378,14 @@ function set_environment_1m_tendency!(
     else
         (; ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα, ᶜsgs_moments, ᶜprecip_frac) = p.precomputed
         opts = sgs_microphysics_options(p.params)
-        DataLayouts.foreach_point(
+        # Slabs rather than points, so that each warp runs the points of one
+        # element at two levels, which take the same branches of the quadrature
+        # more often than the levels of a column.
+        DataLayouts.foreach_slab(
             ᶜmp_tendency⁰, ᶜρ⁰, ᶜT⁰, ᶜw⁰_src, ᶜq_tot_nonneg⁰,
             ᶜq_lcl⁰, ᶜq_icl⁰, ᶜq_rai⁰, ᶜq_sno⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq,
             ᶜsgs_moments, ᶜα, ᶜλ⁰, ᶜmu_S⁰, ᶜprecip_frac,
+            ; maxregs = Val(72),
         ) do ᶜmp_tendency⁰, ᶜρ⁰, ᶜT⁰, ᶜw⁰_src, ᶜq_tot_nonneg⁰,
         ᶜq_lcl⁰, ᶜq_icl⁰, ᶜq_rai⁰, ᶜq_sno⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq,
         ᶜsgs_moments, ᶜα, ᶜλ⁰, ᶜmu_S⁰, ᶜprecip_frac
@@ -1740,13 +1761,16 @@ function set_updraft_microphysics_tendency_cache!(
     cmp = CAP.microphysics_1m_params(p.params)
     nsubs = mp1m.n_substeps
 
-    DataLayouts.foreach_point(
+    # Slabs rather than points, as in `set_environment_1m_tendency!`, so that
+    # the points of a warp take the same microphysics branches more often.
+    DataLayouts.foreach_slab(
         Y.c,
         ᶜuʲs,
         ᶜmp_tendencyʲs,
         ᶜρʲs,
         ᶜq_tot_nonnegʲs,
         ᶜTʲs,
+        ; maxregs = Val(64),
     ) do Yc, ᶜuʲs, ᶜmp_tendencyʲs, ᶜρʲs, ᶜq_tot_nonnegʲs, ᶜTʲs
         for j in 1:n_mass_flux_subdomains(tm)
             ᶜwʲ_air = @inline @. lazy(w_component(WVec(ᶜuʲs.:($$j))))

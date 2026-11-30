@@ -2,7 +2,7 @@
 
 julia_version = "1.13.3"
 manifest_format = "2.1"
-project_hash = "8604918d4075cb7da621fc30b34b29b5fc592e3b"
+project_hash = "1ac43acde4e0b0fca32b6973fe0491824cf60a0c"
 
 [[deps.ADTypes]]
 deps = ["PrecompileTools"]
@@ -446,10 +446,10 @@ version = "0.6.13"
 
 [[deps.ClimaCore]]
 deps = ["Adapt", "BandedMatrices", "BlockArrays", "ClimaComms", "ClimaInterpolations", "CubedSphere", "DataStructures", "ForwardDiff", "GaussQuadrature", "GilbertCurves", "HDF5", "InteractiveUtils", "IntervalSets", "KrylovKit", "LLVM", "LazyBroadcast", "LinearAlgebra", "MultiBroadcastFusion", "NVTX", "PkgVersion", "Random", "RootSolvers", "SparseArrays", "StaticArrays", "Statistics", "UnrolledUtilities"]
-git-tree-sha1 = "1befc274efc078d6a056b003e1d1472a0a9cbd58"
+git-tree-sha1 = "fed3729a1cc896f9486f9b026f7fd3e08a2b731f"
 registries = "General"
 uuid = "d414da3d-4745-48bb-8d80-42e94e092884"
-version = "1.0.8"
+version = "1.0.10"
 
     [deps.ClimaCore.extensions]
     ClimaCoreCUDAExt = "CUDA"
@@ -1678,10 +1678,9 @@ uuid = "4af54fe1-eca0-43a8-85a7-787d91b784e3"
 version = "1.11.0"
 
 [[deps.LazyBroadcast]]
-git-tree-sha1 = "6d2586dfde8b989198181fe21b8b6d0a42787ab8"
-registries = "General"
+git-tree-sha1 = "3464b4d939a94c552c3544e14866193dda776600"
 uuid = "9dccce8e-a116-406d-9fcc-a88ed4f510c8"
-version = "1.0.0"
+version = "1.1.0"
 
 [[deps.LazyJLLWrappers]]
 deps = ["Artifacts", "Libdl", "Pkg", "Preferences", "TOML"]

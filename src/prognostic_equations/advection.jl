@@ -707,6 +707,21 @@ function foreach_updraft_sedimentation(f, Y, p, j)
 end
 
 """
+    sgs_sedimentation_face_velocity(atmos, χ_name)
+
+The function that gives the face flux velocity of the sedimentation operator `M_μ`
+of the updraft species `χ_name` from its terminal velocity in a column loop: the
+running column max for cloud ice, rain, snow, and rain number, so that the
+superdiagonal does not collapse where the species is empty, and `identity` for
+uniform velocities and the cloud liquid species (`CFL_sed ≪ 1`).
+"""
+sgs_sedimentation_face_velocity(atmos, χ_name) =
+    (
+        χ_name == @name(q_icl) || χ_name == @name(q_rai) ||
+        χ_name == @name(q_sno) || χ_name == @name(n_rai)
+    ) && !has_uniform_terminal_velocity(atmos, χ_name) ? running_column_max : identity
+
+"""
     updraft_sedimentation_rate!(ᶜr, Y, p, j, dtγ)
 
 Overwrite `ᶜr` with the sedimentation mass source rate [s⁻¹] of updraft `j`
@@ -729,54 +744,58 @@ The step is linear, so it is solved for the rate `r_μ = Δq_μ / dtγ` directly
 `(I - ρ̂⁻¹ M_μ) r_μ = ρ̂⁻¹ vtt_μ`, which also holds at `dtγ = 0` (explicit
 schemes), where `M_μ` vanishes and `r_μ = ρ̂⁻¹ vtt_μ`. Row `i` is solved as
 `r_μ[i] = b_μ[i] + c_μ[i] r_μ[i+1]`. The species are taken in pairs: a column
-loop writes the offset `b` and the factor `c` of both species of a pair, and
-one sweep solves both and adds their `r_μ` to `ᶜr`, in the order of
-`sedimenting_sgs_mass_names`. Writes
-`ᶜtemp_scalar`, `ᶜtemp_scalar_2`, `ᶜtemp_scalar_3`, and `ᶜtemp_scalar_4` in
-`p.scratch`, and the running column max of the terminal velocity of cloud ice,
-rain, and snow (the face flux velocity of `M_μ`) of the first and second species
-of a pair in `ᶜtemp_scalar_6` and `temp_data`, so `ᶜr` must be a different
-field. Supports a single updraft. Returns `nothing`.
+loop computes the offset `b` and the factor `c` of both species of a pair, and
+solves both in one sweep that adds their `r_μ` to `ᶜr`, in the order of
+`sedimenting_sgs_mass_names`. Supports a single updraft. Returns `nothing`.
 """
 function updraft_sedimentation_rate!(ᶜr, Y, p, j, dtγ)
     j == 1 || error("Updraft sedimentation supports a single updraft")
     (; ᶜρʲs) = p.precomputed
-    (; ᶜtemp_scalar, ᶜtemp_scalar_2, ᶜtemp_scalar_3, ᶜtemp_scalar_4) = p.scratch
     FT = eltype(p.params)
     consts = (one(FT), zero(FT), eps(FT), FT(dtγ), p.atmos.turbconv_model)
-    coefficients = ((ᶜtemp_scalar, ᶜtemp_scalar_2), (ᶜtemp_scalar_3, ᶜtemp_scalar_4))
-    ᶜw_maxes = (p.scratch.ᶜtemp_scalar_6, Fields.Field(p.scratch.temp_data, axes(Y.c)))
-    # (ᶜqʲ, ᶜwʲ, ᶜwʲ_jac, ᶜw_gs, ᶜρq_gs) of a species, where `ᶜwʲ_jac` is the
-    # face flux velocity of `M_μ`, which for cloud ice, rain, and snow is the
-    # running column max of `ᶜwʲ`, written to `ᶜwʲ_max`
-    function species(name, ᶜwʲ_max)
+    # (ᶜqʲ, ᶜwʲ, ᶜw_gs, ᶜρq_gs) of a species
+    function species(name)
         ρχ_name = get_ρχ_name(name)
-        ᶜwʲ =
-            MatrixFields.get_field(p.precomputed, sgs_sedimentation_velocity_name(name))
-        column_max =
-            (name == @name(q_icl) || name == @name(q_rai) || name == @name(q_sno)) &&
-            !has_uniform_terminal_velocity(p.atmos, name)
-        column_max && fill_column_max!(ᶜwʲ_max, ᶜwʲ)
         return (
             MatrixFields.get_field(Y.c.sgsʲs.:(1), name),
-            ᶜwʲ,
-            column_max ? ᶜwʲ_max : ᶜwʲ,
+            MatrixFields.get_field(p.precomputed, sgs_sedimentation_velocity_name(name)),
             MatrixFields.get_field(p.precomputed, sedimentation_velocity_name(ρχ_name)),
             MatrixFields.get_field(Y.c, ρχ_name),
         )
     end
-    # The species of a pair, whose column maxes are written right before its
-    # column loop, so that every pair stores them in `ᶜw_maxes`
-    pair_species(names) =
-        unrolled_map(species, names, ntuple(i -> ᶜw_maxes[i], Val(length(names))))
+    pair_species(names) = (
+        unrolled_map(species, names),
+        unrolled_map(name -> sgs_sedimentation_face_velocity(p.atmos, name), names),
+    )
     pairs = species_pairs(sedimenting_sgs_mass_names(Y))
     isempty(pairs) && (fill!(ᶜr, 0); return nothing)
-    args = (Y.c.sgsʲs.:(1).ρa, ᶜρʲs.:(1), p.core.ᶠ∂ξ³∂x³, coefficients, consts)
-    sedimentation_rate_pair!(ᶜr, nothing, pair_species(first(pairs)), args...)
+    args = (Y.c.sgsʲs.:(1).ρa, ᶜρʲs.:(1), p.core.ᶠ∂ξ³∂x³, consts)
+    sedimentation_rate_pair!(ᶜr, Returns(zero(FT)), pair_species(first(pairs))..., args...)
     MatrixFields.unrolled_foreach(Base.tail(pairs)) do names
-        sedimentation_rate_pair!(ᶜr, ᶜr, pair_species(names), args...)
+        sedimentation_rate_pair!(ᶜr, identity, pair_species(names)..., args...)
     end
     return nothing
+end
+
+"""
+    ensure_updraft_sedimentation_rate!(Y, p)
+
+Return `p.precomputed.ᶜupdraft_sedimentation_rate`, the sedimentation mass
+source rate of the updraft over the implicit stage length `p.dtγ`
+(`updraft_sedimentation_rate!`), evaluating it at `Y` when the implicit cache
+was updated after its last evaluation
+(`p.scratch.updraft_sedimentation_rate_is_stale`). The Newton residual
+(`sgs_ρa_implicit_tendency!`) and the Jacobian
+(`update_sgs_u₃_and_ρa_jacobian!`) read it at the same iterate, so it is
+evaluated once per iterate. Supports a single updraft.
+"""
+function ensure_updraft_sedimentation_rate!(Y, p)
+    ᶜr = p.precomputed.ᶜupdraft_sedimentation_rate
+    if p.scratch.updraft_sedimentation_rate_is_stale[]
+        updraft_sedimentation_rate!(ᶜr, Y, p, 1, p.dtγ)
+        p.scratch.updraft_sedimentation_rate_is_stale[] = false
+    end
+    return ᶜr
 end
 
 species_pairs(::Tuple{}) = ()
@@ -784,27 +803,26 @@ species_pairs(species::Tuple{Any}) = (species,)
 species_pairs(species::Tuple) =
     ((species[1], species[2]), species_pairs(Base.tail(Base.tail(species)))...)
 
-# One pair of species of `updraft_sedimentation_rate!`, whose rate is added to
-# `ᶜr_prev`, or to zero for the first pair (`nothing`).
+# One pair of species of `updraft_sedimentation_rate!`, whose rates are added to
+# `previous_rate(ᶜr)`: zero for the first pair, `ᶜr` otherwise.
 function sedimentation_rate_pair!(
     ᶜr,
-    ᶜr_prev,
+    previous_rate,
     pair,
+    face_velocities,
     ᶜρaʲ,
     ᶜρʲ,
     ᶠ∂ξ³∂x³,
-    coefficients,
     consts,
 )
     (one_FT, zero_FT, ε_area, dtγ, turbconv_model) = consts
-    pair_coefficients = ntuple(i -> coefficients[i], Val(length(pair)))
     DataLayouts.foreach_column(
-        ᶜρaʲ, ᶜρʲ, ᶠ∂ξ³∂x³, pair, pair_coefficients,
-    ) do ᶜρaʲ, ᶜρʲ, ᶠ∂ξ³∂x³, pair, pair_coefficients
+        ᶜr, ᶜρaʲ, ᶜρʲ, ᶠ∂ξ³∂x³, pair,
+    ) do ᶜr, ᶜρaʲ, ᶜρʲ, ᶠ∂ξ³∂x³, pair
         # The offset `rhs / diagonal` and the factor `-superdiagonal / diagonal` of row i
         # of the backward-Euler sedimentation step of each species, solved for the rate
         # Δq / dtγ, with right-hand side `ρ̂⁻¹ vtt`, diagonal `1 - ρ̂⁻¹ M[i, i]`, and
-        # superdiagonal `-ρ̂⁻¹ M[i, i+1]`, written to its coefficients
+        # superdiagonal `-ρ̂⁻¹ M[i, i+1]`
         ᶜJ = Fields.local_geometry_field(axes(ᶜρʲ)).J
         ᶠJ = Fields.local_geometry_field(axes(ᶠ∂ξ³∂x³)).J
         ᶜρaʲ = register_copy(ᶜρaʲ)
@@ -813,13 +831,14 @@ function sedimentation_rate_pair!(
         ᶜ∂a∂z = @. ᶜprecipdivᵥ(CT3(ᶠ∂ξ³∂x³ * (ᶠinterp(ᶜJ) / ᶠJ * ᶠtop_bias(ᶜa))))
         ᶜinv_ρ̂ = @. specific(one_FT, ᶜρaʲ, zero_FT, ᶜρʲ, turbconv_model)
         ᶠρ = @. ᶠinterp(ᶜρʲ * ᶜJ) / ᶠJ
-        MatrixFields.unrolled_foreach(
+        coefficients = unrolled_map(
             pair,
-            pair_coefficients,
-        ) do (ᶜqʲ, ᶜwʲ, ᶜwʲ_jac, ᶜw_gs, ᶜρq_gs), (ᶜoffset, ᶜfactor)
+            face_velocities,
+        ) do (ᶜqʲ, ᶜwʲ, ᶜw_gs, ᶜρq_gs), face_velocity
             @inline
             ᶜqʲ_pos = @. max(zero_FT, ᶜqʲ)
             ᶜwʲ = register_copy(ᶜwʲ)
+            ᶜwʲ_jac = face_velocity(ᶜwʲ)
             # Residual of the clamped grid-mean and updraft fluxes, the
             # environment flux ρ̂⁰w⁰q⁰
             ᶜresidual =
@@ -854,25 +873,27 @@ function sedimentation_rate_pair!(
                 -DiagonalMatrixRow(ᶜa) * ᶜprecipdivᵥ_matrix() * ᶠsed,
             ) + DiagonalMatrixRow(ᶜlateral_coeff)
             ᶜdiagonal = @. 1 - ᶜinv_ρ̂ * getindex(ᶜM, 0)
-            @. ᶜoffset = ᶜinv_ρ̂ * ᶜvtt / ᶜdiagonal
-            @. ᶜfactor = ᶜinv_ρ̂ * getindex(ᶜM, 1) / ᶜdiagonal
+            ᶜoffset = @. ᶜinv_ρ̂ * ᶜvtt / ᶜdiagonal
+            ᶜfactor = @. ᶜinv_ρ̂ * getindex(ᶜM, 1) / ᶜdiagonal
+            return (ᶜoffset, ᶜfactor)
         end
-    end
-    # One top-to-bottom sweep for the species of the pair, starting with a zero rate
-    # above the top cell, that writes `ᶜr_prev + Σ_μ r_μ` to `ᶜr`
-    rows = unrolled_map(c -> (@. lazy(tuple(c...))), pair_coefficients)
-    input = @. lazy(tuple(tuple(rows...), $(something(ᶜr_prev, zero_FT))))
-    Operators.column_accumulate!(
-        ᶜr,
-        input;
-        init = (unrolled_map(Returns(zero_FT), pair_coefficients), zero_FT),
-        reverse = true,
-        transform = last,
-    ) do (r_above, _), (rows, r_prev)
-        rμ = unrolled_map(r_above, rows) do rμ_above, (offset, factor)
-            offset + factor * rμ_above
+        # One top-to-bottom sweep for the species of the pair, starting with a zero
+        # rate above the top cell, that writes `previous_rate(ᶜr) + Σ_μ r_μ` to `ᶜr`
+        ᶜrows = unrolled_map(c -> (@. lazy(tuple(c...))), coefficients)
+        ᶜr_prev = previous_rate(ᶜr)
+        input = @. lazy(tuple(tuple(ᶜrows...), ᶜr_prev))
+        Operators.column_accumulate!(
+            ᶜr,
+            input;
+            init = (unrolled_map(Returns(zero_FT), coefficients), zero_FT),
+            reverse = true,
+            transform = last,
+        ) do (r_above, _), (rows, r_prev)
+            rμ = unrolled_map(r_above, rows) do rμ_above, (offset, factor)
+                offset + factor * rμ_above
+            end
+            return (rμ, unrolled_reduce(+, rμ, r_prev))
         end
-        return (rμ, unrolled_reduce(+, rμ, r_prev))
     end
     return nothing
 end

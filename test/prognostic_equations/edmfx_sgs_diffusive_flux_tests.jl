@@ -1,6 +1,7 @@
 #=
 Tests the EDMFX vertical SGS diffusive flux (`edmfx_sgs_diffusive_flux_tendency!`)
-and its implicit Jacobian (`update_diffusion_jacobian!`, `update_sgs_diffusion_and_entr_detr_jacobian!`):
+and its implicit Jacobian (`update_diffusion_and_sgs_mass_flux_jacobian!`,
+`update_sgs_advection_jacobian!`):
 - Draft cloud species diffuse down their own gradients; environment cloud liquid
   and ice carry the blended flux of `add_cloud_species_diffusionᵥ!`; rain and
   snow receive no `K_h` transport.
@@ -464,35 +465,39 @@ include("../test_helpers.jl")
 
     jac = CA.Jacobian(CA.ManualSparseJacobian(), Y, p.atmos)
     matrix = jac.cache.matrix
-    for state_name in (
-        @name(c.ρq_lcl),
+    # Without the SGS mass flux, the zeroed grid-mean block holds the diffusion
+    # alone.
+    fill!(parent(matrix[@name(c.ρq_lcl), @name(c.ρq_lcl)]), FT(0))
+    dtγ = FT(1.0)
+    eddy_diffusivities = CA.eddy_diffusivity_coefficients!(Y, p)
+    CA.update_diffusion_and_sgs_mass_flux_jacobian!(
+        matrix,
+        Y,
+        p,
+        dtγ,
+        CA.UseDerivative(),
+        CA.IgnoreDerivative(),
+        eddy_diffusivities,
+    )
+    # The updraft blocks hold the diffusion alone after subtracting the blocks
+    # without it, which also hold the advection, sedimentation, and surface
+    # boundary condition; the entrainment is zeroed.
+    p.precomputed.ᶜturb_entrʲs.:1 .= 0
+    p.precomputed.ᶜentr_vel_scaleʲs.:1 .= 0
+    p.precomputed.ᶜentr_nonvel_rateʲs.:1 .= 0
+    CA.fill_jacobian_updraft_velocity!(Y, p, dtγ)
+    updraft_names = (
         @name(c.sgsʲs.:(1).mse),
         @name(c.sgsʲs.:(1).q_tot),
         @name(c.sgsʲs.:(1).q_lcl),
     )
-        fill!(parent(matrix[state_name, state_name]), FT(0))
+    CA.update_sgs_advection_jacobian!(matrix, Y, p, dtγ, CA.IgnoreDerivative())
+    blocks_without_diffusion = map(name -> copy(matrix[name, name]), updraft_names)
+    CA.update_sgs_advection_jacobian!(matrix, Y, p, dtγ, CA.UseDerivative())
+    for (name, block_without_diffusion) in zip(updraft_names, blocks_without_diffusion)
+        block = matrix[name, name]
+        @. block = block - block_without_diffusion
     end
-    dtγ = FT(1.0)
-    eddy_diffusivities = CA.eddy_diffusivity_coefficients!(Y, p)
-    CA.update_diffusion_jacobian!(
-        matrix,
-        Y,
-        p,
-        dtγ,
-        CA.UseDerivative(),
-        eddy_diffusivities,
-    )
-    # Without entrainment, the updraft blocks hold the diffusion alone.
-    p.precomputed.ᶜturb_entrʲs.:1 .= 0
-    p.precomputed.ᶜentr_vel_scaleʲs.:1 .= 0
-    p.precomputed.ᶜentr_nonvel_rateʲs.:1 .= 0
-    CA.update_sgs_diffusion_and_entr_detr_jacobian!(
-        matrix,
-        Y,
-        p,
-        dtγ,
-        CA.UseDerivative(),
-    )
 
     # Verify that the Jacobian diagonal step on an interior cell k matches a
     # finite-difference perturbation of the diffusive tendency alone.

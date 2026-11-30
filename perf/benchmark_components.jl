@@ -85,7 +85,8 @@ function get_bench_items(
     jac_alg,
     jac_cache,
 )
-    (; topography_flag, diffusion_flag) = jac_cache.derivative_flags
+    (; topography_flag, diffusion_flag, sgs_mass_flux_flag) =
+        jac_cache.derivative_flags
     (; matrix) = jac_cache
     eddy_diffs =
         CA.use_derivative(diffusion_flag) ?
@@ -100,11 +101,20 @@ function get_bench_items(
             () -> CA.implicit_tendency!(Yₜ, Y, p, t),
         ),
         (
-            "  implicit_vertical_advection_tendency!",
-            () -> CA.implicit_vertical_advection_tendency!(Yₜ, Y, p, t),
+            "  implicit_vertical_transport_tendency!",
+            () -> CA.implicit_vertical_transport_tendency!(
+                Yₜ,
+                Y,
+                p,
+                CA.microphysics_column_fields(
+                    p,
+                    p.atmos.microphysics_model,
+                    p.atmos.turbconv_model,
+                ),
+            ),
         ),
         (
-            "    vertical_advection_of_water_tendency!",
+            "  vertical_advection_of_water_tendency!",
             () -> CA.vertical_advection_of_water_tendency!(Yₜ, Y, p, t),
         ),
         (
@@ -139,18 +149,8 @@ function get_bench_items(
             ),
         ),
         (
-            "  edmfx_entr_detr_tendency!",
-            () -> CA.edmfx_entr_detr_tendency!(
-                Yₜ,
-                Y,
-                p,
-                t,
-                p.atmos.turbconv_model,
-            ),
-        ),
-        (
-            "  edmfx_sgs_mass_flux_tendency!",
-            () -> CA.edmfx_sgs_mass_flux_tendency!(
+            "  edmfx_entr_and_mass_flux_tendency!",
+            () -> CA.edmfx_entr_and_mass_flux_tendency!(
                 Yₜ,
                 Y,
                 p,
@@ -169,11 +169,14 @@ function get_bench_items(
             ),
         ),
         (
-            "  sgs_u₃ + sgs_ρa implicit_tendency!",
-            () -> begin
-                CA.sgs_u₃_implicit_tendency!(Yₜ, Y, p, t, p.atmos.turbconv_model)
-                CA.sgs_ρa_implicit_tendency!(Yₜ, Y, p, t, p.atmos.turbconv_model)
-            end,
+            "  implicit_u₃_and_updraft_tendency!",
+            () -> CA.implicit_u₃_and_updraft_tendency!(
+                Yₜ,
+                Y,
+                p,
+                t,
+                p.atmos.turbconv_model,
+            ),
         ),
         (
             "set_implicit_precomputed_quantities! (total)",
@@ -276,10 +279,6 @@ function get_bench_items(
             () -> CA.surface_flux_tendency!(Yₜ, Y, p, t),
         ),
         (
-            "  edmfx_tke_tendency!",
-            () -> CA.edmfx_tke_tendency!(Yₜ, Y, p, t, p.atmos.turbconv_model),
-        ),
-        (
             "initialize_implicit_stage_problem!",
             () -> CA.initialize_implicit_stage_problem!(Y, p, p.dt),
         ),
@@ -295,6 +294,7 @@ function get_bench_items(
                 p,
                 p.dt,
                 topography_flag,
+                sgs_mass_flux_flag,
             ),
         ),
         (
@@ -302,38 +302,20 @@ function get_bench_items(
             () -> CA.update_sedimentation_jacobian!(matrix, Y, p, p.dt),
         ),
         (
-            "  update_diffusion_jacobian!",
-            () -> CA.update_diffusion_jacobian!(
+            "  update_diffusion_and_sgs_mass_flux_jacobian!",
+            () -> CA.update_diffusion_and_sgs_mass_flux_jacobian!(
                 matrix,
                 Y,
                 p,
                 p.dt,
                 diffusion_flag,
+                sgs_mass_flux_flag,
                 eddy_diffs,
             ),
         ),
         (
             "  update_sgs_advection_jacobian!",
-            () -> CA.update_sgs_advection_jacobian!(matrix, Y, p, p.dt),
-        ),
-        (
-            "  update_sgs_diffusion_and_entr_detr_jacobian!",
-            () -> CA.update_sgs_diffusion_and_entr_detr_jacobian!(
-                matrix,
-                Y,
-                p,
-                p.dt,
-                diffusion_flag,
-            ),
-        ),
-        (
-            "  update_sgs_boundary_condition_jacobian!",
-            () ->
-                CA.update_sgs_boundary_condition_jacobian!(matrix, Y, p, p.dt),
-        ),
-        (
-            "  update_sgs_massflux_jacobian!",
-            () -> CA.update_sgs_massflux_jacobian!(
+            () -> CA.update_sgs_advection_jacobian!(
                 matrix,
                 Y,
                 p,
