@@ -3,8 +3,59 @@ import Thermodynamics as TD
 import CloudMicrophysics.Parameters as CMP
 import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
 import CloudMicrophysics.Microphysics0M as CM0
+import CloudMicrophysics.Microphysics1M as CM1
 import CloudMicrophysics.AerosolModel as CMAM
 import CloudMicrophysics.AerosolActivation as CMAA
+
+"""
+    ColdIceSnowAccretion <: CMP.MicrophysicsOption
+
+Temperature-gated cloud-ice to snow accretion option for 1-moment
+microphysics:
+
+    E_is(T) = e_0,                                          T ≥ T_ref
+    E_is(T) = max(e_min, e_0 * exp(slope * (T - T_ref))),   T < T_ref
+
+where `(; e, T_ref, slope, e_min)` are stored once at startup in
+`mp.process_params.cloud_ice_snow_accretion` (`sizeof(mp) == 0 B`, zero
+per-call allocations). Exact `0-ULP` parity with `CMP.CloudIceSnowAccretion`
+for `T ≥ T_ref`.
+"""
+struct ColdIceSnowAccretion <: CMP.MicrophysicsOption end
+@inline CMP.process_field(::ColdIceSnowAccretion) = :cloud_ice_snow_accretion
+@inline CMP.expected_process_params(::Type{ColdIceSnowAccretion}) =
+    (:e, :T_ref, :slope, :e_min)
+
+@inline function CM1.accretion(
+    opt::ColdIceSnowAccretion,
+    mp,
+    tps,
+    micro,
+    thermo,
+    sd = CM1.size_distr_parameters(mp, micro, thermo),
+)
+    (; e, T_ref, slope, e_min) = CMP.process_params(mp, opt)
+    T = thermo.T
+    FT = typeof(T)
+    ΔT = min(zero(FT), T - FT(T_ref))
+    e_eff = ifelse(
+        T >= FT(T_ref),
+        FT(e),
+        max(FT(e_min), FT(e) * exp(FT(slope) * ΔT)),
+    )
+    return CM1.accretion(
+        mp.cloud.ice,
+        mp.precip.snow,
+        mp.terminal_velocity.snow,
+        e_eff,
+        micro.q_icl,
+        micro.q_sno,
+        thermo.ρ,
+        sd.n0_sno,
+        sd.v0_sno,
+        sd.λ_inv_sno,
+    )
+end
 
 # Import SGS quadrature utilities
 using ..ClimaAtmos: integrate_over_sgs
