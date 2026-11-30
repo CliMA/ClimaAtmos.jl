@@ -296,6 +296,24 @@ On DG spaces the gradients include the central face lifting.
 """
 function compute_strain_rate_center_horizontal(ᶜu)
     axis_uvw = (Geometry.UVWAxis(),)
+    if is_dg_horizontal(axes(ᶜu))
+        FT = Spaces.undertype(axes(ᶜu))
+        ᶜuvw = @. UVW(ᶜu)
+        lift(ᶜχ) = Operators.lifting_correction(
+            Operators.central_gradient_lift,
+            Geometry.UVVector{FT},
+            ᶜχ,
+        )
+        ᶜL₁ = lift(ᶜuvw.components.data.:1)
+        ᶜL₂ = lift(ᶜuvw.components.data.:2)
+        ᶜL₃ = lift(ᶜuvw.components.data.:3)
+        # rows: gradient direction, columns: velocity component
+        ᶜ∇u = @. Geometry.project(axis_uvw, gradₕ(ᶜuvw)) +
+           Geometry.outer(UVW(ᶜL₁), UVW(FT(1), FT(0), FT(0))) +
+           Geometry.outer(UVW(ᶜL₂), UVW(FT(0), FT(1), FT(0))) +
+           Geometry.outer(UVW(ᶜL₃), UVW(FT(0), FT(0), FT(1)))
+        return @. lazy(symmetric_part(ᶜ∇u))
+    end
     return @. lazy(symmetric_part(Geometry.project(axis_uvw, gradₕ(UVW(ᶜu)))))
 end
 
