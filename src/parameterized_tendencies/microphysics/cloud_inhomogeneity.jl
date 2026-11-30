@@ -345,28 +345,145 @@ end
 set_sw_cloud_optical_depth_factor!(ᶜχ, Y, p, cloud_model, turbconv_model) =
     fill!(ᶜχ, one(eltype(ᶜχ)))
 
+"""
+    boutle2014_fsd(Δx_km, cf)
+
+Scale-aware layer fractional standard deviation `f_B14(Δx_km, c)` [-] of
+in-cloud condensate from Boutle et al. (2014, QJRMS, Eq. 4) for horizontal
+grid scale `Δx_km` [km] and grid-cell total cloud fraction `cf` [-]. Clamps
+`cf` to `[10⁻⁴, 1]` so the expression is smooth and strictly positive on all
+cloudy cells.
+"""
+@inline function boutle2014_fsd(Δx_km::FT, cf_in::FT) where {FT}
+    c = clamp(cf_in, FT(1e-4), one(FT))
+    xc = Δx_km * c
+    Φ_c = xc^FT(0.33) * ((FT(0.06) * xc)^FT(1.5) + one(FT))^FT(-0.17)
+    b = FT(0.45) - FT(0.25) * c - FT(0.09) * c^20
+    return b * Φ_c
+end
+
+"""
+    boutle2014_optical_depth_factor(cf, q_liq, q_ice, a_up, Δx_km, phase_split)
+
+Effective-thickness factor `χ ∈ (0, 1]` [-] for the non-double-counted
+Boutle (2014) + Hill (2015) total-layer inhomogeneity closure. Evaluates
+`f_tot = (1 + 0.5 f_up) f_B14(Δx_km, cf)` with `f_up = clamp(a_up / max(cf, ε), 0, 1)`
+directly as the grid-cell total FSD (bypassing the updraft-environment mixture
+formula so between-component variance is not double-counted). With
+`phase_split = Val(true)` (`"boutle2014_phase"`), blends `f_tot²` on grid-mean
+cloud liquid with Shonk et al. (2010) `0.75² = 0.5625` on grid-mean cloud ice.
+Returns `1` where the cell has no cloud cover or cloud condensate.
+"""
+@inline function boutle2014_optical_depth_factor(
+    cf::FT,
+    q_liq::FT,
+    q_ice::FT,
+    a_up::FT,
+    Δx_km::FT,
+    ::Val{P},
+) where {FT, P}
+    f_B14 = boutle2014_fsd(Δx_km, cf)
+    f_up = clamp(a_up / max(cf, eps(FT)), zero(FT), one(FT))
+    f_tot = (one(FT) + FT(0.5) * f_up) * f_B14
+    q_l = max(q_liq, zero(FT))
+    q_i = max(q_ice, zero(FT))
+    q_cld = q_l + q_i
+    rv_tot = if P
+        f_liq = clamp(q_l / max(q_cld, floatmin(FT)), zero(FT), one(FT))
+        f_liq * (f_tot * f_tot) + (one(FT) - f_liq) * FT(0.5625)
+    else
+        f_tot * f_tot
+    end
+    χ = exp(log_gamma_effective_thickness(inv(max(rv_tot, floatmin(FT)))))
+    return ifelse(
+        (cf > zero(FT)) & (q_cld > floatmin(FT)),
+        clamp(χ, zero(FT), one(FT)),
+        one(FT),
+    )
+end
+
+@inline boutle2014_optical_depth_factor(
+    cf::FT, q_liq::FT, q_ice::FT, a_up::FT, Δx_km::FT,
+) where {FT} =
+    boutle2014_optical_depth_factor(cf, q_liq, q_ice, a_up, Δx_km, Val(false))
+
+@inline boutle2014_phase_optical_depth_factor(
+    cf::FT, q_liq::FT, q_ice::FT, a_up::FT, Δx_km::FT,
+) where {FT} =
+    boutle2014_optical_depth_factor(cf, q_liq, q_ice, a_up, Δx_km, Val(true))
+
+"""
+    _updraft_cloud_area!(ᶜa_up, ᶜcf_upʲ, Y, p, thermo_params, turbconv_model)
+
+Sum the cloudy updraft area fractions `Σ_j a_j cf_upʲ` into `ᶜa_up` using
+`ᶜcf_upʲ` as per-updraft scratch; returns `0` when `turbconv_model` is not
+`PrognosticEDMFX`.
+"""
+function _updraft_cloud_area!(
+    ᶜa_up, ᶜcf_upʲ, Y, p, thermo_params, turbconv_model,
+)
+    return zero(eltype(p.params))
+end
+
+function _updraft_cloud_area!(
+    ᶜa_up, ᶜcf_upʲ, Y, p, thermo_params, ::PrognosticEDMFX{N},
+) where {N}
+    FT = eltype(p.params)
+    microphysics_model = p.atmos.microphysics_model
+    @. ᶜa_up = zero(FT)
+    for j in 1:N
+        _, ᶜaʲ = _updraft_cloud_condensate_and_area!(
+            ᶜcf_upʲ, Y, p, j, thermo_params, microphysics_model,
+        )
+        @. ᶜa_up += ᶜaʲ
+    end
+    return ᶜa_up
+end
+
 function set_sw_cloud_optical_depth_factor!(
     ᶜχ, Y, p, ::QuadratureCloud, turbconv_model,
 )
     FT = eltype(p.params)
-    rv_floor = FT(CAP.cloud_condensate_relative_variance_floor(p.params))
     thermo_params = CAP.thermodynamics_params(p.params)
     microphysics_model = p.atmos.microphysics_model
     (; ᶜcloud_fraction) = p.precomputed
-    ᶜa⁰ = _env_area_fraction(Y, p, thermo_params, turbconv_model)
-    ᶜq_lcl, ᶜq_icl =
-        _get_condensate_means(Y, p, turbconv_model, microphysics_model)
-    ᶜa_up, ᶜaq_up, ᶜaq2_up, ᶜalnq_up = _updraft_cloud_moments!(
+    inhom_model = CAP.cloud_inhomogeneity_model(p.params)
+    Δx_h = FT(horizontal_filter_scale(axes(Y.c)))
+    if inhom_model === CAP.TruncatedGaussianInhomogeneity || !isfinite(Δx_h)
+        rv_floor = FT(CAP.cloud_condensate_relative_variance_floor(p.params))
+        ᶜa⁰ = _env_area_fraction(Y, p, thermo_params, turbconv_model)
+        ᶜq_lcl, ᶜq_icl =
+            _get_condensate_means(Y, p, turbconv_model, microphysics_model)
+        ᶜa_up, ᶜaq_up, ᶜaq2_up, ᶜalnq_up = _updraft_cloud_moments!(
+            p.scratch.ᶜtemp_scalar_2,
+            p.scratch.ᶜtemp_scalar_3,
+            p.scratch.ᶜtemp_scalar_4,
+            p.scratch.ᶜtemp_scalar_5,
+            p.scratch.ᶜtemp_scalar,
+            Y, p, thermo_params, rv_floor, turbconv_model,
+        )
+        @. ᶜχ = cloud_optical_depth_factor(
+            ᶜcloud_fraction, ᶜa⁰, ᶜq_lcl + ᶜq_icl, ᶜa_up, ᶜaq_up, ᶜaq2_up,
+            ᶜalnq_up, rv_floor,
+        )
+        return nothing
+    end
+    Δx_km = min(Δx_h / FT(1000), FT(200))
+    ᶜq_lcl_cell, ᶜq_icl_cell =
+        _grid_mean_cloud_condensate(Y, p, microphysics_model)
+    ᶜa_up = _updraft_cloud_area!(
         p.scratch.ᶜtemp_scalar_2,
-        p.scratch.ᶜtemp_scalar_3,
-        p.scratch.ᶜtemp_scalar_4,
-        p.scratch.ᶜtemp_scalar_5,
         p.scratch.ᶜtemp_scalar,
-        Y, p, thermo_params, rv_floor, turbconv_model,
+        Y, p, thermo_params, turbconv_model,
     )
-    @. ᶜχ = cloud_optical_depth_factor(
-        ᶜcloud_fraction, ᶜa⁰, ᶜq_lcl + ᶜq_icl, ᶜa_up, ᶜaq_up, ᶜaq2_up,
-        ᶜalnq_up, rv_floor,
-    )
+    if inhom_model === CAP.Boutle2014PhaseInhomogeneity
+        @. ᶜχ = boutle2014_phase_optical_depth_factor(
+            ᶜcloud_fraction, ᶜq_lcl_cell, ᶜq_icl_cell, ᶜa_up, Δx_km,
+        )
+    else
+        @. ᶜχ = boutle2014_optical_depth_factor(
+            ᶜcloud_fraction, ᶜq_lcl_cell, ᶜq_icl_cell, ᶜa_up, Δx_km,
+        )
+    end
     return nothing
 end

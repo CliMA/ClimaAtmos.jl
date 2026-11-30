@@ -6,6 +6,9 @@ paths passed to radiation.
 
 using Test
 import ClimaAtmos as CA
+import ClimaAtmos.Parameters as CAP
+import ClimaCore: Fields
+import ClimaParams as CP
 
 @testset "Cloud inhomogeneity: $FT" for FT in (Float32, Float64)
     γ_E = FT(Base.MathConstants.eulergamma)
@@ -159,5 +162,203 @@ import ClimaAtmos as CA
             a_up * cf_up, a_env, zero(FT), [a_up * cf_up], [q_up], rv_floor;
             rvs = [rv_up],
         ) ≈ exp(L(1 / rv_up)) rtol = FT(1e-4)
+    end
+
+    @testset "Boutle (2014) + Hill (2015) B1_obs_total closure" begin
+        L = CA.log_gamma_effective_thickness
+
+        # Parameter defaults, TOML string parsing, validation, and isbits safety
+        p_def = CA.ClimaAtmosParameters(CP.create_toml_dict(FT))
+        @test CAP.cloud_inhomogeneity_model(p_def) ===
+              CAP.TruncatedGaussianInhomogeneity
+        @test isbitstype(typeof(CAP.sgs_quadrature_params(p_def)))
+
+        for (mode_str, expected_enum) in (
+            ("truncated_gaussian", CAP.TruncatedGaussianInhomogeneity),
+            ("boutle2014", CAP.Boutle2014Inhomogeneity),
+            ("boutle2014_phase", CAP.Boutle2014PhaseInhomogeneity),
+        )
+            td = CP.create_toml_dict(FT)
+            td.data["cloud_inhomogeneity_model"] =
+                Dict{String, Any}("value" => mode_str, "type" => "string")
+            p_m = CA.ClimaAtmosParameters(td)
+            @test CAP.cloud_inhomogeneity_model(p_m) === expected_enum
+        end
+
+        td_bad = CP.create_toml_dict(FT)
+        td_bad.data["cloud_inhomogeneity_model"] =
+            Dict{String, Any}("value" => "invalid_mode", "type" => "string")
+        @test_throws ArgumentError CA.ClimaAtmosParameters(td_bad)
+
+        # Exact Boutle (2014) + Hill (2015) numerical bounds at 192.1 km (h16)
+        dx192 = FT(192.1)
+        f_ov = CA.boutle2014_fsd(dx192, one(FT))
+        @test f_ov ≈ FT(0.3331) rtol = FT(5e-3)
+        χ_ov = CA.boutle2014_optical_depth_factor(
+            one(FT), FT(1e-4), zero(FT), zero(FT), dx192, Val(false),
+        )
+        @test χ_ov ≈ FT(0.945) rtol = FT(5e-3)
+
+        # Sweep all (c, f_up) on [1e-4, 1] x [0, 1]: Gate 0 min(χ) >= 0.208 at 192.1 km
+        cfs = FT[1e-4, 1e-3, 1e-2, 0.05, 0.1, 0.12, 0.2, 0.5, 0.8, 0.95, 1.0]
+        f_env_max = maximum(c -> CA.boutle2014_fsd(dx192, c), cfs)
+        @test f_env_max ≈ FT(1.033) rtol = FT(1e-2)
+        min_χ_192 = minimum(
+            CA.boutle2014_optical_depth_factor(
+                c, FT(1e-4), zero(FT), f_up * c, dx192, Val(false),
+            ) for c in cfs for f_up in (FT(0), FT(0.5), FT(1))
+        )
+        @test min_χ_192 >= FT(0.207)
+        @test min_χ_192 ≈ FT(0.208) rtol = FT(1e-2)
+
+        # 139.7 km (h22) bound >= 0.242 and small-scale limit Δx -> 0 => χ -> 1
+        dx140 = FT(139.7)
+        min_χ_140 = minimum(
+            CA.boutle2014_optical_depth_factor(
+                c, FT(1e-4), zero(FT), c, dx140, Val(false),
+            ) for c in cfs
+        )
+        @test min_χ_140 >= FT(0.241)
+        @test CA.boutle2014_optical_depth_factor(
+            FT(0.2), FT(1e-4), zero(FT), zero(FT), FT(0.01), Val(false),
+        ) > FT(0.99)
+
+        # Clear cell / zero condensate => exact 1
+        @test CA.boutle2014_optical_depth_factor(
+            zero(FT), FT(1e-4), zero(FT), zero(FT), dx192, Val(false),
+        ) === one(FT)
+        @test CA.boutle2014_optical_depth_factor(
+            FT(0.5), zero(FT), zero(FT), zero(FT), dx192, Val(false),
+        ) === one(FT)
+
+        # Phase variant: pure liquid matches full (0 ULP even at tiny q_l = 1e-10),
+        # pure ice matches Shonk et al. (2010) FSD = 0.75 (rv = 0.5625)
+        χ_liq_full = CA.boutle2014_optical_depth_factor(
+            FT(0.3), FT(1e-10), zero(FT), FT(0.1), dx192, Val(false),
+        )
+        χ_liq_phase = CA.boutle2014_optical_depth_factor(
+            FT(0.3), FT(1e-10), zero(FT), FT(0.1), dx192, Val(true),
+        )
+        @test χ_liq_phase === χ_liq_full
+        χ_ice_phase = CA.boutle2014_optical_depth_factor(
+            FT(0.3), zero(FT), FT(1e-5), FT(0.1), dx192, Val(true),
+        )
+        @test χ_ice_phase ≈ exp(L(inv(FT(0.5625)))) rtol = FT(1e-5)
+
+        # Zero-allocation scalar kernel & type stability
+        alloc_b1 = let cf = FT(0.25), ql = FT(2e-4), qi = FT(5e-5), aup = FT(0.05)
+            f() = CA.boutle2014_optical_depth_factor(cf, ql, qi, aup, dx192, Val(true))
+            @test f() isa FT
+            @allocated f()
+        end
+        @test alloc_b1 == 0
+    end
+end
+
+@testset "B1_obs_total ColumnSpace 0-ULP and 3D sphere 1M/0M dispatch" begin
+    function make_b1_sim(config_mode::String, mp_mode::String, inhom_mode::String)
+        mktempdir() do tmpdir
+            toml_path = joinpath(tmpdir, "b1.toml")
+            write(
+                toml_path,
+                """
+                [cloud_inhomogeneity_model]
+                value = "$(inhom_mode)"
+                type = "string"
+                """,
+            )
+            d = Dict{String, Any}(
+                "config" => config_mode,
+                "FLOAT_TYPE" => "Float32",
+                "z_elem" => 12,
+                "z_max" => 15000.0,
+                "z_stretch" => false,
+                "dt" => "180secs",
+                "t_end" => "180secs",
+                "ode_algo" => "ARS222",
+                "rad" => "allsky",
+                "cloud_model" => "quadrature",
+                "microphysics_model" => mp_mode,
+                "turbconv" => "prognostic_edmfx",
+                "edmfx_entr_model" => "Generalized",
+                "edmfx_detr_model" => "Generalized",
+                "edmfx_sgs_mass_flux" => true,
+                "edmfx_sgs_diffusive_flux" => true,
+                "edmfx_nh_pressure" => true,
+                "edmfx_filter" => true,
+                "prognostic_tke" => true,
+                "use_sgs_quadrature" => true,
+                "sgs_distribution" => "gaussian",
+                "quadrature_order" => 3,
+                "implicit_diffusion" => true,
+                "toml" => [toml_path],
+                "output_default_diagnostics" => false,
+                "output_dir" => joinpath(tmpdir, "out"),
+            )
+            if config_mode == "sphere"
+                d["h_elem"] = 16
+                d["initial_condition"] = "MoistBaroclinicWave"
+                d["surface_setup"] = "DefaultExchangeCoefficients"
+            else
+                d["initial_condition"] = "TRMM_LBA"
+                d["surface_setup"] = "TRMM_LBA"
+            end
+            return CA.get_simulation(CA.AtmosConfig(d; job_id = "b1_unit"))
+        end
+    end
+
+    # 1. ColumnSpace (Δx_h = Inf): exact 0-ULP fallback to truncated_gaussian
+    sim_col_tg = make_b1_sim("column", "1M", "truncated_gaussian")
+    sim_col_b1 = make_b1_sim("column", "1M", "boutle2014")
+    sim_col_ph = make_b1_sim("column", "1M", "boutle2014_phase")
+    for sim in (sim_col_tg, sim_col_b1, sim_col_ph)
+        Y, p, t = sim.integrator.u, sim.integrator.p, sim.integrator.t
+        @. Y.c.sgsʲs.:(1).ρa = Float32(0.04) * Y.c.ρ
+        @. Y.c.sgsʲs.:(1).q_lcl = Float32(5e-4)
+        @. Y.c.ρq_lcl = Float32(2e-4) * Y.c.ρ
+        @. Y.c.ρq_icl = Float32(1e-4) * Y.c.ρ
+        CA.set_precomputed_quantities!(Y, p, t)
+        @. p.precomputed.ᶜcloud_fraction = Float32(0.35)
+        CA.set_sw_cloud_optical_depth_factor!(Y, p)
+    end
+    χ_col_tg =
+        Array(parent(sim_col_tg.integrator.p.radiation.ᶜsw_cloud_optical_depth_factor))
+    χ_col_b1 =
+        Array(parent(sim_col_b1.integrator.p.radiation.ᶜsw_cloud_optical_depth_factor))
+    χ_col_ph =
+        Array(parent(sim_col_ph.integrator.p.radiation.ᶜsw_cloud_optical_depth_factor))
+    @test χ_col_b1 == χ_col_tg
+    @test χ_col_ph == χ_col_tg
+
+    # 2. 3D sphere (h_elem=16, Δx_h ≈ 192.1 km): BOTH 1M and 0M (#1783 guard!)
+    for mp_mode in ("1M", "0M")
+        sim_b1 = make_b1_sim("sphere", mp_mode, "boutle2014")
+        sim_ph = make_b1_sim("sphere", mp_mode, "boutle2014_phase")
+        for sim in (sim_b1, sim_ph)
+            Y, p, t = sim.integrator.u, sim.integrator.p, sim.integrator.t
+            @. Y.c.sgsʲs.:(1).ρa = Float32(0.03) * Y.c.ρ
+            if mp_mode == "1M"
+                @. Y.c.sgsʲs.:(1).q_lcl = Float32(4e-4)
+                @. Y.c.ρq_lcl = Float32(1e-4) * Y.c.ρ
+                @. Y.c.ρq_icl = Float32(1e-4) * Y.c.ρ
+            end
+            CA.set_precomputed_quantities!(Y, p, t)
+            if mp_mode == "0M"
+                @. p.precomputed.ᶜq_liq = Float32(1e-4)
+                @. p.precomputed.ᶜq_ice = Float32(1e-4)
+            end
+            @. p.precomputed.ᶜcloud_fraction = Float32(0.25)
+            CA.set_sw_cloud_optical_depth_factor!(Y, p)
+        end
+        χ_b1 = Array(parent(sim_b1.integrator.p.radiation.ᶜsw_cloud_optical_depth_factor))
+        χ_ph = Array(parent(sim_ph.integrator.p.radiation.ᶜsw_cloud_optical_depth_factor))
+        @test all(isfinite, χ_b1)
+        @test all(isfinite, χ_ph)
+        @test minimum(χ_b1) >= Float32(0.207)
+        @test minimum(χ_ph) >= Float32(0.207)
+        @test maximum(χ_b1) <= Float32(1.0)
+        @test maximum(χ_ph) <= Float32(1.0)
+        # Mixed liquid+ice phase variant is more homogeneous than full Boutle at c=0.25
+        @test (sum(χ_ph .- χ_b1) / length(χ_b1)) > Float32(0.01)
     end
 end
