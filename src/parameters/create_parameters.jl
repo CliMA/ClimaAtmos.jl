@@ -162,6 +162,10 @@ function ClimaAtmosParameters(
         microphysics_model isa NonEquilibriumMicrophysics1M ?
         microphysics_model.processes.snow_deposition_sublimation :
         CM.Parameters.DepositionAndSublimation()
+    _vr =
+        microphysics_model isa NonEquilibriumMicrophysics1M ?
+        microphysics_model.processes.vapor_relaxation :
+        CM.Parameters.JointVaporRelaxation()
     _bulk_clf, _implicit_clf = _split_formation(_clf, implicit_microphysics)
     _bulk_cif, _implicit_cif = _split_formation(_cif, implicit_microphysics)
     _bulk_rce, _implicit_rce = _split_formation(_rce, implicit_microphysics)
@@ -194,6 +198,7 @@ function ClimaAtmosParameters(
         cloud_ice_rain_accretion = nothing,
         cloud_ice_snow_accretion = nothing,
         rain_snow_accretion = nothing,
+        vapor_relaxation = _vr,
     )
     microphysics_2m_params = microphys_2m_parameters(toml_dict)
     microphysics_2mp3_params = get_microphysics_2m_p3_parameters(toml_dict)

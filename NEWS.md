@@ -24,6 +24,13 @@ main
   nothing`), the coupler writes `T_2m`; until it does (at the initial time, or
   with a coupler that does not), `tas` is the bottom cell center temperature.
   Requires SurfaceFluxes 1.5.
+- ![][badge-🐛bugfix] Forwarded `vapor_relaxation` into
+  `microphysics_1m_implicit_params`, added 1-moment implicit vapor-coupling
+  Jacobian blocks (`(q_μʲ, q_totʲ)`, `(q_μʲ, q_νʲ)`, `(ρq_μ, q_totʲ)`,
+  `(ρq_μ, q_νʲ)`, and grid-mean `(ρq_μ, ρq_tot)` / `(ρq_μ, ρq_ν)` with cloud
+  and rain gated on `not_quadrature`), and added `_WaterCoupledSolve` so the
+  linear solve captures multi-species vapor competition while preserving
+  sedimentation vapor invariance (`Δq_v = 0`).
 
 0.43.1
 ------

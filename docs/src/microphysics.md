@@ -299,10 +299,18 @@ the SGS-integrated residual of `update_implicit_1m_tendency!`):
     is CM's isobaric psychrometric factor, which bounds single-step evaporation
     to `(q_{sat} - q_v) / Γ` (within `Γ_ρ / Γ - 1 ≈ 15–20%` of the fixed-`ρ`
     saturation point on the grid mean).
-  - **`PrognosticEDMFX` off-diagonal coupling.** Under `PrognosticEDMFX`,
-    `(c.ρq_x, c.sgsʲs.:(1).q_x)` accumulates `Δtγ · ρa¹ (r¹ − r⁰)` so stiff
-    updraft phase changes map `Δρq_x = ρa¹ Δq_x¹` without perturbing an
-    inactive environment condensate `q_x⁰`.
+  - **`PrognosticEDMFX` off-diagonal and vapor-coupling blocks.** Under
+    `PrognosticEDMFX`, `(c.ρq_μ, c.sgsʲs.:(1).q_μ)` accumulates
+    `Δtγ · ρa¹ (r¹ − r⁰)` so stiff updraft phase changes map
+    `Δρq_μ = ρa¹ Δq_μ¹` without perturbing an inactive environment condensate
+    `q_μ⁰`. Vapor-saturation coupling blocks `(q_μ¹, q_tot¹)` and `(q_μ¹, q_ν¹)`
+    (`μ ≠ ν`), lower-triangular updraft-to-grid-mean blocks `(ρq_μ, q_tot¹)` and
+    `(ρq_μ, q_ν¹)` with coefficient `±Δtγ · ρa¹ (c_μ¹ − c_μ⁰)`, and grid-mean
+    vapor-coupling blocks `(ρq_μ, ρq_tot)` and `(ρq_μ, ρq_ν)` (with `ρq_lcl`,
+    `ρq_icl`, and `ρq_rai` gated on `not_quadrature(p.atmos.sgs_quadrature)`
+    while `ρq_sno` stays active) are solved jointly by `_WaterCoupledSolve`
+    using vapor elimination and defect correction so sedimentation preserves
+    `Δq_v = 0`.
 
 ### Enforcing physical constraints
 

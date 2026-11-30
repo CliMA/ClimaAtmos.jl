@@ -280,7 +280,9 @@ end
 
 Allocate the Jacobian blocks for implicit sedimentation of the condensate
 tracers (including the couplings of the sedimenting condensate masses to
-`ρq_tot`, `ρe_tot`, and `ρ`) and the tridiagonal diagonal block of `ρtke`
+`ρq_tot`, `ρe_tot`, and `ρ`), the diagonal vapor-coupling blocks
+`(ρq_μ, ρq_tot)` and `(ρq_μ, ρq_ν)` (`μ ≠ ν`) for
+`NonEquilibriumMicrophysics1M`, and the tridiagonal diagonal block of `ρtke`
 (initialized to its first-order upwind vertical advection operator minus `I`
 by `update_sedimentation_jacobian!`).
 
@@ -304,6 +306,35 @@ function sedimentation_jacobian_blocks(Y, atmos)
     sedimenting_names =
         unrolled_map(center_state_name, sedimenting_tracer_names(Y))
     mass_names = unrolled_map(center_state_name, sedimenting_mass_names(Y))
+    zero_diag(Yc) = begin
+        f = similar(Yc, DiagonalMatrixRow{FT})
+        fill!(parent(f), zero(FT))
+        f
+    end
+    gs_mp1m_vapor_blocks =
+        atmos.microphysics_model isa NonEquilibriumMicrophysics1M &&
+        !isempty(mass_names) &&
+        MatrixFields.has_field(Y, @name(c.ρq_tot)) ?
+        begin
+            qt_name = @name(c.ρq_tot)
+            qt_pairs =
+                map(name -> (name, qt_name) => zero_diag(Y.c), mass_names)
+            cross_pairs = reduce(
+                (acc, row_n) -> (
+                    acc...,
+                    map(
+                        col_n -> (row_n, col_n) => zero_diag(Y.c),
+                        unrolled_filter(
+                            col_n -> col_n !== row_n,
+                            mass_names,
+                        ),
+                    )...,
+                ),
+                mass_names;
+                init = (),
+            )
+            (qt_pairs..., cross_pairs...)
+        end : ()
     return (
         ρtke_block...,
         (@name(c.ρe_tot), @name(c.ρe_tot)) => similar(Y.c, TridiagonalRow),
@@ -313,6 +344,7 @@ function sedimentation_jacobian_blocks(Y, atmos)
             name -> (name, name) => similar(Y.c, TridiagonalRow),
             sedimenting_names,
         )...,
+        gs_mp1m_vapor_blocks...,
         map(
             name -> (@name(c.ρq_tot), name) => similar(Y.c, TridiagonalRow),
             mass_names,
@@ -336,14 +368,15 @@ end
 
 Allocate the diagonal Jacobian blocks of the advected updraft scalars, plus the
 couplings of the sedimenting SGS condensate masses to the updraft `q_tot` and
-`mse`, and, for `NonEquilibriumMicrophysics1M`, the zero-initialized
-`(grid-mean condensate, updraft condensate)` blocks coupled by
+`mse`, and, for `NonEquilibriumMicrophysics1M`, the zero-initialized updraft
+vapor-coupling blocks `(q_μʲ, q_totʲ)` and `(q_μʲ, q_νʲ)` (`μ ≠ ν`) and the
+lower-triangular `(ρq_μ, q_totʲ)` and `(ρq_μ, q_νʲ)` blocks populated by
 `update_implicit_microphysics_jacobian!`.
 
-These diagonals are shared by all of the implicit SGS processes: advection and sedimentation (`update_sgs_advection_jacobian!`), diffusion and
-entrainment (`update_sgs_diffusion_and_entr_detr_jacobian!`), and the surface
-boundary condition
-(`update_sgs_boundary_condition_jacobian!`). Returns `()` unless
+These diagonals are shared by all of the implicit SGS processes: advection and
+sedimentation (`update_sgs_advection_jacobian!`), diffusion and entrainment
+(`update_sgs_diffusion_and_entr_detr_jacobian!`), and the surface boundary
+condition (`update_sgs_boundary_condition_jacobian!`). Returns `()` unless
 `atmos.turbconv_model` is a `PrognosticEDMFX`.
 
 # Returns
@@ -370,11 +403,57 @@ function sgs_advection_jacobian_blocks(Y, atmos)
         fill!(parent(f), zero(FT))
         f
     end
+    zero_diag(Yc) = begin
+        f = similar(Yc, DiagonalMatrixRow{FT})
+        fill!(parent(f), zero(FT))
+        f
+    end
+    sgs_mp1m_vapor_blocks =
+        atmos.microphysics_model isa NonEquilibriumMicrophysics1M &&
+        !isempty(sgs_mass_names) &&
+        MatrixFields.has_field(Y, @name(c.sgsʲs.:(1).q_tot)) ?
+        begin
+            qt_name = @name(c.sgsʲs.:(1).q_tot)
+            qt_pairs =
+                map(name -> (name, qt_name) => zero_diag(Y.c), sgs_mass_names)
+            cross_pairs = reduce(
+                (acc, row_n) -> (
+                    acc...,
+                    map(
+                        col_n -> (row_n, col_n) => zero_diag(Y.c),
+                        unrolled_filter(
+                            col_n -> col_n !== row_n,
+                            sgs_mass_names,
+                        ),
+                    )...,
+                ),
+                sgs_mass_names;
+                init = (),
+            )
+            gs_qt_pairs =
+                map(name -> (name, qt_name) => zero_diag(Y.c), mp1m_mass_names)
+            gs_cross_pairs = reduce(
+                (acc, row_n) -> (
+                    acc...,
+                    map(
+                        col_n -> (row_n, col_n) => zero_diag(Y.c),
+                        unrolled_filter(
+                            col_n -> col_n !== get_χʲ_name_from_ρχ_name(row_n),
+                            sgs_mass_names,
+                        ),
+                    )...,
+                ),
+                mp1m_mass_names;
+                init = (),
+            )
+            (qt_pairs..., cross_pairs..., gs_qt_pairs..., gs_cross_pairs...)
+        end : ()
     return (
         map(
             name -> (name, name) => similar(Y.c, TridiagonalRow),
             sgs_scalar_names,
         )...,
+        sgs_mp1m_vapor_blocks...,
         map(
             name ->
                 (@name(c.sgsʲs.:(1).q_tot), name) =>
@@ -599,6 +678,354 @@ function fallback_identity_blocks(block_pairs, Y, FT)
     return unrolled_map(name -> (name, name) => FT(-1) * I, missing_names)
 end
 
+@inline _band_diag(row::TridiagonalMatrixRow) = row.entries[2]
+@inline _band_diag(row::DiagonalMatrixRow) = row.entries[1]
+
+"""
+    _WaterCoupledSolve(species_names, qt_name, ρ_name, n_iters)
+
+`MatrixFields.FieldMatrixSolverAlgorithm` for a coupled water block
+`(q_lcl, q_icl, q_rai, q_sno, [ρ,] q_tot)` (updraft specific contents with
+`ρ_name = nothing`, or grid-mean densities with `ρ_name = @name(c.ρ)`) under 1M
+implicit microphysics.
+
+Each condensate row `μ` has the form
+`B_μ Δq_μ + γ_μ (Δq_tot - Σ_ν Δq_ν) = b_μ`, where `B_μ = A_μ + M_μ - δ_μ` is
+tridiagonal (`A_μ` advection/entrainment/diffusion minus `I`, `M_μ`
+sedimentation, `δ_μ ≥ 0` pool-depletion rate) and `γ_μ = dtγ c_μ ≥ 0` is the
+vapor-saturation coupling stored in `A[μ, q_tot]` (with `A[μ, ν] = -A[μ, q_tot]`
+for `ν ≠ μ`). When `ρ_name` is present, row `ρ` has
+`A[ρ, ρ] Δρ + Σ_μ A[ρ, μ] Δq_μ = b_ρ` and row `q_tot` optionally couples to `ρ`
+via `A[q_tot, ρ]`.
+
+Eliminating `Δq_v = Δq_tot - Σ_μ Δq_μ` preserves the sedimentation invariant
+`Δq_v = 0` when `b_t = Σ_μ b_μ` (so the vapor-coupling diagonal `-γ_μ` does not
+attenuate sedimentation of `q_sno` relative to `q_tot`) while capturing joint
+multi-species vapor competition in one pass, followed by `n_iters - 1`
+defect-correction passes to handle `δ_μ > 0`, `A_μ ≠ A_t`, and `A[q_tot, ρ]`.
+"""
+struct _WaterCoupledSolve{
+    N <: NTuple{<:Any, MatrixFields.FieldName},
+    QT <: MatrixFields.FieldName,
+    R <: Union{Nothing, MatrixFields.FieldName},
+} <: MatrixFields.FieldMatrixSolverAlgorithm
+    species_names::N
+    qt_name::QT
+    ρ_name::R
+    n_iters::Int
+end
+Base.zero(alg::_WaterCoupledSolve) = alg
+
+function _water_coupled_solve!(
+    alg::_WaterCoupledSolve,
+    x,
+    A,
+    b,
+    ws,
+    solve_single!::F,
+) where {F}
+    snames = alg.species_names
+    qt = alg.qt_name
+    ρ_n = alg.ρ_name
+    has_qt_ρ = !isnothing(ρ_n) && ((qt, ρ_n) in keys(A))
+    A_tt = A[qt, qt]
+    FT = Spaces.undertype(axes(x[qt]))
+    z_FT = zero(FT)
+    one_FT = one(FT)
+    eps_FT = eps(FT)
+
+    @. ws.A_v = A_tt
+    MatrixFields.unrolled_foreach(
+        map(tuple, snames, ws.B_mats, ws.α_s),
+    ) do (μ, B_μ, α_μ)
+        @inline
+        A_μμ = A[μ, μ]
+        A_μt = A[μ, qt]
+        A_tμ = A[qt, μ]
+        @. B_μ = A_μμ + A_μt
+        @. α_μ = clamp(
+            max(z_FT, _band_diag(A_tt) + _band_diag(A_tμ) - _band_diag(B_μ)) /
+            max(eps_FT, -_band_diag(B_μ)),
+            z_FT,
+            one_FT - eps_FT,
+        )
+        @. ws.A_v -= DiagonalMatrixRow((one_FT - α_μ) * _band_diag(A_μt))
+        return nothing
+    end
+
+    # Pass 1: vapor-elimination solve
+    @. ws.rhs_v = b[qt]
+    if has_qt_ρ
+        # Approximate x_ρ0 = A[ρ, ρ]⁻¹ b[ρ] contribution to b[qt]
+        solve_single!(ws.dx_ρ, A[ρ_n, ρ_n], b[ρ_n], ws.A_ρ_cache)
+        @. ws.rhs_v -= A[qt, ρ_n] * ws.dx_ρ
+    end
+    MatrixFields.unrolled_foreach(map(tuple, snames, ws.α_s)) do (μ, α_μ)
+        @inline
+        @. ws.rhs_v -= (one_FT - α_μ) * b[μ]
+        return nothing
+    end
+    solve_single!(ws.x_v, ws.A_v, ws.rhs_v, ws.A_v_cache)
+    @. ws.rhs_t = b[qt]
+    isnothing(ρ_n) || (@. ws.rhs_ρ = b[ρ_n])
+    MatrixFields.unrolled_foreach(
+        map(tuple, snames, ws.B_mats, ws.B_caches, ws.rhs_μ),
+    ) do (μ, B_μ, B_c, rhs_m)
+        @inline
+        @. rhs_m = b[μ] - A[μ, qt] * ws.x_v
+        solve_single!(x[μ], B_μ, rhs_m, B_c)
+        @. ws.rhs_t -= A[qt, μ] * x[μ]
+        isnothing(ρ_n) || (@. ws.rhs_ρ -= A[ρ_n, μ] * x[μ])
+        return nothing
+    end
+    if !isnothing(ρ_n)
+        solve_single!(x[ρ_n], A[ρ_n, ρ_n], ws.rhs_ρ, ws.A_ρ_cache)
+        has_qt_ρ && (@. ws.rhs_t -= A[qt, ρ_n] * x[ρ_n])
+    end
+    solve_single!(x[qt], A_tt, ws.rhs_t, ws.A_t_cache)
+
+    # Defect-correction passes for pool depletion (δ_μ > 0), A_μ ≠ A_t, and
+    # A[qt, ρ]
+    for _ in 2:alg.n_iters
+        @. ws.x_v = x[qt]
+        MatrixFields.unrolled_foreach(snames) do μ
+            @inline
+            @. ws.x_v -= x[μ]
+            return nothing
+        end
+        @. ws.r_t = b[qt] - A_tt * x[qt]
+        has_qt_ρ && (@. ws.r_t -= A[qt, ρ_n] * x[ρ_n])
+        MatrixFields.unrolled_foreach(
+            map(tuple, snames, ws.B_mats, ws.r_μ),
+        ) do (μ, B_μ, r_m)
+            @inline
+            @. r_m = b[μ] - B_μ * x[μ] - A[μ, qt] * ws.x_v
+            @. ws.r_t -= A[qt, μ] * x[μ]
+            return nothing
+        end
+        @. ws.rhs_v = ws.r_t
+        MatrixFields.unrolled_foreach(
+            map(tuple, ws.r_μ, ws.α_s),
+        ) do (r_m, α_μ)
+            @inline
+            @. ws.rhs_v -= (one_FT - α_μ) * r_m
+            return nothing
+        end
+        solve_single!(ws.x_v, ws.A_v, ws.rhs_v, ws.A_v_cache)
+        @. ws.rhs_t = ws.r_t
+        isnothing(ρ_n) || (@. ws.rhs_ρ = z_FT)
+        MatrixFields.unrolled_foreach(
+            map(
+                tuple,
+                snames,
+                ws.B_mats,
+                ws.B_caches,
+                ws.r_μ,
+                ws.rhs_μ,
+                ws.dx_μ,
+            ),
+        ) do (μ, B_μ, B_c, r_m, rhs_m, dx_m)
+            @inline
+            @. rhs_m = r_m - A[μ, qt] * ws.x_v
+            solve_single!(dx_m, B_μ, rhs_m, B_c)
+            @. x[μ] += dx_m
+            @. ws.rhs_t -= A[qt, μ] * dx_m
+            isnothing(ρ_n) || (@. ws.rhs_ρ -= A[ρ_n, μ] * dx_m)
+            return nothing
+        end
+        if !isnothing(ρ_n)
+            solve_single!(ws.dx_ρ, A[ρ_n, ρ_n], ws.rhs_ρ, ws.A_ρ_cache)
+            @. x[ρ_n] += ws.dx_ρ
+            has_qt_ρ && (@. ws.rhs_t -= A[qt, ρ_n] * ws.dx_ρ)
+        end
+        solve_single!(ws.dx_t, A_tt, ws.rhs_t, ws.A_t_cache)
+        @. x[qt] += ws.dx_t
+    end
+    return nothing
+end
+
+@static if isdefined(MatrixFields, :field_matrix_solver_cache)
+    function MatrixFields.field_matrix_solver_cache(
+        alg::_WaterCoupledSolve,
+        A,
+        b,
+    )
+        snames = alg.species_names
+        qt = alg.qt_name
+        ρ_n = alg.ρ_name
+        B_mats = map(μ -> similar(A[μ, μ]), snames)
+        B_caches = map(
+            (B_μ, μ) -> MatrixFields.single_field_solver_cache(B_μ, b[μ]),
+            B_mats,
+            snames,
+        )
+        A_v = similar(A[qt, qt])
+        A_v_cache = MatrixFields.single_field_solver_cache(A_v, b[qt])
+        A_t_cache = MatrixFields.single_field_solver_cache(A[qt, qt], b[qt])
+        A_ρ_cache =
+            isnothing(ρ_n) ? nothing :
+            MatrixFields.single_field_solver_cache(A[ρ_n, ρ_n], b[ρ_n])
+        rhs_ρ = isnothing(ρ_n) ? nothing : similar(b[ρ_n])
+        dx_ρ = isnothing(ρ_n) ? nothing : similar(b[ρ_n])
+        α_s = map(μ -> similar(b[μ]), snames)
+        rhs_μ = map(μ -> similar(b[μ]), snames)
+        r_μ = map(μ -> similar(b[μ]), snames)
+        dx_μ = map(μ -> similar(b[μ]), snames)
+        return (;
+            B_mats,
+            B_caches,
+            A_v,
+            A_v_cache,
+            A_t_cache,
+            A_ρ_cache,
+            rhs_ρ,
+            dx_ρ,
+            α_s,
+            rhs_μ,
+            r_μ,
+            dx_μ,
+            rhs_v = similar(b[qt]),
+            x_v = similar(b[qt]),
+            rhs_t = similar(b[qt]),
+            r_t = similar(b[qt]),
+            dx_t = similar(b[qt]),
+        )
+    end
+
+    function MatrixFields.check_field_matrix_solver(
+        alg::_WaterCoupledSolve,
+        cache,
+        A,
+        b,
+    )
+        qt = alg.qt_name
+        ρ_n = alg.ρ_name
+        MatrixFields.check_single_field_solver(A[qt, qt], b[qt])
+        MatrixFields.check_single_field_solver(cache.A_v, b[qt])
+        isnothing(ρ_n) ||
+            MatrixFields.check_single_field_solver(A[ρ_n, ρ_n], b[ρ_n])
+        MatrixFields.unrolled_foreach(
+            map(tuple, cache.B_mats, alg.species_names),
+        ) do (B_μ, μ)
+            @inline
+            MatrixFields.check_single_field_solver(B_μ, b[μ])
+            return nothing
+        end
+        return nothing
+    end
+
+    function MatrixFields.run_field_matrix_solver!(
+        alg::_WaterCoupledSolve,
+        cache,
+        x,
+        A,
+        b,
+    )
+        _water_coupled_solve!(
+            alg,
+            x,
+            A,
+            b,
+            cache,
+            (dest, M, rhs, sc) ->
+                MatrixFields.single_field_solve!(sc, dest, M, rhs),
+        )
+        return nothing
+    end
+else
+    # ClimaCore >= 1.0.9 uses pooled temporaries outside fused column kernels.
+    MatrixFields.is_debugging(::_WaterCoupledSolve) = true
+    MatrixFields.band_solve_steps(::_WaterCoupledSolve, x, A, b) = ()
+
+    function MatrixFields.check_field_matrix_solver(
+        alg::_WaterCoupledSolve,
+        A,
+        b,
+    )
+        qt = alg.qt_name
+        ρ_n = alg.ρ_name
+        MatrixFields.check_single_field_solver(A[qt, qt], b[qt])
+        isnothing(ρ_n) ||
+            MatrixFields.check_single_field_solver(A[ρ_n, ρ_n], b[ρ_n])
+        MatrixFields.unrolled_foreach(alg.species_names) do μ
+            @inline
+            MatrixFields.check_single_field_solver(A[μ, μ], b[μ])
+            return nothing
+        end
+        return nothing
+    end
+
+    function MatrixFields.run_field_matrix_solver!(
+        alg::_WaterCoupledSolve,
+        x,
+        A,
+        b,
+        _,
+        pool,
+    )
+        snames = alg.species_names
+        qt = alg.qt_name
+        ρ_n = alg.ρ_name
+        B_mats = MatrixFields.unrolled_map(
+            μ -> MatrixFields.pooled(similar, pool, A[μ, μ]),
+            snames,
+        )
+        B_caches = MatrixFields.unrolled_map(_ -> nothing, snames)
+        A_v = MatrixFields.pooled(similar, pool, A[qt, qt])
+        rhs_ρ =
+            isnothing(ρ_n) ? nothing :
+            MatrixFields.pooled(similar, pool, x[ρ_n])
+        dx_ρ =
+            isnothing(ρ_n) ? nothing :
+            MatrixFields.pooled(similar, pool, x[ρ_n])
+        α_s = MatrixFields.unrolled_map(
+            μ -> MatrixFields.pooled(similar, pool, x[μ]),
+            snames,
+        )
+        rhs_μ = MatrixFields.unrolled_map(
+            μ -> MatrixFields.pooled(similar, pool, x[μ]),
+            snames,
+        )
+        r_μ = MatrixFields.unrolled_map(
+            μ -> MatrixFields.pooled(similar, pool, x[μ]),
+            snames,
+        )
+        dx_μ = MatrixFields.unrolled_map(
+            μ -> MatrixFields.pooled(similar, pool, x[μ]),
+            snames,
+        )
+        ws = (;
+            B_mats,
+            B_caches,
+            A_v,
+            A_v_cache = nothing,
+            A_t_cache = nothing,
+            A_ρ_cache = nothing,
+            rhs_ρ,
+            dx_ρ,
+            α_s,
+            rhs_μ,
+            r_μ,
+            dx_μ,
+            rhs_v = MatrixFields.pooled(similar, pool, x[qt]),
+            x_v = MatrixFields.pooled(similar, pool, x[qt]),
+            rhs_t = MatrixFields.pooled(similar, pool, x[qt]),
+            r_t = MatrixFields.pooled(similar, pool, x[qt]),
+            dx_t = MatrixFields.pooled(similar, pool, x[qt]),
+        )
+        _water_coupled_solve!(
+            alg,
+            x,
+            A,
+            b,
+            ws,
+            (dest, M, rhs, _) ->
+                MatrixFields.single_field_solve!(dest, M, rhs, pool),
+        )
+        return x
+    end
+end
+
 """
     jacobian_solver_algorithm(Y, atmos, diffusion_flag, approximate_solve_iters)
 
@@ -609,11 +1036,15 @@ The velocities (`c.uₕ`, then the updraft `f.sgsʲs.:(1).u₃`) are solved with
 `BlockLowerTriangularSolve`, and the scalars are eliminated first through a
 sequence of nested `BlockLowerTriangularSolve`s whose ordering is dictated by
 the nonzero blocks: sedimenting SGS tracers, then the updraft `q_tot` and
-`mse`, then the grid-scale condensate masses, then `ρ` and `sfc`, then
-`ρq_tot`, and finally the remaining scalars including `ρe_tot`. The
-condensate-mass, `ρq_tot`, and `ρe_tot` rows have no `(·, ρ)` blocks while the
-`ρ` row holds the condensates' sedimentation derivatives, making this ordering
-block lower triangular.
+`mse`, then the updraft `ρa`, then the grid-scale condensate masses, then `ρ`
+and `sfc`, then `ρq_tot`, and finally the remaining scalars including `ρe_tot`.
+With `NonEquilibriumMicrophysics1M`, the coupled `(q_μʲ, q_totʲ)` and
+`(ρq_μ, ρ, ρq_tot)` water blocks are each solved by `_WaterCoupledSolve` so
+vapor-saturation coupling between condensates and total water is eliminated
+together while preserving sedimentation vapor invariance. The condensate-mass,
+`ρq_tot`, and `ρe_tot` rows have no `(·, ρ)` blocks while the `ρ` row holds the
+condensates' sedimentation derivatives, making this ordering block lower
+triangular.
 
 When diffusion is implicit, the configuration is moist, or prognostic `ρtke` is
 active, the two groups are combined with an
@@ -672,38 +1103,76 @@ function jacobian_solver_algorithm(
         # the Schur complement is exact when neither diffusion nor the SGS mass
         # flux is implicit.
         gs_scalar_subalg = if !(atmos.microphysics_model isa DryModel)
-            MatrixFields.BlockLowerTriangularSolve(
-                mass_names...,
-                alg₂ = MatrixFields.BlockLowerTriangularSolve(
-                    mass_and_surface_names...;
-                    alg₂ = MatrixFields.BlockLowerTriangularSolve(
+            if atmos.microphysics_model isa NonEquilibriumMicrophysics1M &&
+               !isempty(mass_names) &&
+               is_in_Y(@name(c.ρq_tot))
+                MatrixFields.BlockLowerTriangularSolve(
+                    mass_names...,
+                    @name(c.ρ),
+                    @name(c.ρq_tot);
+                    alg₁ = _WaterCoupledSolve(
+                        mass_names,
                         @name(c.ρq_tot),
+                        @name(c.ρ),
+                        2,
                     ),
-                ),
-            )
+                )
+            else
+                MatrixFields.BlockLowerTriangularSolve(
+                    mass_names...,
+                    alg₂ = MatrixFields.BlockLowerTriangularSolve(
+                        mass_and_surface_names...;
+                        alg₂ = MatrixFields.BlockLowerTriangularSolve(
+                            @name(c.ρq_tot),
+                        ),
+                    ),
+                )
+            end
         else
             MatrixFields.BlockLowerTriangularSolve(mass_and_surface_names...)
         end
         scalar_alg =
             if atmos.turbconv_model isa PrognosticEDMFX
-                # Solve order: sedimenting SGS tracers first (their diagonals
-                # hold the sedimentation operator and no ρa column); then q_tot
-                # and mse, which couple to the sedimenting tracers through
-                # enthalpy; then ρa (no scalar columns but its own, so its
-                # position relative to mse/q_tot is flexible) before the
-                # grid-scale scalars, whose ρa column blocks are nonzero from
-                # the SGS mass flux.
-                MatrixFields.BlockLowerTriangularSolve(
-                    sgs_sedimenting_names...;
-                    alg₂ = MatrixFields.BlockLowerTriangularSolve(
-                        @name(c.sgsʲs.:(1).q_tot),
-                        @name(c.sgsʲs.:(1).mse);
-                        alg₂ = MatrixFields.BlockLowerTriangularSolve(
-                            sgs_ρa_if_available...;
-                            alg₂ = gs_scalar_subalg,
+                # Solve order: sedimenting SGS tracers first (paired with q_tot
+                # in `_WaterCoupledSolve` for 1M microphysics; their diagonals
+                # hold the sedimentation operator and no ρa column); then mse,
+                # which couples to the sedimenting tracers through enthalpy;
+                # then ρa (no scalar columns but its own) before the grid-scale
+                # scalars, whose ρa column blocks are nonzero from the SGS mass
+                # flux.
+                if atmos.microphysics_model isa NonEquilibriumMicrophysics1M &&
+                   !isempty(sgs_sedimenting_names) &&
+                   is_in_Y(@name(c.sgsʲs.:(1).q_tot))
+                    MatrixFields.BlockLowerTriangularSolve(
+                        sgs_sedimenting_names...,
+                        @name(c.sgsʲs.:(1).q_tot);
+                        alg₁ = _WaterCoupledSolve(
+                            sgs_sedimenting_names,
+                            @name(c.sgsʲs.:(1).q_tot),
+                            nothing,
+                            2,
                         ),
-                    ),
-                )
+                        alg₂ = MatrixFields.BlockLowerTriangularSolve(
+                            @name(c.sgsʲs.:(1).mse);
+                            alg₂ = MatrixFields.BlockLowerTriangularSolve(
+                                sgs_ρa_if_available...;
+                                alg₂ = gs_scalar_subalg,
+                            ),
+                        ),
+                    )
+                else
+                    MatrixFields.BlockLowerTriangularSolve(
+                        sgs_sedimenting_names...;
+                        alg₂ = MatrixFields.BlockLowerTriangularSolve(
+                            @name(c.sgsʲs.:(1).q_tot),
+                            @name(c.sgsʲs.:(1).mse);
+                            alg₂ = MatrixFields.BlockLowerTriangularSolve(
+                                sgs_ρa_if_available...;
+                                alg₂ = gs_scalar_subalg,
+                            ),
+                        ),
+                    )
+                end
             else
                 gs_scalar_subalg
             end
@@ -2453,9 +2922,14 @@ Preconditioner caveats, intentional:
     when only a fraction `f` of quadrature nodes evaporates or sublimates scales
     the stiff single-step increment by `~f`).
 
- 2. Cross-terms with `ρe_tot` and `ρq_tot` are omitted (1M phase changes leave
-    `ρ`, `ρq_tot`, and `ρe_tot` unchanged, while `Γ` uses the isobaric
-    psychrometric approximation along the phase-change direction).
+ 2. Vapor-coupling cross-terms with `ρq_tot` / `q_totʲ` and across condensate
+    species (plus lower-triangular `(ρq_μ, q_totʲ)` and `(ρq_μ, q_νʲ)` blocks
+    under `PrognosticEDMFX`) are included; grid-mean `ρq_lcl`, `ρq_icl`, and
+    `ρq_rai` vapor coupling is gated on `not_quadrature(p.atmos.sgs_quadrature)`
+    while `ρq_sno` stays active. Cross-terms with `ρe_tot` and `mseʲ` are
+    omitted (1M phase changes leave `ρ`, `ρq_tot`, and `ρe_tot` unchanged,
+    while `Γ` uses the isobaric psychrometric approximation along the
+    phase-change direction).
 """
 function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
     MatrixFields.has_field(Y, @name(c.ρq_lcl)) || return nothing
@@ -2472,10 +2946,10 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
         !isnothing(procs.snow_deposition_sublimation) &&
         MatrixFields.has_field(Y, @name(c.ρq_sno))
     FT = Spaces.undertype(axes(Y.c))
+    z_FT = zero(FT)
     is_edmf = p.atmos.turbconv_model isa PrognosticEDMFX
     has_sgs_mf = is_edmf && p.atmos.edmfx_model.sgs_mass_flux
     if is_edmf && !has_sgs_mf
-        z = zero(FT)
         MatrixFields.unrolled_foreach((
             (has_cond, @name(c.ρq_lcl), @name(c.sgsʲs.:(1).q_lcl)),
             (has_subl, @name(c.ρq_icl), @name(c.sgsʲs.:(1).q_icl)),
@@ -2486,7 +2960,60 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
                MatrixFields.has_field(Y, gs_n) &&
                MatrixFields.has_field(Y, sgs_n)
                 off_b = matrix[gs_n, sgs_n]
-                @. off_b = TridiagonalMatrixRow(z, z, z)
+                @. off_b = TridiagonalMatrixRow(z_FT, z_FT, z_FT)
+            end
+            return nothing
+        end
+    end
+    gs_mass_names = unrolled_map(center_state_name, sedimenting_mass_names(Y))
+    has_gs_qt = MatrixFields.has_field(Y, @name(c.ρq_tot))
+    use_gs_cloud_vapor_coupling = not_quadrature(p.atmos.sgs_quadrature)
+    if has_gs_qt && !isempty(gs_mass_names)
+        gs_qt_name = @name(c.ρq_tot)
+        MatrixFields.unrolled_foreach((
+            (has_cond && use_gs_cloud_vapor_coupling, @name(c.ρq_lcl)),
+            (has_subl && use_gs_cloud_vapor_coupling, @name(c.ρq_icl)),
+            (has_evap && use_gs_cloud_vapor_coupling, @name(c.ρq_rai)),
+            (has_subl_sno, @name(c.ρq_sno)),
+        )) do (active, gs_n)
+            if !active && MatrixFields.has_field(Y, gs_n)
+                @. matrix[gs_n, gs_qt_name] = DiagonalMatrixRow(z_FT)
+                MatrixFields.unrolled_foreach(gs_mass_names) do col_n
+                    col_n === gs_n && return nothing
+                    @. matrix[gs_n, col_n] = DiagonalMatrixRow(z_FT)
+                    return nothing
+                end
+            end
+            return nothing
+        end
+    end
+    sgs_mass_names =
+        is_edmf ? unrolled_map(sgs_state_name, sedimenting_sgs_mass_names(Y)) :
+        ()
+    has_sgs_qt = is_edmf && MatrixFields.has_field(Y, @name(c.sgsʲs.:(1).q_tot))
+    if has_sgs_qt && !isempty(sgs_mass_names)
+        qt_name = @name(c.sgsʲs.:(1).q_tot)
+        MatrixFields.unrolled_foreach((
+            (has_cond, @name(c.ρq_lcl), @name(c.sgsʲs.:(1).q_lcl)),
+            (has_subl, @name(c.ρq_icl), @name(c.sgsʲs.:(1).q_icl)),
+            (has_evap, @name(c.ρq_rai), @name(c.sgsʲs.:(1).q_rai)),
+            (has_subl_sno, @name(c.ρq_sno), @name(c.sgsʲs.:(1).q_sno)),
+        )) do (active, gs_n, sgs_n)
+            if !active && MatrixFields.has_field(Y, sgs_n)
+                @. matrix[sgs_n, qt_name] = DiagonalMatrixRow(z_FT)
+                MatrixFields.unrolled_foreach(sgs_mass_names) do col_n
+                    col_n === sgs_n && return nothing
+                    @. matrix[sgs_n, col_n] = DiagonalMatrixRow(z_FT)
+                    return nothing
+                end
+                if MatrixFields.has_field(Y, gs_n)
+                    @. matrix[gs_n, qt_name] = DiagonalMatrixRow(z_FT)
+                    MatrixFields.unrolled_foreach(sgs_mass_names) do col_n
+                        col_n === sgs_n && return nothing
+                        @. matrix[gs_n, col_n] = DiagonalMatrixRow(z_FT)
+                        return nothing
+                    end
+                end
             end
             return nothing
         end
@@ -2498,6 +3025,8 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
     # GPU parameter footprint.
     ᶜr⁰ = p.scratch.ᶜtemp_scalar
     ᶜrʲ = p.scratch.ᶜtemp_scalar_2
+    ᶜcʲ = p.scratch.ᶜtemp_scalar_3
+    ᶜc⁰ = p.scratch.ᶜtemp_scalar_4
 
     # State inputs for the grid-mean Jacobian blocks. Under PrognosticEDMFX the
     # grid-mean implicit tendency cache is never populated; use environment state
@@ -2538,30 +3067,51 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
             )
         ∂ᶜρq_lcl_err_∂ᶜρq_lcl = matrix[@name(c.ρq_lcl), @name(c.ρq_lcl)]
         @. ∂ᶜρq_lcl_err_∂ᶜρq_lcl += DiagonalMatrixRow(dtγ * ᶜr⁰)
-        if is_edmf
+        if use_gs_cloud_vapor_coupling
+            @. ᶜc⁰ =
+                -_implicit_mp_lcl_vapor_coupling(
+                    mp_i, thp, ᶜρ, ᶜT, ᶜq_tot_nonneg,
+                    ᶜq_lcl, ᶜq_icl, ᶜq_rai, ᶜq_sno,
+                )
+            has_gs_qt && _set_vapor_coupling_blocks!(
+                matrix, @name(c.ρq_lcl), @name(c.ρq_tot), gs_mass_names, ᶜc⁰, dtγ,
+            )
+        else
+            @. ᶜc⁰ = z_FT
+        end
+        if is_edmf && MatrixFields.has_field(Y, @name(c.sgsʲs.:(1).q_lcl))
             (; ᶜTʲs, ᶜρʲs, ᶜq_tot_nonnegʲs) = p.precomputed
-            for j in 1:n_mass_flux_subdomains(p.atmos.turbconv_model)
-                χ = @name(c.sgsʲs.:($j).q_lcl)
-                MatrixFields.has_field(Y, χ) || continue
-                sgsʲ = Y.c.sgsʲs.:($j)
-                ᶜρʲ = ᶜρʲs.:($j)
-                ᶜTʲ = ᶜTʲs.:($j)
-                ᶜq_tot_nonnegʲ = ᶜq_tot_nonnegʲs.:($j)
-                @. ᶜrʲ =
-                    -inv(
-                        _implicit_mp_τ_lcl(
-                            mp_i, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
-                            sgsʲ.q_lcl, sgsʲ.q_icl, sgsʲ.q_rai, sgsʲ.q_sno,
-                        ),
+            χ = @name(c.sgsʲs.:(1).q_lcl)
+            sgsʲ = Y.c.sgsʲs.:(1)
+            ᶜρʲ = ᶜρʲs.:(1)
+            ᶜTʲ = ᶜTʲs.:(1)
+            ᶜq_tot_nonnegʲ = ᶜq_tot_nonnegʲs.:(1)
+            @. ᶜrʲ =
+                -inv(
+                    _implicit_mp_τ_lcl(
+                        mp_i, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
+                        sgsʲ.q_lcl, sgsʲ.q_icl, sgsʲ.q_rai, sgsʲ.q_sno,
+                    ),
+                )
+            ∂ᶜq_lclʲ_err_∂ᶜq_lclʲ = matrix[χ, χ]
+            @. ∂ᶜq_lclʲ_err_∂ᶜq_lclʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
+            _add_edmf_mp_offdiag!(
+                matrix[@name(c.ρq_lcl), χ], sgsʲ.ρa, ᶜr⁰, ᶜrʲ,
+                dtγ, FT, has_sgs_mf,
+            )
+            if has_sgs_qt
+                @. ᶜcʲ =
+                    -_implicit_mp_lcl_vapor_coupling(
+                        mp_i, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
+                        sgsʲ.q_lcl, sgsʲ.q_icl, sgsʲ.q_rai, sgsʲ.q_sno,
                     )
-                ∂ᶜq_lclʲ_err_∂ᶜq_lclʲ = matrix[χ, χ]
-                @. ∂ᶜq_lclʲ_err_∂ᶜq_lclʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
-                if j == 1
-                    _add_edmf_mp_offdiag!(
-                        matrix[@name(c.ρq_lcl), χ], sgsʲ.ρa, ᶜr⁰, ᶜrʲ,
-                        dtγ, FT, has_sgs_mf,
-                    )
-                end
+                _set_edmf_vapor_coupling_blocks!(
+                    matrix, χ, sgs_mass_names, ᶜcʲ, dtγ,
+                )
+                _set_edmf_gs_vapor_coupling_blocks!(
+                    matrix, @name(c.ρq_lcl), χ, sgs_mass_names,
+                    sgsʲ.ρa, ᶜcʲ, ᶜc⁰, dtγ,
+                )
             end
         end
     end
@@ -2575,33 +3125,55 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
             )
         ∂ᶜρq_icl_err_∂ᶜρq_icl = matrix[@name(c.ρq_icl), @name(c.ρq_icl)]
         @. ∂ᶜρq_icl_err_∂ᶜρq_icl += DiagonalMatrixRow(dtγ * ᶜr⁰)
-        if is_edmf
+        if use_gs_cloud_vapor_coupling
+            @. ᶜc⁰ =
+                -_implicit_mp_icl_vapor_coupling(
+                    mp_i, thp, ᶜρ, ᶜT, ᶜq_tot_nonneg,
+                    ᶜq_lcl, ᶜq_icl, ᶜq_rai, ᶜq_sno, ᶜmp_tend.dq_icl_dt,
+                )
+            has_gs_qt && _set_vapor_coupling_blocks!(
+                matrix, @name(c.ρq_icl), @name(c.ρq_tot), gs_mass_names, ᶜc⁰, dtγ,
+            )
+        else
+            @. ᶜc⁰ = z_FT
+        end
+        if is_edmf && MatrixFields.has_field(Y, @name(c.sgsʲs.:(1).q_icl))
             (; ᶜTʲs, ᶜρʲs, ᶜq_tot_nonnegʲs, ᶜmp_tendency_implicitʲs) =
                 p.precomputed
-            for j in 1:n_mass_flux_subdomains(p.atmos.turbconv_model)
-                χ = @name(c.sgsʲs.:($j).q_icl)
-                MatrixFields.has_field(Y, χ) || continue
-                sgsʲ = Y.c.sgsʲs.:($j)
-                ᶜρʲ = ᶜρʲs.:($j)
-                ᶜTʲ = ᶜTʲs.:($j)
-                ᶜq_tot_nonnegʲ = ᶜq_tot_nonnegʲs.:($j)
-                ᶜtendʲ = ᶜmp_tendency_implicitʲs.:($j)
-                @. ᶜrʲ =
-                    -inv(
-                        _implicit_mp_τ_icl(
-                            mp_i, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
-                            sgsʲ.q_lcl, sgsʲ.q_icl, sgsʲ.q_rai, sgsʲ.q_sno,
-                            ᶜtendʲ.dq_icl_dt,
-                        ),
+            χ = @name(c.sgsʲs.:(1).q_icl)
+            sgsʲ = Y.c.sgsʲs.:(1)
+            ᶜρʲ = ᶜρʲs.:(1)
+            ᶜTʲ = ᶜTʲs.:(1)
+            ᶜq_tot_nonnegʲ = ᶜq_tot_nonnegʲs.:(1)
+            ᶜtendʲ = ᶜmp_tendency_implicitʲs.:(1)
+            @. ᶜrʲ =
+                -inv(
+                    _implicit_mp_τ_icl(
+                        mp_i, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
+                        sgsʲ.q_lcl, sgsʲ.q_icl, sgsʲ.q_rai, sgsʲ.q_sno,
+                        ᶜtendʲ.dq_icl_dt,
+                    ),
+                )
+            ∂ᶜq_iclʲ_err_∂ᶜq_iclʲ = matrix[χ, χ]
+            @. ∂ᶜq_iclʲ_err_∂ᶜq_iclʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
+            _add_edmf_mp_offdiag!(
+                matrix[@name(c.ρq_icl), χ], sgsʲ.ρa, ᶜr⁰, ᶜrʲ,
+                dtγ, FT, has_sgs_mf,
+            )
+            if has_sgs_qt
+                @. ᶜcʲ =
+                    -_implicit_mp_icl_vapor_coupling(
+                        mp_i, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
+                        sgsʲ.q_lcl, sgsʲ.q_icl, sgsʲ.q_rai, sgsʲ.q_sno,
+                        ᶜtendʲ.dq_icl_dt,
                     )
-                ∂ᶜq_iclʲ_err_∂ᶜq_iclʲ = matrix[χ, χ]
-                @. ∂ᶜq_iclʲ_err_∂ᶜq_iclʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
-                if j == 1
-                    _add_edmf_mp_offdiag!(
-                        matrix[@name(c.ρq_icl), χ], sgsʲ.ρa, ᶜr⁰, ᶜrʲ,
-                        dtγ, FT, has_sgs_mf,
-                    )
-                end
+                _set_edmf_vapor_coupling_blocks!(
+                    matrix, χ, sgs_mass_names, ᶜcʲ, dtγ,
+                )
+                _set_edmf_gs_vapor_coupling_blocks!(
+                    matrix, @name(c.ρq_icl), χ, sgs_mass_names,
+                    sgsʲ.ρa, ᶜcʲ, ᶜc⁰, dtγ,
+                )
             end
         end
     end
@@ -2611,27 +3183,47 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
         )
         ∂ᶜρq_rai_err_∂ᶜρq_rai = matrix[@name(c.ρq_rai), @name(c.ρq_rai)]
         @. ∂ᶜρq_rai_err_∂ᶜρq_rai += DiagonalMatrixRow(dtγ * ᶜr⁰)
-        if is_edmf
-            (; ᶜTʲs, ᶜρʲs, ᶜmp_tendency_implicitʲs) = p.precomputed
-            for j in 1:n_mass_flux_subdomains(p.atmos.turbconv_model)
-                χ = @name(c.sgsʲs.:($j).q_rai)
-                MatrixFields.has_field(Y, χ) || continue
-                sgsʲ = Y.c.sgsʲs.:($j)
-                ᶜρʲ = ᶜρʲs.:($j)
-                ᶜTʲ = ᶜTʲs.:($j)
-                ᶜtendʲ = ᶜmp_tendency_implicitʲs.:($j)
-                @. ᶜrʲ = _implicit_mp_evap_cond_rai(
-                    mp_i, ᶜtendʲ.dq_rai_dt, sgsʲ.q_rai,
-                    thp, ᶜρʲ, ᶜTʲ,
+        if use_gs_cloud_vapor_coupling
+            @. ᶜc⁰ =
+                -_implicit_mp_rai_vapor_coupling(
+                    mp_i, ᶜmp_tend.dq_rai_dt, ᶜq_rai, thp, ᶜρ, ᶜT,
                 )
-                ∂ᶜq_raiʲ_err_∂ᶜq_raiʲ = matrix[χ, χ]
-                @. ∂ᶜq_raiʲ_err_∂ᶜq_raiʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
-                if j == 1
-                    _add_edmf_mp_offdiag!(
-                        matrix[@name(c.ρq_rai), χ], sgsʲ.ρa, ᶜr⁰, ᶜrʲ,
-                        dtγ, FT, has_sgs_mf,
+            has_gs_qt && _set_vapor_coupling_blocks!(
+                matrix, @name(c.ρq_rai), @name(c.ρq_tot), gs_mass_names, ᶜc⁰, dtγ,
+            )
+        else
+            @. ᶜc⁰ = z_FT
+        end
+        if is_edmf && MatrixFields.has_field(Y, @name(c.sgsʲs.:(1).q_rai))
+            (; ᶜTʲs, ᶜρʲs, ᶜmp_tendency_implicitʲs) = p.precomputed
+            χ = @name(c.sgsʲs.:(1).q_rai)
+            sgsʲ = Y.c.sgsʲs.:(1)
+            ᶜρʲ = ᶜρʲs.:(1)
+            ᶜTʲ = ᶜTʲs.:(1)
+            ᶜtendʲ = ᶜmp_tendency_implicitʲs.:(1)
+            @. ᶜrʲ = _implicit_mp_evap_cond_rai(
+                mp_i, ᶜtendʲ.dq_rai_dt, sgsʲ.q_rai,
+                thp, ᶜρʲ, ᶜTʲ,
+            )
+            ∂ᶜq_raiʲ_err_∂ᶜq_raiʲ = matrix[χ, χ]
+            @. ∂ᶜq_raiʲ_err_∂ᶜq_raiʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
+            _add_edmf_mp_offdiag!(
+                matrix[@name(c.ρq_rai), χ], sgsʲ.ρa, ᶜr⁰, ᶜrʲ,
+                dtγ, FT, has_sgs_mf,
+            )
+            if has_sgs_qt
+                @. ᶜcʲ =
+                    -_implicit_mp_rai_vapor_coupling(
+                        mp_i, ᶜtendʲ.dq_rai_dt, sgsʲ.q_rai,
+                        thp, ᶜρʲ, ᶜTʲ,
                     )
-                end
+                _set_edmf_vapor_coupling_blocks!(
+                    matrix, χ, sgs_mass_names, ᶜcʲ, dtγ,
+                )
+                _set_edmf_gs_vapor_coupling_blocks!(
+                    matrix, @name(c.ρq_rai), χ, sgs_mass_names,
+                    sgsʲ.ρa, ᶜcʲ, ᶜc⁰, dtγ,
+                )
             end
         end
     end
@@ -2641,27 +3233,43 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
         )
         ∂ᶜρq_sno_err_∂ᶜρq_sno = matrix[@name(c.ρq_sno), @name(c.ρq_sno)]
         @. ∂ᶜρq_sno_err_∂ᶜρq_sno += DiagonalMatrixRow(dtγ * ᶜr⁰)
-        if is_edmf
+        @. ᶜc⁰ =
+            -_implicit_mp_sno_vapor_coupling(
+                mp_i, ᶜmp_tend.dq_sno_dt, ᶜq_sno, thp, ᶜρ, ᶜT,
+            )
+        has_gs_qt && _set_vapor_coupling_blocks!(
+            matrix, @name(c.ρq_sno), @name(c.ρq_tot), gs_mass_names, ᶜc⁰, dtγ,
+        )
+        if is_edmf && MatrixFields.has_field(Y, @name(c.sgsʲs.:(1).q_sno))
             (; ᶜTʲs, ᶜρʲs, ᶜmp_tendency_implicitʲs) = p.precomputed
-            for j in 1:n_mass_flux_subdomains(p.atmos.turbconv_model)
-                χ = @name(c.sgsʲs.:($j).q_sno)
-                MatrixFields.has_field(Y, χ) || continue
-                sgsʲ = Y.c.sgsʲs.:($j)
-                ᶜρʲ = ᶜρʲs.:($j)
-                ᶜTʲ = ᶜTʲs.:($j)
-                ᶜtendʲ = ᶜmp_tendency_implicitʲs.:($j)
-                @. ᶜrʲ = _implicit_mp_subl_dep_sno(
-                    mp_i, ᶜtendʲ.dq_sno_dt, sgsʲ.q_sno,
-                    thp, ᶜρʲ, ᶜTʲ,
-                )
-                ∂ᶜq_snoʲ_err_∂ᶜq_snoʲ = matrix[χ, χ]
-                @. ∂ᶜq_snoʲ_err_∂ᶜq_snoʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
-                if j == 1
-                    _add_edmf_mp_offdiag!(
-                        matrix[@name(c.ρq_sno), χ], sgsʲ.ρa, ᶜr⁰, ᶜrʲ,
-                        dtγ, FT, has_sgs_mf,
+            χ = @name(c.sgsʲs.:(1).q_sno)
+            sgsʲ = Y.c.sgsʲs.:(1)
+            ᶜρʲ = ᶜρʲs.:(1)
+            ᶜTʲ = ᶜTʲs.:(1)
+            ᶜtendʲ = ᶜmp_tendency_implicitʲs.:(1)
+            @. ᶜrʲ = _implicit_mp_subl_dep_sno(
+                mp_i, ᶜtendʲ.dq_sno_dt, sgsʲ.q_sno,
+                thp, ᶜρʲ, ᶜTʲ,
+            )
+            ∂ᶜq_snoʲ_err_∂ᶜq_snoʲ = matrix[χ, χ]
+            @. ∂ᶜq_snoʲ_err_∂ᶜq_snoʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
+            _add_edmf_mp_offdiag!(
+                matrix[@name(c.ρq_sno), χ], sgsʲ.ρa, ᶜr⁰, ᶜrʲ,
+                dtγ, FT, has_sgs_mf,
+            )
+            if has_sgs_qt
+                @. ᶜcʲ =
+                    -_implicit_mp_sno_vapor_coupling(
+                        mp_i, ᶜtendʲ.dq_sno_dt, sgsʲ.q_sno,
+                        thp, ᶜρʲ, ᶜTʲ,
                     )
-                end
+                _set_edmf_vapor_coupling_blocks!(
+                    matrix, χ, sgs_mass_names, ᶜcʲ, dtγ,
+                )
+                _set_edmf_gs_vapor_coupling_blocks!(
+                    matrix, @name(c.ρq_sno), χ, sgs_mass_names,
+                    sgsʲ.ρa, ᶜcʲ, ᶜc⁰, dtγ,
+                )
             end
         end
     end
@@ -2676,6 +3284,41 @@ end
         @. off_block += DiagonalMatrixRow(dtγ * ᶜρaʲ * (ᶜrʲ - ᶜr⁰))
     else
         @. off_block = TridiagonalMatrixRow(z, dtγ * ᶜρaʲ * (ᶜrʲ - ᶜr⁰), z)
+    end
+    return nothing
+end
+
+@inline function _set_vapor_coupling_blocks!(
+    matrix, row_n, qt_name, species_names, ᶜc, dtγ,
+)
+    @. matrix[row_n, qt_name] = DiagonalMatrixRow(dtγ * ᶜc)
+    MatrixFields.unrolled_foreach(species_names) do col_n
+        @inline
+        col_n === row_n && return nothing
+        @. matrix[row_n, col_n] = DiagonalMatrixRow(-dtγ * ᶜc)
+        return nothing
+    end
+    return nothing
+end
+
+@inline function _set_edmf_vapor_coupling_blocks!(
+    matrix, row_n, sgs_mass_names, ᶜcʲ, dtγ,
+)
+    return _set_vapor_coupling_blocks!(
+        matrix, row_n, @name(c.sgsʲs.:(1).q_tot), sgs_mass_names, ᶜcʲ, dtγ,
+    )
+end
+
+@inline function _set_edmf_gs_vapor_coupling_blocks!(
+    matrix, gs_n, sgs_n, sgs_mass_names, ᶜρaʲ, ᶜcʲ, ᶜc⁰, dtγ,
+)
+    qt_name = @name(c.sgsʲs.:(1).q_tot)
+    @. matrix[gs_n, qt_name] = DiagonalMatrixRow(dtγ * ᶜρaʲ * (ᶜcʲ - ᶜc⁰))
+    MatrixFields.unrolled_foreach(sgs_mass_names) do col_n
+        @inline
+        col_n === sgs_n && return nothing
+        @. matrix[gs_n, col_n] = DiagonalMatrixRow(-dtγ * ᶜρaʲ * (ᶜcʲ - ᶜc⁰))
+        return nothing
     end
     return nothing
 end
@@ -2828,6 +3471,82 @@ end
     sat_term = -Γ_ice * C / max(q_sat_ice, sqrt(floatmin(FT)))
     return tend < zero(FT) ? tend / max(q_sno, CMU.ϵ_numerics(FT)) + sat_term :
            sat_term
+end
+
+# Pointwise vapor-saturation coupling coefficients `-c_μ ≤ 0` (`∂S_μ/∂q_v = c_μ`
+# at fixed energy, with `∂S_μ/∂q_tot = c_μ` and `∂S_μ/∂q_ν = -c_μ` for `ν ≠ μ`)
+# used to assemble the coupled water Jacobian blocks solved by
+# `_WaterCoupledSolve`.
+@inline function _implicit_mp_icl_vapor_coupling(
+    mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno, tend_icl = zero(ρ),
+)
+    FT = typeof(ρ)
+    τ = _implicit_mp_τ_icl(
+        mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno, tend_icl,
+    )
+    isinf(τ) && return zero(FT)
+    ρ_safe = max(ρ, CMU.ϵ_numerics(FT))
+    q_lcl_pos = max(zero(FT), q_lcl)
+    q_icl_pos = max(zero(FT), q_icl)
+    q_rai_pos = max(zero(FT), q_rai)
+    q_sno_pos = max(zero(FT), q_sno)
+    q_v = q_tot - (q_lcl_pos + q_rai_pos + q_icl_pos + q_sno_pos)
+    q_sat_ice = TD.q_vap_saturation(thp, T, ρ_safe, TD.Ice())
+    Γ_ice = _psychrometric_gamma_ice(thp, T, q_sat_ice)
+    sat_excess = q_v - q_sat_ice
+    vapor_limited =
+        sat_excess >= zero(FT) || sat_excess + Γ_ice * q_icl_pos > zero(FT)
+    return vapor_limited ? -inv(τ) : zero(FT)
+end
+
+@inline function _implicit_mp_sno_vapor_coupling(mp, tend, q_sno, thp, ρ, T)
+    FT = typeof(tend)
+    iszero(tend) && return zero(FT)
+    q_sno > CMU.ϵ_numerics(FT) || return zero(FT)
+    ρ_safe = max(ρ, CMU.ϵ_numerics(FT))
+    C = CM1._snow_subl_dep_coeff(mp, thp, q_sno, ρ_safe, T)
+    q_sat_ice = TD.q_vap_saturation(thp, T, ρ_safe, TD.Ice())
+    Γ_ice = _psychrometric_gamma_ice(thp, T, q_sat_ice)
+    return -Γ_ice * C / max(q_sat_ice, sqrt(floatmin(FT)))
+end
+
+@inline function _implicit_mp_lcl_vapor_coupling(
+    mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno,
+)
+    FT = typeof(ρ)
+    τ = _implicit_mp_τ_lcl(
+        mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno,
+    )
+    isinf(τ) && return zero(FT)
+    ρ_safe = max(ρ, CMU.ϵ_numerics(FT))
+    q_lcl_pos = max(zero(FT), q_lcl)
+    q_icl_pos = max(zero(FT), q_icl)
+    q_rai_pos = max(zero(FT), q_rai)
+    q_sno_pos = max(zero(FT), q_sno)
+    q_v = q_tot - (q_lcl_pos + q_rai_pos + q_icl_pos + q_sno_pos)
+    q_sat_liq = TD.q_vap_saturation(thp, T, ρ_safe, TD.Liquid())
+    Γ_liq = _psychrometric_gamma_liq(thp, T, q_sat_liq)
+    sat_excess = q_v - q_sat_liq
+    opt = mp.processes.cloud_liquid_formation
+    if opt isa CMP.CloudLiquidFormation &&
+       T < CMP.process_params(mp, opt).T_hom &&
+       sat_excess > zero(FT)
+        return zero(FT)
+    end
+    vapor_limited =
+        sat_excess >= zero(FT) || sat_excess + Γ_liq * q_lcl_pos > zero(FT)
+    return vapor_limited ? -inv(τ) : zero(FT)
+end
+
+@inline function _implicit_mp_rai_vapor_coupling(mp, tend, q_rai, thp, ρ, T)
+    FT = typeof(tend)
+    tend < zero(FT) || return zero(FT)
+    q_rai > CMU.ϵ_numerics(FT) || return zero(FT)
+    ρ_safe = max(ρ, CMU.ϵ_numerics(FT))
+    C = _rain_evap_coeff(mp, thp, q_rai, ρ_safe, T)
+    q_sat_liq = TD.q_vap_saturation(thp, T, ρ_safe, TD.Liquid())
+    Γ_liq = _psychrometric_gamma_liq(thp, T, q_sat_liq)
+    return -Γ_liq * C / max(q_sat_liq, sqrt(floatmin(FT)))
 end
 
 """
