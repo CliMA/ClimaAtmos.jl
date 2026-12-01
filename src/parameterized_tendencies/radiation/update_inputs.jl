@@ -335,11 +335,11 @@ meaning that the way it is currently implemented in radiation is not physically 
 and subject to change in the future.
 
 The liquid effective radius follows the Liu and Hallett (1997) parameterization,
-evaluated with a droplet number concentration diagnosed by
-`ml_N_cloud_liquid_droplets` from the prescribed sea-salt, dust, and sulfate
-mass concentrations and the in-cloud liquid specific humidity; a species with no
-prescribed bins enters at its reference concentration (`sum_aerosol_bins!`). The
-ice effective radius is a constant. Both radii are zero where the condensate or
+evaluated with the prescribed droplet number concentration
+`cmc.N_cloud_liquid_droplets` or, when `radiation_mode.aerosol_radiation_nd` is
+set, with the droplet number `aerosol_N_cloud_liquid_droplets` diagnosed from the
+prescribed submicron CCN mass (`weighted_aerosol_ccn_mass!`). The ice effective
+radius is a constant. Both radii are zero where the condensate or
 the cloud fraction is zero. Cloud condensate and cloud fraction come from the
 model state, or from the ERA5 fields in `p.radiation.prescribed_clouds_field`
 when `radiation_mode.cloud isa PrescribedCloudInRadiation`; those prescribed
@@ -348,7 +348,7 @@ branch below.
 
 Nothing is written when `radiation_mode.idealized_clouds` is true, since those
 cloud layers are prescribed once at solver construction. Uses
-`p.scratch.ᶜtemp_scalar`, `ᶜtemp_scalar_2`, and `ᶜtemp_scalar_3`.
+`p.scratch.ᶜtemp_scalar` for the CCN mass.
 """
 function update_cloud_properties!((; u, p, t)::I) where {I}
     (; radiation_mode) = p.atmos
@@ -412,49 +412,51 @@ function update_cloud_properties!((; u, p, t)::I) where {I}
         aerosol_field =
             :prescribed_aerosols_field in propertynames(p.tracers) ?
             p.tracers.prescribed_aerosols_field : nothing
-        (; c₀_dust, c₀_seasalt, c₀_SO4) = cmc.aml
-        seasalt_aero_conc = sum_aerosol_bins!(
-            p.scratch.ᶜtemp_scalar,
-            aerosol_field,
-            (:SSLT01, :SSLT02, :SSLT03, :SSLT04, :SSLT05),
-            c₀_seasalt,
-        )
-        dust_aero_conc = sum_aerosol_bins!(
-            p.scratch.ᶜtemp_scalar_2,
-            aerosol_field,
-            (:DST01, :DST02, :DST03, :DST04, :DST05),
-            c₀_dust,
-        )
-        SO4_aero_conc = sum_aerosol_bins!(
-            p.scratch.ᶜtemp_scalar_3,
-            aerosol_field,
-            (:SO4,),
-            c₀_SO4,
-        )
         ᶜq_liq_in = @. lazy(
             max(zero_FT, cloud_liquid_water_content) /
             max(eps_FT, cloud_fraction),
         )
-
-        @. ᶜreliq = ifelse(
-            (cloud_liquid_water_content > zero_FT) &
-            (cloud_fraction > zero_FT),
-            CM.CloudDiagnostics.effective_radius_Liu_Hallet_97(
-                cmc_liquid,
+        if radiation_mode.aerosol_radiation_nd
+            # Reference CCN mass of the droplet-number power law, also the CCN mass
+            # without prescribed aerosols (droplet number N_0).
+            M_0 = FT(4.0e-10)
+            ᶜM_ccn = weighted_aerosol_ccn_mass!(
+                p.scratch.ᶜtemp_scalar,
+                aerosol_field,
                 u.c.ρ,
-                ᶜq_liq_in,
-                ml_N_cloud_liquid_droplets(
-                    (cmc,),
-                    dust_aero_conc,
-                    seasalt_aero_conc,
-                    SO4_aero_conc,
+                M_0,
+            )
+            N_0 = cmc.aerosol_nd_reference_number
+            β_N = cmc.aerosol_nd_mass_exponent
+            @. ᶜreliq = ifelse(
+                (cloud_liquid_water_content > zero_FT) &
+                (cloud_fraction > zero_FT),
+                CM.CloudDiagnostics.effective_radius_Liu_Hallet_97(
+                    cmc_liquid,
+                    u.c.ρ,
                     ᶜq_liq_in,
-                ),
+                    aerosol_N_cloud_liquid_droplets(ᶜM_ccn, M_0, N_0, β_N),
+                    zero_FT,
+                    zero_FT,
+                ) * m_to_um_factor,
                 zero_FT,
+            )
+        else
+            N_d = cmc.N_cloud_liquid_droplets
+            @. ᶜreliq = ifelse(
+                (cloud_liquid_water_content > zero_FT) &
+                (cloud_fraction > zero_FT),
+                CM.CloudDiagnostics.effective_radius_Liu_Hallet_97(
+                    cmc_liquid,
+                    u.c.ρ,
+                    ᶜq_liq_in,
+                    N_d,
+                    zero_FT,
+                    zero_FT,
+                ) * m_to_um_factor,
                 zero_FT,
-            ) * m_to_um_factor,
-            zero_FT,
-        )
+            )
+        end
 
         reice_um =
             CM.CloudDiagnostics.effective_radius_const(cmc.ice) * m_to_um_factor
@@ -499,93 +501,63 @@ function update_cloud_properties!((; u, p, t)::I) where {I}
 end
 
 """
-    sum_aerosol_bins!(ᶜconc, aerosol_field, bin_names, c₀)
+    weighted_aerosol_ccn_mass!(ᶜM_ccn, aerosol_field, ᶜρ, M_0)
 
-Sum the prescribed aerosol bins named in `bin_names` into `ᶜconc` [kg/kg]; return
-`ᶜconc`.
+Compute ambient submicron soluble CCN mass concentration `ᶜM_ccn` [kg/m³] from
+prescribed aerosol mixing ratios [kg/kg] and air density `ᶜρ` [kg/m³]:
 
-When `aerosol_field` is `nothing` or holds none of the bins, `ᶜconc` is set to the
-reference concentration `c₀`, so the species term of `ml_N_cloud_liquid_droplets`
-vanishes and an unprescribed species leaves the droplet number at its reference
-value. Called from `update_cloud_properties!`.
+    M_ccn = ρ (q_SO4 + 0.5 q_OC2 + 0.1 q_OC1 + q_SSLT01 + 0.25 q_SSLT02),
+
+with negative mixing ratios counted as zero.
+
+Supermicron sea salt (`SSLT03–05`) and dust are excluded. When `aerosol_field`
+is `nothing` or holds none of the five CCN species, `ᶜM_ccn` is filled with the
+reference concentration `M_0`.
 """
-function sum_aerosol_bins!(ᶜconc, aerosol_field, bin_names, c₀)
-    present_names =
-        isnothing(aerosol_field) ? () :
-        filter(in(bin_names), propertynames(aerosol_field))
-    if isempty(present_names)
-        fill!(ᶜconc, c₀)
-    else
-        fill!(ᶜconc, zero(c₀))
-        for name in present_names
-            ᶜbin = getproperty(aerosol_field, name)
-            @. ᶜconc += ᶜbin
-        end
-    end
-    return ᶜconc
+function weighted_aerosol_ccn_mass!(ᶜM_ccn, aerosol_field, ᶜρ, M_0)
+    FT = typeof(M_0)
+    has(name) = !isnothing(aerosol_field) && hasproperty(aerosol_field, name)
+    has(:SO4) || has(:OC2) || has(:OC1) || has(:SSLT01) || has(:SSLT02) ||
+        return fill!(ᶜM_ccn, M_0)
+    fill!(ᶜM_ccn, zero(FT))
+    add_ccn_species!(ᶜM_ccn, aerosol_field, Val(:SO4), FT(1))
+    add_ccn_species!(ᶜM_ccn, aerosol_field, Val(:OC2), FT(0.5))
+    add_ccn_species!(ᶜM_ccn, aerosol_field, Val(:OC1), FT(0.1))
+    add_ccn_species!(ᶜM_ccn, aerosol_field, Val(:SSLT01), FT(1))
+    add_ccn_species!(ᶜM_ccn, aerosol_field, Val(:SSLT02), FT(0.25))
+    @. ᶜM_ccn *= ᶜρ
+    return ᶜM_ccn
+end
+
+# Add `w` times the nonnegative mixing ratio of the species `name`, if prescribed.
+@inline function add_ccn_species!(ᶜM_ccn, aerosol_field, ::Val{name}, w) where {name}
+    hasproperty(aerosol_field, name) || return
+    ᶜq = getproperty(aerosol_field, name)
+    @. ᶜM_ccn += w * max(zero(w), ᶜq)
 end
 
 """
-    ml_N_cloud_liquid_droplets(cmc, c_dust, c_seasalt, c_SO4, q_liq)
+    aerosol_N_cloud_liquid_droplets(M_ccn, M_0, N_0, β_N)
 
-Return the cloud droplet number concentration diagnosed from the aerosol loading
-and the in-cloud liquid specific humidity [1/m³].
+Return the cloud liquid droplet number concentration [1/m³] diagnosed from
+ambient submicron CCN mass concentration `M_ccn` [kg/m³] by the
+Boucher–Lohmann power law about the reference mass concentration `M_0`
+[kg/m³], at which it gives `N_0`:
 
-The closure is a bounded log-saturation law about a reference state. The sum
+    N_raw = N_0 (M_ccn / M_0)^β_N,
+    N_d   = max(N_min, N_raw / (1 + (N_raw / N_max)^4)^(1/4)),
 
-```math
-s = Σ_i α_i \\, \\log(\\max(c_i / c_{0,i}, c_{\\min}))
-    + α_{q_l} \\log(\\max(q_l / q_{0,l}, c_{\\min}))
-```
-
-runs over dust, sea salt, and ammonium sulfate, and
-
-```math
-N = N₀ \\exp\\left(Δ_{\\max} \\tanh(s / Δ_{\\max})\\right).
-```
-
-The floor ``c_{\\min} = 10^{-3}`` keeps the logarithms finite for vanishing
-concentrations, and ``Δ_{\\max} = \\ln(3)`` bounds ``N`` in ``[N₀ / 3, 3 N₀]``;
-for small ``|s|``, ``N ≈ N₀ (1 + s)``. The calibration coefficients `α` and
-reference values `c₀`, `q₀` come from `cmc.aml`; with the default ``α = 0``,
-``N = N₀``.
-
-!!! note "TODO: calibrate the bound and the floor"
-
-    The bound and the floor are provisional values set in the code. Both should
-    become ClimaParams parameters when the coefficients are calibrated.
-
-# Arguments
-
-  - `cmc`: Cloud and aerosol parameter set (`CAP.microphysics_cloud_params`),
-    providing `cmc.aml` and the reference concentration
-    `cmc.N_cloud_liquid_droplets` [1/m³].
-  - `c_dust`, `c_seasalt`, `c_SO4`: Dust, sea-salt, and ammonium sulfate mass
-    concentrations [kg/kg].
-  - `q_liq`: In-cloud liquid water specific humidity [kg/kg], compared against
-    `q₀_liq`.
+with `N_min = 2.5e7` and `N_max = 3.5e8` m⁻³ (25 and 350 cm⁻³). The power law
+holds to within 3 % up to `N_max / 2`; above, the droplet number saturates
+smoothly toward `N_max`, as activation becomes limited by the updraft
+supersaturation at high CCN loading.
 """
-@inline function ml_N_cloud_liquid_droplets(
-    cmc,
-    c_dust,
-    c_seasalt,
-    c_SO4,
-    q_liq,
-)
-    (; α_dust, α_seasalt, α_SO4, α_q_liq) = cmc.aml
-    (; c₀_dust, c₀_seasalt, c₀_SO4, q₀_liq) = cmc.aml
-    N₀ = cmc.N_cloud_liquid_droplets
-
-    FT = eltype(N₀)
-    c_min_scale = FT(1e-3)
-    s =
-        α_dust * log(max(c_dust / c₀_dust, c_min_scale)) +
-        α_seasalt * log(max(c_seasalt / c₀_seasalt, c_min_scale)) +
-        α_SO4 * log(max(c_SO4 / c₀_SO4, c_min_scale)) +
-        α_q_liq * log(max(q_liq / q₀_liq, c_min_scale))
-
-    Δ_max = log(FT(3))
-    return N₀ * exp(Δ_max * tanh(s / Δ_max))
+@inline function aerosol_N_cloud_liquid_droplets(M_ccn, M_0, N_0, β_N)
+    FT = typeof(N_0)
+    N_min = FT(2.5e7)
+    N_max = FT(3.5e8)
+    N_raw = N_0 * (FT(M_ccn) / FT(M_0))^FT(β_N)
+    return max(N_min, N_raw / sqrt(sqrt(1 + (N_raw / N_max)^4)))
 end
 
 """

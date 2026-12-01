@@ -1,4 +1,4 @@
-484
+485
 
 # **README**
 #
@@ -32,6 +32,13 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+485
+- Recalibrate the EDMF / 1M / SGS cloud defaults (`entr_coeff` 0.2, 1M
+  still-air autoconversion and ice thresholds, collision efficiencies, cloud
+  fraction steepness, constant SGS timescales, precipitation placement, snow
+  `DepositionAndSublimation`) and remove the ML droplet number. Changes the
+  output of the `PrognosticEDMFX` and 1M/2M jobs.
+
 484
 - Move energy/humidity/condensate upwinding into the Newton residual (2 Newton
   iterations by default) and delete the post-Newton advection correction.
