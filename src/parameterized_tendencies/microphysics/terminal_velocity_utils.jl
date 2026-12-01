@@ -231,6 +231,158 @@ terminal_velocity(
     q,
 )
 
+# Non-snow state-dependent modes ignore `T` at compile time.
+terminal_velocity(
+    mp::NonEquilibriumMicrophysics1M,
+    tv_mode::Union{
+        StokesTerminalVelocity,
+        Blk1MTerminalVelocity,
+        Chen2022TerminalVelocity,
+    },
+    var_name::MatrixFields.FieldName,
+    params,
+    cmc,
+    cmp,
+    ρ,
+    q,
+    T,
+) = terminal_velocity(mp, tv_mode, var_name, params, cmc, cmp, ρ, q)
+
+@inline function terminal_velocity(
+    ::NonEquilibriumMicrophysics1M,
+    ::Blk1MTerminalVelocity,
+    ::MatrixFields.FieldName{(:q_sno,)},
+    params,
+    cmc,
+    cmp,
+    ρ,
+    q,
+    T,
+)
+    cmp_u = _unwrapped(cmp)
+    snow = cmp_u.precip.snow
+    vel = cmp_u.terminal_velocity.snow
+    if snow.pdf isa TempDependentSnowPDF
+        n0 = CM1.get_n0(snow.pdf, q, ρ, T)
+        v0 = CM1.get_v0(vel, ρ)
+        λ_inv = CM1.lambda_inverse(snow.pdf, snow.mass, q, ρ, n0)
+        return CM1.terminal_velocity(snow, vel, ρ, q, v0, λ_inv)
+    end
+    return CM1.terminal_velocity(snow, vel, ρ, q)
+end
+
+@inline function _chen2022_small_ice_snow_table(
+    vel_sm::CMP.Chen2022VelTypeSmallIce,
+    (; ρᵢ, aspr)::CMP.Snow,
+)
+    FT = eltype(vel_sm)
+    (; A, B, C, E, F, G) = vel_sm
+    log_ρᵢ = log(ρᵢ)
+    sqrt_ρᵢ = sqrt(ρᵢ)
+    As = A[2] * log_ρᵢ^2 - A[3] * log_ρᵢ + A[1]
+    Bs = one(FT) / (B[1] + B[2] * log_ρᵢ + B[3] / sqrt_ρᵢ)
+    Cs = C[1] + C[2] * exp(C[3] * ρᵢ) + C[4] * sqrt_ρᵢ
+    Es = E[1] - E[2] * log_ρᵢ^2 + E[3] * sqrt_ρᵢ
+    Fs = -exp(F[1] - F[2] * log_ρᵢ^2 + F[3] * log_ρᵢ)
+    Gs = one(FT) / (G[1] + G[2] / log_ρᵢ - G[3] * log_ρᵢ / ρᵢ)
+    return (; As, Bs, Cs, Es, Fs, Gs_si = Gs * FT(1000), ϕ_κ = aspr.ϕ^aspr.κ)
+end
+
+"""
+    _chen2022_temp_snow_terminal_velocity(snow, vel_sm, vel_lg, ρₐ, q, T)
+
+Return the mass-weighted snow terminal velocity [m/s] for
+[`TempDependentSnowPDF`](@ref) under Chen et al. (2022), smoothly blending
+Table B3 (`vel_sm`) and Table B5 (`vel_lg`) at the published cutoff
+`D_cut = vel_lg.cutoff` (`625 µm`) using the mass-weighted mean diameter
+`D_mass = 6 λ_inv_r`.
+"""
+@inline function _chen2022_temp_snow_terminal_velocity(
+    snow::CMP.Snow,
+    vel_sm::CMP.Chen2022VelTypeSmallIce,
+    vel_lg::CMP.Chen2022VelTypeLargeIce,
+    ρₐ,
+    q,
+    T,
+)
+    FT = CMU.promote_typeof(ρₐ, q, T)
+    (; pdf, mass, ρᵢ) = snow
+    n0 = CM1.get_n0(pdf, q, ρₐ, T)
+    λ_inv_r = CM1.lambda_inverse(pdf, mass, q, ρₐ, n0)
+    λ_inv_d = FT(2) * λ_inv_r
+    log_λ_inv = log(λ_inv_d)
+
+    # Table B3 (small ice): bi[1] == bi[2], so one gamma evaluation suffices.
+    sm = CMU.precomputed(_chen2022_small_ice_snow_table, vel_sm, snow)
+    ρ_safe = max(ρₐ, CMU.ϵ_numerics(ρₐ))
+    b_s = sm.Bs + ρ_safe * sm.Cs
+    ρ_As = ρ_safe^sm.As
+    scale_s = FT(1000)^b_s
+    a1u_s = sm.Es * ρ_As * scale_s
+    a2u_s = sm.Fs * ρ_As * scale_s
+    gamma_s = CM1.SF.gamma(b_s + FT(4))
+    log_inv_s1 = CMCO.Chen2022_log_inv(zero(FT), log_λ_inv, λ_inv_d)
+    log_inv_s2 = CMCO.Chen2022_log_inv(sm.Gs_si, log_λ_inv, λ_inv_d)
+    v_B3 = CMU.clamp_to_nonneg(
+        sm.ϕ_κ * CMCO.Chen2022_exponential_pdf_k3(
+            a1u_s, b_s, log_λ_inv, log_inv_s1, gamma_s,
+        ) +
+        sm.ϕ_κ * CMCO.Chen2022_exponential_pdf_k3(
+            a2u_s, b_s, log_λ_inv, log_inv_s2, gamma_s,
+        ),
+    )
+
+    # Table B5 (large ice).
+    lg = CMU.precomputed(CM1.chen2022_large_ice_constants, vel_lg, snow)
+    aiu_l, bi_l, ciu_l = CMCO.Chen2022_vel_coeffs(vel_lg, ρₐ, ρᵢ, lg.table)
+    log_inv_l1 = CMCO.Chen2022_log_inv(ciu_l[1], log_λ_inv, λ_inv_d)
+    log_inv_l2 = CMCO.Chen2022_log_inv(ciu_l[2], log_λ_inv, λ_inv_d)
+    v_B5 = CMU.clamp_to_nonneg(
+        lg.ϕ_κ * CMCO.Chen2022_exponential_pdf_k3(
+            aiu_l[1], bi_l[1], log_λ_inv, log_inv_l1, lg.gammas[1],
+        ) +
+        lg.ϕ_κ * CMCO.Chen2022_exponential_pdf_k3(
+            aiu_l[2], bi_l[2], log_λ_inv, log_inv_l2, lg.gammas[2],
+        ),
+    )
+
+    # Smooth transition on dimensionless D_mass / D_cut prevents the B5
+    # negative-velocity clamp at small mean diameters.
+    ratio = (FT(6) * λ_inv_r) / vel_lg.cutoff
+    r2 = ratio * ratio
+    w_lg = r2 / (one(FT) + r2)
+    v_blend = (one(FT) - w_lg) * v_B3 + w_lg * v_B5
+    v_bnd = v_blend / hypot(one(FT), v_blend / vel_lg.v_max)
+    return ifelse(q > CMU.ϵ_numerics(q), v_bnd, zero(v_bnd))
+end
+
+@inline function terminal_velocity(
+    ::NonEquilibriumMicrophysics1M,
+    ::Chen2022TerminalVelocity,
+    ::MatrixFields.FieldName{(:q_sno,)},
+    params,
+    cmc,
+    cmp,
+    ρ,
+    q,
+    T,
+)
+    cmp_u = _unwrapped(cmp)
+    cmc_u = _unwrapped(cmc)
+    snow = cmp_u.precip.snow
+    if snow.pdf isa TempDependentSnowPDF
+        return _chen2022_temp_snow_terminal_velocity(
+            snow,
+            cmc_u.Ch2022.small_ice,
+            cmc_u.Ch2022.large_ice,
+            ρ,
+            q,
+            T,
+        )
+    end
+    return CM1.terminal_velocity(snow, cmc_u.Ch2022.large_ice, ρ, q)
+end
+
 # Khairoutdinov & Randall (2003, JAS 60:607-625) Table 1 graupel fall-speed
 # constants: a_g = 94.5 m^(1-b_g)/s, b_g = 0.5, Gamma(4.5)/6 = (35/32)*sqrt(pi),
 # rho_0 = 1.29 kg/m^3, rho_g = 400 kg/m^3, N_0g = 4e6 m^-4, v_max = 10 m/s.

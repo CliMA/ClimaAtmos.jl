@@ -278,6 +278,7 @@ function foreach_cosp_subcolumn(
             grid_mean_hydrometeors,
             Y.c.ρ,
             CAP.microphysics_1m_params(p.params),
+            p.precomputed.ᶜT,
         )
     end
     prepare_cosp_subcolumns!(Y, p)

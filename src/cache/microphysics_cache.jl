@@ -223,17 +223,34 @@ function set_precipitation_velocities!(
         ρ,
         q,
     )
+    terminal_velocity_T_function(name, ρ, q, T) = terminal_velocity(
+        microphysics_model,
+        velocity_mode(atmos, name),
+        name,
+        params,
+        vcmc,
+        vcmp,
+        ρ,
+        q,
+        T,
+    )
     (; β_rai, β_sno, a_floor, shaft_placement) = precip_shaft_options(atmos, params)
     α_g = CAP.snow_graupel_velocity_weight(params)
     T_g_min = CAP.snow_graupel_temp_min(params)
     T_g_max = CAP.snow_graupel_temp_max(params)
-    shaft_terminal_velocity_function(name, ρ, q, a_p, β_sp) =
+    shaft_terminal_velocity_function(name, ρ, q, T, a_p, β_sp) =
         shaft_weighted_terminal_velocity(
-            terminal_velocity_function, name, ρ, q, β_sp, a_p, a_floor,
+            (nm, ρ_, q_) -> terminal_velocity_T_function(nm, ρ_, q_, T),
+            name,
+            ρ,
+            q,
+            β_sp,
+            a_p,
+            a_floor,
         )
     graupel_terminal_velocity_function(name, ρ, q, T) =
         blend_snow_graupel_velocity(
-            (ρ_, q_) -> terminal_velocity_function(name, ρ_, q_),
+            (ρ_, q_) -> terminal_velocity_T_function(name, ρ_, q_, T),
             ρ,
             q,
             T,
@@ -243,7 +260,7 @@ function set_precipitation_velocities!(
         )
     shaft_graupel_terminal_velocity_function(name, ρ, q, T, a_p, β_sp) =
         shaft_weighted_snow_graupel_velocity(
-            terminal_velocity_function,
+            (nm, ρ_, q_) -> terminal_velocity_T_function(nm, ρ_, q_, T),
             name,
             ρ,
             q,
@@ -288,7 +305,7 @@ function set_precipitation_velocities!(
                 )
             else
                 @. ᶜw = shaft_terminal_velocity_function(
-                    χ_name, ᶜρ, ᶜρχ / ᶜρ, ᶜprecip_frac, β_sp,
+                    χ_name, ᶜρ, ᶜρχ / ᶜρ, ᶜT, ᶜprecip_frac, β_sp,
                 )
             end
         elseif use_graupel
@@ -296,7 +313,9 @@ function set_precipitation_velocities!(
                 χ_name, ᶜρ, max(zero(ᶜρ), ᶜρχ / ᶜρ), ᶜT,
             )
         else
-            @. ᶜw = terminal_velocity_function(χ_name, ᶜρ, max(zero(ᶜρ), ᶜρχ / ᶜρ))
+            @. ᶜw = terminal_velocity_T_function(
+                χ_name, ᶜρ, max(zero(ᶜρ), ᶜρχ / ᶜρ), ᶜT,
+            )
         end
 
         # The energy flux carries the same clamped mass as the sedimentation
@@ -354,18 +373,35 @@ function set_precipitation_velocities!(
         ρ,
         q,
     )
+    terminal_velocity_T_function(name, ρ, q, T) = terminal_velocity(
+        microphysics_model,
+        velocity_mode(water, name),
+        name,
+        params,
+        vcmc,
+        vcmp,
+        ρ,
+        q,
+        T,
+    )
     (; β_rai, β_sno, a_floor, shaft_placement) =
         precip_shaft_options(p.atmos, params)
     α_g = CAP.snow_graupel_velocity_weight(params)
     T_g_min = CAP.snow_graupel_temp_min(params)
     T_g_max = CAP.snow_graupel_temp_max(params)
-    shaft_terminal_velocity_function(name, ρ, q, a_p, β_sp) =
+    shaft_terminal_velocity_function(name, ρ, q, T, a_p, β_sp) =
         shaft_weighted_terminal_velocity(
-            terminal_velocity_function, name, ρ, q, β_sp, a_p, a_floor,
+            (nm, ρ_, q_) -> terminal_velocity_T_function(nm, ρ_, q_, T),
+            name,
+            ρ,
+            q,
+            β_sp,
+            a_p,
+            a_floor,
         )
     graupel_terminal_velocity_function(name, ρ, q, T) =
         blend_snow_graupel_velocity(
-            (ρ_, q_) -> terminal_velocity_function(name, ρ_, q_),
+            (ρ_, q_) -> terminal_velocity_T_function(name, ρ_, q_, T),
             ρ,
             q,
             T,
@@ -375,7 +411,7 @@ function set_precipitation_velocities!(
         )
     shaft_graupel_terminal_velocity_function(name, ρ, q, T, a_p, β_sp) =
         shaft_weighted_snow_graupel_velocity(
-            terminal_velocity_function,
+            (nm, ρ_, q_) -> terminal_velocity_T_function(nm, ρ_, q_, T),
             name,
             ρ,
             q,
@@ -456,7 +492,7 @@ function set_precipitation_velocities!(
                 else
                     @. ᶜw =
                         ᶜρa⁰χ⁰ * shaft_terminal_velocity_function(
-                            χ_name, ᶜρ⁰, ᶜχ⁰, ᶜa_p, β_sp,
+                            χ_name, ᶜρ⁰, ᶜχ⁰, ᶜT⁰, ᶜa_p, β_sp,
                         )
                 end
             elseif use_graupel
@@ -466,8 +502,9 @@ function set_precipitation_velocities!(
                     )
             else
                 @. ᶜw =
-                    ᶜρa⁰χ⁰ *
-                    terminal_velocity_function(χ_name, ᶜρ⁰, max(zero(Yc.ρ), ᶜχ⁰))
+                    ᶜρa⁰χ⁰ * terminal_velocity_T_function(
+                        χ_name, ᶜρ⁰, max(zero(Yc.ρ), ᶜχ⁰), ᶜT⁰,
+                    )
             end
             ᶜimplied_env_mass_flux = @. zero(Yc.ρ)
 
@@ -486,8 +523,9 @@ function set_precipitation_velocities!(
                         χ_name, ᶜρʲ, max(zero(Yc.ρ), ᶜχʲ), ᶜTʲ,
                     )
                 else
-                    @. ᶜwʲ =
-                        terminal_velocity_function(χ_name, ᶜρʲ, max(zero(Yc.ρ), ᶜχʲ))
+                    @. ᶜwʲ = terminal_velocity_T_function(
+                        χ_name, ᶜρʲ, max(zero(Yc.ρ), ᶜχʲ), ᶜTʲ,
+                    )
                 end
                 @. ᶜw += ᶜρaʲχʲ * ᶜwʲ
                 @. ᶜimplied_env_mass_flux -= ᶜρaʲχʲ * ᶜwʲ

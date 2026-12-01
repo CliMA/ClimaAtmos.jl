@@ -2486,7 +2486,7 @@ function _set_precip_fraction!(
 end
 
 @inline function _unweighted_precip_flux_point(
-    mp1m, tv_rai, tv_sno, params, vcmc, vcmp, ρ, q_rai_raw, q_sno_raw,
+    mp1m, tv_rai, tv_sno, params, vcmc, vcmp, ρ, T, q_rai_raw, q_sno_raw,
 )
     FT = typeof(ρ)
     zero_FT = zero(FT)
@@ -2496,7 +2496,7 @@ end
         mp1m, tv_rai, @name(q_rai), params, vcmc, vcmp, ρ, q_rai,
     )
     w_sno = terminal_velocity(
-        mp1m, tv_sno, @name(q_sno), params, vcmc, vcmp, ρ, q_sno,
+        mp1m, tv_sno, @name(q_sno), params, vcmc, vcmp, ρ, q_sno, T,
     )
     return max(zero_FT, ρ) * (q_rai * w_rai + q_sno * w_sno)
 end
@@ -2514,12 +2514,12 @@ function _unweighted_env_precip_flux!(
     end
     tv_rai = velocity_mode(water, @name(q_rai))
     tv_sno = velocity_mode(water, @name(q_sno))
-    flux_fn(ρ, q_rai_raw, q_sno_raw) = _unweighted_precip_flux_point(
-        mp1m, tv_rai, tv_sno, params, vcmc, vcmp, ρ, q_rai_raw, q_sno_raw,
+    flux_fn(ρ, T, q_rai_raw, q_sno_raw) = _unweighted_precip_flux_point(
+        mp1m, tv_rai, tv_sno, params, vcmc, vcmp, ρ, T, q_rai_raw, q_sno_raw,
     )
     ᶜq_rai⁰ = ᶜspecific_env_value(@name(q_rai), Y, p)
     ᶜq_sno⁰ = ᶜspecific_env_value(@name(q_sno), Y, p)
-    @. ᶜF0 = flux_fn(ᶜρ_env, ᶜq_rai⁰, ᶜq_sno⁰)
+    @. ᶜF0 = flux_fn(ᶜρ_env, p.precomputed.ᶜT⁰, ᶜq_rai⁰, ᶜq_sno⁰)
     return nothing
 end
 
@@ -2536,11 +2536,12 @@ function _unweighted_env_precip_flux!(
     end
     tv_rai = velocity_mode(water, @name(q_rai))
     tv_sno = velocity_mode(water, @name(q_sno))
-    flux_fn(ρ, q_rai_raw, q_sno_raw) = _unweighted_precip_flux_point(
-        mp1m, tv_rai, tv_sno, params, vcmc, vcmp, ρ, q_rai_raw, q_sno_raw,
+    flux_fn(ρ, T, q_rai_raw, q_sno_raw) = _unweighted_precip_flux_point(
+        mp1m, tv_rai, tv_sno, params, vcmc, vcmp, ρ, T, q_rai_raw, q_sno_raw,
     )
     @. ᶜF0 = flux_fn(
         ᶜρ_env,
+        p.precomputed.ᶜT,
         specific(Y.c.ρq_rai, Y.c.ρ),
         specific(Y.c.ρq_sno, Y.c.ρ),
     )

@@ -1,6 +1,8 @@
 import ClimaComms
 import Thermodynamics as TD
 import CloudMicrophysics.Parameters as CMP
+import CloudMicrophysics.Common as CMCO
+import CloudMicrophysics.Utilities as CMU
 import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
 import CloudMicrophysics.Microphysics0M as CM0
 import CloudMicrophysics.Microphysics1M as CM1
@@ -55,6 +57,151 @@ struct ColdIceSnowAccretion <: CMP.MicrophysicsOption end
         sd.v0_sno,
         sd.λ_inv_sno,
     )
+end
+
+"""
+    ColdSnowAutoconversion <: CMP.MicrophysicsOption
+
+Temperature-gated cloud-ice to snow autoconversion option for 1-moment
+microphysics (Lin et al. 1983, Eq. 21):
+
+    S_acnv(q_icl, T) = base_rate,                               T ≥ T_ref
+    S_acnv(q_icl, T) = base_rate * exp(slope * (T - T_ref)),    T < T_ref
+
+where `base_rate = logistic_function_integral(q_icl, q_threshold, k, trnslt) / τ`
+and `(; τ, q_threshold, k, trnslt, T_ref, slope)` are stored once at startup in
+`mp.process_params.snow_autoconversion`. Matches `CMP.NoSupersaturation` to
+`0-ULP` for `T ≥ T_ref`.
+"""
+struct ColdSnowAutoconversion <: CMP.MicrophysicsOption end
+@inline CMP.process_field(::ColdSnowAutoconversion) = :snow_autoconversion
+@inline CMP.expected_process_params(::Type{ColdSnowAutoconversion}) =
+    (:τ, :q_threshold, :k, :trnslt, :T_ref, :slope)
+
+@inline function CM1.conv_q_icl_to_q_sno(
+    opt::ColdSnowAutoconversion,
+    mp,
+    tps,
+    micro,
+    thermo,
+    sd = nothing,
+)
+    (; τ, q_threshold, k, trnslt, T_ref, slope) = CMP.process_params(mp, opt)
+    T = thermo.T
+    base_rate =
+        CMCO.logistic_function_integral(micro.q_icl, q_threshold, k, trnslt) / τ
+    T_ref_T = oftype(T, T_ref)
+    ΔT = min(zero(T), T - T_ref_T)
+    return ifelse(
+        T >= T_ref_T,
+        base_rate,
+        base_rate * exp(oftype(T, slope) * ΔT),
+    )
+end
+
+"""
+    TempDependentSnowPDF{FT} <: CMP.ParametersType
+
+Temperature-dependent exponential snow PSD intercept in radius coordinates
+(Field et al. 2005, Eq. 5; `n0 = 2 N_0D = 27 N_0,23*`):
+
+    n0(q_sno, T) = n0_ref * exp(min(slope * max(0, T_ref - T), log_ratio_max))
+
+for `q_sno > ϵ_numerics(q_sno)`, and `0` otherwise. `log_ratio_max` stores
+`log(n0_max / n0_ref)` once at construction.
+"""
+struct TempDependentSnowPDF{FT} <: CMP.ParametersType
+    n0_ref::FT
+    slope::FT
+    T_ref::FT
+    n0_max::FT
+    log_ratio_max::FT
+end
+Base.eltype(::TempDependentSnowPDF{FT}) where {FT} = FT
+Base.eltype(::Type{TempDependentSnowPDF{FT}}) where {FT} = FT
+
+@inline _snow_r0_power((; r0, me, Δm)::CMP.ParticleMass) = r0^(me + Δm)
+
+@inline function CM1.get_n0(
+    pdf::TempDependentSnowPDF{FT},
+    q_sno,
+    ρ,
+    T,
+) where {FT}
+    ϵ = CMU.ϵ_numerics(q_sno)
+    ΔT = max(zero(T), oftype(T, pdf.T_ref) - T)
+    exponent = min(oftype(T, pdf.slope) * ΔT, oftype(T, pdf.log_ratio_max))
+    n0 = oftype(T, pdf.n0_ref) * exp(exponent)
+    return ifelse(q_sno > ϵ, n0, zero(n0))
+end
+
+@inline function CM1.lambda_inverse(
+    ::TempDependentSnowPDF,
+    mass::CMP.ParticleMass,
+    q,
+    ρ,
+    n0,
+)
+    FT = CMU.promote_typeof(q, ρ, n0)
+    (; r0, m0, me, Δm, χm, gamma_coeff) = mass
+    qp = CMU.clamp_to_nonneg(q)
+    ρp = CMU.clamp_to_nonneg(ρ)
+    denom = χm * m0 * max(n0, CMU.ϵ_numerics(n0)) * gamma_coeff
+    λ_inv = (ρp * qp * CMU.precomputed(_snow_r0_power, mass) / denom)^(
+        1 / (me + Δm + 1)
+    )
+    return max(r0 * FT(1e-5), λ_inv)
+end
+
+const TempSnowMP1M = CMP.Microphysics1MParams{
+    <:Any,
+    <:Any,
+    <:Any,
+    <:CMP.PrecipPhaseParams1M{
+        <:Any,
+        <:CMP.Snow{<:Any, <:TempDependentSnowPDF, <:Any, <:Any, <:Any, <:Any},
+    },
+    <:Any,
+    <:Any,
+    <:Any,
+}
+
+@inline function CM1.size_distr_parameters(mp::TempSnowMP1M, micro, thermo)
+    (; q_rai, q_sno, q_icl) = micro
+    (; ρ, T) = thermo
+    snow = mp.precip.snow
+    n0_sno = CM1.get_n0(snow.pdf, q_sno, ρ, T)
+    return (;
+        λ_inv_rai = CM1.lambda_inverse(
+            mp.precip.rain.pdf, mp.precip.rain.mass, q_rai, ρ,
+        ),
+        n0_rai = CM1.get_n0(mp.precip.rain.pdf, q_rai, ρ),
+        v0_rai = CM1.get_v0(mp.terminal_velocity.rain, ρ),
+        λ_inv_sno = CM1.lambda_inverse(
+            snow.pdf, snow.mass, q_sno, ρ, n0_sno,
+        ),
+        n0_sno,
+        v0_sno = CM1.get_v0(mp.terminal_velocity.snow, ρ),
+        λ_inv_icl = CM1.lambda_inverse(
+            mp.cloud.ice.pdf, mp.cloud.ice.mass, q_icl, ρ,
+        ),
+        n0_icl = CM1.get_n0(mp.cloud.ice.pdf),
+    )
+end
+
+@inline function CM1._snow_subl_dep_coeff(
+    mp::TempSnowMP1M,
+    tps,
+    q_sno,
+    ρ,
+    T,
+)
+    (; pdf, mass) = mp.precip.snow
+    vel = mp.terminal_velocity.snow
+    n0 = CM1.get_n0(pdf, q_sno, ρ, T)
+    v0 = CM1.get_v0(vel, ρ)
+    λ_inv = CM1.lambda_inverse(pdf, mass, q_sno, ρ, n0)
+    return CM1._snow_subl_dep_coeff(mp, tps, ρ, T, n0, v0, λ_inv)
 end
 
 # Import SGS quadrature utilities

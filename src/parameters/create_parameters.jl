@@ -222,11 +222,43 @@ function ClimaAtmosParameters(
             (microphysics_2mp3_params = nothing)
     end
     e_is_slope, e_is_T_ref, e_is_min = _cold_ice_snow_accretion_params(toml_dict)
+    s_acnv_slope, s_acnv_T_ref = _cold_snow_autoconversion_params(toml_dict)
+    s_n0_slope, s_n0_T_ref, s_n0_ref, s_n0_max =
+        _temp_dependent_snow_pdf_params(toml_dict)
+    if microphysics_model isa NonEquilibriumMicrophysics2M &&
+       (s_acnv_slope > 0 || s_n0_slope > 0)
+        throw(
+            ArgumentError(
+                "snow_autoconversion_temp_slope and snow_n0_temp_slope are " *
+                "supported only for NonEquilibriumMicrophysics1M, not " *
+                "NonEquilibriumMicrophysics2M",
+            ),
+        )
+    end
     microphysics_1m_params = _override_cold_ice_snow_accretion(
         microphysics_1m_params,
         e_is_slope,
         e_is_T_ref,
         e_is_min,
+    )
+    microphysics_1m_params = _override_cold_snow_autoconversion(
+        microphysics_1m_params,
+        s_acnv_slope,
+        s_acnv_T_ref,
+    )
+    microphysics_1m_params = _override_temp_dependent_snow_pdf(
+        microphysics_1m_params,
+        s_n0_slope,
+        s_n0_T_ref,
+        s_n0_ref,
+        s_n0_max,
+    )
+    microphysics_1m_implicit_params = _override_temp_dependent_snow_pdf(
+        microphysics_1m_implicit_params,
+        s_n0_slope,
+        s_n0_T_ref,
+        s_n0_ref,
+        s_n0_max,
     )
     n_max_up = turbconv_params.edmf_updraft_cloud_ice_number_max
     microphysics_1m_updraft_params =
@@ -673,6 +705,197 @@ function _override_cold_ice_snow_accretion(mp, slope, T_ref, e_min)
         process_params = pp_T,
         mp.cloud,
         mp.precip,
+        mp.air_properties,
+        mp.terminal_velocity,
+        mp.max_latent_heating_rate,
+        mp.temperature_rain_collision_snow,
+    )
+end
+
+"""
+    _cold_snow_autoconversion_params(toml_dict)
+
+Read and validate the optional TOML parameters controlling temperature-gated
+ice-to-snow autoconversion (`ColdSnowAutoconversion`):
+`snow_autoconversion_temp_slope` (`0` = default off) and
+`snow_autoconversion_temp_ref` (`273.15 K`). Reads all present keys
+unconditionally so `strict_params = true` marks them used even when `slope == 0`.
+"""
+function _cold_snow_autoconversion_params(toml_dict::CP.ParamDict)
+    FT = CP.float_type(toml_dict)
+    defaults = (
+        snow_autoconversion_temp_slope = FT(0),
+        snow_autoconversion_temp_ref = FT(273.15),
+    )
+    present = filter(collect(keys(defaults))) do name
+        haskey(toml_dict.data, string(name))
+    end
+    loaded =
+        isempty(present) ? (;) :
+        CP.get_parameter_values(toml_dict, String.(present), "ClimaAtmos")
+    p = merge(defaults, loaded)
+    slope = FT(p.snow_autoconversion_temp_slope)
+    T_ref = FT(p.snow_autoconversion_temp_ref)
+    (isfinite(slope) && slope >= zero(FT)) || throw(
+        ArgumentError(
+            "snow_autoconversion_temp_slope must be finite and non-negative; " *
+            "got $slope",
+        ),
+    )
+    (isfinite(T_ref) && T_ref > zero(FT)) || throw(
+        ArgumentError(
+            "snow_autoconversion_temp_ref must be finite and positive; " *
+            "got $T_ref",
+        ),
+    )
+    return slope, T_ref
+end
+
+"""
+    _override_cold_snow_autoconversion(mp, slope, T_ref)
+
+Swap `mp.processes.snow_autoconversion` from `CMP.NoSupersaturation()` to
+`ColdSnowAutoconversion()` with `(; τ, q_threshold, k, trnslt, T_ref, slope)`
+stored in `mp.process_params.snow_autoconversion`. Returns `mp` unchanged
+(`===`) when `mp === nothing`, `slope == 0`, or `snow_autoconversion` is not
+`CMP.NoSupersaturation`.
+"""
+function _override_cold_snow_autoconversion(mp, slope, T_ref)
+    (
+        isnothing(mp) ||
+        slope == zero(slope) ||
+        !(mp.processes.snow_autoconversion isa CM.Parameters.NoSupersaturation)
+    ) && return mp
+    pp = mp.process_params.snow_autoconversion
+    FT = typeof(pp.τ)
+    procs = mp.processes
+    procs_T = CM.Parameters.Microphysics1MOptions(;
+        procs.cloud_liquid_formation,
+        procs.cloud_ice_formation,
+        procs.cloud_ice_melt,
+        procs.cloud_liquid_freezing,
+        procs.rain_autoconversion,
+        snow_autoconversion = ColdSnowAutoconversion(),
+        procs.rain_condensation_evaporation,
+        procs.snow_deposition_sublimation,
+        procs.snow_melt,
+        procs.cloud_liquid_rain_accretion,
+        procs.cloud_liquid_snow_accretion,
+        procs.cloud_ice_rain_accretion,
+        procs.cloud_ice_snow_accretion,
+        procs.rain_snow_accretion,
+        procs.vapor_relaxation,
+    )
+    pp_T = (;
+        mp.process_params...,
+        snow_autoconversion = (;
+            τ = pp.τ,
+            q_threshold = pp.q_threshold,
+            k = pp.k,
+            trnslt = CM.Common.logistic_translation(pp.k),
+            T_ref = FT(T_ref),
+            slope = FT(slope),
+        ),
+    )
+    return CM.Parameters.Microphysics1MParams(;
+        processes = procs_T,
+        process_params = pp_T,
+        mp.cloud,
+        mp.precip,
+        mp.air_properties,
+        mp.terminal_velocity,
+        mp.max_latent_heating_rate,
+        mp.temperature_rain_collision_snow,
+    )
+end
+
+"""
+    _temp_dependent_snow_pdf_params(toml_dict)
+
+Read and validate the optional TOML parameters controlling the temperature-
+dependent snow PSD intercept (`TempDependentSnowPDF`): `snow_n0_temp_slope`
+(`0` = default off), `snow_n0_temp_ref` (`273.15 K`), `snow_n0_ref`
+(`1.5255e7 m⁻⁴`), and `snow_n0_max` (`8.0e8 m⁻⁴`). Reads all present keys
+unconditionally so `strict_params = true` marks them used even when `slope == 0`.
+"""
+function _temp_dependent_snow_pdf_params(toml_dict::CP.ParamDict)
+    FT = CP.float_type(toml_dict)
+    defaults = (
+        snow_n0_temp_slope = FT(0),
+        snow_n0_temp_ref = FT(273.15),
+        snow_n0_ref = FT(1.5255e7),
+        snow_n0_max = FT(8.0e8),
+    )
+    present = filter(collect(keys(defaults))) do name
+        haskey(toml_dict.data, string(name))
+    end
+    loaded =
+        isempty(present) ? (;) :
+        CP.get_parameter_values(toml_dict, String.(present), "ClimaAtmos")
+    p = merge(defaults, loaded)
+    slope = FT(p.snow_n0_temp_slope)
+    T_ref = FT(p.snow_n0_temp_ref)
+    n0_ref = FT(p.snow_n0_ref)
+    n0_max = FT(p.snow_n0_max)
+    (isfinite(slope) && slope >= zero(FT)) || throw(
+        ArgumentError(
+            "snow_n0_temp_slope must be finite and non-negative; got $slope",
+        ),
+    )
+    (isfinite(T_ref) && T_ref > zero(FT)) || throw(
+        ArgumentError(
+            "snow_n0_temp_ref must be finite and positive; got $T_ref",
+        ),
+    )
+    (isfinite(n0_ref) && n0_ref > zero(FT)) || throw(
+        ArgumentError("snow_n0_ref must be finite and positive; got $n0_ref"),
+    )
+    (isfinite(n0_max) && n0_max >= n0_ref) || throw(
+        ArgumentError(
+            "snow_n0_max ($n0_max) must be finite and at least " *
+            "snow_n0_ref ($n0_ref)",
+        ),
+    )
+    return slope, T_ref, n0_ref, n0_max
+end
+
+"""
+    _override_temp_dependent_snow_pdf(mp, slope, T_ref, n0_ref, n0_max)
+
+Replace `mp.precip.snow.pdf` with `TempDependentSnowPDF{FT}` when `slope > 0`.
+Returns `mp` unchanged (`===`) when `mp === nothing` or `slope == 0`.
+"""
+function _override_temp_dependent_snow_pdf(mp, slope, T_ref, n0_ref, n0_max)
+    (isnothing(mp) || slope == zero(slope)) && return mp
+    sno = mp.precip.snow
+    FT = typeof(sno.ρᵢ)
+    pdf_T = TempDependentSnowPDF{FT}(
+        FT(n0_ref),
+        FT(slope),
+        FT(T_ref),
+        FT(n0_max),
+        log(FT(n0_max) / FT(n0_ref)),
+    )
+    snow_T = CM.Parameters.Snow(;
+        pdf = pdf_T,
+        sno.mass,
+        sno.area,
+        sno.vent,
+        sno.aspr,
+        sno.ρᵢ,
+        sno.ρᵢ_bulk,
+        sno.gamma_aspect_oblate,
+        sno.gamma_aspect_prolate,
+    )
+    precip_T = CM.Parameters.PrecipPhaseParams1M(;
+        mp.precip.rain,
+        snow = snow_T,
+    )
+    return CM.Parameters.Microphysics1MParams(;
+        mp.processes,
+        mp.process_params,
+        mp.cloud,
+        precip = precip_T,
         mp.air_properties,
         mp.terminal_velocity,
         mp.max_latent_heating_rate,

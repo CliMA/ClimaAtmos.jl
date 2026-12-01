@@ -96,18 +96,22 @@ end
         grid_mean_hydrometeors,
         rho_air,
         microphysics_params,
+        temperature = nothing,
     )
 
 Diagnose one grid-mean particle-size field for each 1M hydrometeor before
 stochastic subcolumn sampling. Cloud liquid uses a monodisperse radius based on
 `microphysics_params.cloud.liquid.N_0`; cloud ice, rain, and snow use the
-inverse Marshall-Palmer slope returned by `CM1.lambda_inverse`.
+inverse Marshall-Palmer slope returned by `CM1.lambda_inverse`. When the snow
+PSD depends on temperature, `temperature` is required and passed to
+`CM1.get_n0`.
 """
 function cloudsat_grid_mean_sizes!(
     grid_mean_sizes::NamedTuple,
     grid_mean_hydrometeors::NamedTuple,
     rho_air,
     microphysics_params::CMP.Microphysics1MParams,
+    temperature = nothing,
 )
     _check_keys(
         grid_mean_hydrometeors,
@@ -122,6 +126,10 @@ function cloudsat_grid_mean_sizes!(
     for field in values(grid_mean_sizes)
         axes(field) == axes(rho_air) ||
             throw(DimensionMismatch("grid-mean sizes must have matching axes"))
+    end
+    if !isnothing(temperature)
+        axes(temperature) == axes(rho_air) ||
+            throw(DimensionMismatch("temperature must have matching axes"))
     end
 
     liquid = _clima_1m_psd_parameters(microphysics_params, Val(:lcl))
@@ -143,11 +151,26 @@ function cloudsat_grid_mean_sizes!(
         rho_air,
         rain,
     )
-    @. grid_mean_sizes.lambda_inv_sno = _clima_grid_lambda_inverse(
-        grid_mean_hydrometeors.q_sno,
-        rho_air,
-        snow,
-    )
+    if snow.hydrometeor.pdf isa Union{CMP.ParticlePDFSnow, CMP.ParticlePDFIceRain}
+        @. grid_mean_sizes.lambda_inv_sno = _clima_grid_lambda_inverse(
+            grid_mean_hydrometeors.q_sno,
+            rho_air,
+            snow,
+        )
+    else
+        isnothing(temperature) && throw(
+            ArgumentError(
+                "temperature is required for temperature-dependent snow PSD " *
+                "$(typeof(snow.hydrometeor.pdf))",
+            ),
+        )
+        @. grid_mean_sizes.lambda_inv_sno = _clima_grid_lambda_inverse(
+            grid_mean_hydrometeors.q_sno,
+            rho_air,
+            temperature,
+            snow,
+        )
+    end
     return nothing
 end
 
@@ -417,6 +440,15 @@ end
     rho_pos = max(zero(FT), rho_air)
     hydro = params.hydrometeor
     return CM1.lambda_inverse(hydro.pdf, hydro.mass, q_pos, rho_pos)
+end
+
+@inline function _clima_grid_lambda_inverse(q, rho_air, T, params)
+    FT = typeof(q + rho_air + T)
+    q_pos = max(zero(FT), q)
+    rho_pos = max(zero(FT), rho_air)
+    hydro = params.hydrometeor
+    n0 = CM1.get_n0(hydro.pdf, q_pos, rho_pos, T)
+    return CM1.lambda_inverse(hydro.pdf, hydro.mass, q_pos, rho_pos, n0)
 end
 
 @inline function _clima_liquid_cloud_number(q, grid_radius, rho_air, liquid)
