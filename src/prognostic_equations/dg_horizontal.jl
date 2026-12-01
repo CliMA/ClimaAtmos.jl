@@ -225,6 +225,19 @@ function dg_tracer_interface(normal, (y⁻,), (y⁺,))
 end
 
 """
+    dg_advective_scalar_lift(normal, (uv⁻, χ⁻, λ⁻), (uv⁺, χ⁺, λ⁺))
+
+Own-side face lifting of the advective-form transport `−(∇ₕ⋅(uχ) − χ ∇ₕ⋅u)`
+of a specific scalar `χ`: `(max(λ) − {uv}⋅n̂) / 2 ⟦χ⟧`, the central
+interface fluxes `{uv⋅n̂}{χ}` and `χ⁻ {uv⋅n̂}` of the two divergences with a
+penalty `−(max(λ)/2) ⟦χ⟧` on the first. No density enters, so a uniform `χ`
+gets no lifting, and `λ ≥ |uv|` keeps the coefficient of `⟦χ⟧` nonnegative.
+Use with [`Operators.lifting_correction`](@ref).
+"""
+dg_advective_scalar_lift(normal, (uv⁻, χ⁻, λ⁻), (uv⁺, χ⁺, λ⁺)) =
+    (max(λ⁻, λ⁺) - ((uv⁻ + uv⁺) / 2)' * normal) / 2 * (χ⁺ - χ⁻)
+
+"""
     dg_water_es_interface(normal, (y⁻,), (y⁺,))
 
 Interface flux of total water whose penalty also moves the mass of the water
@@ -272,12 +285,13 @@ end
 
 # Orthonormal horizontal face velocity, Rusanov speed λ = |uv| + c_snd, and the
 # tracer penalty rate (λ, or max(|uv|, ε c_snd) with `dg_tracer_penalty =
-# advective`). The face velocity is the horizontal physical projection of the FULL ᶜu,
+# advective`) of the center velocity `ᶜu`, the grid-mean `ᶜu` by default. The
+# face velocity is the horizontal physical projection of the FULL `ᶜu`,
 # matching the contravariant contraction of the split_divₕ volume flux: over
 # terrain-warped grids u₃ contributes through g¹³/g²³; on unwarped grids those
 # metric entries are exact zeros, so this reduces bitwise to UVVector(uₕ).
-function dg_face_velocity_and_λ(Y, p)
-    (; ᶜu) = p.precomputed
+dg_face_velocity_and_λ(Y, p) = dg_face_velocity_and_λ(Y, p, p.precomputed.ᶜu)
+function dg_face_velocity_and_λ(Y, p, ᶜu)
     ᶜuv = Geometry.project.(Ref(Geometry.UVAxis()), ᶜu)
     ᶜc = dg_sound_speed(Y, p)
     ᶜλ = @. sqrt(LinearAlgebra.norm_sqr(ᶜuv)) + ᶜc
@@ -630,6 +644,90 @@ function dg_ρtke_interface_completion!(Yₜ, Y, p)
     is_dg_horizontal(axes(Y.c)) || return nothing
     (ᶜuv, _, ᶜλ) = dg_face_velocity_and_λ(Y, p)
     add_dg_tracer_interface_flux!(Yₜ.c.ρtke, Y.c.ρtke, Y, ᶜuv, ᶜλ)
+    return nothing
+end
+
+# Add the `dg_advective_scalar_lift` of the specific scalar `ᶜχ`, advected
+# by the face velocity `ᶜuv` with the penalty rate `ᶜλ`, to `ᶜχₜ`.
+function add_dg_advective_interface!(ᶜχₜ, ᶜχ, ᶜuv, ᶜλ)
+    FT = Spaces.undertype(axes(ᶜχ))
+    ᶜχₜ .+=
+        Operators.lifting_correction(dg_advective_scalar_lift, FT, ᶜuv, ᶜχ, ᶜλ)
+    return nothing
+end
+
+# Face velocity and tracer penalty rate of updraft `j`: the horizontal
+# projection of `ᶜuʲ` (the grid-mean `uₕ` with the `u₃ʲ` tilt over terrain, as
+# in the `split_divₕ` volume terms of the updraft equations), and the rate of
+# `dg_face_velocity_and_λ` evaluated with it.
+function dg_updraft_face_velocity_and_λ(Y, p, j)
+    (ᶜuvʲ, _, ᶜλʲ) = dg_face_velocity_and_λ(Y, p, p.precomputed.ᶜuʲs.:($j))
+    return (ᶜuvʲ, ᶜλʲ)
+end
+
+"""
+    dg_sgs_dynamics_completion!(Yₜ, Y, p)
+
+Add the DG interface terms of the updraft `ρa` and `mse` horizontal transport
+of `horizontal_dynamics_tendency!` to `Yₜ`: `ρaʲ` gets the
+`dg_tracer_interface` flux of the mass-weighted scalar `ρaʲ` carried by the
+updraft face velocity, and `mseʲ` the advective-form lifting
+`dg_advective_scalar_lift`, both at the grid-mean tracer penalty rate. No-op
+on CG spaces and without `PrognosticEDMFX`.
+"""
+function dg_sgs_dynamics_completion!(Yₜ, Y, p)
+    n = n_prognostic_mass_flux_subdomains(p.atmos.turbconv_model)
+    (n == 0 || !is_dg_horizontal(axes(Y.c))) && return nothing
+    for j in 1:n
+        (ᶜuvʲ, ᶜλʲ) = dg_updraft_face_velocity_and_λ(Y, p, j)
+        add_dg_tracer_interface_flux!(
+            Yₜ.c.sgsʲs.:($j).ρa,
+            Y.c.sgsʲs.:($j).ρa,
+            Y,
+            ᶜuvʲ,
+            ᶜλʲ,
+        )
+        add_dg_advective_interface!(
+            Yₜ.c.sgsʲs.:($j).mse,
+            Y.c.sgsʲs.:($j).mse,
+            ᶜuvʲ,
+            ᶜλʲ,
+        )
+    end
+    return nothing
+end
+
+"""
+    dg_sgs_tracer_completion!(Yₜ_lim, Y, p)
+
+Add the DG interface terms of the updraft `q_tot` and SGS tracer advection of
+`horizontal_tracer_advection_tendency!` to `Yₜ_lim`: the advective-form
+lifting `dg_advective_scalar_lift` with the updraft face velocity at the
+grid-mean tracer penalty rate. The updraft water is a specific quantity in
+advective form, so unlike the grid-mean `ρq_tot` under
+`dg_vi_interface_flux = es` it moves no mass or energy. No-op on CG spaces
+and without `PrognosticEDMFX`.
+"""
+function dg_sgs_tracer_completion!(Yₜ_lim, Y, p)
+    n = n_prognostic_mass_flux_subdomains(p.atmos.turbconv_model)
+    (n == 0 || !is_dg_horizontal(axes(Y.c))) && return nothing
+    for j in 1:n
+        (ᶜuvʲ, ᶜλʲ) = dg_updraft_face_velocity_and_λ(Y, p, j)
+        add_dg_advective_interface!(
+            Yₜ_lim.c.sgsʲs.:($j).q_tot,
+            Y.c.sgsʲs.:($j).q_tot,
+            ᶜuvʲ,
+            ᶜλʲ,
+        )
+        for χ_name in sgs_tracer_names(Y)
+            add_dg_advective_interface!(
+                MatrixFields.get_field(Yₜ_lim.c.sgsʲs.:($j), χ_name),
+                MatrixFields.get_field(Y.c.sgsʲs.:($j), χ_name),
+                ᶜuvʲ,
+                ᶜλʲ,
+            )
+        end
+    end
     return nothing
 end
 

@@ -24,7 +24,9 @@ Increments (all with a minus sign, i.e., flux divergences and gradients are sink
     `cp_d/2 [θᵥ′ ∇Π + ∇(θᵥ′ Π) - Π ∇θᵥ′]`, where `θᵥ′` is the virtual potential
     temperature minus its reference profile and `Π` is the Exner function.
   - `Yₜ.c.sgsʲs.:(j).ρa` and `Yₜ.c.sgsʲs.:(j).mse` for each updraft `j`, when
-    `p.atmos.turbconv_model isa PrognosticEDMFX` (advective form for `mse`).
+    `p.atmos.turbconv_model isa PrognosticEDMFX` (advective form for `mse`). On
+    DG spaces the element-local terms are completed with interface fluxes by
+    `dg_sgs_dynamics_completion!`.
   - `Yₜ.f.sgsʲs.:(j).u₃` for each updraft `j` on DG spaces: a face jump penalty.
 
 Reads `Y.c` and, from the cache `p`, the precomputed fields `ᶜu`, `ᶜK`, `ᶜp`, `ᶜT`,
@@ -109,6 +111,8 @@ NVTX.@annotate function horizontal_dynamics_tendency!(Yₜ, Y, p, t)
 
     # DG spaces: complete the element-local tendencies with interface terms
     dg_horizontal_dynamics_completion!(Yₜ, Y, p, t)
+    p.atmos.turbconv_model isa PrognosticEDMFX &&
+        dg_sgs_dynamics_completion!(Yₜ, Y, p)
     return nothing
 end
 
@@ -126,6 +130,8 @@ Increments (with a minus sign on each flux divergence):
     advective-form advection with the updraft velocity `ᶜuʲs`.
   - Every auto-discovered SGS tracer in `Yₜ.c.sgsʲs.:(j)` (microphysics species and
     user-defined passive tracers, from `sgs_tracer_names`), also in advective form.
+    On DG spaces the updraft terms are completed with interface fluxes by
+    `dg_sgs_tracer_completion!`.
 
 Reads `Y.c`, the precomputed velocities `ᶜu` (and `ᶜuʲs` for `PrognosticEDMFX`) from
 `p`. `t` is unused. Called from `remaining_tendency!` with the limited tendency
@@ -170,8 +176,11 @@ NVTX.@annotate function horizontal_tracer_advection_tendency!(Yₜ, Y, p, t)
         end
     end
 
-    # DG spaces: complete the grid-mean tracer advection with interface fluxes
+    # DG spaces: complete the grid-mean and updraft tracer advection with
+    # interface fluxes
     dg_horizontal_tracer_completion!(Yₜ, Y, p, t)
+    p.atmos.turbconv_model isa PrognosticEDMFX &&
+        dg_sgs_tracer_completion!(Yₜ, Y, p)
     return nothing
 end
 
