@@ -224,9 +224,36 @@ function set_precipitation_velocities!(
         q,
     )
     (; β_rai, β_sno, a_floor, shaft_placement) = precip_shaft_options(atmos, params)
+    α_g = CAP.snow_graupel_velocity_weight(params)
+    T_g_min = CAP.snow_graupel_temp_min(params)
+    T_g_max = CAP.snow_graupel_temp_max(params)
     shaft_terminal_velocity_function(name, ρ, q, a_p, β_sp) =
         shaft_weighted_terminal_velocity(
             terminal_velocity_function, name, ρ, q, β_sp, a_p, a_floor,
+        )
+    graupel_terminal_velocity_function(name, ρ, q, T) =
+        blend_snow_graupel_velocity(
+            (ρ_, q_) -> terminal_velocity_function(name, ρ_, q_),
+            ρ,
+            q,
+            T,
+            α_g,
+            T_g_min,
+            T_g_max,
+        )
+    shaft_graupel_terminal_velocity_function(name, ρ, q, T, a_p, β_sp) =
+        shaft_weighted_snow_graupel_velocity(
+            terminal_velocity_function,
+            name,
+            ρ,
+            q,
+            T,
+            β_sp,
+            a_p,
+            a_floor,
+            α_g,
+            T_g_min,
+            T_g_max,
         )
 
     microphysics_tracers = (
@@ -243,6 +270,10 @@ function set_precipitation_velocities!(
         ᶜρχ = MatrixFields.get_field(Y.c, get_ρχ_name(χ_name))
         ᶜw = MatrixFields.get_field(p.precomputed, w_name)
         β_sp = _species_shaft_β(χ_name, β_rai, β_sno)
+        use_graupel =
+            α_g > 0 &&
+            χ_name === @name(q_sno) &&
+            !(velocity_mode(atmos, χ_name) isa FixedTerminalVelocity)
         if use_incloud && is_cloud_condensate(χ_name)
             @. ᶜw = terminal_velocity_function(
                 χ_name,
@@ -251,8 +282,18 @@ function set_precipitation_velocities!(
             )
         elseif shaft_placement && on_precip_shaft(χ_name) && β_sp > 0
             (; ᶜprecip_frac) = p.precomputed
-            @. ᶜw = shaft_terminal_velocity_function(
-                χ_name, ᶜρ, ᶜρχ / ᶜρ, ᶜprecip_frac, β_sp,
+            if use_graupel
+                @. ᶜw = shaft_graupel_terminal_velocity_function(
+                    χ_name, ᶜρ, ᶜρχ / ᶜρ, ᶜT, ᶜprecip_frac, β_sp,
+                )
+            else
+                @. ᶜw = shaft_terminal_velocity_function(
+                    χ_name, ᶜρ, ᶜρχ / ᶜρ, ᶜprecip_frac, β_sp,
+                )
+            end
+        elseif use_graupel
+            @. ᶜw = graupel_terminal_velocity_function(
+                χ_name, ᶜρ, max(zero(ᶜρ), ᶜρχ / ᶜρ), ᶜT,
             )
         else
             @. ᶜw = terminal_velocity_function(χ_name, ᶜρ, max(zero(ᶜρ), ᶜρχ / ᶜρ))
@@ -315,9 +356,36 @@ function set_precipitation_velocities!(
     )
     (; β_rai, β_sno, a_floor, shaft_placement) =
         precip_shaft_options(p.atmos, params)
+    α_g = CAP.snow_graupel_velocity_weight(params)
+    T_g_min = CAP.snow_graupel_temp_min(params)
+    T_g_max = CAP.snow_graupel_temp_max(params)
     shaft_terminal_velocity_function(name, ρ, q, a_p, β_sp) =
         shaft_weighted_terminal_velocity(
             terminal_velocity_function, name, ρ, q, β_sp, a_p, a_floor,
+        )
+    graupel_terminal_velocity_function(name, ρ, q, T) =
+        blend_snow_graupel_velocity(
+            (ρ_, q_) -> terminal_velocity_function(name, ρ_, q_),
+            ρ,
+            q,
+            T,
+            α_g,
+            T_g_min,
+            T_g_max,
+        )
+    shaft_graupel_terminal_velocity_function(name, ρ, q, T, a_p, β_sp) =
+        shaft_weighted_snow_graupel_velocity(
+            terminal_velocity_function,
+            name,
+            ρ,
+            q,
+            T,
+            β_sp,
+            a_p,
+            a_floor,
+            α_g,
+            T_g_min,
+            T_g_max,
         )
     # The column loop needs a field in the slot of `ᶜprecip_frac` even when
     # the shaft placement is off; `ᶜp` has the same type and is unread then.
@@ -368,6 +436,10 @@ function set_precipitation_velocities!(
             ᶜρa⁰χ⁰ = @. ᶜρa⁰_pos * max(zero(Yc.ρ), ᶜχ⁰)
             ᶜρχ = @. ᶜρa⁰χ⁰
             β_sp = _species_shaft_β(χ_name, β_rai, β_sno)
+            use_graupel =
+                α_g > 0 &&
+                χ_name === @name(q_sno) &&
+                !(velocity_mode(water, χ_name) isa FixedTerminalVelocity)
             if use_incloud && is_cloud_condensate(χ_name)
                 @. ᶜw =
                     ᶜρa⁰χ⁰ * terminal_velocity_function(
@@ -376,9 +448,22 @@ function set_precipitation_velocities!(
                         incloud_specific_humidity(ᶜχ⁰, ᶜcloud_fraction⁰, cf_floor),
                     )
             elseif shaft_placement && on_precip_shaft(χ_name) && β_sp > 0
+                if use_graupel
+                    @. ᶜw =
+                        ᶜρa⁰χ⁰ * shaft_graupel_terminal_velocity_function(
+                            χ_name, ᶜρ⁰, ᶜχ⁰, ᶜT⁰, ᶜa_p, β_sp,
+                        )
+                else
+                    @. ᶜw =
+                        ᶜρa⁰χ⁰ * shaft_terminal_velocity_function(
+                            χ_name, ᶜρ⁰, ᶜχ⁰, ᶜa_p, β_sp,
+                        )
+                end
+            elseif use_graupel
                 @. ᶜw =
-                    ᶜρa⁰χ⁰ *
-                    shaft_terminal_velocity_function(χ_name, ᶜρ⁰, ᶜχ⁰, ᶜa_p, β_sp)
+                    ᶜρa⁰χ⁰ * graupel_terminal_velocity_function(
+                        χ_name, ᶜρ⁰, max(zero(Yc.ρ), ᶜχ⁰), ᶜT⁰,
+                    )
             else
                 @. ᶜw =
                     ᶜρa⁰χ⁰ *
@@ -396,7 +481,14 @@ function set_precipitation_velocities!(
 
                 ᶜρaʲχʲ = @. max(zero(Yc.ρ), ᶜsgsʲ.ρa) * max(zero(Yc.ρ), ᶜχʲ)
                 @. ᶜρχ += ᶜρaʲχʲ
-                @. ᶜwʲ = terminal_velocity_function(χ_name, ᶜρʲ, max(zero(Yc.ρ), ᶜχʲ))
+                if use_graupel
+                    @. ᶜwʲ = graupel_terminal_velocity_function(
+                        χ_name, ᶜρʲ, max(zero(Yc.ρ), ᶜχʲ), ᶜTʲ,
+                    )
+                else
+                    @. ᶜwʲ =
+                        terminal_velocity_function(χ_name, ᶜρʲ, max(zero(Yc.ρ), ᶜχʲ))
+                end
                 @. ᶜw += ᶜρaʲχʲ * ᶜwʲ
                 @. ᶜimplied_env_mass_flux -= ᶜρaʲχʲ * ᶜwʲ
                 @. ᶜρwₕhₜ +=

@@ -231,6 +231,114 @@ terminal_velocity(
     q,
 )
 
+# Khairoutdinov & Randall (2003, JAS 60:607-625) Table 1 graupel fall-speed
+# constants: a_g = 94.5 m^(1-b_g)/s, b_g = 0.5, Gamma(4.5)/6 = (35/32)*sqrt(pi),
+# rho_0 = 1.29 kg/m^3, rho_g = 400 kg/m^3, N_0g = 4e6 m^-4, v_max = 10 m/s.
+const KR03_GRAUPEL_PREFACTOR = 94.5 * 1.9386213994279078
+const KR03_GRAUPEL_RHO_REF = 1.29
+const KR03_GRAUPEL_INV_MASS_SCALE = 1.0 / (π * 400.0 * 4.0e6)
+const KR03_GRAUPEL_V_MAX = 10.0
+
+"""
+    graupel_terminal_velocity(ρ, q)
+
+Return the mass-weighted graupel terminal velocity [m/s], positive downward,
+from Khairoutdinov & Randall (2003, Table 1) with a smooth `hypot` cap at
+`10 m/s`. Uses three hardware `sqrt` calls for the `1/8` mass exponent and
+returns zero when `q ≤ ϵ_numerics(FT)`.
+"""
+@inline function graupel_terminal_velocity(ρ::FT, q::FT) where {FT}
+    q_pos = max(zero(FT), q)
+    ρ_safe = max(ρ, eps(FT))
+    x = ρ_safe * q_pos * FT(KR03_GRAUPEL_INV_MASS_SCALE)
+    v_raw =
+        FT(KR03_GRAUPEL_PREFACTOR) *
+        sqrt(FT(KR03_GRAUPEL_RHO_REF) / ρ_safe) *
+        sqrt(sqrt(sqrt(x)))
+    v_capped = v_raw / hypot(one(FT), v_raw / FT(KR03_GRAUPEL_V_MAX))
+    return ifelse(q > ϵ_numerics(FT), v_capped, zero(FT))
+end
+
+"""
+    snow_graupel_weight(T, α_g, T_min, T_max)
+
+Return the temperature-dependent graupel mass share
+`ω_g(T) = α_g * clamp((T - T_min) / (T_max - T_min), 0, 1)` [-].
+"""
+@inline function snow_graupel_weight(
+    T::FT,
+    α_g::FT,
+    T_min::FT,
+    T_max::FT,
+) where {FT}
+    return α_g * clamp((T - T_min) / (T_max - T_min), zero(FT), one(FT))
+end
+
+"""
+    blend_snow_graupel_velocity(v_s_fn, ρ, q, T, α_g, T_min, T_max)
+
+Return the mass-weighted snow-graupel terminal velocity [m/s]:
+
+    w_eff(ρ, q, T) = (1 - ω_g) v_s(ρ, (1 - ω_g) q) + ω_g v_g(ρ, ω_g q),
+
+where `ω_g = snow_graupel_weight(T, α_g, T_min, T_max)`. Evaluates each species
+at its own mass share so the total sedimentation flux equals the sum of the
+snow and graupel fluxes.
+"""
+@inline function blend_snow_graupel_velocity(
+    v_s_fn::F,
+    ρ::FT,
+    q::FT,
+    T::FT,
+    α_g::FT,
+    T_min::FT,
+    T_max::FT,
+) where {F, FT}
+    ω_g = snow_graupel_weight(T, α_g, T_min, T_max)
+    q_pos = max(zero(FT), q)
+    one_m_ω = one(FT) - ω_g
+    return one_m_ω * v_s_fn(ρ, one_m_ω * q_pos) +
+           ω_g * graupel_terminal_velocity(ρ, ω_g * q_pos)
+end
+
+"""
+    shaft_weighted_snow_graupel_velocity(
+        terminal_velocity_fn, var_name, ρ, q, T, β_p, a_p, a_floor,
+        α_g, T_min, T_max,
+    )
+
+Evaluate [`shaft_weighted_terminal_velocity`](@ref) using the temperature-
+blended snow-graupel fall speed at temperature `T` inside and outside the
+precipitation shaft.
+"""
+@inline function shaft_weighted_snow_graupel_velocity(
+    terminal_velocity_fn::F,
+    var_name,
+    ρ,
+    q,
+    T,
+    β_p,
+    a_p,
+    a_floor,
+    α_g,
+    T_min,
+    T_max,
+) where {F}
+    FT = typeof(ρ)
+    q_pos = max(zero(q), q)
+    a_s = clamp(max(a_p, a_floor), eps(FT), one(FT))
+    φ_out = one(FT) - β_p
+    φ_in = φ_out + β_p / a_s
+    v_s = (ρ_, q_) -> terminal_velocity_fn(var_name, ρ_, q_)
+    w_in = blend_snow_graupel_velocity(
+        v_s, ρ, φ_in * q_pos, T, α_g, T_min, T_max,
+    )
+    w_out = blend_snow_graupel_velocity(
+        v_s, ρ, φ_out * q_pos, T, α_g, T_min, T_max,
+    )
+    return a_s * φ_in * w_in + (one(FT) - a_s) * φ_out * w_out
+end
+
 """
     shaft_weighted_terminal_velocity(
         terminal_velocity_fn, var_name, ρ, q, β_p, a_p, a_floor,

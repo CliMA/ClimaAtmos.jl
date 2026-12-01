@@ -833,6 +833,13 @@ accessors generated at the bottom of this module, e.g.
     is used [m/s].
   - `fixed_snow_terminal_velocity`: Terminal velocity of snow, when a fixed value
     is used [m/s].
+  - `snow_graupel_velocity_weight`: Maximum temperature-dependent graupel mass
+    share `α_g ∈ [0, 1]` blended into 1M snow terminal velocity; `0` (default)
+    disables the graupel fall-speed blend [-].
+  - `snow_graupel_temp_min`: Lower temperature bound `T_min` where the graupel
+    mass share reaches zero [K].
+  - `snow_graupel_temp_max`: Upper temperature bound `T_max > T_min` where the
+    graupel mass share reaches `snow_graupel_velocity_weight` [K].
 
 # Constructor
 
@@ -921,6 +928,10 @@ Base.@kwdef struct ClimaAtmosParameters{
     fixed_cloud_ice_terminal_velocity::FT
     fixed_rain_terminal_velocity::FT
     fixed_snow_terminal_velocity::FT
+    # Snow-graupel terminal velocity blend
+    snow_graupel_velocity_weight::FT
+    snow_graupel_temp_min::FT
+    snow_graupel_temp_max::FT
 end
 
 Base.eltype(::ClimaAtmosParameters{FT}) where {FT} = FT

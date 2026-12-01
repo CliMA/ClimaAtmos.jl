@@ -265,6 +265,9 @@ function ClimaAtmosParameters(
 
     parameters =
         CP.get_parameter_values(toml_dict, atmos_name_map, "ClimaAtmos")
+    snow_graupel_velocity_weight,
+    snow_graupel_temp_min,
+    snow_graupel_temp_max = _snow_graupel_velocity_params(toml_dict)
     return CAP.ClimaAtmosParameters{
         FT,
         TP,
@@ -291,6 +294,9 @@ function ClimaAtmosParameters(
         BSP,
     }(;
         parameters...,
+        snow_graupel_velocity_weight,
+        snow_graupel_temp_min,
+        snow_graupel_temp_max,
         thermodynamics_params,
         rrtmgp_params,
         trace_gas_params,
@@ -507,6 +513,53 @@ microphys_1m_parameters(
     options_kwargs...,
 ) =
     CM.Parameters.Microphysics1MParams(toml_dict; options_kwargs...)
+
+"""
+    _snow_graupel_velocity_params(toml_dict)
+
+Read and validate the optional TOML parameters controlling the temperature-
+dependent graupel fall-speed blend for 1M snow:
+`snow_graupel_velocity_weight` (`0` = default off), `snow_graupel_temp_min`
+(`223.16 K`), and `snow_graupel_temp_max` (`283.16 K`). Reads all present keys
+unconditionally so `strict_params = true` marks them used even when the weight
+is zero.
+"""
+function _snow_graupel_velocity_params(toml_dict::CP.ParamDict)
+    FT = CP.float_type(toml_dict)
+    defaults = (
+        snow_graupel_velocity_weight = FT(0),
+        snow_graupel_temp_min = FT(223.16),
+        snow_graupel_temp_max = FT(283.16),
+    )
+    present = filter(collect(keys(defaults))) do name
+        haskey(toml_dict.data, string(name))
+    end
+    loaded =
+        isempty(present) ? (;) :
+        CP.get_parameter_values(toml_dict, String.(present), "ClimaAtmos")
+    p = merge(defaults, loaded)
+    α_g = FT(p.snow_graupel_velocity_weight)
+    T_min = FT(p.snow_graupel_temp_min)
+    T_max = FT(p.snow_graupel_temp_max)
+    (isfinite(α_g) && zero(FT) <= α_g <= one(FT)) || throw(
+        ArgumentError(
+            "snow_graupel_velocity_weight must be finite and in [0, 1]; " *
+            "got $α_g",
+        ),
+    )
+    (isfinite(T_min) && T_min > zero(FT)) || throw(
+        ArgumentError(
+            "snow_graupel_temp_min must be finite and positive; got $T_min",
+        ),
+    )
+    (isfinite(T_max) && T_max > T_min) || throw(
+        ArgumentError(
+            "snow_graupel_temp_max must be finite and greater than " *
+            "snow_graupel_temp_min ($T_min); got $T_max",
+        ),
+    )
+    return α_g, T_min, T_max
+end
 
 """
     _cold_ice_snow_accretion_params(toml_dict)
