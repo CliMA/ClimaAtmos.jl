@@ -37,7 +37,7 @@ end
     @test defaults.processes.cloud_ice_formation isa
           CMP.TemperatureDependentIceNumber
     @test defaults.processes.snow_deposition_sublimation isa
-          CMP.DepositionWithoutCloudCondensate
+          CMP.DepositionAndSublimation
     # Unknown process names are rejected where they are written
     @test_throws Exception CA.NonEquilibriumMicrophysics1M(; not_a_process = 1)
 
@@ -154,12 +154,12 @@ end
         @test CAP.sgs_variance_horizontal_cross_correlation(sq) == FT(0.74)
         @test CAP.sgs_liquid_uniform_fraction(sq) == FT(1)
         @test CAP.sgs_ice_uniform_fraction(sq) == FT(1)
-        @test CAP.sgs_precip_incloud_fraction(sq) == FT(1)
-        @test CAP.sgs_precip_overlap_decay(sq) == FT(1)
-        @test CAP.sgs_precip_fraction_floor(sq) == FT(0.1)
+        @test CAP.sgs_precip_incloud_fraction(sq) == FT(0.55)
+        @test CAP.sgs_precip_overlap_decay(sq) == FT(0.9)
+        @test CAP.sgs_precip_fraction_floor(sq) == FT(0.21)
         @test CAP.sgs_cloud_sedimentation_cf_floor(sq) == FT(1)
         @test CAP.sgs_displacement_truncation(sq) == FT(3)
-        @test CAP.cloud_fraction_eps_rel(sq) == FT(0)
+        @test CAP.cloud_fraction_eps_rel(sq) == FT(0.05)
         @test CAP.sgs_env_autoconversion_updraft_velocity_weight(sq) == FT(0)
         @test CAP.sgs_env_autoconversion_detrained_velocity(sq) == FT(0)
     end
@@ -189,7 +189,7 @@ end
     end
     @test CAP.edmf_buoyancy_clear_env_weight(
         CA.TurbulenceConvectionParameters(CP.create_toml_dict(Float64)),
-    ) == 0
+    ) == 1
     for f_ev in (-0.1, 1.1)
         @test_throws ArgumentError CA.TurbulenceConvectionParameters(
             Float64,

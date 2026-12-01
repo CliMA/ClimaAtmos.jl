@@ -271,11 +271,12 @@ include ``\chi``.
     give the longwave the ``\chi_{\mathrm{LW}}`` behavior above.
 
 **Effective radii.** The liquid effective radius follows the ``1/3``-power law
-of [LiuHallett1997](@cite), evaluated with a droplet number concentration
-(`ml_N_cloud_liquid_droplets`) that follows a bounded log-saturation law in the
-dust, sea-salt, and ammonium-sulfate mass concentrations and the in-cloud
-liquid specific humidity. The ice effective radius is a constant from the
-microphysics parameters.
+of [LiuHallett1997](@cite), evaluated with the prescribed droplet number
+concentration (`prescribed_cloud_droplet_number_concentration`) or, with
+`aerosol_radiation_nd: true`, with a droplet number diagnosed from the
+prescribed submicron CCN mass (sulfate, organic carbon, and accumulation-mode
+sea salt) by a bounded power law (`aerosol_N_cloud_liquid_droplets`). The ice
+effective radius is a constant from the microphysics parameters.
 
 **Where the clouds come from.** Three sources, selected independently of the
 mode:

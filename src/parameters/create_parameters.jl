@@ -348,25 +348,43 @@ A `NamedTuple` with:
     parameters.
   - `N_cloud_liquid_droplets`: Prescribed cloud droplet number concentration
     [1/m³].
-  - `aml`: Aerosol-ML coefficients, see `aerosol_ml_parameters`.
+  - `aerosol_nd_reference_number`: Reference droplet number `N_0` [1/m³]
+    for `aerosol_N_cloud_liquid_droplets` (default `9.0e7`).
+  - `aerosol_nd_mass_exponent`: Power-law exponent `β_N` [-] on ambient
+    submicron CCN mass in `aerosol_N_cloud_liquid_droplets` (default `0.41`).
   - `activation`: `CloudMicrophysics` aerosol-activation parameters.
 """
 cloud_parameters(::Type{FT}) where {FT <: AbstractFloat} =
     cloud_parameters(create_toml_dict(FT))
 
-cloud_parameters(toml_dict::CP.ParamDict) = (;
-    liquid = CM.Parameters.CloudLiquid(toml_dict),
-    ice = CM.Parameters.CloudIce(toml_dict),
-    stokes = CM.Parameters.StokesRegimeVelType(toml_dict),
-    Ch2022 = CM.Parameters.Chen2022VelType(toml_dict),
-    N_cloud_liquid_droplets = CP.get_parameter_values(
-        toml_dict,
-        "prescribed_cloud_droplet_number_concentration",
-        "ClimaAtmos",
-    ).prescribed_cloud_droplet_number_concentration,
-    aml = aerosol_ml_parameters(toml_dict),
-    activation = CM.Parameters.AerosolActivationParameters(toml_dict),
-)
+function cloud_parameters(toml_dict::CP.ParamDict)
+    FT = CP.float_type(toml_dict)
+    nd_defaults = (
+        aerosol_nd_reference_number = FT(9.0e7),
+        aerosol_nd_mass_exponent = FT(0.41),
+    )
+    nd_present = filter(collect(keys(nd_defaults))) do name
+        haskey(toml_dict.data, string(name))
+    end
+    nd_overrides =
+        isempty(nd_present) ? (;) :
+        CP.get_parameter_values(toml_dict, String.(nd_present), "ClimaAtmos")
+    nd_params = merge(nd_defaults, nd_overrides)
+    return (;
+        liquid = CM.Parameters.CloudLiquid(toml_dict),
+        ice = CM.Parameters.CloudIce(toml_dict),
+        stokes = CM.Parameters.StokesRegimeVelType(toml_dict),
+        Ch2022 = CM.Parameters.Chen2022VelType(toml_dict),
+        N_cloud_liquid_droplets = CP.get_parameter_values(
+            toml_dict,
+            "prescribed_cloud_droplet_number_concentration",
+            "ClimaAtmos",
+        ).prescribed_cloud_droplet_number_concentration,
+        nd_params.aerosol_nd_reference_number,
+        nd_params.aerosol_nd_mass_exponent,
+        activation = CM.Parameters.AerosolActivationParameters(toml_dict),
+    )
+end
 
 """
     microphysics_0m_parameters(
@@ -530,29 +548,6 @@ function external_forcing_parameters(toml_dict)
 end
 
 """
-    aerosol_ml_parameters(toml_dict)
-
-Return the coefficients of the ML-based aerosol-activation correction as a
-`NamedTuple`: the calibration coefficients `α_dust`, `α_seasalt`, `α_SO4`, and
-`α_q_liq` [-], and the reference concentrations `c₀_dust`, `c₀_seasalt`,
-`c₀_SO4`, and `q₀_liq` [kg/kg]. The reference droplet number is the prescribed
-`N_cloud_liquid_droplets` of `cloud_parameters`.
-"""
-function aerosol_ml_parameters(toml_dict)
-    name_map = (;
-        :dust_calibration_coefficient => :α_dust,
-        :seasalt_calibration_coefficient => :α_seasalt,
-        :ammonium_sulfate_calibration_coefficient => :α_SO4,
-        :liquid_water_specific_humidity_calibration_coefficient => :α_q_liq,
-        :reference_dust_aerosol_mass_concentration => :c₀_dust,
-        :reference_seasalt_aerosol_mass_concentration => :c₀_seasalt,
-        :reference_ammonium_sulfate_mass_concentration => :c₀_SO4,
-        :reference_liquid_water_specific_humidity => :q₀_liq,
-    )
-    return CP.get_parameter_values(toml_dict, name_map, "ClimaAtmos")
-end
-
-"""
     prescribed_aerosol_parameters(toml_dict)
 
 Return the optical and hygroscopic properties of the prescribed MERRA-2 aerosol
@@ -693,7 +688,7 @@ function TurbulenceConvectionParameters(
         # Weight of the clear part of the environment in the updraft buoyancy
         # reference density (`set_updraft_reference_density_excess!`): 0 = the
         # grid-mean density, 1 = the clear-fraction blend.
-        edmf_buoyancy_clear_env_weight = FT(0),
+        edmf_buoyancy_clear_env_weight = FT(1),
         # Subsaturation term of the `InvZEntrainment` dynamical entrainment
         # (`subsaturation_entrainment_inv_length`); coefficient 0 = off.
         entr_subsat_coeff = FT(0),
@@ -805,7 +800,7 @@ function SGSQuadratureParameters(
         # `condensation_evaporation_timescale` and
         # `sublimation_deposition_timescale`; zero uses the per-cell 1M
         # relaxation times (`cloud_species_relaxation_time`).
-        sgs_cloud_species_constant_timescales = FT(0),
+        sgs_cloud_species_constant_timescales = FT(1),
         # Weight [-] of the mean updraft velocity and velocity [m/s] of
         # detrained condensate in the `Kessler1M` autoconversion velocity of
         # the environment (`env_autoconversion_velocity`): with both zero, the
@@ -851,16 +846,17 @@ function SGSQuadratureParameters(
         sgs_fidelity_updraft_coeff = FT(0.6),
         sgs_fidelity_updraft_min = FT(0.05),
         # Precipitation-fraction placement of rain and snow over the quadrature:
-        # all of the rain and snow on the precipitation shaft (0 = uniform). A
-        # uniform placement evaporates 2.5-4.5x the rain of 3.75 km MPAS truth
-        # within ne30 cells; the shaft with a floor of 0.1 matches it to ~0.9-1.4.
-        sgs_precip_incloud_fraction = FT(1),
+        # the fraction of the rain and snow on the precipitation shaft
+        # (0 = uniform, 1 = all on the shaft). A uniform placement evaporates
+        # 2.5-4.5x the rain of 3.75 km MPAS truth within ne30 cells; the shaft
+        # with a floor of 0.1 matches it to ~0.9-1.4.
+        sgs_precip_incloud_fraction = FT(0.55),
         # Overlap precipitation fraction (`set_precip_fraction!`): per-level
         # decay of the max-random overlap recursion; 1 = maximum overlap.
-        sgs_precip_overlap_decay = FT(1),
+        sgs_precip_overlap_decay = FT(0.9),
         # Floor on the overlap precipitation fraction seen by the placement:
-        # the shaft is never narrower than a tenth of the cell.
-        sgs_precip_fraction_floor = FT(0.1),
+        # the shaft is never narrower than about a fifth of the cell.
+        sgs_precip_fraction_floor = FT(0.21),
         # Cloud-fraction floor of the in-cloud specific humidity at which the
         # 1M cloud liquid and cloud ice terminal velocities are evaluated
         # (`set_precipitation_velocities!`): 1 = the mean specific humidity.
@@ -876,7 +872,7 @@ function SGSQuadratureParameters(
         # TODO: ClimaParams defines `cloud_fraction_eps_rel` with default 0.02
         # and describes it as the scale of a `q_sat` term; update the default
         # and the description there when this default moves to ClimaParams.
-        cloud_fraction_eps_rel = FT(0),
+        cloud_fraction_eps_rel = FT(0.05),
     )
     # A run toml defines a parameter that ClimaParams also defines when it
     # appears in the override dictionary or, for a `toml_dict` assembled

@@ -204,7 +204,7 @@ parameters are in `SGSQuadratureParameters`. `FT` is the float type; `VFT1`, `VF
     under 1M microphysics (`set_updraft_reference_density_excess!`): the
     reference removes the fraction `f_ev (1 − cf⁰)` of the environment cloud
     condensate and its latent heat, with `cf⁰` the environment cloud fraction
-    of the SGS closure. `1` gives the clear-fraction blend; `0` (default)
+    of the SGS closure. `1` (default) gives the clear-fraction blend; `0`
     references the grid-mean density [-].
   - `entr_subsat_coeff`: Coefficient `c_subsat ≥ 0` of the subsaturation term
     `(c_subsat / ref_H) max(0, RHʲ - RH⁰ʲ)^p` of the `InvZEntrainment`
@@ -394,7 +394,7 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     a fraction of the subsaturation deficit `δ_sub = max(0, −μ_S)`,
     `σ_aug = √((α σ_S)² + (ε_rel δ_sub)² + σ_abs²)` (`_sgs_augmented_sigma`):
     cloud cover of order one in subsaturated air takes condensate of order
-    `ε_rel δ_sub`. The default `0` leaves the absolute floor alone [-].
+    `ε_rel δ_sub`. The default is `0.05`; `0` leaves the absolute floor alone [-].
   - `sgs_cloud_species_constant_timescales`: Switch for the 1M scheme. A
     positive value makes the Damköhler factor of the variance fidelity
     (`sgs_microphysics_relaxation_time`) and the cloud-species flux blend

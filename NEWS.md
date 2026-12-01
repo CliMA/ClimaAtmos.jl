@@ -3,6 +3,23 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-🔥behavioralΔ] Change the default parameters of the EDMF, 1-moment
+  microphysics, and SGS cloud scheme.
+- ![][badge-✨feature/enhancement] Add an optional prescribed-aerosol droplet
+  number for the liquid cloud optics of `allsky` / `allskywithclear` radiation
+  (`aerosol_radiation_nd`, default `false`). With it on, the droplet number in
+  the Liu–Hallett effective radius is diagnosed from the submicron soluble CCN
+  mass `M = ρ (SO4 + 0.5 OC2 + 0.1 OC1 + SSLT01 + 0.25 SSLT02)` as
+  `N = N₀ (M / 4e-10)^β`, floored at 25 cm⁻³ and saturating smoothly toward
+  350 cm⁻³, with the new parameters `aerosol_nd_reference_number` (`N₀`,
+  9e7 m⁻³) and `aerosol_nd_mass_exponent` (`β`, 0.41). Radiation only; the
+  microphysics is unchanged.
+- ![][badge-💥breaking] Remove the ML-based aerosol droplet number of the liquid
+  cloud optics (`ml_N_cloud_liquid_droplets`, `sum_aerosol_bins!`, the `aml`
+  field of `cloud_parameters`). Its calibration coefficients
+  (`dust_calibration_coefficient`, `seasalt_calibration_coefficient`,
+  `ammonium_sulfate_calibration_coefficient`,
+  `liquid_water_specific_humidity_calibration_coefficient`) are no longer read.
 - ![][badge-✨feature/enhancement] Add a convective vertical velocity for the
   `Kessler1M` rain autoconversion of the `PrognosticEDMFX` environment
   (`env_autoconversion_velocity`). The fraction `f_neq` of the environment cloud

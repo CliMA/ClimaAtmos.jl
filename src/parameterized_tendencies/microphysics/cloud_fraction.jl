@@ -1089,7 +1089,7 @@ end
 #
 # with the subsaturation deficit `δ_sub = max(0, −μ_S)`. The absolute floor
 # `σ_abs` keeps CF finite in the singular limit `(q_c, σ_S²) → 0`. The
-# deficit floor `ε_rel · δ_sub` (`cloud_fraction_eps_rel`, default 0) bounds
+# deficit floor `ε_rel · δ_sub` (`cloud_fraction_eps_rel`, default 0.05) bounds
 # the normalized condensate by `q_c / (ε_rel · δ_sub)`, so the cover of
 # subsaturated air vanishes with its condensate where `α · σ_S` shrinks with
 # `q_c`. Equilibrium condensate `min(q_c, q_c_eq)` is normalized by `σ_aug`
