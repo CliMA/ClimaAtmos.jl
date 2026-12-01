@@ -405,6 +405,30 @@ steps:
         agents:
           slurm_mem: 20GB
 
+      - label: ":genie: Prognostic EDMF: Maritime deep tropical convection (GATE-III)"
+        retry: *retry_policy
+        key: prognostic_edmfx_gate_iii_column
+        command: >
+          julia --color=yes --project=.buildkite .buildkite/ci_driver.jl
+          --config_file $COMMON_CONFIG_PATH/diagnostics_column_progedmf_1M.yml
+          --config_file $CONFIG_PATH/prognostic_edmfx_gate_iii_column.yml
+          --job_id prognostic_edmfx_gate_iii_column
+        artifact_paths: "prognostic_edmfx_gate_iii_column/output_active/*"
+        agents:
+          slurm_mem: 20GB
+
+      - label: ":genie: Prognostic EDMF: Radiative-convective equilibrium (RCEMIP)"
+        retry: *retry_policy
+        key: prognostic_edmfx_rcemip_column
+        command: >
+          julia --color=yes --project=.buildkite .buildkite/ci_driver.jl
+          --config_file $COMMON_CONFIG_PATH/diagnostics_column_progedmf_1M.yml
+          --config_file $CONFIG_PATH/prognostic_edmfx_rcemip_column.yml
+          --job_id prognostic_edmfx_rcemip_column
+        artifact_paths: "prognostic_edmfx_rcemip_column/output_active/*"
+        agents:
+          slurm_mem: 20GB
+
       - label: ":chart_with_upwards_trend: SCM intercomparison plots"
         retry: *retry_policy
         depends_on:
@@ -426,6 +450,10 @@ steps:
             allow_failure: true
           - step: prognostic_edmfx_mpace_column
             allow_failure: true
+          - step: prognostic_edmfx_gate_iii_column
+            allow_failure: true
+          - step: prognostic_edmfx_rcemip_column
+            allow_failure: true
         command: |
           for JOB in \
             prognostic_edmfx_soares_column \
@@ -436,7 +464,9 @@ steps:
             prognostic_edmfx_rico_column \
             prognostic_edmfx_trmm_column \
             prognostic_edmfx_isdac_column \
-            prognostic_edmfx_mpace_column; do
+            prognostic_edmfx_mpace_column \
+            prognostic_edmfx_gate_iii_column \
+            prognostic_edmfx_rcemip_column; do
             mkdir -p $$JOB/output_active/nc_files
             tar xf $$JOB/output_active/nc_files.tar -C $$JOB/output_active/nc_files 2>/dev/null || true
           done

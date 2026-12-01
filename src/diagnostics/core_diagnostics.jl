@@ -755,6 +755,35 @@ add_diagnostic_variable!(short_name = "hussn", units = "kg kg^-1",
     compute = compute_hussn,
 )
 
+compute_prflux(state, cache, time) =
+    compute_prflux(state, cache, time, cache.atmos.microphysics_model)
+compute_prflux(_, _, _, model) = error_diagnostic_variable("prflux", model)
+
+function compute_prflux(
+    state,
+    cache,
+    _,
+    ::Union{NonEquilibriumMicrophysics1M, NonEquilibriumMicrophysics2M},
+)
+    (; ᶜwᵣ, ᶜwₛ) = cache.precomputed
+    return @. lazy(
+        -(
+            max(zero(state.c.ρ), state.c.ρq_rai) * ᶜwᵣ +
+            max(zero(state.c.ρ), state.c.ρq_sno) * ᶜwₛ
+        ),
+    )
+end
+
+add_diagnostic_variable!(short_name = "prflux", units = "kg m^-2 s^-1",
+    long_name = "Precipitation Flux",
+    standard_name = "precipitation_flux",
+    comments = """
+    Vertical sedimentation mass flux of rain and snow (upward-positive, so
+    negative when precipitation falls downward).
+    """,
+    compute = compute_prflux,
+)
+
 compute_cdnc(state, cache, time) =
     compute_cdnc(state, cache, time, cache.atmos.microphysics_model)
 compute_cdnc(_, _, _, model) = error_diagnostic_variable("cdnc", model)

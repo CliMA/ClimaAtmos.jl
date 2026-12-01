@@ -277,6 +277,7 @@ end
 
 summary_type(prop) = typeof(prop)
 summary_type(::NonEquilibriumMicrophysics1M) = NonEquilibriumMicrophysics1M
+summary_type(::GATEForcing) = GATEForcing
 
 function Base.summary(io::IO, atmos::AtmosModel)
     pns = string.(propertynames(atmos))

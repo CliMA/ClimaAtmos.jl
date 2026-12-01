@@ -25,6 +25,8 @@
 import ArgParse: ArgParseSettings, @add_arg_table!, parse_args
 import NCDatasets: NCDataset
 import CairoMakie
+import ClimaAtmos as CA
+import CloudMicrophysics.Microphysics1M as CM1
 import Statistics: mean, std
 
 include(joinpath(@__DIR__, "scm_literature_references.jl"))
@@ -89,6 +91,11 @@ has_ref = has_nc_ref || has_lit_ref
 ref_label = has_lit_ref ? lit_ref.label : "PyCLES"
 ref_nsigma = has_lit_ref ? lit_ref.nsigma : 2.0
 combine_ice_snow = has_lit_ref && lit_ref.combine_ice_snow
+combine_liq_ice =
+    has_lit_ref && hasproperty(lit_ref, :combine_liq_ice) && lit_ref.combine_liq_ice
+plot_rh_liq = has_lit_ref && hasproperty(lit_ref, :plot_rh_liq) && lit_ref.plot_rh_liq
+plot_precip_flux =
+    has_lit_ref && hasproperty(lit_ref, :plot_precip_flux) && lit_ref.plot_precip_flux
 
 # Initialise ref variables to nothing so downstream code can check has_ref
 ref_t = nothing
@@ -98,8 +105,12 @@ ref_thetali = nothing;
 ref_thetali_s = nothing
 ref_qt = nothing;
 ref_qt_s = nothing
+ref_rh = nothing;
+ref_rh_s = nothing
 ref_ql = nothing;
 ref_ql_s = nothing
+ref_q_tot_cond = nothing;
+ref_q_tot_cond_s = nothing
 ref_q_tot_ice = nothing;
 ref_q_tot_ice_s = nothing
 ref_aup = nothing;
@@ -116,6 +127,8 @@ ref_qi = nothing;
 ref_qi_s = nothing
 ref_qs = nothing;
 ref_qs_s = nothing
+ref_prflux = nothing;
+ref_prflux_s = nothing
 ref_umean = nothing;
 ref_umean_s = nothing
 ref_vmean = nothing;
@@ -126,24 +139,58 @@ ref_lwp_lo = nothing
 ref_lwp_hi = nothing
 ref_rwp = nothing
 ref_iwp_ts = nothing
+ref_iwp_s = nothing
+ref_iwp_lo = nothing
+ref_iwp_hi = nothing
 ref_swp_ts = nothing
 ref_tot_iwp = nothing
 ref_tot_iwp_s = nothing
 ref_tot_iwp_lo = nothing
 ref_tot_iwp_hi = nothing
+ref_tot_cwp = nothing
+ref_tot_cwp_s = nothing
+ref_tot_cwp_lo = nothing
+ref_tot_cwp_hi = nothing
+ref_prec = nothing
+ref_prec_s = nothing
+ref_prec_lo = nothing
+ref_prec_hi = nothing
 ref_t_h = nothing
 ref_t_avg_end = nothing
 ref_t_start_avg = nothing
 
 LAST_N_HOURS = 3.0
 
+function _diag_period_seconds(s::AbstractString)
+    m = match(r"^(\d+(?:\.\d+)?)(w|M|y|Y)$", s)
+    if !isnothing(m)
+        val = parse(Float64, m.captures[1])
+        u = m.captures[2]
+        return val * (u == "w" ? 7 * 86400.0 : u == "M" ? 30 * 86400.0 : 365 * 86400.0)
+    end
+    return CA.time_to_seconds(String(s))
+end
+
+# Detect the instantaneous diagnostic period (`10m`, `6h`, etc.) in `sim_dir`.
+function _detect_inst_period(sim_dir)
+    (isempty(sim_dir) || !isdir(sim_dir)) && return "10m"
+    periods = String[]
+    for f in readdir(sim_dir)
+        m = match(r"^(?:thetaa|hus|ta|wa|ua)_([^_]+)_inst\.nc$", f)
+        !isnothing(m) && push!(periods, String(m.captures[1]))
+    end
+    isempty(periods) && return "10m"
+    return periods[argmin(_diag_period_seconds.(periods))]
+end
+
 # Sniff ClimaAtmos t_end from any available profile file (before opening ref).
 function _sim_t_end(sim_dir)
     isempty(sim_dir) && return nothing
     !isdir(sim_dir) && return nothing
+    per = _detect_inst_period(sim_dir)
     # Try a handful of common profile names to find the first available file.
     for sn in ("thetaa", "hus", "ta", "wa", "ua")
-        p = joinpath(sim_dir, "$(sn)_10m_inst.nc")
+        p = joinpath(sim_dir, "$(sn)_$(per)_inst.nc")
         if isfile(p)
             try
                 ds = NCDataset(p)
@@ -277,8 +324,13 @@ elseif has_lit_ref
     ref_thetali_s = lit_ref.thetali_s
     ref_qt = lit_ref.qt
     ref_qt_s = lit_ref.qt_s
+    ref_rh = hasproperty(lit_ref, :rh) ? lit_ref.rh : nothing
+    ref_rh_s = hasproperty(lit_ref, :rh_s) ? lit_ref.rh_s : nothing
     ref_ql = lit_ref.ql
     ref_ql_s = lit_ref.ql_s
+    ref_q_tot_cond = hasproperty(lit_ref, :q_tot_cond) ? lit_ref.q_tot_cond : nothing
+    ref_q_tot_cond_s =
+        hasproperty(lit_ref, :q_tot_cond_s) ? lit_ref.q_tot_cond_s : nothing
     ref_q_tot_ice = lit_ref.q_tot_ice
     ref_q_tot_ice_s = lit_ref.q_tot_ice_s
     ref_aup = lit_ref.aup
@@ -295,6 +347,8 @@ elseif has_lit_ref
     ref_qi_s = lit_ref.qi_s
     ref_qs = lit_ref.qs
     ref_qs_s = lit_ref.qs_s
+    ref_prflux = hasproperty(lit_ref, :prflux) ? lit_ref.prflux : nothing
+    ref_prflux_s = hasproperty(lit_ref, :prflux_s) ? lit_ref.prflux_s : nothing
     ref_umean = lit_ref.umean
     ref_umean_s = lit_ref.umean_s
     ref_vmean = lit_ref.vmean
@@ -305,11 +359,22 @@ elseif has_lit_ref
     ref_lwp_hi = lit_ref.lwp_hi
     ref_rwp = lit_ref.rwp
     ref_iwp_ts = lit_ref.iwp_ts
+    ref_iwp_s = hasproperty(lit_ref, :iwp_s) ? lit_ref.iwp_s : nothing
+    ref_iwp_lo = hasproperty(lit_ref, :iwp_lo) ? lit_ref.iwp_lo : nothing
+    ref_iwp_hi = hasproperty(lit_ref, :iwp_hi) ? lit_ref.iwp_hi : nothing
     ref_swp_ts = lit_ref.swp_ts
     ref_tot_iwp = lit_ref.tot_iwp
     ref_tot_iwp_s = lit_ref.tot_iwp_s
     ref_tot_iwp_lo = lit_ref.tot_iwp_lo
     ref_tot_iwp_hi = lit_ref.tot_iwp_hi
+    ref_tot_cwp = hasproperty(lit_ref, :tot_cwp) ? lit_ref.tot_cwp : nothing
+    ref_tot_cwp_s = hasproperty(lit_ref, :tot_cwp_s) ? lit_ref.tot_cwp_s : nothing
+    ref_tot_cwp_lo = hasproperty(lit_ref, :tot_cwp_lo) ? lit_ref.tot_cwp_lo : nothing
+    ref_tot_cwp_hi = hasproperty(lit_ref, :tot_cwp_hi) ? lit_ref.tot_cwp_hi : nothing
+    ref_prec = hasproperty(lit_ref, :prec) ? lit_ref.prec : nothing
+    ref_prec_s = hasproperty(lit_ref, :prec_s) ? lit_ref.prec_s : nothing
+    ref_prec_lo = hasproperty(lit_ref, :prec_lo) ? lit_ref.prec_lo : nothing
+    ref_prec_hi = hasproperty(lit_ref, :prec_hi) ? lit_ref.prec_hi : nothing
 else
     @warn "No reference data available; plotting ClimaAtmos data only."
 end
@@ -323,12 +388,14 @@ if !has_sim && !has_ref
     )
 end
 
+const SIM_INST_PERIOD = _detect_inst_period(sim_dir_path)
+
 # When only sim data is available and ref didn't set the averaging window,
 # derive t_end from the sim data so load_and_avg has a valid anchor.
 if !has_ref && has_sim
     # Sniff ClimaAtmos t_end from any available profile file.
     for sn in ("thetaa", "hus", "ta", "wa", "ua")
-        p = joinpath(sim_dir_path, "$(sn)_10m_inst.nc")
+        p = joinpath(sim_dir_path, "$(sn)_$(SIM_INST_PERIOD)_inst.nc")
         if isfile(p)
             try
                 ds = NCDataset(p)
@@ -345,7 +412,7 @@ if !has_ref && has_sim
     end
 end
 
-function sim_nc_path(short_name; reduction = "inst", period = "10m")
+function sim_nc_path(short_name; reduction = "inst", period = SIM_INST_PERIOD)
     joinpath(sim_dir_path, "$(short_name)_$(period)_$(reduction).nc")
 end
 
@@ -410,7 +477,152 @@ function load_and_avg_sum(sn1, sn2; scale = 1.0)
     end
 end
 
-# Returns (t_h, values) for a scalar timeseries clipped to ref_t_avg_end;
+# Returns (z_m, mean, std) of relative humidity wrt liquid water (%) averaged
+# over [ref_t_start_avg, ref_t_avg_end]. Uses `ssatl` (`RH_liq - 1`) when
+# available, falling back to `ta` + `pfull` + `hus` or `hur`.
+function load_rh_liq_profile()
+    return get!(SIM_PROF_CACHE, ("__rh_liq_pct__", "", 1.0)) do
+        p_ssat = sim_nc_path("ssatl")
+        if isfile(p_ssat)
+            try
+                ds = NCDataset(p_ssat)
+                t_ax = ds["time"].var[:]
+                z_ax = ds["z"][:]
+                data = (ds["ssatl"][:, :] .+ 1.0) .* 100.0
+                close(ds)
+                mask = (t_ax .>= ref_t_start_avg) .& (t_ax .<= ref_t_avg_end)
+                sum(mask) == 0 && (mask = t_ax .>= t_ax[end] / 2)
+                w = data[mask, :]
+                return z_ax, mean(w, dims = 1)[1, :], std(w, dims = 1)[1, :]
+            catch e
+                @warn "Could not load ssatl for RH_liq: $e"
+            end
+        end
+        p_ta = sim_nc_path("ta")
+        p_pf = sim_nc_path("pfull")
+        p_qt = sim_nc_path("hus")
+        if isfile(p_ta) && isfile(p_pf) && isfile(p_qt)
+            try
+                ds_t = NCDataset(p_ta)
+                t_ax = ds_t["time"].var[:]
+                z_ax = ds_t["z"][:]
+                ta = Float64.(ds_t["ta"][:, :])
+                close(ds_t)
+                ds_p = NCDataset(p_pf)
+                pf = Float64.(ds_p["pfull"][:, :])
+                close(ds_p)
+                ds_q = NCDataset(p_qt)
+                qt = Float64.(ds_q["hus"][:, :])
+                close(ds_q)
+                ql = zeros(Float64, size(qt))
+                pc_l = sim_nc_path("clw")
+                if isfile(pc_l)
+                    dsc = NCDataset(pc_l)
+                    ql .= max.(0.0, Float64.(dsc["clw"][:, :]))
+                    close(dsc)
+                end
+                qi = zeros(Float64, size(qt))
+                pc_i = sim_nc_path("cli")
+                if isfile(pc_i)
+                    dsc = NCDataset(pc_i)
+                    qi .= max.(0.0, Float64.(dsc["cli"][:, :]))
+                    close(dsc)
+                end
+                tps = CA.Parameters.thermodynamics_params(
+                    CA.ClimaAtmosParameters(Float64),
+                )
+                rh_pct = [
+                    begin
+                        qti = max(0.0, qt[it, iz])
+                        qli = ql[it, iz]
+                        qii = qi[it, iz]
+                        qvi = max(0.0, qti - qli - qii)
+                        ρi = TD.air_density(tps, ta[it, iz], pf[it, iz], qti, qli, qii)
+                        100.0 *
+                        (1.0 + TD.supersaturation(tps, qvi, ρi, ta[it, iz], TD.Liquid()))
+                    end for it in axes(ta, 1), iz in axes(ta, 2)
+                ]
+                mask = (t_ax .>= ref_t_start_avg) .& (t_ax .<= ref_t_avg_end)
+                sum(mask) == 0 && (mask = t_ax .>= t_ax[end] / 2)
+                w = rh_pct[mask, :]
+                return z_ax, mean(w, dims = 1)[1, :], std(w, dims = 1)[1, :]
+            catch e
+                @warn "Could not reconstruct RH_liq from ta/pfull/hus: $e"
+            end
+        end
+        return load_and_avg("hur"; scale = 100.0)
+    end
+end
+
+# Returns (z_m, mean, std) of downward precipitation sedimentation flux
+# (mm/day) averaged over [ref_t_start_avg, ref_t_avg_end]. Prefers the native
+# `prflux` diagnostic and falls back to offline 1M Chen2022 terminal velocities
+# evaluated on `rhoa`, `husra`, and `hussn` when `prflux` is absent.
+function load_precip_flux_profile()
+    z_p, mu_p, sig_p = load_and_avg("prflux"; scale = -86400.0)
+    !isnothing(z_p) && return z_p, mu_p, sig_p
+    return get!(SIM_PROF_CACHE, ("__prflux_fallback__", "", 86400.0)) do
+        p_rho = sim_nc_path("rhoa")
+        p_qr = sim_nc_path("husra")
+        p_qs = sim_nc_path("hussn")
+        (isfile(p_rho) && (isfile(p_qr) || isfile(p_qs))) ||
+            return nothing, nothing, nothing
+        try
+            ds_rho = NCDataset(p_rho)
+            t_ax = ds_rho["time"].var[:]
+            z_ax = ds_rho["z"][:]
+            rho = Float64.(ds_rho["rhoa"][:, :])
+            close(ds_rho)
+            qr = zeros(Float64, size(rho))
+            if isfile(p_qr)
+                ds_r = NCDataset(p_qr)
+                qr .= max.(0.0, Float64.(ds_r["husra"][:, :]))
+                close(ds_r)
+            end
+            qs = zeros(Float64, size(rho))
+            if isfile(p_qs)
+                ds_s = NCDataset(p_qs)
+                qs .= max.(0.0, Float64.(ds_s["hussn"][:, :]))
+                close(ds_s)
+            end
+            params = CA.ClimaAtmosParameters(Float64)
+            cmc = CA.Parameters.microphysics_cloud_params(params)
+            cmp = CA.Parameters.microphysics_1m_params(params)
+            flx = zeros(Float64, size(rho))
+            for idx in eachindex(rho)
+                ρi = max(rho[idx], eps(Float64))
+                qri = qr[idx]
+                qsi = qs[idx]
+                wr =
+                    qri > 0 ?
+                    CM1.terminal_velocity(
+                        cmp.precip.rain,
+                        cmc.Ch2022.rain,
+                        ρi,
+                        max(qri, 1e-8),
+                    ) : 0.0
+                ws =
+                    qsi > 0 ?
+                    CM1.terminal_velocity(cmp.precip.snow, cmc.Ch2022.large_ice, ρi, qsi) :
+                    0.0
+                flx[idx] = 86400.0 * ρi * (qri * wr + qsi * ws)
+            end
+            mask = (t_ax .>= ref_t_start_avg) .& (t_ax .<= ref_t_avg_end)
+            sum(mask) == 0 && (mask = t_ax .>= t_ax[end] / 2)
+            w = flx[mask, :]
+            return z_ax, mean(w, dims = 1)[1, :], std(w, dims = 1)[1, :]
+        catch e
+            @warn "Could not compute fallback precipitation flux profile: $e"
+            return nothing, nothing, nothing
+        end
+    end
+end
+
+const TS_IN_DAYS = (ref_t_avg_end / 3600.0) >= 240.0
+const TS_H_SCALE = TS_IN_DAYS ? (1.0 / 24.0) : 1.0
+const TS_XLABEL = TS_IN_DAYS ? "time (days)" : "time (h)"
+
+# Returns (t_plot, values) for a scalar timeseries clipped to ref_t_avg_end;
 # nothing-tuple if unavailable.
 function load_ts(short_name; scale = 1.0)
     path = sim_nc_path(short_name)
@@ -421,7 +633,7 @@ function load_ts(short_name; scale = 1.0)
         data = ds[short_name][:] .* scale
         close(ds)
         mask = t .<= ref_t_avg_end
-        return t[mask] ./ 3600.0, data[mask]
+        return (t[mask] ./ 3600.0) .* TS_H_SCALE, data[mask]
     catch e
         @warn "Could not load timeseries $short_name: $e"
         return nothing, nothing
@@ -478,7 +690,11 @@ else
 end
 
 _avg_label = if has_lit_ref
-    "$(round(ref_t_start_avg / 3600, digits = 1))–$(round(ref_t_avg_end / 3600, digits = 1))h average"
+    if TS_IN_DAYS
+        "$(round(ref_t_start_avg / 86400, digits = 1))–$(round(ref_t_avg_end / 86400, digits = 1))d average"
+    else
+        "$(round(ref_t_start_avg / 3600, digits = 1))–$(round(ref_t_avg_end / 3600, digits = 1))h average"
+    end
 else
     "last $(Int(LAST_N_HOURS))h average"
 end
@@ -488,6 +704,13 @@ fig[0, 1:12] = CairoMakie.Label(
     fig,
     "$case_name intercomparison  ·  $_avg_label  ·  " * _subtitle,
     fontsize = 14, tellwidth = false,
+)
+
+# Tropospheric altitude ceilings (km) for deep-column cases plotted without
+# reference profiles, so 60 km stratospheric levels do not dominate panel axes.
+const CASE_PLOT_ZMAX_KM = Dict(
+    "GATE_III" => 20.0,
+    "RCEMIP" => 20.0,
 )
 
 # Determine z range for profile ylims: prefer ref, fall back to sim
@@ -507,7 +730,14 @@ else
             catch
             end
         end
-        isnothing(_z_ax) ? [0.0, 3.0] : _z_ax  # fallback range
+        z_cap = get(CASE_PLOT_ZMAX_KM, uppercase(strip(case_name)), nothing)
+        if isnothing(_z_ax)
+            [0.0, 3.0] # fallback range
+        elseif !isnothing(z_cap)
+            [0.0, min(maximum(_z_ax), z_cap)]
+        else
+            _z_ax
+        end
     end
 end
 
@@ -522,22 +752,42 @@ end
 
 function make_ts_ax(pos, ylabel, title)
     ax = CairoMakie.Axis(pos;
-        xlabel = "time (h)", ylabel = ylabel, title = title,
+        xlabel = TS_XLABEL, ylabel = ylabel, title = title,
         titlesize = 11, xlabelsize = 10, ylabelsize = 10)
-    CairoMakie.xlims!(ax, 0, ref_t_avg_end / 3600)   # clip to shared run end
+    CairoMakie.xlims!(ax, 0, (ref_t_avg_end / 3600) * TS_H_SCALE)   # clip to shared run end
     CairoMakie.hidespines!(ax, :t, :r)
     return ax
 end
 
 # Row 1: thermodynamic + water species profiles (2 cols each)
 ax1 = make_profile_ax(fig[1, 1:2], "θ_l (K)", "Liq-ice pot. temperature")
-ax2 = make_profile_ax(fig[1, 3:4], "q_t (g/kg)", "Total water")
-ax3 = make_profile_ax(fig[1, 5:6], "q_l (g/kg)", "Liquid cloud water")
-ax4 = make_profile_ax(fig[1, 7:8], "q_r (g/kg)", "Rain water")
-if combine_ice_snow
+ax2 = if plot_rh_liq
+    make_profile_ax(fig[1, 3:4], "RH_l (%)", "Rel. humidity (wrt liquid)")
+else
+    make_profile_ax(fig[1, 3:4], "q_t (g/kg)", "Total water")
+end
+if combine_liq_ice
+    ax3 = make_profile_ax(fig[1, 5:6], "q_l, q_i (g/kg)", "Cloud liquid & ice")
+    ax4 = make_profile_ax(
+        fig[1, 7:8],
+        "q_l + q_i (g/kg)",
+        "Total condensate (q_l + q_i)",
+    )
+    if plot_precip_flux
+        ax5 = make_profile_ax(fig[1, 9:10], "q_r, q_s (g/kg)", "Rain & snow")
+        ax6 = make_profile_ax(fig[1, 11:12], "P (mm/day)", "Precipitation flux")
+    else
+        ax5 = make_profile_ax(fig[1, 9:10], "q_r (g/kg)", "Rain water")
+        ax6 = make_profile_ax(fig[1, 11:12], "q_s (g/kg)", "Snow")
+    end
+elseif combine_ice_snow
+    ax3 = make_profile_ax(fig[1, 5:6], "q_l (g/kg)", "Liquid cloud water")
+    ax4 = make_profile_ax(fig[1, 7:8], "q_r (g/kg)", "Rain water")
     ax5 = make_profile_ax(fig[1, 9:10], "q_i, q_s (g/kg)", "Cloud ice & snow")
     ax6 = make_profile_ax(fig[1, 11:12], "q_i + q_s (g/kg)", "Total ice (q_i + q_s)")
 else
+    ax3 = make_profile_ax(fig[1, 5:6], "q_l (g/kg)", "Liquid cloud water")
+    ax4 = make_profile_ax(fig[1, 7:8], "q_r (g/kg)", "Rain water")
     ax5 = make_profile_ax(fig[1, 9:10], "q_i (g/kg)", "Cloud ice")
     ax6 = make_profile_ax(fig[1, 11:12], "q_s (g/kg)", "Snow")
 end
@@ -549,13 +799,20 @@ ax9 = make_profile_ax(fig[2, 5:6], "TKE (m²/s²)", "Turbulent kinetic energy")
 ax10 = make_profile_ax(fig[2, 7:8], "cloud fraction (–)", "Cloud fraction")
 ax12 = make_profile_ax(fig[2, 9:12], "u, v (m/s)", "Horiz. translational velocity")
 
-# Row 3: water path timeseries (3 cols each)
-ax13 = make_ts_ax(fig[3, 1:3], "LWP (g/m²)", "Liquid water path")
-ax14 = make_ts_ax(fig[3, 4:6], "RWP (g/m²)", "Rain water path")
-if combine_ice_snow
+# Row 3: water path and precipitation timeseries (3 cols each)
+if combine_liq_ice
+    ax13 = make_ts_ax(fig[3, 1:3], "LWP, IWP (g/m²)", "Liquid & ice water paths")
+    ax14 = make_ts_ax(fig[3, 4:6], "LWP + IWP (g/m²)", "Total cloud water path")
+    ax15 = make_ts_ax(fig[3, 7:9], "RWP, SWP (g/m²)", "Rain & snow water paths")
+    ax16 = make_ts_ax(fig[3, 10:12], "PREC (mm/day)", "Surface precipitation")
+elseif combine_ice_snow
+    ax13 = make_ts_ax(fig[3, 1:3], "LWP (g/m²)", "Liquid water path")
+    ax14 = make_ts_ax(fig[3, 4:6], "RWP (g/m²)", "Rain water path")
     ax15 = make_ts_ax(fig[3, 7:9], "IWP, SWP (g/m²)", "Ice & snow water paths")
     ax16 = make_ts_ax(fig[3, 10:12], "IWP + SWP (g/m²)", "Total ice water path")
 else
+    ax13 = make_ts_ax(fig[3, 1:3], "LWP (g/m²)", "Liquid water path")
+    ax14 = make_ts_ax(fig[3, 4:6], "RWP (g/m²)", "Rain water path")
     ax15 = make_ts_ax(fig[3, 7:9], "IWP (g/m²)", "Ice water path")
     ax16 = make_ts_ax(fig[3, 10:12], "SWP (g/m²)", "Snow water path")
 end
@@ -572,17 +829,26 @@ function profile_band!(ax, mu, sig, z, color; nsigma = 2, alpha = 0.25)
         color = (color, alpha), strokewidth = 0)
 end
 
-# Timeseries shading band (symmetric ± nsigma*σ)
+# Timeseries shading band (symmetric ± nsigma*σ, skipping NaNs)
 function ts_band!(ax, t, mu, sig, color; nsigma = 2, alpha = 0.25)
     (isnothing(mu) || isnothing(sig) || isempty(t)) && return
-    CairoMakie.band!(ax, t, mu .- nsigma .* sig, mu .+ nsigma .* sig;
-        color = (color, alpha))
+    valid = isfinite.(mu) .& isfinite.(sig)
+    any(valid) || return
+    CairoMakie.band!(
+        ax,
+        t[valid],
+        mu[valid] .- nsigma .* sig[valid],
+        mu[valid] .+ nsigma .* sig[valid];
+        color = (color, alpha),
+    )
 end
 
 # Timeseries shading band from explicit [lo, hi] bounds (e.g. asymmetric quartiles)
 function ts_bounds_band!(ax, t, lo, hi, color; alpha = 0.25)
     (isnothing(lo) || isnothing(hi) || isempty(t)) && return
-    CairoMakie.band!(ax, t, lo, hi; color = (color, alpha))
+    valid = isfinite.(lo) .& isfinite.(hi)
+    any(valid) || return
+    CairoMakie.band!(ax, t[valid], lo[valid], hi[valid]; color = (color, alpha))
 end
 
 function ref_line!(ax, x, z; label = ref_label, color = REF_COLOR, kw...)
@@ -592,45 +858,69 @@ function sim_line!(ax, x, z; label = "ClimaAtmos", color = SIM_COLOR, kw...)
     CairoMakie.lines!(ax, x, z; color, linewidth = LWIDTH, label, kw...)
 end
 function ref_ts_line!(ax, t, y; label = ref_label)
-    isempty(t) && return
+    (isempty(t) || !any(isfinite, y)) && return
     CairoMakie.lines!(ax, t, y; color = REF_COLOR, linewidth = LWIDTH, label)
 end
 function sim_ts_line!(ax, t, y; label = "ClimaAtmos", color = SIM_COLOR)
     isempty(t) && return
     CairoMakie.lines!(ax, t, y; color, linewidth = LWIDTH, label)
 end
+function plot_ref_ts!(ax, t, mu, sig = nothing, lo = nothing, hi = nothing)
+    (isnothing(mu) || isempty(t)) && return
+    if !isnothing(lo) && !isnothing(hi)
+        ts_bounds_band!(ax, t, lo, hi, REF_COLOR)
+    elseif !isnothing(sig)
+        ts_band!(ax, t, mu, sig, REF_COLOR; nsigma = ref_nsigma)
+    end
+    ref_ts_line!(ax, t, mu)
+end
 
 # ── Reference profiles & timeseries ───────────────────────────────────────────
 if has_ref
     for (ax, mu, sig) in [
         (ax1, ref_thetali, ref_thetali_s),
-        (ax2, ref_qt, ref_qt_s),
-        (ax3, ref_ql, ref_ql_s),
+        (ax2, plot_rh_liq ? ref_rh : ref_qt, plot_rh_liq ? ref_rh_s : ref_qt_s),
         (ax7, ref_aup, ref_aup_s),
         (ax8, ref_wup, ref_wup_s),
         (ax9, ref_tke, ref_tke_s),
         (ax10, ref_cf, ref_cf_s),
-        (ax4, ref_qr, ref_qr_s),
     ]
         isnothing(mu) && continue
         profile_band!(ax, mu, sig, z_km, REF_COLOR; nsigma = ref_nsigma)
         ref_line!(ax, mu, z_km)
     end
 
-    if combine_ice_snow
-        if !isnothing(ref_q_tot_ice)
-            profile_band!(
-                ax6,
-                ref_q_tot_ice,
-                ref_q_tot_ice_s,
-                z_km,
-                REF_COLOR;
-                nsigma = ref_nsigma,
-            )
-            ref_line!(ax6, ref_q_tot_ice, z_km)
+    if combine_liq_ice
+        for (ax, mu, sig) in (
+            plot_precip_flux ?
+            [
+                (ax4, ref_q_tot_cond, ref_q_tot_cond_s),
+                (ax6, ref_prflux, ref_prflux_s),
+            ] :
+            [
+                (ax4, ref_q_tot_cond, ref_q_tot_cond_s),
+                (ax5, ref_qr, ref_qr_s),
+                (ax6, ref_qs, ref_qs_s),
+            ]
+        )
+            isnothing(mu) && continue
+            profile_band!(ax, mu, sig, z_km, REF_COLOR; nsigma = ref_nsigma)
+            ref_line!(ax, mu, z_km)
+        end
+    elseif combine_ice_snow
+        for (ax, mu, sig) in [
+            (ax3, ref_ql, ref_ql_s),
+            (ax4, ref_qr, ref_qr_s),
+            (ax6, ref_q_tot_ice, ref_q_tot_ice_s),
+        ]
+            isnothing(mu) && continue
+            profile_band!(ax, mu, sig, z_km, REF_COLOR; nsigma = ref_nsigma)
+            ref_line!(ax, mu, z_km)
         end
     else
         for (ax, mu, sig) in [
+            (ax3, ref_ql, ref_ql_s),
+            (ax4, ref_qr, ref_qr_s),
             (ax5, ref_qi, ref_qi_s),
             (ax6, ref_qs, ref_qs_s),
         ]
@@ -652,63 +942,63 @@ if has_ref
 
     # Reference timeseries — clipped to the shared run-end anchor
     ref_ts_mask = ref_t .<= ref_t_avg_end
-    ref_t_h_plot = ref_t_h[ref_ts_mask]
+    ref_t_h_plot = ref_t_h[ref_ts_mask] .* TS_H_SCALE
+    _mask_ts(v) = isnothing(v) ? nothing : v[ref_ts_mask]
     if !isempty(ref_t_h_plot)
-        if !isnothing(ref_lwp)
-            if !isnothing(ref_lwp_lo) && !isnothing(ref_lwp_hi)
-                ts_bounds_band!(
-                    ax13,
-                    ref_t_h_plot,
-                    ref_lwp_lo[ref_ts_mask],
-                    ref_lwp_hi[ref_ts_mask],
-                    REF_COLOR,
-                )
-            elseif !isnothing(ref_lwp_s)
-                ts_band!(
-                    ax13,
-                    ref_t_h_plot,
-                    ref_lwp[ref_ts_mask],
-                    ref_lwp_s[ref_ts_mask],
-                    REF_COLOR;
-                    nsigma = ref_nsigma,
-                )
-            end
-            ref_ts_line!(ax13, ref_t_h_plot, ref_lwp[ref_ts_mask])
-        end
-
-        if !isnothing(ref_rwp)
-            ref_ts_line!(ax14, ref_t_h_plot, ref_rwp[ref_ts_mask])
-        end
-
-        if combine_ice_snow
-            if !isnothing(ref_tot_iwp)
-                if !isnothing(ref_tot_iwp_lo) && !isnothing(ref_tot_iwp_hi)
-                    ts_bounds_band!(
-                        ax16,
-                        ref_t_h_plot,
-                        ref_tot_iwp_lo[ref_ts_mask],
-                        ref_tot_iwp_hi[ref_ts_mask],
-                        REF_COLOR,
-                    )
-                elseif !isnothing(ref_tot_iwp_s)
-                    ts_band!(
-                        ax16,
-                        ref_t_h_plot,
-                        ref_tot_iwp[ref_ts_mask],
-                        ref_tot_iwp_s[ref_ts_mask],
-                        REF_COLOR;
-                        nsigma = ref_nsigma,
-                    )
-                end
-                ref_ts_line!(ax16, ref_t_h_plot, ref_tot_iwp[ref_ts_mask])
-            end
+        if combine_liq_ice
+            plot_ref_ts!(
+                ax14,
+                ref_t_h_plot,
+                _mask_ts(ref_tot_cwp),
+                _mask_ts(ref_tot_cwp_s),
+                _mask_ts(ref_tot_cwp_lo),
+                _mask_ts(ref_tot_cwp_hi),
+            )
+            plot_ref_ts!(
+                ax16,
+                ref_t_h_plot,
+                _mask_ts(ref_prec),
+                _mask_ts(ref_prec_s),
+                _mask_ts(ref_prec_lo),
+                _mask_ts(ref_prec_hi),
+            )
+        elseif combine_ice_snow
+            plot_ref_ts!(
+                ax13,
+                ref_t_h_plot,
+                _mask_ts(ref_lwp),
+                _mask_ts(ref_lwp_s),
+                _mask_ts(ref_lwp_lo),
+                _mask_ts(ref_lwp_hi),
+            )
+            plot_ref_ts!(ax14, ref_t_h_plot, _mask_ts(ref_rwp))
+            plot_ref_ts!(
+                ax16,
+                ref_t_h_plot,
+                _mask_ts(ref_tot_iwp),
+                _mask_ts(ref_tot_iwp_s),
+                _mask_ts(ref_tot_iwp_lo),
+                _mask_ts(ref_tot_iwp_hi),
+            )
         else
-            if !isnothing(ref_iwp_ts)
-                ref_ts_line!(ax15, ref_t_h_plot, ref_iwp_ts[ref_ts_mask])
-            end
-            if !isnothing(ref_swp_ts)
-                ref_ts_line!(ax16, ref_t_h_plot, ref_swp_ts[ref_ts_mask])
-            end
+            plot_ref_ts!(
+                ax13,
+                ref_t_h_plot,
+                _mask_ts(ref_lwp),
+                _mask_ts(ref_lwp_s),
+                _mask_ts(ref_lwp_lo),
+                _mask_ts(ref_lwp_hi),
+            )
+            plot_ref_ts!(ax14, ref_t_h_plot, _mask_ts(ref_rwp))
+            plot_ref_ts!(
+                ax15,
+                ref_t_h_plot,
+                _mask_ts(ref_iwp_ts),
+                _mask_ts(ref_iwp_s),
+                _mask_ts(ref_iwp_lo),
+                _mask_ts(ref_iwp_hi),
+            )
+            plot_ref_ts!(ax16, ref_t_h_plot, _mask_ts(ref_swp_ts))
         end
     end
 end
@@ -717,9 +1007,6 @@ end
 if has_sim
     for (ax, sn, scale) in [
         (ax1, "thetaa", 1.0),
-        (ax2, "hus", 1e3),
-        (ax3, "clw", 1e3),
-        (ax4, "husra", 1e3),
         (ax7, "arup", 1.0),
         (ax8, "waup", 1.0),
         (ax9, "tke", 1.0),
@@ -729,8 +1016,93 @@ if has_sim
         profile_band!(ax, mu_s, sig_s, z_s ./ 1e3, SIM_COLOR)
         sim_line!(ax, mu_s, z_s ./ 1e3)
     end
+    let (z_ax2, mu_ax2, sig_ax2) =
+            plot_rh_liq ? load_rh_liq_profile() : load_and_avg("hus"; scale = 1e3)
+        if !isnothing(z_ax2)
+            profile_band!(ax2, mu_ax2, sig_ax2, z_ax2 ./ 1e3, SIM_COLOR)
+            sim_line!(ax2, mu_ax2, z_ax2 ./ 1e3)
+        end
+    end
 
-    if combine_ice_snow
+    if combine_liq_ice
+        # ax3: two lines from ClimaAtmos (q_l and q_i)
+        _z_ql, _mu_ql, _sig_ql = load_and_avg("clw"; scale = 1e3)
+        if !isnothing(_z_ql)
+            profile_band!(ax3, _mu_ql, _sig_ql, _z_ql ./ 1e3, SIM_COLOR)
+            sim_line!(
+                ax3,
+                _mu_ql,
+                _z_ql ./ 1e3;
+                label = "q_l  ClimaAtmos",
+                color = SIM_COLOR,
+            )
+        end
+        _z_qi, _mu_qi, _sig_qi = load_and_avg("cli"; scale = 1e3)
+        if !isnothing(_z_qi)
+            profile_band!(ax3, _mu_qi, _sig_qi, _z_qi ./ 1e3, V_SIM_COLOR)
+            sim_line!(
+                ax3,
+                _mu_qi,
+                _z_qi ./ 1e3;
+                label = "q_i  ClimaAtmos",
+                color = V_SIM_COLOR,
+            )
+        end
+        # ax4: sum q_l + q_i from ClimaAtmos compared against paper reference
+        _z_qli, _mu_qli, _sig_qli = load_and_avg_sum("clw", "cli"; scale = 1e3)
+        if !isnothing(_z_qli)
+            profile_band!(ax4, _mu_qli, _sig_qli, _z_qli ./ 1e3, SIM_COLOR)
+            sim_line!(ax4, _mu_qli, _z_qli ./ 1e3)
+        end
+        if plot_precip_flux
+            _z_qr, _mu_qr, _sig_qr = load_and_avg("husra"; scale = 1e3)
+            if !isnothing(_z_qr)
+                profile_band!(ax5, _mu_qr, _sig_qr, _z_qr ./ 1e3, SIM_COLOR)
+                sim_line!(
+                    ax5,
+                    _mu_qr,
+                    _z_qr ./ 1e3;
+                    label = "q_r  ClimaAtmos",
+                    color = SIM_COLOR,
+                )
+            end
+            _z_qs, _mu_qs, _sig_qs = load_and_avg("hussn"; scale = 1e3)
+            if !isnothing(_z_qs)
+                profile_band!(ax5, _mu_qs, _sig_qs, _z_qs ./ 1e3, V_SIM_COLOR)
+                sim_line!(
+                    ax5,
+                    _mu_qs,
+                    _z_qs ./ 1e3;
+                    label = "q_s  ClimaAtmos",
+                    color = V_SIM_COLOR,
+                )
+            end
+            _z_pf, _mu_pf, _sig_pf = load_precip_flux_profile()
+            if !isnothing(_z_pf)
+                profile_band!(ax6, _mu_pf, _sig_pf, _z_pf ./ 1e3, SIM_COLOR)
+                sim_line!(ax6, _mu_pf, _z_pf ./ 1e3)
+            end
+        else
+            for (ax, sn, scale) in [
+                (ax5, "husra", 1e3),
+                (ax6, "hussn", 1e3),
+            ]
+                z_s, mu_s, sig_s = load_and_avg(sn; scale)
+                isnothing(z_s) && continue
+                profile_band!(ax, mu_s, sig_s, z_s ./ 1e3, SIM_COLOR)
+                sim_line!(ax, mu_s, z_s ./ 1e3)
+            end
+        end
+    elseif combine_ice_snow
+        for (ax, sn, scale) in [
+            (ax3, "clw", 1e3),
+            (ax4, "husra", 1e3),
+        ]
+            z_s, mu_s, sig_s = load_and_avg(sn; scale)
+            isnothing(z_s) && continue
+            profile_band!(ax, mu_s, sig_s, z_s ./ 1e3, SIM_COLOR)
+            sim_line!(ax, mu_s, z_s ./ 1e3)
+        end
         # ax5: two lines from ClimaAtmos (q_i and q_s)
         _z_qi, _mu_qi, _sig_qi = load_and_avg("cli"; scale = 1e3)
         if !isnothing(_z_qi)
@@ -762,6 +1134,8 @@ if has_sim
         end
     else
         for (ax, sn, scale) in [
+            (ax3, "clw", 1e3),
+            (ax4, "husra", 1e3),
             (ax5, "cli", 1e3),
             (ax6, "hussn", 1e3),
         ]
@@ -793,16 +1167,33 @@ if has_sim
     end
 
     # Timeseries (raw, no smoothing — noise is intentionally visible)
-    for (ax, sn) in [
-        (ax13, "lwp"),
-        (ax14, "rwp"),
-    ]
-        t_s, y_s = load_ts(sn; scale = 1e3)
-        isnothing(t_s) && continue
-        sim_ts_line!(ax, t_s, y_s)
-    end
-
-    if combine_ice_snow
+    if combine_liq_ice
+        t_l, y_l = load_ts("lwp"; scale = 1e3)
+        !isnothing(t_l) &&
+            sim_ts_line!(ax13, t_l, y_l; label = "LWP  ClimaAtmos", color = SIM_COLOR)
+        t_i, y_i = load_ts("iwp"; scale = 1e3)
+        !isnothing(t_i) &&
+            sim_ts_line!(ax13, t_i, y_i; label = "IWP  ClimaAtmos", color = V_SIM_COLOR)
+        t_cwp, y_cwp = load_ts_sum("lwp", "iwp"; scale = 1e3)
+        !isnothing(t_cwp) && sim_ts_line!(ax14, t_cwp, y_cwp)
+        t_r, y_r = load_ts("rwp"; scale = 1e3)
+        !isnothing(t_r) &&
+            sim_ts_line!(ax15, t_r, y_r; label = "RWP  ClimaAtmos", color = SIM_COLOR)
+        t_sn, y_sn = load_ts("swp"; scale = 1e3)
+        !isnothing(t_sn) &&
+            sim_ts_line!(ax15, t_sn, y_sn; label = "SWP  ClimaAtmos", color = V_SIM_COLOR)
+        # ClimaAtmos `pr` is upward-positive [kg/m²/s]; negate and scale to mm/day.
+        t_pr, y_pr = load_ts("pr"; scale = -86400.0)
+        !isnothing(t_pr) && sim_ts_line!(ax16, t_pr, y_pr)
+    elseif combine_ice_snow
+        for (ax, sn) in [
+            (ax13, "lwp"),
+            (ax14, "rwp"),
+        ]
+            t_s, y_s = load_ts(sn; scale = 1e3)
+            isnothing(t_s) && continue
+            sim_ts_line!(ax, t_s, y_s)
+        end
         t_i, y_i = load_ts("iwp"; scale = 1e3)
         !isnothing(t_i) &&
             sim_ts_line!(ax15, t_i, y_i; label = "IWP  ClimaAtmos", color = SIM_COLOR)
@@ -813,6 +1204,8 @@ if has_sim
         !isnothing(t_tot) && sim_ts_line!(ax16, t_tot, y_tot)
     else
         for (ax, sn) in [
+            (ax13, "lwp"),
+            (ax14, "rwp"),
             (ax15, "iwp"),
             (ax16, "swp"),
         ]
@@ -843,7 +1236,7 @@ function set_xlims_from!(ax, mu, sig; nsigma = 2, margin_frac = 0.05)
     CairoMakie.xlims!(ax, lo - m, hi + m)
 end
 
-function set_xlims_union!(ax, series_list; margin_frac = 0.05)
+function set_xlims_union!(ax, series_list; margin_frac = 0.05, min_margin = 1e-6)
     valid = [
         (mu, sig, nsig) for
         (mu, sig, nsig) in series_list if !isnothing(mu) && !isempty(mu)
@@ -857,7 +1250,7 @@ function set_xlims_union!(ax, series_list; margin_frac = 0.05)
         isnothing(sig) ? maximum(mu) : maximum(mu .+ nsig .* sig) for
         (mu, sig, nsig) in valid
     )
-    m = max(margin_frac * (hi - lo), 1e-6)
+    m = max(margin_frac * (hi - lo), min_margin)
     CairoMakie.xlims!(ax, lo - m, hi + m)
 end
 
@@ -881,8 +1274,6 @@ if has_nc_ref
 elseif has_lit_ref
     for (ax, mu_r, sig_r, sn, scale) in [
         (ax1, ref_thetali, ref_thetali_s, "thetaa", 1.0),
-        (ax2, ref_qt, ref_qt_s, "hus", 1e3),
-        (ax3, ref_ql, ref_ql_s, "clw", 1e3),
         (ax7, ref_aup, ref_aup_s, "arup", 1.0),
         (ax8, ref_wup, ref_wup_s, "waup", 1.0),
         (ax9, ref_tke, ref_tke_s, "tke", 1.0),
@@ -892,10 +1283,83 @@ elseif has_lit_ref
         mu_s, sig_s = clip_to_zmax(z_s, mu_s, sig_s)
         set_xlims_union!(ax, [(mu_r, sig_r, ref_nsigma), (mu_s, sig_s, 2.0)])
     end
+    let (z_s, mu_s, sig_s) = if !has_sim
+            (nothing, nothing, nothing)
+        elseif plot_rh_liq
+            load_rh_liq_profile()
+        else
+            load_and_avg("hus"; scale = 1e3)
+        end
+        mu_s, sig_s = clip_to_zmax(z_s, mu_s, sig_s)
+        mu_r = plot_rh_liq ? ref_rh : ref_qt
+        sig_r = plot_rh_liq ? ref_rh_s : ref_qt_s
+        set_xlims_union!(ax2, [(mu_r, sig_r, ref_nsigma), (mu_s, sig_s, 2.0)])
+    end
+    if !combine_liq_ice
+        let (z_s, mu_s, sig_s) =
+                has_sim ? load_and_avg("clw"; scale = 1e3) : (nothing, nothing, nothing)
+            mu_s, sig_s = clip_to_zmax(z_s, mu_s, sig_s)
+            set_xlims_union!(ax3, [(ref_ql, ref_ql_s, ref_nsigma), (mu_s, sig_s, 2.0)])
+        end
+    end
+elseif has_sim
+    for (ax, sn, scale) in [
+        (ax1, "thetaa", 1.0),
+        (ax2, "hus", 1e3),
+        (ax3, "clw", 1e3),
+        (ax7, "arup", 1.0),
+        (ax8, "waup", 1.0),
+        (ax9, "tke", 1.0),
+        (ax10, "cl", 1e-2),
+    ]
+        z_s, mu_s, sig_s = load_and_avg(sn; scale)
+        mu_s, sig_s = clip_to_zmax(z_s, mu_s, sig_s)
+        isnothing(mu_s) || set_xlims_from!(ax, mu_s, sig_s)
+    end
 end
 
-# Optional axes (rain/ice/snow)
-if combine_ice_snow
+# Optional axes (condensate/rain/ice/snow)
+if combine_liq_ice
+    if has_sim
+        z_ql, mu_ql, sig_ql = load_and_avg("clw"; scale = 1e3)
+        mu_ql, sig_ql = clip_to_zmax(z_ql, mu_ql, sig_ql)
+        z_qi, mu_qi, sig_qi = load_and_avg("cli"; scale = 1e3)
+        mu_qi, sig_qi = clip_to_zmax(z_qi, mu_qi, sig_qi)
+        set_xlims_union!(ax3, [(mu_ql, sig_ql, 2.0), (mu_qi, sig_qi, 2.0)])
+        z_qli, mu_qli, sig_qli = load_and_avg_sum("clw", "cli"; scale = 1e3)
+        mu_qli, sig_qli = clip_to_zmax(z_qli, mu_qli, sig_qli)
+        set_xlims_union!(
+            ax4,
+            [(ref_q_tot_cond, ref_q_tot_cond_s, ref_nsigma), (mu_qli, sig_qli, 2.0)],
+        )
+        if plot_precip_flux
+            z_qr, mu_qr, sig_qr = load_and_avg("husra"; scale = 1e3)
+            mu_qr, sig_qr = clip_to_zmax(z_qr, mu_qr, sig_qr)
+            z_qs, mu_qs, sig_qs = load_and_avg("hussn"; scale = 1e3)
+            mu_qs, sig_qs = clip_to_zmax(z_qs, mu_qs, sig_qs)
+            set_xlims_union!(ax5, [(mu_qr, sig_qr, 2.0), (mu_qs, sig_qs, 2.0)])
+            z_pf, mu_pf, sig_pf = load_precip_flux_profile()
+            mu_pf, sig_pf = clip_to_zmax(z_pf, mu_pf, sig_pf)
+            set_xlims_union!(
+                ax6,
+                [(ref_prflux, ref_prflux_s, ref_nsigma), (mu_pf, sig_pf, 2.0)],
+            )
+        else
+            for (ax, sn, scale) in [
+                (ax5, "husra", 1e3),
+                (ax6, "hussn", 1e3),
+            ]
+                z_s, mu_s, sig_s = load_and_avg(sn; scale)
+                mu_s, sig_s = clip_to_zmax(z_s, mu_s, sig_s)
+                isnothing(mu_s) || set_xlims_from!(ax, mu_s, sig_s)
+            end
+        end
+    elseif has_ref
+        set_xlims_from!(ax4, ref_q_tot_cond, ref_q_tot_cond_s; nsigma = ref_nsigma)
+        plot_precip_flux &&
+            set_xlims_from!(ax6, ref_prflux, ref_prflux_s; nsigma = ref_nsigma)
+    end
+elseif combine_ice_snow
     if has_sim
         z_r, mu_r, sig_r = load_and_avg("husra"; scale = 1e3)
         mu_r, sig_r = clip_to_zmax(z_r, mu_r, sig_r)
@@ -938,18 +1402,26 @@ let uv_data = Tuple{Vector{Float64}, Union{Vector{Float64}, Nothing}, Float64}[]
         !isnothing(mu_u) && push!(uv_data, (mu_u, sig_u, 2.0))
         !isnothing(mu_v) && push!(uv_data, (mu_v, sig_v, 2.0))
     end
-    set_xlims_union!(ax12, uv_data)
+    set_xlims_union!(ax12, uv_data; min_margin = 1.0)
 end
 
 # ── Legend ────────────────────────────────────────────────────────────────────
 # Only add legends to axes that have labelled content
 for (ax, pos, lsize) in [
-    (ax1, :rt, 8),
+    (ax1, combine_liq_ice ? :rb : :rt, 8),
+    (ax3, :rt, 8),
     (ax5, :rt, 8),
     (ax12, :lt, 8),
+    (ax13, :rt, 8),
     (ax15, :rt, 8),
 ]
-    if (ax === ax5 || ax === ax15) && !combine_ice_snow
+    if (ax === ax3 || ax === ax13) && !combine_liq_ice
+        continue
+    end
+    if ax === ax5 && !(combine_ice_snow || plot_precip_flux)
+        continue
+    end
+    if ax === ax15 && !(combine_ice_snow || combine_liq_ice)
         continue
     end
     try

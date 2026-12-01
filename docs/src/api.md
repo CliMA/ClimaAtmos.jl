@@ -301,6 +301,7 @@ ClimaAtmos.LargeScaleAdvection
 ClimaAtmos.HeldSuarezForcing
 ClimaAtmos.ISDACForcing
 ClimaAtmos.MPACEForcing
+ClimaAtmos.GATEForcing
 ClimaAtmos.PrescribedFlow
 ClimaAtmos.ShipwayHill2012VelocityProfile
 ```

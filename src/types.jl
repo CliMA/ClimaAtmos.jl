@@ -1327,6 +1327,33 @@ end
 MPACEForcing(::Type{FT}) where {FT} = MPACEForcing{FT}()
 
 """
+    GATEForcing(::Type{FT}; u_nudge = APL.GATE_III_u(FT), v_nudge = Returns(FT(0)), τ_wind = 7200)
+
+Analytic horizontal-wind nudging for the GATE Phase III maritime deep-convection
+case [Khairoutdinov2009](@cite), relaxing `(u, v)` toward `(u_nudge(z), v_nudge(z))`
+[m/s] with timescale `τ_wind` [s], default `7200` s (2 hours). Supplied by
+`Setups.GATE_III`, which `initial_condition: "GATE_III"` selects; the
+`external_forcing` key does not accept it.
+"""
+struct GATEForcing{FT, U, V}
+    u_nudge::U
+    v_nudge::V
+    τ_wind::FT
+end
+function GATEForcing(
+    ::Type{FT};
+    u_nudge = APL.GATE_III_u(FT),
+    v_nudge = Returns(FT(0)),
+    τ_wind = FT(7200),
+) where {FT}
+    return GATEForcing{FT, typeof(u_nudge), typeof(v_nudge)}(
+        u_nudge,
+        v_nudge,
+        FT(τ_wind),
+    )
+end
+
+"""
     AbstractEnvBuoyGradClosure
 
 Closure used to convert environmental thermodynamic gradients into a buoyancy

@@ -187,6 +187,73 @@ end
         setup_mpace.profiles.q_tot(FT_mpace(20000)),
     )
     @test T_strat_12km ≈ T_strat_20km rtol = 1e-5
+
+    # GATE Phase III setup components and stratospheric pressure integration
+    config_gate = CA.AtmosConfig(
+        Dict(
+            "config" => "column",
+            "z_stretch" => false,
+            "z_max" => 60000.0,
+            "initial_condition" => "GATE_III",
+            "prognostic_tke" => true,
+        ),
+        job_id = "test_setup_components_gate_iii",
+    )
+    params_gate = CA.ClimaAtmosParameters(config_gate)
+    thermo_params_gate = CA.Parameters.thermodynamics_params(params_gate)
+    FT_gate = eltype(thermo_params_gate)
+    setup_gate = CA.get_setup_type(config_gate.parsed_args, thermo_params_gate)
+    grid_gate = CA.get_grid(config_gate.parsed_args, params_gate, config_gate.comms_ctx)
+    atmos_gate = CA.get_atmos(config_gate, params_gate, grid_gate; setup_type = setup_gate)
+
+    @test setup_gate isa CA.Setups.GATE_III
+    @test isnothing(atmos_gate.subsidence)
+    @test atmos_gate.ls_adv isa CA.LargeScaleAdvection
+    @test isnothing(atmos_gate.scm_coriolis)
+    @test atmos_gate.external_forcing isa CA.GATEForcing
+    @test isbits(atmos_gate.external_forcing)
+    @test atmos_gate.external_forcing.τ_wind == FT_gate(7200)
+    @test atmos_gate.insolation isa CA.TimeVaryingInsolation
+    @test atmos_gate.surface.flux_scheme isa CA.SurfaceConditions.MoninObukhov
+    @test atmos_gate.surface.temperature isa CA.SurfaceConditions.AnalyticTemperature
+    @test atmos_gate.surface.temperature.f() ≈ FT_gate(299.88) rtol = 1e-5
+    @test setup_gate.profiles.p(FT_gate(0)) ≈ FT_gate(101300) rtol = 1e-5
+    @test setup_gate.profiles.p(FT_gate(30000)) >
+          setup_gate.profiles.p(FT_gate(60000)) >
+          FT_gate(0)
+    # Large-scale temperature tendency uses only advective cooling (not radiative)
+    @test setup_gate.profiles.prof_dTdt(FT_gate(0.9), FT_gate(500)) ≈
+          CA.APL.GATE_III_dTdt_adv(FT_gate)(FT_gate(500)) rtol = 1e-5
+
+    # RCEMIP I & II single-column ZPoint surface temperature and deterministic IC
+    for ic_rce in ("RCEMIPIProfile_300", "RCEMIPIIProfile_300")
+        config_rce = CA.AtmosConfig(
+            Dict(
+                "config" => "column",
+                "z_stretch" => false,
+                "initial_condition" => ic_rce,
+                "surface_setup" => "DefaultMoninObukhov",
+                "microphysics_model" => "0M",
+                "output_default_diagnostics" => false,
+            ),
+            job_id = "test_setup_components_$(lowercase(ic_rce))",
+        )
+        sim_rce = CA.get_simulation(config_rce)
+        Y_rce = sim_rce.integrator.u
+        p_rce = sim_rce.integrator.p
+        FT_rce = eltype(p_rce.params)
+        @test p_rce.atmos.insolation isa CA.RCEMIPIIInsolation
+        T_sfc_wrapped = CA.SurfaceConditions.surface_temperature(
+            p_rce.atmos.surface.temperature,
+            Y_rce,
+            p_rce,
+            FT_rce(0),
+        )
+        z_pt = CA.Geometry.ZPoint(FT_rce(0))
+        sfc_temp_params = CA.Parameters.surface_temp_params(p_rce.params)
+        @test T_sfc_wrapped.f(z_pt, sfc_temp_params, FT_rce(0)) == FT_rce(300)
+        @test all(Array(parent(p_rce.precomputed.sfc_conditions.T_sfc)) .== FT_rce(300))
+    end
 end
 
 @testset "Smagorinsky-Lilly axes options" begin

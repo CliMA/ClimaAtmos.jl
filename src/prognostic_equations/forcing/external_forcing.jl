@@ -678,3 +678,27 @@ function external_forcing_tendency!(Yₜ, Y, p, t, forcing::MPACEForcing)
     )
     return nothing
 end
+
+"""
+    external_forcing_cache(Y, external_forcing::GATEForcing, params, _)
+
+Return an empty cache for GATE Phase III horizontal-wind nudging.
+"""
+external_forcing_cache(Y, external_forcing::GATEForcing, params, _) = (;)
+
+"""
+    external_forcing_tendency!(Yₜ, Y, p, t, forcing::GATEForcing)
+
+Apply the GATE Phase III horizontal-wind forcing [Khairoutdinov2009](@cite):
+Newtonian relaxation of `(u, v)` toward `(forcing.u_nudge(z), forcing.v_nudge(z))`
+with timescale `forcing.τ_wind` (default `7200` s), via `nudge_uv!`. `t` is unused.
+"""
+function external_forcing_tendency!(Yₜ, Y, p, t, forcing::GATEForcing)
+    FT = Spaces.undertype(axes(Y.c))
+    (; u_nudge, v_nudge, τ_wind) = forcing
+    ᶜz = Fields.coordinate_field(Y.c).z
+    ᶜu_nudge = @. lazy(u_nudge(ᶜz))
+    ᶜv_nudge = @. lazy(v_nudge(ᶜz))
+    nudge_uv!(Yₜ, Y, p, ᶜu_nudge, ᶜv_nudge, 1 / FT(τ_wind))
+    return nothing
+end
