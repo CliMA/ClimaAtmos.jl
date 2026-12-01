@@ -83,9 +83,9 @@ import OrderedCollections
 import OrderedCollections: OrderedDict
 
 # Central cluster locations
-const REFERENCE_STORE = "/resnick/scratch/esm/slurm-buildkite/climaatmos-main"
+const REFERENCE_STORE = "/resnick/scratch/esm/slurm-buildkite-teja/climaatmos-main"  # TEMPORARY: using slurm-buildkite-teja while there are cluster issues
 # Per-PR staging area holding a PR build's bundle until the PR merges
-const STAGING_ROOT = "/resnick/scratch/esm/slurm-buildkite/climaatmos-main-staging"
+const STAGING_ROOT = "/resnick/scratch/esm/slurm-buildkite-teja/climaatmos-main-staging"  # TEMPORARY: using slurm-buildkite-teja while there are cluster issues
 
 """
     pr_staging_dir(pr_number; staging_root = STAGING_ROOT)
