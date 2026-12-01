@@ -131,6 +131,10 @@ configuration file:
     runs, described under
     [Running on GPUs and MPI](gpu_and_mpi.md).
 
+  - **`CLIMAATMOS_GRACEFUL_EXIT_NSTEPS`**: the number of steps between checks
+    of `graceful_exit.dat` in distributed runs (default `100`); see
+    `graceful_exit_callback`. Single-process runs check after every step.
+
 ## Common configurations
 
 ClimaAtmos provides a set of common numerical configurations that can be used as building blocks for different types of simulations. These configurations are located in `config/common_configs/` and contain standardized settings for grid resolution, time stepping, numerical schemes, and diagnostics.

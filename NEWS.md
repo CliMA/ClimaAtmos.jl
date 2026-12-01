@@ -68,6 +68,25 @@ main
   (`cloud_liquid_terminal_velocity: "Stokes"`) and `Chen2022` for cloud ice
   (`cloud_ice_terminal_velocity: "Chen2022"`), matching the state-dependent
   `Chen2022` defaults used for rain and snow.
+- ![][badge-🚀performance] Hyperdiffusion computes all its Laplacians,
+  including those of passive grid-scale and SGS tracers, in one slab loop
+  (`p.hyperdiff.ᶜ∇²` groups their fields), and the halo exchange of their DSS
+  runs while the horizontal advection tendencies are computed. Dry runs carry no
+  `∇²q_tot_eff`, and only passive tracers have Laplacian fields. Results are
+  bitwise unchanged.
+- ![][badge-🚀performance] The three horizontal-gradient invariants of
+  `set_covariance_cache_and_cloud_fraction!` are DSSed in one
+  `Spaces.weighted_dss!` call. Results are bitwise unchanged.
+- ![][badge-💥breaking] `Jacobian(alg, Y, atmos)` allocates its two state-sized
+  Krylov work vectors (`ΔY_krylov`, `R_krylov`) only with the new keyword
+  `krylov = true`, which defaults to `false`. Code that constructs a `Jacobian`
+  directly for a Newton method with a Krylov method must pass `krylov = true`;
+  runs configured through `use_krylov_method` set it automatically.
+- ![][badge-🚀performance] In multi-process runs, only the root process reads
+  `graceful_exit.dat` and broadcasts the result, so all ranks stop at the same
+  step. The check runs every `CLIMAATMOS_GRACEFUL_EXIT_NSTEPS` steps (default
+  100). `graceful_exit_callback` takes the communications context as its second
+  argument.
 - ![][badge-🔥behavioralΔ] With 1-moment microphysics under SGS quadrature, rain and
   snow sediment at the mass-weighted mean of the terminal velocities in the
   precipitation shaft and in the rest of the cell (`shaft_weighted_terminal_velocity`),
