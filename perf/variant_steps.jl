@@ -44,6 +44,14 @@ if get(ENV, "FAST_DIV", "0") == "1"
         Base.FastMath.div_fast(x, y)
     @info "Fast Float32 division"
 end
+# With INV_DIV=1, Float32 division on the device is a multiplication by the IEEE reciprocal
+# (`x * inv(y)`, rcp.rn.f32 and a multiplication, or a multiplication by the rounded reciprocal of
+# a constant divisor) instead of the IEEE division div.rn.f32 and its out-of-line slow path.
+if get(ENV, "INV_DIV", "0") == "1"
+    @eval CUDA.@device_override @inline Base.:/(x::Float32, y::Float32) =
+        x * Core.Intrinsics.div_float(one(y), y)
+    @info "Float32 division as multiplication by the reciprocal"
+end
 # With COLUMN96=1, a slice of 65 to 96 points (a column of 79 centers or 80 faces) takes a
 # 96-thread sub-block (three warps, one block) instead of a 128-thread one, whose fourth warp has
 # no points: kernels split into 96-thread sub-blocks instead of 128-thread ones, which split into
