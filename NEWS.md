@@ -3,6 +3,9 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+
+0.43.1
+------
 - ![][badge-🔥behavioralΔ] Change the default parameters of the EDMF, 1-moment
   microphysics, and SGS cloud scheme.
 - ![][badge-✨feature/enhancement] Add an optional prescribed-aerosol droplet
