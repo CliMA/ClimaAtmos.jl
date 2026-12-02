@@ -87,26 +87,12 @@ end
     return (; T, q_tot_nonneg, q_liq, q_ice)
 end
 
+# Components of a thermodynamic state, for broadcasts over lazy states, where
+# `@.` does not broadcast property access.
 @inline thermo_T(state) = state.T
 @inline thermo_q_tot_nonneg(state) = state.q_tot_nonneg
 @inline thermo_q_liq(state) = state.q_liq
 @inline thermo_q_ice(state) = state.q_ice
-
-@inline thermo_state(T, q_tot_nonneg, q_liq, q_ice) = (; T, q_tot_nonneg, q_liq, q_ice)
-
-"""
-    ᶜenv_thermo_state(Y, p)
-
-Return a lazy center field of the EDMFX environment thermodynamic state,
-`(; T, q_tot_nonneg, q_liq, q_ice)` at each point, from the precomputed
-environment fields (`ᶜenv_thermo_fields`). A column loop that reads several
-components copies it into registers once (`register_copy`). Requires
-`PrognosticEDMFX`.
-"""
-function ᶜenv_thermo_state(Y, p)
-    (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
-    return @. lazy(thermo_state(ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰))
-end
 
 """
     ᶜenv_thermo_fields(Y, p)
@@ -145,10 +131,10 @@ thermodynamic state (`env_thermo_state`), from the grid-mean `ᶜh_tot`, `ᶜK`,
         microphysics_model, Yc, ᶜh_tot, ᶜK, ᶜΦ, ᶜp, turbconv_model, thermo_params,
         T_min_sgs,
     )
-    @. ᶜT⁰ = thermo_T(ᶜstate⁰)
-    @. ᶜq_tot_nonneg⁰ = thermo_q_tot_nonneg(ᶜstate⁰)
-    @. ᶜq_liq⁰ = thermo_q_liq(ᶜstate⁰)
-    @. ᶜq_ice⁰ = thermo_q_ice(ᶜstate⁰)
+    @. ᶜT⁰ = ᶜstate⁰.T
+    @. ᶜq_tot_nonneg⁰ = ᶜstate⁰.q_tot_nonneg
+    @. ᶜq_liq⁰ = ᶜstate⁰.q_liq
+    @. ᶜq_ice⁰ = ᶜstate⁰.q_ice
     return nothing
 end
 
@@ -228,8 +214,6 @@ end
     return (; T, q_tot_nonneg, q_liq, q_ice, ρ)
 end
 
-@inline thermo_ρ(state) = state.ρ
-
 """
     draft_density(microphysics_model, sgsʲ, Φ, p, thermo_params, T_min_sgs)
 
@@ -237,9 +221,7 @@ Density of an EDMFX draft at one point, at the grid-mean pressure `p`
 (`draft_thermo_state`).
 """
 @inline draft_density(microphysics_model, sgsʲ, Φ, p, thermo_params, T_min_sgs) =
-    thermo_ρ(
-        draft_thermo_state(microphysics_model, sgsʲ, Φ, p, thermo_params, T_min_sgs),
-    )
+    draft_thermo_state(microphysics_model, sgsʲ, Φ, p, thermo_params, T_min_sgs).ρ
 
 """
     set_draft_temperature_and_density!(
@@ -255,9 +237,26 @@ Column body that writes the temperature and density of an EDMFX draft
     ᶜstateʲ = @. draft_thermo_state(
         microphysics_model, ᶜsgsʲ, ᶜΦ, ᶜp, thermo_params, T_min_sgs,
     )
-    @. ᶜTʲ = thermo_T(ᶜstateʲ)
-    @. ᶜρʲ = thermo_ρ(ᶜstateʲ)
+    @. ᶜTʲ = ᶜstateʲ.T
+    @. ᶜρʲ = ᶜstateʲ.ρ
     return nothing
+end
+
+"""
+    draft_thermo_state_function(p)
+
+Return `draft_thermo_state` as a function `(sgsʲ, Φ, p_gm) -> state` of the draft
+prognostic variables, the geopotential, and the grid-mean pressure, with the
+microphysics model and the parameters of `p`. Fused loops capture it and evaluate
+the draft state from their own inputs.
+"""
+function draft_thermo_state_function(p)
+    microphysics_model = p.atmos.microphysics_model
+    thermo_params = CAP.thermodynamics_params(p.params)
+    T_min_sgs = CAP.T_min_sgs(p.params)
+    return @inline (sgsʲ, Φ, p_gm) -> draft_thermo_state(
+        microphysics_model, sgsʲ, Φ, p_gm, thermo_params, T_min_sgs,
+    )
 end
 
 """
@@ -265,35 +264,12 @@ end
 
 Return a lazy center field of the thermodynamic state of EDMFX draft `j`
 (`draft_thermo_state`), from `Y.c.sgsʲs.:(j)` and the precomputed grid-mean `ᶜp`.
-A column loop that reads several components copies it into registers once
-(`register_copy`).
 """
 function ᶜdraft_thermo_state(Y, p, j)
-    f = DraftThermoState(
-        p.atmos.microphysics_model,
-        CAP.thermodynamics_params(p.params),
-        CAP.T_min_sgs(p.params),
-    )
+    draft_state = draft_thermo_state_function(p)
     ᶜsgsʲ = Y.c.sgsʲs.:($j)
-    return @. lazy(f(ᶜsgsʲ, p.core.ᶜΦ, p.precomputed.ᶜp))
+    return @. lazy(draft_state(ᶜsgsʲ, p.core.ᶜΦ, p.precomputed.ᶜp))
 end
-
-"""
-    DraftThermoState(microphysics_model, thermo_params, T_min_sgs)
-
-`draft_thermo_state` as a function of the draft prognostic variables, the
-geopotential, and the grid-mean pressure, with the microphysics model and the
-parameters stored in the function, so that the arguments of its lazy broadcast
-(`ᶜdraft_thermo_state`) are all fields.
-"""
-struct DraftThermoState{M, P, FT}
-    microphysics_model::M
-    thermo_params::P
-    T_min_sgs::FT
-end
-@inline (f::DraftThermoState)(sgsʲ, Φ, p) =
-    draft_thermo_state(f.microphysics_model, sgsʲ, Φ, p, f.thermo_params, f.T_min_sgs)
-@inline (f::DraftThermoState)(sgsʲs::Tuple, Φ, p) = map(sgsʲ -> f(sgsʲ, Φ, p), sgsʲs)
 
 """
     ᶜdraft_thermo_states(Y, p)
@@ -303,12 +279,9 @@ tuple over the drafts of `draft_thermo_state` at each point, from `Y.c.sgsʲs` a
 the precomputed grid-mean `ᶜp`.
 """
 function ᶜdraft_thermo_states(Y, p)
-    f = DraftThermoState(
-        p.atmos.microphysics_model,
-        CAP.thermodynamics_params(p.params),
-        CAP.T_min_sgs(p.params),
-    )
-    return @. lazy(f(Y.c.sgsʲs, p.core.ᶜΦ, p.precomputed.ᶜp))
+    draft_state = draft_thermo_state_function(p)
+    draft_states(sgsʲs, Φ, p_gm) = map(sgsʲ -> draft_state(sgsʲ, Φ, p_gm), sgsʲs)
+    return @. lazy(draft_states(Y.c.sgsʲs, p.core.ᶜΦ, p.precomputed.ᶜp))
 end
 
 """
@@ -335,7 +308,8 @@ end
 
 Return `(; ᶜTʲs, ᶜq_tot_nonnegʲs, ᶜq_liqʲs, ᶜq_iceʲs)`, each a tuple over the
 EDMFX drafts of the lazy fields of `ᶜdraft_thermo_fields`, so that `ᶜTʲs.:(j)`
-selects draft `j` as for a field of tuples.
+selects draft `j` as for a field of tuples. Fused loops instead evaluate the
+draft state from their own inputs (`draft_thermo_state_function`).
 """
 function ᶜdraft_thermo_tuples(Y, p)
     n_val = Val(n_mass_flux_subdomains(p.atmos.turbconv_model))
@@ -349,20 +323,26 @@ function ᶜdraft_thermo_tuples(Y, p)
 end
 
 """
+    ᶜdraft_velocity(ᶜuₕ, ᶠu₃ʲ)
+
+Return a lazy center field of the velocity of an EDMFX draft, the horizontal
+velocity `ᶜuₕ` plus the interpolated draft vertical velocity `ᶠu₃ʲ`. The
+arguments are fields, or their columns inside column loops.
+"""
+@inline ᶜdraft_velocity(ᶜuₕ, ᶠu₃ʲ) = @. lazy(C123(ᶜuₕ) + ᶜinterp(C123(ᶠu₃ʲ)))
+
+"""
     ᶜdraft_velocities(Y, p)
 
-Return a tuple over the EDMFX drafts of lazy center fields of their velocities,
-the horizontal velocity plus the interpolated draft vertical velocity, so that
-`ᶜuʲs.:(j)` selects draft `j` as for a field of tuples. The horizontal operators of
-`horizontal_advection_tendency!` and `prep_hyperdiffusion_tendency!` read them
-from `p.scratch.ᶜtemp_C123s` (`set_draft_velocities!`).
+Return a tuple over the EDMFX drafts of lazy center fields of their velocities
+(`ᶜdraft_velocity`), so that `ᶜuʲs.:(j)` selects draft `j` as for a field of
+tuples. The horizontal operators of `horizontal_advection_tendency!` and
+`prep_hyperdiffusion_tendency!` read them from `p.scratch.ᶜtemp_C123s`
+(`set_draft_velocities!`).
 """
 function ᶜdraft_velocities(Y, p)
     n_val = Val(n_mass_flux_subdomains(p.atmos.turbconv_model))
-    return ntuple(n_val) do j
-        ᶠu₃ʲ = Y.f.sgsʲs.:($j).u₃
-        @. lazy(C123(Y.c.uₕ) + ᶜinterp(C123(ᶠu₃ʲ)))
-    end
+    return ntuple(j -> ᶜdraft_velocity(Y.c.uₕ, Y.f.sgsʲs.:($j).u₃), n_val)
 end
 
 """
@@ -375,7 +355,7 @@ function set_draft_velocities!(ᶜuʲs, Y, p)
     MatrixFields.unrolled_foreach(
         StaticOneTo(n_mass_flux_subdomains(p.atmos.turbconv_model)),
     ) do j
-        @. ᶜuʲs.:($$j) = C123(Y.c.uₕ) + ᶜinterp(C123(Y.f.sgsʲs.:($$j).u₃))
+        ᶜuʲs.:($j) .= ᶜdraft_velocity(Y.c.uₕ, Y.f.sgsʲs.:($j).u₃)
     end
     return ᶜuʲs
 end
@@ -441,25 +421,13 @@ end
 """
     set_prognostic_edmf_precomputed_quantities_draft!(Y, p)
 
-Update the temperature `ᶜTʲs` and density `ᶜρʲs` of each SGS draft (updraft) for
-`PrognosticEDMFX` (`set_draft_temperatures_and_densities!`). The other draft
-quantities are not stored: their readers evaluate them from `Y`
-(`ᶜdraft_thermo_fields`, `ᶜdraft_velocities`).
-Returns `nothing`.
-"""
-NVTX.@annotate function set_prognostic_edmf_precomputed_quantities_draft!(Y, p)
-    set_draft_temperatures_and_densities!(Y, p)
-    return nothing
-end
-
-"""
-    set_draft_temperatures_and_densities!(Y, p)
-
 Set the temperature `ᶜTʲs` and density `ᶜρʲs` of each EDMFX draft from its
 prognostic variables and the grid-mean pressure `ᶜp`
-(`set_draft_temperature_and_density!`). Returns `nothing`.
+(`set_draft_temperature_and_density!`). The other draft quantities are not
+stored: their readers evaluate them from `Y` (`ᶜdraft_thermo_fields`,
+`ᶜdraft_velocity`). Returns `nothing`.
 """
-function set_draft_temperatures_and_densities!(Y, p)
+NVTX.@annotate function set_prognostic_edmf_precomputed_quantities_draft!(Y, p)
     (; ᶜTʲs, ᶜρʲs, ᶜp) = p.precomputed
     mm = p.atmos.microphysics_model
     thermo_params = CAP.thermodynamics_params(p.params)
@@ -643,8 +611,8 @@ stored: it is assembled at each tendency call site by `compute_entrainment` from
 velocity is passed to the coefficient model as `w⁰ = 0`; see the comment at the
 call site for why.
 
-Reads `ᶜp`, `ᶜρʲs`, and the environment and draft states
-(`ᶜenv_thermo_fields`, `ᶜdraft_thermo_tuples`, `ᶜdraft_velocities`).
+Reads `ᶜp`, `ᶜρʲs`, `ᶜTʲs`, the environment state (`ᶜenv_thermo_fields`), and
+the draft states and velocities of `Y` (`draft_thermo_state`, `ᶜdraft_velocity`).
 """
 NVTX.@annotate function set_prognostic_edmf_draft_closures!(Y, p)
     set_updraft_reference_density_excess!(Y, p)
@@ -658,10 +626,10 @@ NVTX.@annotate function set_prognostic_edmf_draft_closures!(Y, p)
 
     (; ᶜp, ᶜρ_ref_excess) = p.precomputed
     (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
-    (; ᶜTʲs, ᶜq_tot_nonnegʲs, ᶜq_liqʲs, ᶜq_iceʲs) = ᶜdraft_thermo_tuples(Y, p)
-    ᶜuʲs = ᶜdraft_velocities(Y, p)
+    draft_state = draft_thermo_state_function(p)
     (;
         ᶜρʲs,
+        ᶜTʲs,
         ᶜentr_vel_scaleʲs,
         ᶜentr_nonvel_rateʲs,
         ᶜturb_entrʲs,
@@ -685,33 +653,32 @@ NVTX.@annotate function set_prognostic_edmf_draft_closures!(Y, p)
         @inline
         (
             ᶜentr_vel_scaleʲs.:($j), ᶜentr_nonvel_rateʲs.:($j), ᶜturb_entrʲs.:($j),
-            ᶜρ_diffʲs.:($j), Y.c.sgsʲs.:($j),
-            ᶜρʲs.:($j), ᶜuʲs.:($j), ᶜTʲs.:($j), ᶜq_tot_nonnegʲs.:($j),
-            ᶜq_liqʲs.:($j), ᶜq_iceʲs.:($j),
+            ᶜρ_diffʲs.:($j), Y.c.sgsʲs.:($j), Y.f.sgsʲs.:($j).u₃, ᶜρʲs.:($j),
+            ᶜTʲs.:($j),
         )
     end
     # The entrainment velocity scale, non-velocity entrainment rate, and
     # turbulent entrainment of each draft in one fused column loop.
     DataLayouts.foreach_column(
-        drafts, Y.c, ᶜz, z_sfc, ᶜp, ᶜlg, ᶜgradᵥ_ᶠΦ, ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰,
-        ᶜq_ice⁰, ᶜtke, ᶜρ_ref_excess,
-    ) do drafts, Yc, ᶜz, z_sfc, ᶜp, ᶜlg, ᶜgradᵥ_ᶠΦ, ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰,
-    ᶜq_ice⁰, ᶜtke, ᶜρ_ref_excess
+        drafts, Y.c, ᶜz, z_sfc, ᶜp, ᶜlg, ᶜgradᵥ_ᶠΦ, p.core.ᶜΦ, ᶜT⁰, ᶜq_tot_nonneg⁰,
+        ᶜq_liq⁰, ᶜq_ice⁰, ᶜtke, ᶜρ_ref_excess,
+    ) do drafts, Yc, ᶜz, z_sfc, ᶜp, ᶜlg, ᶜgradᵥ_ᶠΦ, ᶜΦ, ᶜT⁰, ᶜq_tot_nonneg⁰,
+    ᶜq_liq⁰, ᶜq_ice⁰, ᶜtke, ᶜρ_ref_excess
         for (
                 ᶜentr_vel_scaleʲ,
                 ᶜentr_nonvel_rateʲ,
                 ᶜturb_entrʲ,
                 ᶜρ_diffʲ,
                 ᶜsgsʲ,
+                ᶠu₃ʲ,
                 ᶜρʲ,
-                ᶜuʲ,
                 ᶜTʲ,
-                ᶜq_tot_nonnegʲ,
-                ᶜq_liqʲ,
-                ᶜq_iceʲ,
             ) in drafts
 
+            # The draft state, which the relative humidities below read
+            ᶜstateʲ = @. draft_state(ᶜsgsʲ, ᶜΦ, ᶜp)
             ᶜaʲ = @. draft_area(ᶜsgsʲ.ρa, ᶜρʲ)
+            ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, ᶠu₃ʲ)
             ᶜwʲ = @. get_physical_w(ᶜuʲ, ᶜlg)
             ᶜbuoyʲ = @. vertical_buoyancy_acceleration(
                 Yc.ρ + ᶜρ_ref_excess, ᶜρʲ, ᶜgradᵥ_ᶠΦ, ᶜlg,
@@ -729,9 +696,9 @@ NVTX.@annotate function set_prognostic_edmf_draft_closures!(Y, p)
                     thermo_params,
                     ᶜTʲ,
                     ᶜp,
-                    ᶜq_tot_nonnegʲ,
-                    ᶜq_liqʲ,
-                    ᶜq_iceʲ,
+                    ᶜstateʲ.q_tot_nonneg,
+                    ᶜstateʲ.q_liq,
+                    ᶜstateʲ.q_ice,
                 ),
                 ᶜbuoyʲ,
                 zero_FT,
@@ -742,8 +709,8 @@ NVTX.@annotate function set_prognostic_edmf_draft_closures!(Y, p)
                     ᶜq_tot_nonneg⁰,
                     ᶜq_liq⁰,
                     ᶜq_ice⁰,
-                    ᶜq_liqʲ,
-                    ᶜq_iceʲ,
+                    ᶜstateʲ.q_liq,
+                    ᶜstateʲ.q_ice,
                 ),
                 zero_FT,
                 max(ᶜtke, 0),

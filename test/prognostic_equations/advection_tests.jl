@@ -115,8 +115,9 @@ include("../test_helpers.jl")
         end
         return S
     end
-    # Tʲ from mse and the water partition, as `set_draft_temperatures_and_densities!`
-    # diagnoses it, with ρʲ held fixed.
+    # Tʲ from mse and the water partition, as
+    # `set_prognostic_edmf_precomputed_quantities_draft!` diagnoses it, with ρʲ
+    # held fixed.
     function diagnose_draft_temperature!()
         ᶜstateʲ = CA.ᶜdraft_thermo_state(Y, p, 1)
         @. p.precomputed.ᶜTʲs.:(1) = CA.thermo_T(ᶜstateʲ)

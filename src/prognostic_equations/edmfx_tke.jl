@@ -87,7 +87,6 @@ function edmfx_tke_sources!(Yₜ, Y, p)
         entr_detr_buoy_inv_tau_max = CAP.entr_detr_buoy_inv_tau_max(turbconv_params)
         detr_model = edmfx_model.detr_model
         (; ᶜρʲs, ᶜρ_diffʲs) = p.precomputed
-        ᶜuʲs = ᶜdraft_velocities(Y, p)
         ᶜu⁰ = ᶜenv_velocity(Y, p)
         (; ᶠgradᵥ_ᶜΦ) = p.core
         ᶜz = Fields.coordinate_field(Y.c).z
@@ -101,10 +100,10 @@ function edmfx_tke_sources!(Yₜ, Y, p)
 
         DataLayouts.foreach_column(
             Yₜ.c, Y.c, Y.f, ᶜu, ᶠbuoygrad, ᶠK_h, ᶠK_u,
-            ᶜρʲs, ᶜρ_diffʲs, ᶜuʲs, ᶜu⁰,
+            ᶜρʲs, ᶜρ_diffʲs, ᶜu⁰,
             ᶠgradᵥ_ᶜΦ, ᶜz, z_sfc, ᶜlg, ᶠlg,
         ) do Yₜc, Yc, Yf, ᶜu, ᶠbuoygrad, ᶠK_h, ᶠK_u,
-        ᶜρʲs, ᶜρ_diffʲs, ᶜuʲs, ᶜu⁰,
+        ᶜρʲs, ᶜρ_diffʲs, ᶜu⁰,
         ᶠgradᵥ_ᶜΦ, ᶜz, z_sfc, ᶜlg, ᶠlg
             add_shear_buoyancy_tke_sources!(Yₜc, Yc, ᶜu, ᶠbuoygrad, ᶠK_h, ᶠK_u)
             # Pressure-drag return-to-isotropy for every updraft, then the
@@ -113,7 +112,8 @@ function edmfx_tke_sources!(Yₜ, Y, p)
             edmfx_model.nh_pressure && for j in draft_indices
                 ᶜρa_dragʲ = Yc.sgsʲs.:($j).ρa
                 ᶜa_dragʲ = @. draft_area(ᶜρa_dragʲ, ᶜρʲs.:($$j))
-                ᶜΔw_dragʲ = @. get_physical_w(ᶜuʲs.:($$j) - ᶜu⁰, ᶜlg)
+                ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, Yf.sgsʲs.:($j).u₃)
+                ᶜΔw_dragʲ = @. get_physical_w(ᶜuʲ - ᶜu⁰, ᶜlg)
                 ᶜdrag_coeff = @inline @. lazy(
                     pressure_drag_coefficient(
                         α_d, scale_height, ᶜa_dragʲ, ᶜa⁰_col, a_min, a_max,
@@ -128,7 +128,8 @@ function edmfx_tke_sources!(Yₜ, Y, p)
                 ᶜρʲ = ᶜρʲs.:($j)
                 ᶜaʲ = @. draft_area(ᶜρaʲ, ᶜρʲ)
                 ᶠu³ʲ = register_copy(compute_ᶠu³(Yc.uₕ, Yc.ρ, Yf.sgsʲs.:($j).u₃))
-                ᶜΔw = @. get_physical_w(ᶜuʲs.:($$j) - ᶜu⁰, ᶜlg)
+                ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, Yf.sgsʲs.:($j).u₃)
+                ᶜΔw = @. get_physical_w(ᶜuʲ - ᶜu⁰, ᶜlg)
                 ᶜbuoy_inv_time_scale = @inline @. lazy(
                     ᶜinterp(
                         detr_buoy_inv_time_scale(

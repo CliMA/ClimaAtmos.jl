@@ -626,9 +626,8 @@ function compute_beres_convective_heating!(Y, p, ᶜN)
     n_updrafts = n_mass_flux_subdomains(turbconv_model)
     draft_indices = StaticOneTo(n_updrafts)
 
-    (; ᶜρʲs, ᶜT) = p.precomputed
+    (; ᶜρʲs, ᶜTʲs, ᶜT) = p.precomputed
     ᶜuʲs = ᶜdraft_velocities(Y, p)
-    (; ᶜTʲs) = ᶜdraft_thermo_tuples(Y, p)
     (; ᶠu³) = p.precomputed
     (;
         gw_Q0,

@@ -98,7 +98,6 @@ function vertical_advection_of_water_tendency!(Yₜ, Y, p, t)
     # see `updraft_precip_energy_flux` and `environment_precip_energy_flux`.
     if p.atmos.turbconv_model isa PrognosticEDMFX
         (; ᶜρʲs, ᶜTʲs, ᶜp) = p.precomputed
-        ᶜuʲs = ᶜdraft_velocities(Y, p)
         (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
         ᶜu⁰ = ᶜenv_velocity(Y, p)
 
@@ -127,9 +126,9 @@ function vertical_advection_of_water_tendency!(Yₜ, Y, p, t)
         # velocities are loop temporaries.
         eps_FT = eps(eltype(thp))
         DataLayouts.foreach_column(
-            Yₜ.c, Y.c, ᶜJ, ᶠJ, ᶜT, ᶜu, ᶜρʲs.:(1), ᶜTʲs.:(1), ᶜuʲs.:(1),
+            Yₜ.c, Y.c, ᶜJ, ᶠJ, ᶜT, ᶜu, ᶜρʲs.:(1), ᶜTʲs.:(1), Y.f.sgsʲs.:(1).u₃,
             ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜu⁰, ᶠ∂ξ³∂x³, ᶜw_pairs,
-        ) do Yₜc, Yc, ᶜJ, ᶠJ, ᶜT, ᶜu, ᶜρʲ, ᶜTʲ, ᶜuʲ,
+        ) do Yₜc, Yc, ᶜJ, ᶠJ, ᶜT, ᶜu, ᶜρʲ, ᶜTʲ, ᶠu₃ʲ,
         ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜu⁰, ᶠ∂ξ³∂x³, ᶜw_pairs
             ᶜρ⁰ = @. max(
                 eps_FT,
@@ -140,6 +139,7 @@ function vertical_advection_of_water_tendency!(Yₜ, Y, p, t)
             ᶜρaʲ = Yc.sgsʲs.:(1).ρa
             # The velocities are converted once for every species.
             ᶜuvw = @. Geometry.UVWVector(ᶜu)
+            ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, ᶠu₃ʲ)
             ᶜuvwʲ = @. Geometry.UVWVector(ᶜuʲ)
             ᶜuvw⁰ = @. Geometry.UVWVector(ᶜu⁰)
             MatrixFields.unrolled_foreach(

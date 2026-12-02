@@ -751,8 +751,9 @@ that each point evaluates the states once.
 """
 @inline updraft_state_variance_fidelity(α, sgsʲs, ρʲs, stateʲs, args...) =
     updraft_variance_fidelity(
-        α, sgsʲs, ρʲs, map(thermo_T, stateʲs), map(thermo_q_tot_nonneg, stateʲs),
-        map(thermo_q_liq, stateʲs), map(thermo_q_ice, stateʲs), args...,
+        α, sgsʲs, ρʲs, map(state -> state.T, stateʲs),
+        map(state -> state.q_tot_nonneg, stateʲs), map(state -> state.q_liq, stateʲs),
+        map(state -> state.q_ice, stateʲs), args...,
     )
 
 function _set_covariance_cache_loop!(
@@ -1949,6 +1950,7 @@ function set_quadrature_cloud_fraction!(
     c = equilibrium_condensate_truncation(p)
     # Carried in by type, so the parameters fold to literals in the kernel.
     vthermo = _fold(ClimaComms.device(Y.c), thermo_params)
+    draft_state = draft_thermo_state_function(p)
     # The cloud-available water enters the loop as a lazy field: without
     # prognostic precipitation `ᶜq_precip` is a number, which the column loop
     # cannot slice on its own.
@@ -1964,7 +1966,7 @@ function set_quadrature_cloud_fraction!(
         )
         _edmf_weight_cloud_fraction!(
             ᶜcf, Yc, drafts, ᶜρ_env, turbconv_model, microphysics_model,
-            thermo_params, σ_floor.σ_abs,
+            thermo_params, σ_floor.σ_abs, draft_state,
         )
         if aitken
             @. ᶜcloud_fraction = _aitken_picard_helper(c0, ᶜcloud_fraction, ᶜcf)
@@ -1997,6 +1999,7 @@ NVTX.@annotate function set_sgs_moments_and_cloud_fraction!(Y, p, env_state)
     # Carried in by type, so the parameters fold to literals in the kernel.
     vthermo = _fold(ClimaComms.device(Y.c), thermo_params)
     c = equilibrium_condensate_truncation(p)
+    draft_state = draft_thermo_state_function(p)
     # The displacement coefficients enter the loop as a field only when the
     # curvature-aware condensate is configured; otherwise `_disp_lin` and
     # `_disp_curv` of a scalar field give zeros, for which
@@ -2025,7 +2028,7 @@ NVTX.@annotate function set_sgs_moments_and_cloud_fraction!(Y, p, env_state)
         @. ᶜcloud_fraction⁰ = ᶜcloud_fraction
         _edmf_weight_cloud_fraction!(
             ᶜcloud_fraction, Yc, drafts, ᶜρ_env, turbconv_model, microphysics_model,
-            thermo_params, σ_floor.σ_abs,
+            thermo_params, σ_floor.σ_abs, draft_state,
         )
     end
     return nothing
@@ -2133,7 +2136,7 @@ end
 """
     _edmf_weight_cloud_fraction!(
         ᶜcloud_fraction, Yc, drafts, ᶜρ_env, turbconv_model, microphysics_model,
-        thermo_params, σ_abs,
+        thermo_params, σ_abs, draft_state,
     )
 
 Column body of the EDMF cloud weighting in fused loops: scale the environment
@@ -2144,22 +2147,23 @@ microphysics it is the truncated-Gaussian cover against the updraft vapor
 subsaturation deficit, floored by `σ_abs`, of the prognostic cloud condensate
 `q_lclʲ + q_iclʲ` (the condensate of the draft state includes
 precipitation). No-op without `PrognosticEDMFX`. The draft fields come from
-`_edmf_weighting_fields`.
+`_edmf_weighting_fields`, and `draft_state` (`draft_thermo_state_function`)
+evaluates the draft states from them.
 """
 @inline _edmf_weight_cloud_fraction!(
     ᶜcloud_fraction, Yc, drafts, ᶜρ_env, turbconv_model, microphysics_model,
-    thermo_params, σ_abs,
+    thermo_params, σ_abs, draft_state,
 ) = nothing
 @inline function _edmf_weight_cloud_fraction!(
     ᶜcloud_fraction, Yc, drafts, ᶜρ_env, turbconv_model::PrognosticEDMFX,
-    microphysics_model, thermo_params, σ_abs,
+    microphysics_model, thermo_params, σ_abs, draft_state,
 )
     ᶜρa⁰ = @inline @. lazy(ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model))
     @. ᶜcloud_fraction *= draft_area(ᶜρa⁰, ᶜρ_env)
     for j in 1:n_mass_flux_subdomains(turbconv_model)
         ᶜsgsʲ = Yc.sgsʲs.:($j)
         ᶜρʲ = drafts.ᶜρʲs.:($j)
-        ᶜstateʲ = drafts.ᶜstateʲs.:($j)
+        ᶜstateʲ = @inline @. lazy(draft_state(ᶜsgsʲ, drafts.ᶜΦ, drafts.ᶜp))
         @. ᶜcloud_fraction +=
             draft_area(ᶜsgsʲ.ρa, ᶜρʲ) * _updraft_state_cloud_fraction(
                 thermo_params, ᶜstateʲ, ᶜρʲ, ᶜsgsʲ, σ_abs, microphysics_model,
@@ -2245,15 +2249,12 @@ end
     )
 end
 
-# The draft densities and thermodynamic states (`ᶜdraft_thermo_state`) that the
-# EDMF cloud weighting reads in fused loops.
+# The draft densities, the geopotential, and the grid-mean pressure that the EDMF
+# cloud weighting reads in fused loops, which evaluate the draft states from them
+# (`draft_thermo_state_function`).
 function _edmf_weighting_fields(Y, p)
     p.atmos.turbconv_model isa PrognosticEDMFX || return (;)
-    n_val = Val(n_mass_flux_subdomains(p.atmos.turbconv_model))
-    return (;
-        p.precomputed.ᶜρʲs,
-        ᶜstateʲs = ntuple(j -> ᶜdraft_thermo_state(Y, p, j), n_val),
-    )
+    return (; p.precomputed.ᶜρʲs, p.core.ᶜΦ, p.precomputed.ᶜp)
 end
 
 """
@@ -2272,15 +2273,15 @@ state once.
 )
     (q_lclʲ, q_iclʲ) = _updraft_point_condensate(sgsʲ, stateʲ, microphysics_model)
     return _updraft_cloud_fraction(
-        thermo_params, thermo_T(stateʲ), ρʲ, thermo_q_tot_nonneg(stateʲ),
-        thermo_q_liq(stateʲ), thermo_q_ice(stateʲ), q_lclʲ, q_iclʲ, σ_abs,
+        thermo_params, stateʲ.T, ρʲ, stateʲ.q_tot_nonneg, stateʲ.q_liq,
+        stateʲ.q_ice, q_lclʲ, q_iclʲ, σ_abs,
         microphysics_model,
     )
 end
 @inline _updraft_point_condensate(sgsʲ, _, ::NonEquilibriumMicrophysics) =
     (sgsʲ.q_lcl, sgsʲ.q_icl)
 @inline _updraft_point_condensate(_, stateʲ, _) =
-    (thermo_q_liq(stateʲ), thermo_q_ice(stateʲ))
+    (stateʲ.q_liq, stateʲ.q_ice)
 
 """
     set_precip_fraction!(Y, p)
@@ -2675,9 +2676,23 @@ With non-equilibrium microphysics, uses the prognostic cloud condensate
 precipitation (`q_raiʲ` / `q_snoʲ`), which should not count as cloud.
 """
 _updraft_cloud_condensate(Y, p, j, microphysics_model) =
-    microphysics_model isa NonEquilibriumMicrophysics ?
-    (Y.c.sgsʲs.:($j).q_lcl, Y.c.sgsʲs.:($j).q_icl) :
-    (ᶜdraft_thermo_tuples(Y, p).ᶜq_liqʲs.:($j), ᶜdraft_thermo_tuples(Y, p).ᶜq_iceʲs.:($j))
+    updraft_cloud_condensate(
+        Y.c.sgsʲs.:($j), ᶜdraft_thermo_state(Y, p, j), microphysics_model,
+    )
+
+"""
+    updraft_cloud_condensate(ᶜsgsʲ, ᶜstateʲ, microphysics_model)
+
+`_updraft_cloud_condensate` of an updraft with prognostic variables `ᶜsgsʲ` and
+lazy thermodynamic state `ᶜstateʲ` (`draft_thermo_state`), which are fields or
+their columns inside column loops.
+"""
+@inline updraft_cloud_condensate(ᶜsgsʲ, _, ::NonEquilibriumMicrophysics) =
+    (ᶜsgsʲ.q_lcl, ᶜsgsʲ.q_icl)
+@inline updraft_cloud_condensate(_, ᶜstateʲ, _) = (
+    (@inline @. lazy(thermo_q_liq(ᶜstateʲ))),
+    (@inline @. lazy(thermo_q_ice(ᶜstateʲ))),
+)
 
 """
     _updraft_cloud_condensate_and_area!(

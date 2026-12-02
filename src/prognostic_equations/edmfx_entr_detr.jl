@@ -722,7 +722,6 @@ edmfx_entr_detr_tendency!(Yₜ, Y, p, t, turbconv_model) = nothing
 
 function edmfx_entr_detr_tendency!(Yₜ, Y, p, t, turbconv_model::PrognosticEDMFX)
     (; ᶜK, ᶜh_tot, ᶜturb_entrʲs) = p.precomputed
-    ᶜuʲs = ᶜdraft_velocities(Y, p)
     (; ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs) = p.precomputed
     χ_names = sgs_tracer_names(Y)
     FT = eltype(p.params)
@@ -732,11 +731,11 @@ function edmfx_entr_detr_tendency!(Yₜ, Y, p, t, turbconv_model::PrognosticEDMF
     tail_fields = tail_entrainment_fields(p, f_tail)
     # One fused column loop for every draft and scalar.
     DataLayouts.foreach_column(
-        Yₜ.c, Y.c, Fields.local_geometry_field(Y.c), ᶜK, ᶜh_tot,
-        (ᶜturb_entrʲs, ᶜuʲs, ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs),
+        Yₜ.c, Y.c, Y.f, Fields.local_geometry_field(Y.c), ᶜK, ᶜh_tot,
+        (ᶜturb_entrʲs, ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs),
         tail_fields,
-    ) do Yₜc, Yc, ᶜlg, ᶜK, ᶜh_tot,
-    (ᶜturb_entrʲs, ᶜuʲs, ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs),
+    ) do Yₜc, Yc, Yf, ᶜlg, ᶜK, ᶜh_tot,
+    (ᶜturb_entrʲs, ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs),
     tail_fields
         ᶜρa⁰ = @. ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model)
         ᶜmse⁰ = @. specific_env_mse(
@@ -749,7 +748,7 @@ function edmfx_entr_detr_tendency!(Yₜ, Y, p, t, turbconv_model::PrognosticEDMF
         for j in 1:n_mass_flux_subdomains(turbconv_model)
             ᶜsgsʲ = Yc.sgsʲs.:($j)
             ᶜsgsʲₜ = Yₜc.sgsʲs.:($j)
-            ᶜuʲ = ᶜuʲs.:($j)
+            ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, Yf.sgsʲs.:($j).u₃)
             ᶜentrʲ = @. compute_entrainment(
                 ᶜentr_vel_scaleʲs.:($$j),
                 ᶜentr_nonvel_rateʲs.:($$j),

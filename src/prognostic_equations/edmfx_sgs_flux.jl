@@ -35,9 +35,9 @@ function edmfx_sgs_mass_flux_tendency!(
 
     n = n_mass_flux_subdomains(turbconv_model)
     (; edmfx_sgsflux_upwinding) = p.atmos.numerics
-    (; ᶜp) = p.precomputed
-    (; ᶠu³) = p.precomputed
+    (; ᶜp, ᶠu³) = p.precomputed
     (; ᶜρʲs) = p.precomputed
+    (; ᶠu³⁰, ᶜK⁰) = p.precomputed
     (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
     (; dt) = p
 
@@ -71,16 +71,15 @@ function edmfx_sgs_mass_flux_tendency!(
         χ_names = sgs_tracer_names(Y)
         ρχ_names = unrolled_map(get_ρχ_name, χ_names)
 
-        (; ᶠu³⁰, ᶜK⁰) = p.precomputed
         # Drafts
         for j in 1:n
             DataLayouts.foreach_column(
-                Yₜ.c, Y.c, ᶜρʲs.:($j), ᶠu³,
-                compute_ᶠu³(Y.c.uₕ, Y.c.ρ, Y.f.sgsʲs.:($j).u₃),
-                Y.f.sgsʲs.:($j).u₃, ᶜh_tot, Y.c.sgsʲs.:($j),
-            ) do Yₜc, Yc, ᶜρʲ, ᶠu³, ᶠu³ʲ, ᶠu₃ʲ, ᶜh_tot, ᶜsgsʲ
+                Yₜ.c, Y.c, ᶜρʲs.:($j), ᶠu³, Y.f.sgsʲs.:($j).u₃, ᶜh_tot,
+                Y.c.sgsʲs.:($j),
+            ) do Yₜc, Yc, ᶜρʲ, ᶠu³, ᶠu₃ʲ, ᶜh_tot, ᶜsgsʲ
                 ᶜχʲs = unrolled_map(name -> MatrixFields.get_field(ᶜsgsʲ, name), χ_names)
                 ᶜaʲ = @. draft_area(ᶜsgsʲ.ρa, ᶜρʲ)
+                ᶠu³ʲ = compute_ᶠu³(Yc.uₕ, Yc.ρ, ᶠu₃ʲ)
                 ᶜKʲ = compute_kinetic(Yc.uₕ, ᶠu₃ʲ)
                 add_sgs_mass_flux_tendencies!(
                     Yₜc, Yc, ᶜρʲ, ᶠu³, ᶠu³ʲ, ᶜKʲ, ᶜh_tot, ᶜsgsʲ.mse, ᶜsgsʲ.q_tot,
@@ -237,7 +236,7 @@ scheme, return `Y.c.sgsʲs.:(j).mse` itself.
     updraft_diffusing_mse!(
         ᶜmse_eff,
         Y.c.sgsʲs.:($j),
-        ᶜdraft_thermo_tuples(Y, p).ᶜTʲs.:($j),
+        p.precomputed.ᶜTʲs.:($j),
         CAP.thermodynamics_params(p.params),
         Val(p.atmos.microphysics_model isa NonEquilibriumMicrophysics),
     )
@@ -397,7 +396,8 @@ function edmfx_sgs_diffusive_flux_tendency!(
             nonequil_val = Val(microphysics_model isa NonEquilibriumMicrophysics)
             thermo_params = CAP.thermodynamics_params(p.params)
             (; ᶜT⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
-            (; ᶜTʲs, ᶜq_liqʲs, ᶜq_iceʲs) = ᶜdraft_thermo_tuples(Y, p)
+            (; ᶜTʲs) = p.precomputed
+            draft_state = draft_thermo_state_function(p)
             # The blended cloud-species flux needs the closures of the 1M scheme.
             blend = Val(blended_cloud_species_flux(Y, p))
             blend_fields =
@@ -406,9 +406,9 @@ function edmfx_sgs_diffusive_flux_tendency!(
             blend_params = blend isa Val{true} ? cloud_species_blend_params(p) : nothing
             χ_pairs = edmfx_diffused_scalars(Y)
             DataLayouts.foreach_column(
-                Yₜ.c, Y.c, ᶠK_h, p.core.ᶜΦ, ᶜT⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜTʲs, ᶜq_liqʲs,
-                ᶜq_iceʲs, blend_fields,
-            ) do Yₜc, Yc, ᶠK_h, ᶜΦ, ᶜT⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜTʲs, ᶜq_liqʲs, ᶜq_iceʲs,
+                Yₜ.c, Y.c, ᶠK_h, p.core.ᶜΦ, ᶜT⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜTʲs,
+                p.precomputed.ᶜp, blend_fields,
+            ) do Yₜc, Yc, ᶠK_h, ᶜΦ, ᶜT⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜTʲs, ᶜp_gm,
             blend_fields
                 # Environment: each scalar down its environmental gradient, or its
                 # grid-mean gradient if the updrafts do not carry it
@@ -480,12 +480,16 @@ function edmfx_sgs_diffusive_flux_tendency!(
                     ᶜTʲ = register_copy(ᶜTʲs.:($j))
                     ᶠwʲ = ᶠupdraft_diffusion_weight!(nothing, ᶜsgsʲ.ρa, ᶠK_h, f_j)
                     ᶜinv_ρaʲ = @. 1 / max(ᶜsgsʲ.ρa, ϵ_FT)
+                    ᶜstateʲ = @inline @. lazy(draft_state(ᶜsgsʲ, ᶜΦ, ᶜp_gm))
                     ᶜq_waterʲ =
                         !(microphysics_model isa DryModel) ?
                         unrolled_map(
                             register_copy,
                             updraft_diffusing_water(
-                                ᶜsgsʲ, ᶜq_liqʲs.:($j), ᶜq_iceʲs.:($j), nonequil_val,
+                                ᶜsgsʲ,
+                                (@inline @. lazy(thermo_q_liq(ᶜstateʲ))),
+                                (@inline @. lazy(thermo_q_ice(ᶜstateʲ))),
+                                nonequil_val,
                             ),
                         ) : nothing
                     add_sensible_heat_diffusionᵥ!(
@@ -744,14 +748,14 @@ function edmfx_sgs_horizontal_diffusive_flux_tendency!(
     ρχ_names = self_diffused_tracer_names(Y, false)
     thermo_fields = if turbconv_model isa PrognosticEDMFX
         ᶜenv_fields = ᶜenv_thermo_fields(Y, p)
-        ᶜdraft_fields = ᶜdraft_thermo_tuples(Y, p)
         (
             ᶜenv_fields.ᶜT⁰, ᶜenv_fields.ᶜq_liq⁰, ᶜenv_fields.ᶜq_ice⁰,
-            ᶜdraft_fields.ᶜTʲs, ᶜdraft_fields.ᶜq_liqʲs, ᶜdraft_fields.ᶜq_iceʲs,
+            p.precomputed.ᶜTʲs, p.precomputed.ᶜp,
         )
     else
         (p.precomputed.ᶜT, p.precomputed.ᶜq_liq, p.precomputed.ᶜq_ice)
     end
+    draft_state = draft_thermo_state_function(p)
     DataLayouts.foreach_slab(
         Yₜ.c, Y.c, ᶜK_h_h, ᶜK_u_h, ᶜu, ᶜΔu, p.core.ᶜΦ, thermo_fields;
         shmem = Val(:medium),
@@ -761,7 +765,7 @@ function edmfx_sgs_horizontal_diffusive_flux_tendency!(
             # `edmfx_diffused_scalars`. The grid-mean tendencies accumulate the subdomain
             # fluxes in the order of separate broadcasts, and are stored after
             # all of them are computed.
-            (ᶜT⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜTʲs, ᶜq_liqʲs, ᶜq_iceʲs) = thermo_fields
+            (ᶜT⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜTʲs, ᶜp_gm) = thermo_fields
             a_ε = horizontal_draft_area_floor(eltype(ᶜK_h_h))
             nonequil_val = Val(microphysics_model isa NonEquilibriumMicrophysics)
             draft_indices = StaticOneTo(n_mass_flux_subdomains(turbconv_model))
@@ -821,12 +825,13 @@ function edmfx_sgs_horizontal_diffusive_flux_tendency!(
                     )
                 ᶜinv_ρaʲ = @. 1 / max(ᶜsgsʲ.ρa, a_ε * Yc.ρ)
                 ᶜTʲ = register_copy(ᶜTʲs.:($j))
+                ᶜstateʲ = @inline @. lazy(draft_state(ᶜsgsʲ, ᶜΦ, ᶜp_gm))
                 ᶜq_waterʲ =
                     !(microphysics_model isa DryModel) ?
                     updraft_diffusing_water(
                         ᶜsgsʲ,
-                        ᶜq_liqʲs.:($j),
-                        ᶜq_iceʲs.:($j),
+                        (@inline @. lazy(thermo_q_liq(ᶜstateʲ))),
+                        (@inline @. lazy(thermo_q_ice(ᶜstateʲ))),
                         nonequil_val,
                     ) :
                     nothing

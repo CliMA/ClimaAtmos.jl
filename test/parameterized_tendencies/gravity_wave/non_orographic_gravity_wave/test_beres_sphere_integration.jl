@@ -42,9 +42,8 @@ import ClimaCore.Geometry as Geometry
 # temperature with a saturation adjustment).
 function draft_mse_at(mm, thp, T_min, T, sgsʲ, Φ, p_air)
     sgs = ClimaCore.Utilities.drop_auto_broadcasters(sgsʲ)
-    T_at(mse) = CA.thermo_T(
-        CA.draft_thermo_state(mm, merge(sgs, (; mse)), Φ, p_air, thp, T_min),
-    )
+    T_at(mse) =
+        CA.draft_thermo_state(mm, merge(sgs, (; mse)), Φ, p_air, thp, T_min).T
     m₀ = sgs.mse
     T₀ = T_at(m₀)
     m₁ = m₀ + 1004 * (T - T₀)
