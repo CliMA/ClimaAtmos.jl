@@ -52,6 +52,23 @@ if get(ENV, "INV_DIV", "0") == "1"
         x * Core.Intrinsics.div_float(one(y), y)
     @info "Float32 division as multiplication by the reciprocal"
 end
+# With CONST_DIV=1, Float32 division on the device by a value that LLVM knows as a constant once
+# the division is inlined (a parameter in a type parameter, a literal) is a multiplication by its
+# rounded reciprocal, and other divisions stay IEEE divisions.
+if get(ENV, "CONST_DIV", "0") == "1"
+    @inline is_constant(y::Float32) = Base.llvmcall(("""
+        declare i1 @llvm.is.constant.f32(float)
+        define i8 @entry(float %x) #0 {
+          %r = call i1 @llvm.is.constant.f32(float %x)
+          %z = zext i1 %r to i8
+          ret i8 %z
+        }
+        attributes #0 = { alwaysinline }
+        """, "entry"), UInt8, Tuple{Float32}, y) != 0x00
+    @eval CUDA.@device_override @inline Base.:/(x::Float32, y::Float32) =
+        $is_constant(y) ? x * Core.Intrinsics.div_float(one(y), y) : Core.Intrinsics.div_float(x, y)
+    @info "Float32 division by constants as multiplication by the reciprocal"
+end
 # With COLUMN96=1, a slice of 65 to 96 points (a column of 79 centers or 80 faces) takes a
 # 96-thread sub-block (three warps, one block) instead of a 128-thread one, whose fourth warp has
 # no points: kernels split into 96-thread sub-blocks instead of 128-thread ones, which split into
