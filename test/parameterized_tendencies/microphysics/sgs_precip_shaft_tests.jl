@@ -305,8 +305,8 @@ end
         end
     end
 
-    @testset "Coupled 1D EDMFX + P4v2 + A1B2b flux_ratio integration & 0-ULP default-off" begin
-        function build_1d_a1b2b(mode::String, β_rai, β_sno, a_floor, c_dd; mp = "1M")
+    @testset "Coupled 1D EDMFX + A1B2b flux_ratio integration & 0-ULP default-off" begin
+        function build_1d_a1b2b(mode::String, β_rai, β_sno, a_floor; mp = "1M")
             toml_path = tempname() * ".toml"
             write(
                 toml_path,
@@ -325,10 +325,6 @@ end
 
                 [sgs_precip_overlap_decay]
                 value = 0.9
-                type = "float"
-
-                [edmf_physical_downdraft_coeff]
-                value = $(c_dd)
                 type = "float"
                 """,
             )
@@ -368,8 +364,8 @@ end
         end
 
         # 0-ULP parity: level_decay + β_sno=-1 vs β_sno=0.55
-        Y0, p0, t0 = build_1d_a1b2b("level_decay", 0.55, -1.0, 0.21, 0.0)
-        Y1, p1, t1 = build_1d_a1b2b("level_decay", 0.55, 0.55, 0.21, 0.0)
+        Y0, p0, t0 = build_1d_a1b2b("level_decay", 0.55, -1.0, 0.21)
+        Y1, p1, t1 = build_1d_a1b2b("level_decay", 0.55, 0.55, 0.21)
         Y1 .= Y0
         for (Y, p, t) in ((Y0, p0, t0), (Y1, p1, t1))
             @. Y.c.ρq_rai = Y.c.ρ * 1.0f-4
@@ -385,21 +381,19 @@ end
         @test Array(parent(p0.precomputed.ᶜmp_tendency⁰.dq_sno_dt)) ==
               Array(parent(p1.precomputed.ᶜmp_tendency⁰.dq_sno_dt))
 
-        # FluxRatio + β_rai=0.85, β_sno=0.55, a_floor=0.02 + P4v2 c_dd=0.4 (#1790 Guard 4)
-        Yf, pf, tf = build_1d_a1b2b("flux_ratio", 0.85, 0.55, 0.02, 0.4)
+        # FluxRatio + β_rai=0.85, β_sno=0.55, a_floor=0.02
+        Yf, pf, tf = build_1d_a1b2b("flux_ratio", 0.85, 0.55, 0.02)
         @. Yf.c.ρq_rai = Yf.c.ρ * 2.0f-4
         @. Yf.c.ρq_sno = Yf.c.ρ * 1.5f-4
         CA.set_precomputed_quantities!(Yf, pf, tf)
         ap_f = Array(parent(pf.precomputed.ᶜprecip_frac))
-        sc_f = Array(parent(pf.precomputed.ᶜdd_env_evap_scale))
         @test all(x -> isfinite(x) && 0.0f0 <= x <= 1.0f0, ap_f)
-        @test all(x -> isfinite(x) && 0.0f0 <= x <= 1.0f0, sc_f)
         @test all(isfinite, Array(parent(pf.precomputed.ᶜwᵣ)))
         @test all(isfinite, Array(parent(pf.precomputed.ᶜwₛ)))
         @test any(>(0.0f0), Array(parent(pf.precomputed.ᶜwᵣ)))
 
         # FluxRatio safety under non-1M microphysics (0M config + mock 2M dispatch)
-        Y0m, p0m, t0m = build_1d_a1b2b("flux_ratio", 0.85, 0.55, 0.02, 0.0; mp = "0M")
+        Y0m, p0m, t0m = build_1d_a1b2b("flux_ratio", 0.85, 0.55, 0.02; mp = "0M")
         CA.set_precomputed_quantities!(Y0m, p0m, t0m)
         @test !hasproperty(p0m.precomputed, :ᶜprecip_frac) ||
               all(isfinite, Array(parent(p0m.precomputed.ᶜprecip_frac)))

@@ -118,6 +118,9 @@ if TEST_GROUP in ("parameterizations", "all")
     @safetestset "Cloud fraction tests" begin @time include("parameterized_tendencies/microphysics/cloud_fraction.jl") end
     @safetestset "Updraft variance fidelity tests" begin @time include("parameterized_tendencies/microphysics/updraft_variance_fidelity.jl") end
     @safetestset "Cloud inhomogeneity tests" begin @time include("parameterized_tendencies/microphysics/cloud_inhomogeneity.jl") end
+    @safetestset "SGS precip overlap and shaft tests" begin @time include("parameterized_tendencies/microphysics/sgs_precip_shaft_tests.jl") end
+    @safetestset "Snow-graupel terminal velocity tests" begin @time include("parameterized_tendencies/microphysics/snow_graupel_velocity_tests.jl") end
+    @safetestset "Track B microphysics tests" begin @time include("parameterized_tendencies/microphysics/trackB_micro_tests.jl") end
     @safetestset "Displacement length wiring" begin @time include("parameterized_tendencies/microphysics/displacement_length_wiring.jl") end
     @safetestset "SGS saturation tests" begin @time include("parameterized_tendencies/microphysics/sgs_saturation.jl") end
     @safetestset "Displacement condensate tests" begin @time include("parameterized_tendencies/microphysics/displacement_condensate.jl") end
