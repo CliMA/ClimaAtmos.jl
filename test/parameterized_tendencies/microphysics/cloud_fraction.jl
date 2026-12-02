@@ -778,6 +778,23 @@ import Thermodynamics as TD
                 @test f_neq(FT(1e-4), FT(0), FT(-Inf)) == FT(1)
                 @test f_neq(FT(0), FT(0), FT(-Inf)) == FT(0)
                 @test f_neq(FT(1e-4), FT(0)) isa FT
+                # The two-argument method takes the equilibrium condensate
+                # directly; the four-argument one evaluates it at `λ_eq`.
+                @test CA.env_detrained_condensate_fraction(2 * q_eq, q_eq) ==
+                      f_neq(2 * q_eq, FT(0))
+                @test CA.env_detrained_condensate_fraction(FT(0), FT(0)) == FT(0)
+                # Below the truncation (`μ_S ≤ −s c σ_S`) the equilibrium
+                # condensate of the closures vanishes, so all condensate is in
+                # excess, while the untruncated Gaussian keeps a tail.
+                c = FT(3)
+                mu_cu = -2 * c * sigma_S
+                q_eq_cu = CA.equilibrium_condensate(
+                    mu_cu, sigma_S, FT(0), FT(0), c,
+                )
+                @test q_eq_cu == FT(0)
+                @test CA.truncated_gaussian_condensate(mu_cu, sigma_S) > FT(0)
+                @test CA.env_detrained_condensate_fraction(FT(1e-9), q_eq_cu) ==
+                      FT(1)
 
                 # Mean upward velocity of two drafts: a descending draft adds
                 # area and no velocity, and the area floor takes the mean to

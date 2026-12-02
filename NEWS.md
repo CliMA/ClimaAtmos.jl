@@ -3,6 +3,13 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-🔥behavioralΔ] Restrict the updraft rule of the variance fidelity
+  (`sgs_variance_fidelity_model: updraft`) to environment cloud supplied by the
+  updrafts: its blend weight is multiplied by `λ_env f_neq`, with
+  `λ_env = q_lcl / (q_lcl + q_icl)` the liquid fraction of the environment
+  condensate and `f_neq` its fraction in excess of the equilibrium condensate
+  of the environment's own fluctuations (`env_detrained_condensate_fraction`).
+  The default `equilibrium` fidelity is unchanged.
 - ![][badge-✨feature/enhancement] Add `S_freeze_lcl_icl`, the freezing of cloud
   liquid to cloud ice, to the 1-moment process diagnostics (`mp1m_`, `mp1mup_`,
   `mp1men_`), so that they cover every process rate of the CloudMicrophysics
