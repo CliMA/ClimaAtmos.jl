@@ -13,6 +13,11 @@ inputs:
   cache-hit:
     description: The `cache-hit` output of `julia-depot-restore`.
     required: true
+  artifacts:
+    description: >-
+      Whether to cache `~/.julia/artifacts`. Pass the same value as to
+      `julia-depot-restore`.
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -28,7 +33,7 @@ runs:
       with:
         # Keep in sync with the path list in julia-depot-restore.
         path: |
-          ~/.julia/artifacts
+          ${{ inputs.artifacts == 'true' && '~/.julia/artifacts' || '' }}
           ~/.julia/compiled
           ~/.julia/logs
           ~/.julia/packages
