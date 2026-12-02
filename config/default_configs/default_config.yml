@@ -294,6 +294,9 @@ tq_correlation_model:
 sgs_variance_fidelity_model:
   help: "Closure for the variance fidelity α of the condensate reconstruction. `equilibrium` uses α = α_Da α_eq. `updraft` (PrognosticEDMFX with non-equilibrium microphysics; ignored otherwise) sets α σ_S = c_u q_c,up from the condensate q_c,up of the cloudy updrafts, bounded to [α_min, 1/(1 − w_eq)], blended with α_Da α_eq as their area grows above the EDMF minimum area, and α_Da α_eq without them. [`equilibrium` (default), `updraft`]"
   value: "equilibrium"
+sgs_precip_overlap_mode:
+  help: "Vertical overlap recursion for the subgrid precipitation fraction `a_p` (`set_precip_fraction!`). `level_decay` shrinks `a_p` per model level by `sgs_precip_overlap_decay`; `flux_ratio` scales `a_p` by `min(1, F_0(k) / F_0(k+1))` using unweighted environment 1M precipitation flux (zero free parameters); `height_decay` shrinks `a_p` by `exp(-Δz / sgs_precip_overlap_length)`. [`level_decay` (default), `flux_ratio`, `height_decay`]"
+  value: "level_decay"
 sgs_distribution:
   help: "Distribution of the SGS fluctuations over which the microphysics is integrated. `gaussian`: the bivariate Gaussian (`GaussianSGS`); the 1M microphysics nodes sit at the conditional moments of the saturation excess between the cloud and shaft edges, and the 0M microphysics uses Gauss–Hermite quadrature. [`gaussian` (default), `mean` (grid-mean only, no SGS sampling)]"
   value: "gaussian"

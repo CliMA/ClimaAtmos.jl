@@ -1239,9 +1239,15 @@ function SGSQuadratureParameters(
         # 2.5-4.5x the rain of 3.75 km MPAS truth within ne30 cells; the shaft
         # with a floor of 0.1 matches it to ~0.9-1.4.
         sgs_precip_incloud_fraction = FT(0.55),
+        # Species-specific snow shaft fraction (-1 inherits
+        # `sgs_precip_incloud_fraction` for 0-ULP parity).
+        sgs_snow_incloud_fraction = FT(-1),
         # Overlap precipitation fraction (`set_precip_fraction!`): per-level
         # decay of the max-random overlap recursion; 1 = maximum overlap.
         sgs_precip_overlap_decay = FT(0.9),
+        # Vertical decorrelation length [m] for `sgs_precip_overlap_mode:
+        # "height_decay"` (`exp(-Δz / L)`); Inf = no height decay.
+        sgs_precip_overlap_length = FT(Inf),
         # Floor on the overlap precipitation fraction seen by the placement:
         # the shaft is never narrower than about a fifth of the cell.
         sgs_precip_fraction_floor = FT(0.21),
@@ -1395,6 +1401,18 @@ function SGSQuadratureParameters(
         )
     end
     parameters = merge(parameters, (; cloud_inhomogeneity_model = inhom_model))
+    β_sno = parameters.sgs_snow_incloud_fraction
+    (β_sno == -1 || (0 <= β_sno <= 1)) || throw(
+        ArgumentError(
+            "sgs_snow_incloud_fraction must be -1 or in [0, 1]; got $β_sno",
+        ),
+    )
+    L_ov = parameters.sgs_precip_overlap_length
+    L_ov > 0 || throw(
+        ArgumentError(
+            "sgs_precip_overlap_length must be positive (or Inf); got $L_ov",
+        ),
+    )
     CAP.SGSQuadratureParameters{FT}(; parameters...)
 end
 

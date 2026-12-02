@@ -431,6 +431,7 @@ struct Microphysics1MEvaluator{
     α::FT          # variance fidelity parameter (from sgs_variance_fidelity)
     # Precipitation-fraction placement
     β_precip::FT
+    β_sno::FT
     shaft_frac::FT
     # Numerical parameters (used by `BMT.LinearizedAverage()`; ignored for
     # `BMT.Instantaneous()`)
@@ -438,6 +439,23 @@ struct Microphysics1MEvaluator{
     nsubs::Int
     args::Args
 end
+
+# Backward-compat constructor without species-separate `β_sno`: inherits `β_precip`.
+@inline Microphysics1MEvaluator(
+    mode::BMT.TendencyMode, scheme, mp, tps, ρ, w,
+    q_rai, q_sno, λ,
+    ξ_liq, ξ_ice, q_lcl, q_icl,
+    λ_lagrange, λ_eq, mu_S, α,
+    β_precip, shaft_frac,
+    dt, nsubs, args,
+) = Microphysics1MEvaluator(
+    mode, scheme, mp, tps, ρ, w,
+    q_rai, q_sno, λ,
+    ξ_liq, ξ_ice, q_lcl, q_icl,
+    λ_lagrange, λ_eq, mu_S, α,
+    β_precip, β_precip, shaft_frac,
+    dt, nsubs, args,
+)
 
 # Without `λ_eq`: the grid-mean equilibrium multiplier `max(0, μ_S − q_rai − q_sno)`,
 # as in `microphysics_tendencies_1m`.
@@ -453,7 +471,7 @@ end
     q_rai, q_sno, λ,
     ξ_liq, ξ_ice, q_lcl, q_icl,
     λ_lagrange, max(zero(ρ), mu_S - (q_rai + q_sno)), mu_S, α,
-    β_precip, shaft_frac,
+    β_precip, β_precip, shaft_frac,
     dt, nsubs, args,
 )
 
@@ -619,17 +637,33 @@ with `dq_lcl_dt`, `dq_icl_dt`, `dq_rai_dt`, `dq_sno_dt` [kg/kg/s].
     )
     q_tot_eff = max(FT(0), q_sat_hat + S_eff_cloud + q_precip)
 
-    # Precipitation-fraction placement: the rain and snow this node sees are
-    # the cell means scaled by φ_p (1 when disabled); the node total water is
-    # shifted by the same amount so that the node vapour, and hence the
-    # condensate reconstruction, is unchanged by the placement.
+    # Precipitation-fraction placement: rain uses `β_precip` and snow uses
+    # `β_sno` (identical to `β_precip` when unseparated, hitting the exact
+    # single-factor 0-ULP path); the node total water is shifted by the sum of
+    # species shifts so the node vapor, and hence condensate reconstruction, is
+    # unchanged by the placement.
     q_rai_node, q_sno_node, q_tot_node =
-        if eval.β_precip > zero(FT)
-            φ_p = sgs_placement_factor(eval.β_precip, flag_p, eval.shaft_frac)
-            shift = (φ_p - one(FT)) * q_precip
-            (eval.q_rai * φ_p, eval.q_sno * φ_p, max(FT(0), q_tot_eff + shift))
+        if eval.β_precip == eval.β_sno
+            if eval.β_precip > zero(FT)
+                φ_p = sgs_placement_factor(eval.β_precip, flag_p, eval.shaft_frac)
+                shift = (φ_p - one(FT)) * q_precip
+                (eval.q_rai * φ_p, eval.q_sno * φ_p, max(FT(0), q_tot_eff + shift))
+            else
+                (eval.q_rai, eval.q_sno, q_tot_eff)
+            end
         else
-            (eval.q_rai, eval.q_sno, q_tot_eff)
+            φ_r = ifelse(
+                eval.β_precip > zero(FT),
+                sgs_placement_factor(eval.β_precip, flag_p, eval.shaft_frac),
+                one(FT),
+            )
+            φ_s = ifelse(
+                eval.β_sno > zero(FT),
+                sgs_placement_factor(eval.β_sno, flag_p, eval.shaft_frac),
+                one(FT),
+            )
+            shift = (φ_r - one(FT)) * eval.q_rai + (φ_s - one(FT)) * eval.q_sno
+            (eval.q_rai * φ_r, eval.q_sno * φ_s, max(FT(0), q_tot_eff + shift))
         end
 
     return _call_bmt_1m(
@@ -807,7 +841,8 @@ end
         max(zero(ρ), q_lcl), max(zero(ρ), q_icl),
         max(zero(ρ), q_rai), max(zero(ρ), q_sno),
         T′T′, q′q′, corr_Tq, λ_lagrange, α, FT(ξ_liq), FT(ξ_ice), dt, nsubs, λ,
-        mu_S, FT(precip_incloud_fraction), σ_S, S_star, FT(λ_eq), args,
+        mu_S, FT(precip_incloud_fraction), FT(precip_incloud_fraction),
+        σ_S, S_star, FT(λ_eq), args,
     )
 end
 
@@ -880,9 +915,10 @@ substep-averaged tendency, `Instantaneous` for the implicit path).
     mode, scheme, sgs_quad, cmp, thp, ρ, T, w,
     q_lcl, q_icl, q_rai, q_sno, T′T′, q′q′, corr_Tq,
     λ_lagrange, α, ξ_liq, ξ_ice, dt, nsubs, λ, mu_S,
-    β_precip, σ_S, S_star, λ_eq, args,
+    β_precip, β_sno, σ_S, S_star, λ_eq, args,
 )
     FT = typeof(ρ)
+    β_max = max(β_precip, β_sno)
     # In a condensate- and precipitation-free cell with no equilibrium cloud
     # (`λ_eq = -Inf`), every node has `q_c_eq_hat = 0` and `q_tot_node ≤ q_sat_hat`.
     # Outside the mixed-phase temperature band (`T_icenuc < T_hat < T_freeze`),
@@ -909,7 +945,7 @@ substep-averaged tendency, `Instantaneous` for the implicit path).
     # zero.
     if isempty(args)
         T_hi = T + 8 * sqrt(max(FT(T′T′), zero(FT)))
-        ϵ_precip = ifelse(β_precip > zero(FT), zero(FT), ϵ_numerics(FT))
+        ϵ_precip = ifelse(β_max > zero(FT), zero(FT), ϵ_numerics(FT))
         BMT.no_rates(
             scheme, _unwrapped(cmp), _unwrapped(thp), T_hi,
             q_lcl, q_icl, q_rai, q_sno, ϵ_precip,
@@ -921,10 +957,10 @@ substep-averaged tendency, `Instantaneous` for the implicit path).
             q_rai, q_sno, λ,
             ξ_liq, ξ_ice, q_lcl, q_icl,
             λ_scaled, λ_eq, mu_S, α_scaled,
-            β_precip, shaft_frac, dt, nsubs, args,
+            β_precip, β_sno, shaft_frac, dt, nsubs, args,
         ),
         thp, ρ, T, mu_S, σ_S, λ_lagrange, λ_eq, α, q_lcl + q_icl,
-        T′T′, q′q′, corr_Tq, β_precip, S_star, sgs_quad,
+        T′T′, q′q′, corr_Tq, β_max, S_star, sgs_quad,
     )
 end
 
@@ -938,6 +974,7 @@ Base.@kwdef struct SGSMicrophysicsOptions{FT}
     ξ_liq::FT
     ξ_ice::FT
     precip_incloud_fraction::FT
+    snow_incloud_fraction::FT = precip_incloud_fraction
     precip_frac_floor::FT
 end
 Base.broadcastable(o::SGSMicrophysicsOptions) = tuple(o)
@@ -948,27 +985,31 @@ Base.broadcastable(o::SGSMicrophysicsOptions) = tuple(o)
 The per-run scalar options of the 1M quadrature microphysics as one
 `SGSMicrophysicsOptions` (`ξ_liq`, `ξ_ice`, and the
 precipitation-placement keys), so the tendency broadcast passes one argument
-instead of four: a broadcast with more than ~30 arguments falls off Julia's
+instead of five: a broadcast with more than ~30 arguments falls off Julia's
 specialized `Broadcast._getindex` path and allocates inside the GPU kernel.
-Errors if the placement is on (`sgs_precip_incloud_fraction > 0`) with a
-non-positive `sgs_precip_fraction_floor`, which would leave the concentration
-of the precipitation on the shaft nodes unbounded.
+Errors if the placement is on (`max(β_rai, β_sno) > 0`) with a non-positive
+`sgs_precip_fraction_floor`, which would leave the concentration of the
+precipitation on the shaft nodes unbounded.
 """
 function sgs_microphysics_options(params)
-    β_p = CAP.sgs_precip_incloud_fraction(params)
+    β_rai = CAP.sgs_precip_incloud_fraction(params)
+    β_sno_raw = CAP.sgs_snow_incloud_fraction(params)
+    β_sno = β_sno_raw < zero(β_sno_raw) ? β_rai : β_sno_raw
     floor = CAP.sgs_precip_fraction_floor(params)
     # The floor bounds the factor on the shaft nodes' precipitation,
     # φ_p ≤ (1 − β_p) + β_p / floor (`sgs_placement_factor`).
-    β_p > 0 && !(floor > 0) &&
+    max(β_rai, β_sno) > 0 && !(floor > 0) &&
         error(
             "sgs_precip_fraction_floor must be positive when \
-            sgs_precip_incloud_fraction > 0 (got $(floor)): it bounds the \
-            concentration of the precipitation on the shaft nodes.",
+            sgs_precip_incloud_fraction > 0 or sgs_snow_incloud_fraction > 0 \
+            (got $(floor)): it bounds the concentration of the precipitation \
+            on the shaft nodes.",
         )
     return SGSMicrophysicsOptions(;
         ξ_liq = CAP.sgs_liquid_uniform_fraction(params),
         ξ_ice = CAP.sgs_ice_uniform_fraction(params),
-        precip_incloud_fraction = β_p,
+        precip_incloud_fraction = β_rai,
+        snow_incloud_fraction = β_sno,
         precip_frac_floor = floor,
     )
 end
@@ -991,12 +1032,22 @@ Evaluate the quadrature `microphysics_tendencies_1m` driver from packed
     opts::SGSMicrophysicsOptions,
     mode = BMT.LinearizedAverage(),
 )
-    return microphysics_tendencies_1m(
-        scheme, sgs_quad, cmp, thp, ρ, T, w, q_tot_nonneg,
-        q_lcl, q_icl, q_rai, q_sno, T′T′, q′q′, corr_Tq,
-        sgs_moments.λ_lagrange, α, opts.ξ_liq, opts.ξ_ice, dt, nsubs, λ, mu_S,
-        opts.precip_incloud_fraction, precip_frac, sgs_moments.sigma_S,
-        opts.precip_frac_floor, sgs_moments.λ_eq, mode,
+    FT = typeof(ρ)
+    not_quadrature(sgs_quad) && return microphysics_tendencies_1m(
+        ρ, q_tot_nonneg, q_lcl, q_icl, q_rai, q_sno, T, w, cmp, thp, dt, nsubs,
+        mode,
+    )
+    a_p = max(FT(precip_frac), FT(opts.precip_frac_floor))
+    σ_S = FT(sgs_moments.sigma_S)
+    S_star = sgs_precip_shaft_threshold(a_p, σ_S)
+    return _sum_1m_over_sgs(
+        mode, scheme, sgs_quad, cmp, thp, ρ, T, w,
+        max(zero(ρ), q_lcl), max(zero(ρ), q_icl),
+        max(zero(ρ), q_rai), max(zero(ρ), q_sno),
+        T′T′, q′q′, corr_Tq, sgs_moments.λ_lagrange, α,
+        FT(opts.ξ_liq), FT(opts.ξ_ice), dt, nsubs, λ, mu_S,
+        FT(opts.precip_incloud_fraction), FT(opts.snow_incloud_fraction),
+        σ_S, S_star, FT(sgs_moments.λ_eq), (),
     )
 end
 

@@ -2272,7 +2272,27 @@ struct EquilibriumVarianceFidelity <: AbstractVarianceFidelityModel end
 struct UpdraftVarianceFidelity <: AbstractVarianceFidelityModel end
 
 """
-    AtmosWater{MM, CM, MTTS, TNM, SQ, TQC, SVF, TVL, TVI, TVR, TVS}(; microphysics_model = DryModel(), kwargs...)
+    AbstractPrecipOverlapMode
+
+Vertical overlap rule for diagnosing the subgrid precipitation area fraction
+`a_p` (`set_precip_fraction!`):
+
+  - `LevelDecayPrecipOverlap` (`"level_decay"`, default): per-level shrink
+    factor `sgs_precip_overlap_decay`.
+  - `FluxRatioPrecipOverlap` (`"flux_ratio"`): unweighted environment 1M
+    precipitation flux ratio `min(1, F_0(k) / F_0(k+1))`.
+  - `HeightDecayPrecipOverlap` (`"height_decay"`): physical height-based decay
+    `exp(-Δz / sgs_precip_overlap_length)`.
+"""
+abstract type AbstractPrecipOverlapMode end
+struct LevelDecayPrecipOverlap <: AbstractPrecipOverlapMode end
+struct FluxRatioPrecipOverlap <: AbstractPrecipOverlapMode end
+struct HeightDecayPrecipOverlap <: AbstractPrecipOverlapMode end
+
+"""
+    AtmosWater{MM, CM, MTTS, TNM, SQ, TQC, SVF, POM, TVL, TVI, TVR, TVS}(;
+        microphysics_model = DryModel(), kwargs...,
+    )
 
 Group of moisture, cloud, and microphysics choices inside an
 `AtmosModel`.
@@ -2298,6 +2318,8 @@ Group of moisture, cloud, and microphysics choices inside an
     the truncated-Gaussian expectation.
   - `sgs_variance_fidelity_model`: An `AbstractVarianceFidelityModel`;
     `EquilibriumVarianceFidelity()` by default.
+  - `sgs_precip_overlap_mode`: An `AbstractPrecipOverlapMode`;
+    `LevelDecayPrecipOverlap()` by default.
   - `terminal_velocity_liquid`, `terminal_velocity_ice`, `terminal_velocity_rain`,
     `terminal_velocity_snow`: the `AbstractTerminalVelocityMode` of each species,
     `StokesTerminalVelocity()` for cloud liquid and `Chen2022TerminalVelocity()`
@@ -2312,7 +2334,7 @@ water = ClimaAtmos.AtmosWater(;
 )
 ```
 """
-@kwdef struct AtmosWater{MM, CM, MTTS, TNM, SQ, TQC, SVF, TVL, TVI, TVR, TVS}
+@kwdef struct AtmosWater{MM, CM, MTTS, TNM, SQ, TQC, SVF, POM, TVL, TVI, TVR, TVS}
     microphysics_model::MM = DryModel()
     cloud_model::CM = QuadratureCloud()
     microphysics_tendency_timestepping::MTTS = nothing
@@ -2321,6 +2343,7 @@ water = ClimaAtmos.AtmosWater(;
     tq_correlation_model::TQC = DiagnosedTqCorrelation()
     sgs_variance_curvature::Bool = false
     sgs_variance_fidelity_model::SVF = EquilibriumVarianceFidelity()
+    sgs_precip_overlap_mode::POM = LevelDecayPrecipOverlap()
     terminal_velocity_liquid::TVL = StokesTerminalVelocity()
     terminal_velocity_ice::TVI = Chen2022TerminalVelocity()
     terminal_velocity_rain::TVR = Chen2022TerminalVelocity()

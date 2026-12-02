@@ -408,19 +408,26 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     `(1 − ξ)` times its liquid-fraction share of the reconstructed saturation
     excess plus `ξ` times its subdomain mean (`sgs_local_condensate`). `0`
     is the excess reconstruction; `1` treats the species uniform at every node [-].
-  - `sgs_precip_incloud_fraction`: Fraction `β_p` of the cell-mean rain and snow
-    that is confined to the precipitation shaft of the SGS PDF
-    (`sgs_precip_shaft_threshold`) instead of being spread over all nodes, in
-    `[0, 1]`; default `1`; `0` is the uniform placement. The placement sets the
-    microphysics rates on the nodes and the terminal velocities of rain and snow
-    (`shaft_weighted_terminal_velocity`) [-].
+  - `sgs_precip_incloud_fraction`: Fraction `β_p` of the cell-mean rain (and
+    snow when `sgs_snow_incloud_fraction < 0`) that is confined to the
+    precipitation shaft of the SGS PDF (`sgs_precip_shaft_threshold`) instead of
+    being spread over all nodes, in `[0, 1]`; default `1`; `0` is the uniform
+    placement. The placement sets the microphysics rates on the nodes and the
+    terminal velocities of rain and snow (`shaft_weighted_terminal_velocity`) [-].
+  - `sgs_snow_incloud_fraction`: Species-specific shaft fraction `β_p,sno` for
+    snow in `[0, 1]`; default `-1` inherits `sgs_precip_incloud_fraction` for
+    0-ULP parity [-].
   - `sgs_precip_overlap_decay`: Per-level shrink factor `f_decay` of the
     maximum-random overlap recursion that diagnoses the precipitation fraction
     `a_p` from the cloud cover above (`set_precip_fraction!`), in `[0, 1]`; `1`
     is maximum overlap, `0` re-seeds the shaft from each level's own cover [-].
+  - `sgs_precip_overlap_length`: Positive vertical decorrelation length `L` [m]
+    used when `sgs_precip_overlap_mode == "height_decay"` (`exp(-Δz / L)`);
+    default `Inf` [m].
   - `sgs_precip_fraction_floor`: Smallest precipitation fraction `a_p` the
     placement uses, in `(0, 1]`; the default `0.1` keeps the shaft at least
-    a tenth of the cell. It must be positive when `sgs_precip_incloud_fraction > 0` [-].
+    a tenth of the cell. It must be positive when either
+    `sgs_precip_incloud_fraction > 0` or `sgs_snow_incloud_fraction > 0` [-].
   - `sgs_cloud_sedimentation_cf_floor`: Lower bound `c_min` on the cloud
     fraction `c_eff = clamp(CF, c_min, 1)` that concentrates the mean cloud
     liquid and cloud ice `q` into the in-cloud value `q / c_eff` at which
@@ -518,7 +525,9 @@ Base.@kwdef struct SGSQuadratureParameters{FT} <: ASQP
     sgs_liquid_uniform_fraction::FT
     sgs_ice_uniform_fraction::FT
     sgs_precip_incloud_fraction::FT
+    sgs_snow_incloud_fraction::FT
     sgs_precip_overlap_decay::FT
+    sgs_precip_overlap_length::FT
     sgs_precip_fraction_floor::FT
     sgs_cloud_sedimentation_cf_floor::FT
     Tq_correlation_coefficient::FT

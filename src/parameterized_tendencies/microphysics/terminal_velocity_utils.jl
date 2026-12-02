@@ -306,20 +306,35 @@ on_precip_shaft(
     precip_shaft_options(atmos, params)
 
 Return the precipitation shaft placement for the 1-moment sedimentation
-velocities as `(; β_p, a_floor, shaft_placement)`. `shaft_placement` is `true`
-where `microphysics_tendencies_1m` places rain and snow on the shaft, that is,
-under SGS quadrature with `sgs_precip_incloud_fraction > 0`; `β_p` and
-`a_floor` are then `sgs_precip_incloud_fraction` and
-`sgs_precip_fraction_floor`, validated by `sgs_microphysics_options`.
+velocities as `(; β_p, β_rai, β_sno, a_floor, shaft_placement)`. `shaft_placement`
+is `true` where `microphysics_tendencies_1m` places rain or snow on the shaft,
+that is, under SGS quadrature with `max(β_rai, β_sno) > 0`; `β_rai`, `β_sno`,
+and `a_floor` are validated by `sgs_microphysics_options` (`β_p` aliases `β_rai`).
 """
 function precip_shaft_options(atmos, params)
     FT = eltype(params)
-    not_quadrature(atmos.sgs_quadrature) &&
-        return (; β_p = zero(FT), a_floor = one(FT), shaft_placement = false)
+    not_quadrature(atmos.sgs_quadrature) && return (;
+        β_p = zero(FT),
+        β_rai = zero(FT),
+        β_sno = zero(FT),
+        a_floor = one(FT),
+        shaft_placement = false,
+    )
     opts = sgs_microphysics_options(params)
-    β_p = opts.precip_incloud_fraction
-    return (; β_p, a_floor = opts.precip_frac_floor, shaft_placement = β_p > 0)
+    β_rai = opts.precip_incloud_fraction
+    β_sno = opts.snow_incloud_fraction
+    return (;
+        β_p = β_rai,
+        β_rai,
+        β_sno,
+        a_floor = opts.precip_frac_floor,
+        shaft_placement = max(β_rai, β_sno) > 0,
+    )
 end
+
+@inline _species_shaft_β(::MatrixFields.FieldName{(:q_rai,)}, β_rai, _) = β_rai
+@inline _species_shaft_β(::MatrixFields.FieldName{(:q_sno,)}, _, β_sno) = β_sno
+@inline _species_shaft_β(::MatrixFields.FieldName, β_rai, _) = zero(β_rai)
 
 """
     gs_terminal_velocity(

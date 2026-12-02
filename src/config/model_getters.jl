@@ -1254,6 +1254,15 @@ function AtmosWater(config::AtmosConfig, params, ::Type{FT}) where {FT}
     tq_correlation_model = get_tq_correlation_model(pa)
     sgs_variance_curvature = pa["sgs_variance_curvature"]
     sgs_variance_fidelity_model = get_sgs_variance_fidelity_model(pa)
+    sgs_precip_overlap_mode = parse_option(
+        get(pa, "sgs_precip_overlap_mode", "level_decay"),
+        Dict(
+            "level_decay" => LevelDecayPrecipOverlap(),
+            "flux_ratio" => FluxRatioPrecipOverlap(),
+            "height_decay" => HeightDecayPrecipOverlap(),
+        ),
+        "sgs_precip_overlap_mode",
+    )
 
     if microphysics_model isa DryModel
         @warn "Running simulations without any moisture present."
@@ -1300,6 +1309,7 @@ function AtmosWater(config::AtmosConfig, params, ::Type{FT}) where {FT}
         tq_correlation_model,
         sgs_variance_curvature,
         sgs_variance_fidelity_model,
+        sgs_precip_overlap_mode,
         terminal_velocity_liquid,
         terminal_velocity_ice,
         terminal_velocity_rain,

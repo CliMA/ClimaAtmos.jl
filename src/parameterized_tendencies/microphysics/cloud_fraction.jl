@@ -127,7 +127,9 @@ function set_covariance_cache_and_cloud_fraction!(Y, p)
         fused ? env_state :
         cloud_env_state(Y, p, thermo_params; materialize = is_edmf)
     set_sgs_moments_and_cloud_fraction!(Y, p, final_env_state)
-    set_precip_fraction!(Y, p, final_env_state.ᶜq_precip)
+    set_precip_fraction!(
+        Y, p, final_env_state.ᶜq_precip, final_env_state.ᶜρ_env,
+    )
     return nothing
 end
 
@@ -2389,17 +2391,158 @@ NVTX.@annotate function set_precip_fraction!(
         p.atmos.turbconv_model,
         p.atmos.microphysics_model,
     ),
+    ᶜρ_env = nothing,
 )
     hasproperty(p.precomputed, :ᶜprecip_frac) || return nothing
     FT = eltype(p.params)
-    f_decay = clamp(FT(CAP.sgs_precip_overlap_decay(p.params)), zero(FT), one(FT))
     thermo_params = CAP.thermodynamics_params(p.params)
+    q_precip_min = FT(TD.Parameters.q_min(thermo_params))
+    _set_precip_fraction!(
+        p.atmos.sgs_precip_overlap_mode,
+        Y,
+        p,
+        ᶜq_precip,
+        ᶜρ_env,
+        q_precip_min,
+    )
+    return nothing
+end
+
+function _set_precip_fraction!(
+    ::LevelDecayPrecipOverlap,
+    Y,
+    p,
+    ᶜq_precip,
+    _,
+    q_precip_min,
+)
+    FT = eltype(p.params)
+    f_decay = clamp(FT(CAP.sgs_precip_overlap_decay(p.params)), zero(FT), one(FT))
     _precip_fraction_sweep!(
         p.precomputed.ᶜprecip_frac,
         p.precomputed.ᶜcloud_fraction,
         ᶜq_precip,
         f_decay,
-        FT(TD.Parameters.q_min(thermo_params)),
+        q_precip_min,
+    )
+    return nothing
+end
+
+function _set_precip_fraction!(
+    ::HeightDecayPrecipOverlap,
+    Y,
+    p,
+    ᶜq_precip,
+    _,
+    q_precip_min,
+)
+    FT = eltype(p.params)
+    L = FT(CAP.sgs_precip_overlap_length(p.params))
+    inv_L = isfinite(L) ? inv(L) : zero(FT)
+    ᶜz = Fields.coordinate_field(Y.c).z
+    _precip_fraction_height_decay_sweep!(
+        p.precomputed.ᶜprecip_frac,
+        p.precomputed.ᶜcloud_fraction,
+        ᶜq_precip,
+        ᶜz,
+        inv_L,
+        q_precip_min,
+    )
+    return nothing
+end
+
+function _set_precip_fraction!(
+    ::FluxRatioPrecipOverlap,
+    Y,
+    p,
+    ᶜq_precip,
+    ᶜρ_env,
+    q_precip_min,
+)
+    mp = p.atmos.microphysics_model
+    if !(mp isa NonEquilibriumMicrophysics1M)
+        return _set_precip_fraction!(
+            LevelDecayPrecipOverlap(), Y, p, ᶜq_precip, ᶜρ_env, q_precip_min,
+        )
+    end
+    ᶜρ = if isnothing(ᶜρ_env)
+        thermo_params = CAP.thermodynamics_params(p.params)
+        p.atmos.turbconv_model isa PrognosticEDMFX ?
+        _get_env_ρ_T_q(Y, p, thermo_params, p.atmos.turbconv_model)[1] :
+        Y.c.ρ
+    else
+        ᶜρ_env
+    end
+    ᶜF0 = p.scratch.ᶜtemp_scalar_4
+    _unweighted_env_precip_flux!(ᶜF0, Y, p, mp, p.atmos.turbconv_model, ᶜρ)
+    _precip_fraction_flux_ratio_sweep!(
+        p.precomputed.ᶜprecip_frac,
+        p.precomputed.ᶜcloud_fraction,
+        ᶜq_precip,
+        ᶜF0,
+        q_precip_min,
+    )
+    return nothing
+end
+
+@inline function _unweighted_precip_flux_point(
+    mp1m, tv_rai, tv_sno, params, vcmc, vcmp, ρ, q_rai_raw, q_sno_raw,
+)
+    FT = typeof(ρ)
+    zero_FT = zero(FT)
+    q_rai = max(zero_FT, q_rai_raw)
+    q_sno = max(zero_FT, q_sno_raw)
+    w_rai = terminal_velocity(
+        mp1m, tv_rai, @name(q_rai), params, vcmc, vcmp, ρ, q_rai,
+    )
+    w_sno = terminal_velocity(
+        mp1m, tv_sno, @name(q_sno), params, vcmc, vcmp, ρ, q_sno,
+    )
+    return max(zero_FT, ρ) * (q_rai * w_rai + q_sno * w_sno)
+end
+
+function _unweighted_env_precip_flux!(
+    ᶜF0, Y, p, mp1m::NonEquilibriumMicrophysics1M, ::PrognosticEDMFX, ᶜρ_env,
+)
+    water = p.atmos.water
+    params = p.params
+    cmc = CAP.microphysics_cloud_params(params)
+    cmp = CAP.microphysics_1m_params(params)
+    dev = ClimaComms.device(Y.c)
+    vcmc, vcmp = let tv = (; cmc.liquid, cmc.ice, cmc.stokes, cmc.Ch2022)
+        _fold(dev, tv), _fold(dev, cmp)
+    end
+    tv_rai = velocity_mode(water, @name(q_rai))
+    tv_sno = velocity_mode(water, @name(q_sno))
+    flux_fn(ρ, q_rai_raw, q_sno_raw) = _unweighted_precip_flux_point(
+        mp1m, tv_rai, tv_sno, params, vcmc, vcmp, ρ, q_rai_raw, q_sno_raw,
+    )
+    ᶜq_rai⁰ = ᶜspecific_env_value(@name(q_rai), Y, p)
+    ᶜq_sno⁰ = ᶜspecific_env_value(@name(q_sno), Y, p)
+    @. ᶜF0 = flux_fn(ᶜρ_env, ᶜq_rai⁰, ᶜq_sno⁰)
+    return nothing
+end
+
+function _unweighted_env_precip_flux!(
+    ᶜF0, Y, p, mp1m::NonEquilibriumMicrophysics1M, _, ᶜρ_env,
+)
+    water = p.atmos.water
+    params = p.params
+    cmc = CAP.microphysics_cloud_params(params)
+    cmp = CAP.microphysics_1m_params(params)
+    dev = ClimaComms.device(Y.c)
+    vcmc, vcmp = let tv = (; cmc.liquid, cmc.ice, cmc.stokes, cmc.Ch2022)
+        _fold(dev, tv), _fold(dev, cmp)
+    end
+    tv_rai = velocity_mode(water, @name(q_rai))
+    tv_sno = velocity_mode(water, @name(q_sno))
+    flux_fn(ρ, q_rai_raw, q_sno_raw) = _unweighted_precip_flux_point(
+        mp1m, tv_rai, tv_sno, params, vcmc, vcmp, ρ, q_rai_raw, q_sno_raw,
+    )
+    @. ᶜF0 = flux_fn(
+        ᶜρ_env,
+        specific(Y.c.ρq_rai, Y.c.ρ),
+        specific(Y.c.ρq_sno, Y.c.ρ),
     )
     return nothing
 end
@@ -2457,6 +2600,144 @@ function _precip_fraction_sweep!(ᶜprecip_frac, ᶜcf, ᶜq_precip, f_decay, q_
             min(one_FT, max(ᶜa_p, f_decay * ᶜa_p_above)),
         )
         ᶜa_p_above = ᶜa_p
+    end
+    return nothing
+end
+
+"""
+    _precip_fraction_flux_ratio_sweep!(ᶜprecip_frac, ᶜcf, ᶜq_precip, ᶜF0, q_precip_min)
+
+Top-down precipitation-area recursion scaling `a_p` by the unweighted
+environment precipitation flux ratio `min(1, F0(k) / F0(k+1))`:
+
+    a_p(k) = min(1, max(CF(k), a_p(k+1) * min(1, F0(k) / F0(k+1))))
+
+where `q_precip > q_precip_min`, and `0` otherwise. Guards the ratio with
+`floatmin(FT)` so light drizzle (`F0 ~ 1e-7 kg m^-2 s^-1`) stays unbiased and
+`0 / 0` never produces `NaN`/`Inf`. GPU (`Operators.column_accumulate!` with
+`transform = first, reverse = true`) and CPU level loop match bit-for-bit.
+"""
+function _precip_fraction_flux_ratio_sweep!(
+    ᶜprecip_frac, ᶜcf, ᶜq_precip, ᶜF0, q_precip_min,
+)
+    FT = eltype(ᶜprecip_frac)
+    zero_FT = zero(FT)
+    one_FT = one(FT)
+    floatmin_FT = floatmin(FT)
+    if ClimaComms.device(ᶜprecip_frac) isa ClimaComms.CUDADevice
+        input = Base.broadcasted(tuple, ᶜcf, ᶜq_precip, ᶜF0)
+        Operators.column_accumulate!(
+            ᶜprecip_frac,
+            input;
+            init = (-one_FT, zero_FT),
+            reverse = true,
+            transform = first,
+        ) do (a_p_above, F0_above), (cf, q_precip, F0)
+            ratio = ifelse(
+                F0_above > zero_FT,
+                min(one_FT, F0 / max(F0_above, floatmin_FT)),
+                zero_FT,
+            )
+            a_p = ifelse(
+                q_precip > q_precip_min,
+                ifelse(
+                    a_p_above < zero_FT,
+                    max(cf, zero_FT),
+                    min(one_FT, max(max(cf, zero_FT), ratio * a_p_above)),
+                ),
+                zero_FT,
+            )
+            return (a_p, F0)
+        end
+        return nothing
+    end
+    @. ᶜprecip_frac =
+        ifelse(ᶜq_precip > q_precip_min, max(ᶜcf, zero_FT), -one_FT)
+    nz = Spaces.nlevels(axes(ᶜprecip_frac))
+    ᶜa_p_above = Fields.level(ᶜprecip_frac, nz)
+    @. ᶜa_p_above = max(ᶜa_p_above, zero_FT)
+    ᶜF0_above = Fields.level(ᶜF0, nz)
+    for level in (nz - 1):-1:1
+        ᶜa_p = Fields.level(ᶜprecip_frac, level)
+        ᶜF0_lvl = Fields.level(ᶜF0, level)
+        @. ᶜa_p = ifelse(
+            ᶜa_p < zero_FT,
+            zero_FT,
+            min(
+                one_FT,
+                max(
+                    ᶜa_p,
+                    ifelse(
+                        ᶜF0_above > zero_FT,
+                        min(one_FT, ᶜF0_lvl / max(ᶜF0_above, floatmin_FT)),
+                        zero_FT,
+                    ) * ᶜa_p_above,
+                ),
+            ),
+        )
+        ᶜa_p_above = ᶜa_p
+        ᶜF0_above = ᶜF0_lvl
+    end
+    return nothing
+end
+
+"""
+    _precip_fraction_height_decay_sweep!(
+        ᶜprecip_frac, ᶜcf, ᶜq_precip, ᶜz, inv_L, q_precip_min,
+    )
+
+Top-down precipitation-area recursion with vertical-grid-independent height
+decay `exp(-max(z(k+1) - z(k), 0) * inv_L)`. GPU (`Operators.column_accumulate!`
+with `transform = first, reverse = true`) and CPU level loop match bit-for-bit.
+"""
+function _precip_fraction_height_decay_sweep!(
+    ᶜprecip_frac, ᶜcf, ᶜq_precip, ᶜz, inv_L, q_precip_min,
+)
+    FT = eltype(ᶜprecip_frac)
+    zero_FT = zero(FT)
+    one_FT = one(FT)
+    if ClimaComms.device(ᶜprecip_frac) isa ClimaComms.CUDADevice
+        input = Base.broadcasted(tuple, ᶜcf, ᶜq_precip, ᶜz)
+        Operators.column_accumulate!(
+            ᶜprecip_frac,
+            input;
+            init = (-one_FT, zero_FT),
+            reverse = true,
+            transform = first,
+        ) do (a_p_above, z_above), (cf, q_precip, z)
+            f = exp(-max(z_above - z, zero_FT) * inv_L)
+            a_p = ifelse(
+                q_precip > q_precip_min,
+                ifelse(
+                    a_p_above < zero_FT,
+                    max(cf, zero_FT),
+                    min(one_FT, max(max(cf, zero_FT), f * a_p_above)),
+                ),
+                zero_FT,
+            )
+            return (a_p, z)
+        end
+        return nothing
+    end
+    @. ᶜprecip_frac =
+        ifelse(ᶜq_precip > q_precip_min, max(ᶜcf, zero_FT), -one_FT)
+    nz = Spaces.nlevels(axes(ᶜprecip_frac))
+    ᶜa_p_above = Fields.level(ᶜprecip_frac, nz)
+    @. ᶜa_p_above = max(ᶜa_p_above, zero_FT)
+    ᶜz_above = Fields.level(ᶜz, nz)
+    for level in (nz - 1):-1:1
+        ᶜa_p = Fields.level(ᶜprecip_frac, level)
+        ᶜz_lvl = Fields.level(ᶜz, level)
+        @. ᶜa_p = ifelse(
+            ᶜa_p < zero_FT,
+            zero_FT,
+            min(
+                one_FT,
+                max(ᶜa_p, exp(-max(ᶜz_above - ᶜz_lvl, zero_FT) * inv_L) * ᶜa_p_above),
+            ),
+        )
+        ᶜa_p_above = ᶜa_p
+        ᶜz_above = ᶜz_lvl
     end
     return nothing
 end

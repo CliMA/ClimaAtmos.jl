@@ -223,10 +223,10 @@ function set_precipitation_velocities!(
         ρ,
         q,
     )
-    (; β_p, a_floor, shaft_placement) = precip_shaft_options(atmos, params)
-    shaft_terminal_velocity_function(name, ρ, q, a_p) =
+    (; β_rai, β_sno, a_floor, shaft_placement) = precip_shaft_options(atmos, params)
+    shaft_terminal_velocity_function(name, ρ, q, a_p, β_sp) =
         shaft_weighted_terminal_velocity(
-            terminal_velocity_function, name, ρ, q, β_p, a_p, a_floor,
+            terminal_velocity_function, name, ρ, q, β_sp, a_p, a_floor,
         )
 
     microphysics_tracers = (
@@ -242,16 +242,17 @@ function set_precipitation_velocities!(
 
         ᶜρχ = MatrixFields.get_field(Y.c, get_ρχ_name(χ_name))
         ᶜw = MatrixFields.get_field(p.precomputed, w_name)
+        β_sp = _species_shaft_β(χ_name, β_rai, β_sno)
         if use_incloud && is_cloud_condensate(χ_name)
             @. ᶜw = terminal_velocity_function(
                 χ_name,
                 ᶜρ,
                 incloud_specific_humidity(ᶜρχ / ᶜρ, ᶜcloud_fraction, cf_floor),
             )
-        elseif shaft_placement && on_precip_shaft(χ_name)
+        elseif shaft_placement && on_precip_shaft(χ_name) && β_sp > 0
             (; ᶜprecip_frac) = p.precomputed
             @. ᶜw = shaft_terminal_velocity_function(
-                χ_name, ᶜρ, ᶜρχ / ᶜρ, ᶜprecip_frac,
+                χ_name, ᶜρ, ᶜρχ / ᶜρ, ᶜprecip_frac, β_sp,
             )
         else
             @. ᶜw = terminal_velocity_function(χ_name, ᶜρ, max(zero(ᶜρ), ᶜρχ / ᶜρ))
@@ -312,11 +313,11 @@ function set_precipitation_velocities!(
         ρ,
         q,
     )
-    (; β_p, a_floor, shaft_placement) =
+    (; β_rai, β_sno, a_floor, shaft_placement) =
         precip_shaft_options(p.atmos, params)
-    shaft_terminal_velocity_function(name, ρ, q, a_p) =
+    shaft_terminal_velocity_function(name, ρ, q, a_p, β_sp) =
         shaft_weighted_terminal_velocity(
-            terminal_velocity_function, name, ρ, q, β_p, a_p, a_floor,
+            terminal_velocity_function, name, ρ, q, β_sp, a_p, a_floor,
         )
     # The column loop needs a field in the slot of `ᶜprecip_frac` even when
     # the shaft placement is off; `ᶜp` has the same type and is unread then.
@@ -366,6 +367,7 @@ function set_precipitation_velocities!(
 
             ᶜρa⁰χ⁰ = @. ᶜρa⁰_pos * max(zero(Yc.ρ), ᶜχ⁰)
             ᶜρχ = @. ᶜρa⁰χ⁰
+            β_sp = _species_shaft_β(χ_name, β_rai, β_sno)
             if use_incloud && is_cloud_condensate(χ_name)
                 @. ᶜw =
                     ᶜρa⁰χ⁰ * terminal_velocity_function(
@@ -373,10 +375,10 @@ function set_precipitation_velocities!(
                         ᶜρ⁰,
                         incloud_specific_humidity(ᶜχ⁰, ᶜcloud_fraction⁰, cf_floor),
                     )
-            elseif shaft_placement && on_precip_shaft(χ_name)
+            elseif shaft_placement && on_precip_shaft(χ_name) && β_sp > 0
                 @. ᶜw =
                     ᶜρa⁰χ⁰ *
-                    shaft_terminal_velocity_function(χ_name, ᶜρ⁰, ᶜχ⁰, ᶜa_p)
+                    shaft_terminal_velocity_function(χ_name, ᶜρ⁰, ᶜχ⁰, ᶜa_p, β_sp)
             else
                 @. ᶜw =
                     ᶜρa⁰χ⁰ *
