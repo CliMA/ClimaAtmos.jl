@@ -1,7 +1,10 @@
-# A pipeline for downstream performance checks
+# Temporary variant pipeline (not for merging), on one A100: perf/variant_steps.jl times the
+# flagship AMIP benchmark under VARIANTS in each ClimaAtmos tree of TREES (`name=commit` or
+# `name=commit@cloudmicrophysics_commit`, separated by `;`), running the trees in the order of
+# RUNS (tree names separated by spaces) in one job.
 agents:
   queue: clima
-  slurm_time: 14:00:00
+  slurm_time: 8:00:00
   modules: climacommon/2026_11_06-1.13.3
 
 env:
@@ -9,71 +12,84 @@ env:
   JULIA_MAX_NUM_PRECOMPILE_FILES: 100
   GKSwstype: 100
   SLURM_KILL_BAD_EXIT: 1
-  COUPLER_PATH: ".buildkite/perf/ClimaCoupler.jl"
+  CLIMACOMMS_DEVICE: "CUDA"
+  CLIMA_NAME_CUDA_KERNELS_FROM_STACK_TRACE: "true"
+  PROFILE_DIR: "${BUILDKITE_BUILD_PATH}/${BUILDKITE_PIPELINE_SLUG}/${BUILDKITE_BUILD_NUMBER}/profile"
+  # ClimaCoupler main, whose AMIP environment resolves CUDA 6 and GPUCompiler 2 (the coupler commit
+  # that the end-to-end performance pipeline pins resolves CUDA 5.11 and GPUCompiler 1.17)
   COUPLER_COMMIT: "ff8318886e257c33b864b09c540f74f718ebcd58"
-  CONFIG_PATH: "$COUPLER_PATH/config/nightly_configs"
-  BENCHMARK_CONFIG_PATH: "$COUPLER_PATH/config/benchmark_configs"
-  # Packages whose [compat] bounds are dropped from the coupler projects at
-  # init, in the same convention (and with the same default list) as
-  # ClimaCoupler's nightly pipeline. Set it from the web API to widen or
-  # narrow the set for a single build.
-  UPSTREAM_PACKAGES: "${UPSTREAM_PACKAGES:-ClimaAtmos ClimaCore ClimaTimeSteppers Thermodynamics ClimaLand SurfaceFluxes RRTMGP}"
+  TREES: "r=751621f85f4a07ee18de291a2a3258db9b0a101e@@a5eaf2ff9999d6ea093889af249585d27cefb122;s=751621f85f4a07ee18de291a2a3258db9b0a101e@@1c1d19dce5666c3dd596ae547e2e7f882b52ec18"
+  RUNS: "r s s r"
+  VARIANTS: "base"
+  ROUNDS: "3"
+  STEPS: "20"
+  AMIP_CONFIG: "config/benchmark_configs/amip_progedmf_1m_land_he16.yml"
+  # Packages whose [compat] bounds are dropped from the coupler projects at init, as in
+  # the end-to-end performance pipeline
+  UPSTREAM_PACKAGES: "ClimaAtmos ClimaCore ClimaTimeSteppers Thermodynamics ClimaLand SurfaceFluxes RRTMGP"
 
-timeout_in_minutes: 840
+timeout_in_minutes: 480
 
 steps:
-  - label: "init :GPU:"
-    key: "init_gpu_env"
+  - label: "init: ClimaAtmos trees and flagship AMIP environments"
+    key: "init"
     command:
-      - git clone https://github.com/CliMA/ClimaCoupler.jl.git $COUPLER_PATH && bash -c "cd $COUPLER_PATH && git checkout $COUPLER_COMMIT"
-      # Warn instead of erroring when the pinned coupler TOML sets parameters ClimaAtmos no longer uses
-      - "echo 'strict_params: false' >> $BENCHMARK_CONFIG_PATH/amip_progedmf_1m_land_he16.yml"
-      - "echo $$JULIA_DEPOT_PATH"
-      # Remove compat entries for packages in UPSTREAM_PACKAGES
+      - mkdir -p $$PROFILE_DIR
+      - cp perf/variant_steps.jl $$PROFILE_DIR/
+      - git clone https://github.com/CliMA/ClimaCoupler.jl.git $$PROFILE_DIR/coupler
+      - bash -c "cd $$PROFILE_DIR/coupler && git checkout $$COUPLER_COMMIT"
+      - "echo 'strict_params: false' >> $$PROFILE_DIR/coupler/$$AMIP_CONFIG"
       - |
         julia -e '
           using TOML
-          upstream = [first(split(entry, r"[@#]")) for entry in split(ENV["UPSTREAM_PACKAGES"])]
-          coupler = ENV["COUPLER_PATH"]
+          upstream = split(ENV["UPSTREAM_PACKAGES"])
+          coupler = joinpath(ENV["PROFILE_DIR"], "coupler")
           for project in (coupler, joinpath(coupler, "experiments", "AMIP"))
               file = joinpath(project, "Project.toml")
               toml = TOML.parsefile(file)
               haskey(toml, "compat") || continue
-              @info "Coupler perf: removing [compat] entries" project names = intersect(keys(toml["compat"]), upstream)
               toml["compat"] = filter(entry -> !(first(entry) in upstream), toml["compat"])
               open(io -> TOML.print(io, toml; sorted = true), file, "w")
           end'
-      # Update package registry, since dev installs do not do that with a manifest
-      - "julia --project=$COUPLER_PATH/experiments/AMIP/ -e 'using Pkg; Pkg.Registry.update()'"
-      - echo "--- Instantiate AMIP env"
-      # Instantiate and dev install ClimaCore
-      - "julia --project=$COUPLER_PATH/experiments/AMIP/ -e 'using Pkg; Pkg.instantiate(;verbose=true)'"
-      - 'julia --project=$COUPLER_PATH/experiments/AMIP/ -e ''using Pkg; Pkg.develop(path=".")'''
-      - 'julia --project=$COUPLER_PATH/experiments/AMIP/ -e ''using Pkg; Pkg.add("MPI")'''
-      - "julia --project=$COUPLER_PATH/experiments/AMIP/ -e 'using Pkg; Pkg.precompile()'"
-      - "julia --project=$COUPLER_PATH/experiments/AMIP/ -e 'using Pkg; Pkg.status()'"
+      - julia --project=$$PROFILE_DIR/coupler/experiments/AMIP -e 'using Pkg; Pkg.Registry.update()'
+      - julia --project=$$PROFILE_DIR/coupler/experiments/AMIP -e 'using Pkg; Pkg.instantiate()'
+      - julia --project=$$PROFILE_DIR/coupler/experiments/AMIP -e 'using Pkg; Pkg.add("MPI"); Pkg.add([PackageSpec(; name = "Thermodynamics", version = "1.4"), PackageSpec(; name = "SurfaceFluxes", version = "1.7")])'
+      - |
+        set -e
+        for entry in $$(echo "$$TREES" | tr ';' ' '); do
+          name=$${entry%%=*}; rest=$${entry#*=}; commit=$${rest%%@*}
+          cm=""; [ "$$rest" != "$$commit" ] && cm=$${rest#*@}
+          cc=""; case "$$cm" in *@*) cc=$${cm#*@}; cm=$${cm%%@*};; esac
+          echo "--- tree $$name: ClimaAtmos $$commit, CloudMicrophysics $${cm:-from the registry}, ClimaCore $${cc:-from the registry}"
+          git fetch origin $$commit
+          mkdir -p $$PROFILE_DIR/ClimaAtmos_$$name
+          git archive $$commit | tar -x -C $$PROFILE_DIR/ClimaAtmos_$$name
+          cp -r $$PROFILE_DIR/coupler $$PROFILE_DIR/coupler_$$name
+          julia --project=$$PROFILE_DIR/coupler_$$name/experiments/AMIP -e 'using Pkg; Pkg.develop(path = joinpath(ENV["PROFILE_DIR"], "ClimaAtmos_" * ARGS[1])); isempty(ARGS[2]) || Pkg.add(PackageSpec(; url = "https://github.com/CliMA/CloudMicrophysics.jl", rev = ARGS[2])); Pkg.precompile(); Pkg.status(["ClimaAtmos", "CloudMicrophysics", "ClimaCore", "CUDA"])' $$name "$$cm"
+          [ -z "$$cc" ] || julia --project=$$PROFILE_DIR/coupler_$$name/experiments/AMIP -e 'using Pkg; Pkg.add(PackageSpec(; url = "https://github.com/CliMA/ClimaCore.jl", rev = ARGS[1])); Pkg.status("ClimaCore")' $$cc
+        done
     agents:
       slurm_gpus: 1
       slurm_cpus_per_task: 8
+      slurm_mem: 64GB
     env:
       JULIA_NUM_PRECOMPILE_TASKS: 8
-      JULIA_MAX_NUM_PRECOMPILE_FILES: 50
 
-  - label: "Flagship AMIP GPU with prognostic EDMF + 1M + integrated land (16 helems)"
-    key: "gpu_amip_progedmf_1M_land_he16"
-    depends_on: "init_gpu_env"
+  - label: "flagship AMIP (A100): device time per kernel under variants, in each tree"
+    key: "variants"
+    depends_on: "init"
     command:
-      - "srun julia --threads=3 --color=yes --project=$COUPLER_PATH/experiments/AMIP/ $COUPLER_PATH/experiments/AMIP/run_simulation.jl --config_file $BENCHMARK_CONFIG_PATH/amip_progedmf_1m_land_he16.yml --job_id gpu_amip_progedmf_1M_land_he16"
-      - echo "--- Checking SYPD from artifacts"
-      - bash .buildkite/coupler_perf/check-sypd.sh
-    artifact_paths: "output/gpu_amip_progedmf_1M_land_he16/artifacts/*"
-    env:
-      CLIMACOMMS_DEVICE: "CUDA"
-      # Fallback used when no passing main build metadata is available yet.
-      BASELINE_SYPD: "0.252"
-      MIN_PERCENT_CHANGE: "-1"
+      - nvidia-smi -L
+      - |
+        set -e
+        i=0
+        for name in $$RUNS; do
+          i=$$((i + 1))
+          echo "--- run $$i: tree $$name"
+          SUBBLOCK_THREADS=$$(case $$name in *64) echo 64;; *w) echo 32;; *) echo 0;; esac) FAST_DIV=$$(case $$name in *d) echo 1;; *) echo 0;; esac) COLUMN96=$$(case $$name in *96) echo 1;; *) echo 0;; esac) VARIANT_OUT=variants_$${i}_$${name}.tsv COMPILE_OUT=compile_$${i}_$${name}.tsv SHAPE_OUT=shapes_$${i}_$${name}.tsv COUPLER_DIR=$$PROFILE_DIR/coupler_$$name julia --threads=3 --color=yes --project=$$PROFILE_DIR/coupler_$$name/experiments/AMIP $$PROFILE_DIR/variant_steps.jl --config_file $$PROFILE_DIR/coupler_$$name/$$AMIP_CONFIG --job_id variants_$$i
+        done
+    artifact_paths: "variants_*.tsv;compile_*.tsv;shapes_*.tsv;counts_*.tsv"
     agents:
-      slurm_gpus_per_task: 1
-      slurm_cpus_per_task: 4
-      slurm_ntasks: 1
-      slurm_mem: 16GB
+      slurm_gpus: 1
+      slurm_cpus_per_task: 8
+      slurm_mem: 64GB
