@@ -24,6 +24,10 @@ timeout_in_minutes: 840
 steps:
   - label: "init :GPU:"
     key: "init_gpu_env"
+    # Limit each build creator to two GPU jobs at a time across their builds.
+    # this concurrency is shared with ClimaCore's perf pipeline
+    concurrency: 2
+    concurrency_group: "perf/${BUILDKITE_BUILD_CREATOR_EMAIL}"
     command:
       - git clone https://github.com/CliMA/ClimaCoupler.jl.git $COUPLER_PATH && bash -c "cd $COUPLER_PATH && git checkout $COUPLER_COMMIT"
       # Warn instead of erroring when the pinned coupler TOML sets parameters ClimaAtmos no longer uses
@@ -62,6 +66,8 @@ steps:
   - label: "Flagship AMIP GPU with prognostic EDMF + 1M + integrated land (16 helems)"
     key: "gpu_amip_progedmf_1M_land_he16"
     depends_on: "init_gpu_env"
+    concurrency: 2
+    concurrency_group: "perf/${BUILDKITE_BUILD_CREATOR_EMAIL}"
     command:
       - "srun julia --threads=3 --color=yes --project=$COUPLER_PATH/experiments/AMIP/ $COUPLER_PATH/experiments/AMIP/run_simulation.jl --config_file $BENCHMARK_CONFIG_PATH/amip_progedmf_1m_land_he16.yml --job_id gpu_amip_progedmf_1M_land_he16"
       - echo "--- Checking SYPD from artifacts"
