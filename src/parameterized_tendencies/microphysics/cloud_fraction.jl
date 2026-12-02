@@ -717,18 +717,25 @@ function set_covariance_cache!(
     has_α && set_updraft_variance_fidelity!(
         p.atmos.sgs_variance_fidelity_model, turbconv_model,
         p.atmos.microphysics_model,
-        Y, p, thermo_params, ᶜα, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜρ_env, ᶜT_mean, w_eq,
+        Y, p, thermo_params, ᶜα, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜρ_env, ᶜT_mean,
+        ᶜq_lcl, ᶜq_icl, w_eq, ᶜq_mean, ᶜq_precip,
     )
     return nothing
 end
 
 """
-    set_updraft_variance_fidelity!(fidelity_model, turbconv_model, microphysics_model, Y, p, thermo_params, ᶜα, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜρ_env, ᶜT_mean, w_eq)
+    set_updraft_variance_fidelity!(
+        fidelity_model, turbconv_model, microphysics_model,
+        Y, p, thermo_params, ᶜα, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜρ_env, ᶜT_mean,
+        ᶜq_lcl, ᶜq_icl, w_eq, ᶜq_mean, ᶜq_precip,
+    )
 
 With `UpdraftVarianceFidelity`, `PrognosticEDMFX` and non-equilibrium
 microphysics, blend the updraft rule (`updraft_variance_fidelity`) into the
 equilibrium variance fidelity `ᶜα`, with `σ_S` the linearized width
-(`_sgs_linear_sigma_S`) at the environment state `(ᶜρ_env, ᶜT_mean)`.
+(`_sgs_linear_sigma_S`) and `μ_S = q_tot − q_precip − q_sat` the mean
+saturation excess at the environment state `(ᶜρ_env, ᶜT_mean)`, and `λ_env`
+the liquid fraction of the environment condensate `(ᶜq_lcl, ᶜq_icl)`.
 Otherwise do nothing.
 """
 set_updraft_variance_fidelity!(
@@ -741,22 +748,34 @@ set_updraft_variance_fidelity!(
 function set_updraft_variance_fidelity!(
     ::UpdraftVarianceFidelity, ::PrognosticEDMFX,
     microphysics_model::NonEquilibriumMicrophysics,
-    Y, p, thermo_params, ᶜα, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜρ_env, ᶜT_mean, w_eq,
+    Y, p, thermo_params, ᶜα, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜρ_env, ᶜT_mean,
+    ᶜq_lcl, ᶜq_icl, w_eq, ᶜq_mean, ᶜq_precip,
 )
     FT = eltype(p.params)
     c_u = FT(CAP.sgs_fidelity_updraft_coeff(p.params))
     α_min = FT(CAP.sgs_fidelity_updraft_min(p.params))
     α_max = inv(one(FT) - FT(w_eq))  # `Inf` for `w_eq = 1`
+    p_λ = FT(CAP.sgs_fidelity_updraft_phase_exponent(p.params))
+    p_S = FT(CAP.sgs_fidelity_updraft_saturation_exponent(p.params))
     σ_abs = FT(CAP.cloud_fraction_sigma_abs(p.params))
     turbconv_params = CAP.turbconv_params(p.params)
     (; ᶜρʲs, ᶜTʲs, ᶜq_tot_nonnegʲs, ᶜq_liqʲs, ᶜq_iceʲs) = p.precomputed
     ᶜsigma_S = @. lazy(
         _sgs_linear_sigma_S(thermo_params, ᶜρ_env, ᶜT_mean, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq),
     )
+    ᶜmu_S = @. lazy(
+        ᶜq_mean - ᶜq_precip -
+        TD.q_vap_saturation(_unwrapped(thermo_params), ᶜT_mean, ᶜρ_env),
+    )
+    ᶜλ_env = @. lazy(
+        TD.liquid_fraction(
+            _unwrapped(thermo_params), ᶜT_mean, max(0, ᶜq_lcl), max(0, ᶜq_icl),
+        ),
+    )
     @. ᶜα = updraft_variance_fidelity(
         ᶜα, Y.c.sgsʲs, ᶜρʲs, ᶜTʲs, ᶜq_tot_nonnegʲs, ᶜq_liqʲs, ᶜq_iceʲs,
         ᶜsigma_S, thermo_params, microphysics_model, turbconv_params, σ_abs,
-        c_u, α_min, α_max,
+        c_u, α_min, α_max, ᶜλ_env, p_λ, ᶜmu_S, p_S,
     )
     return nothing
 end
@@ -1564,7 +1583,7 @@ end
     updraft_variance_fidelity(
         α, sgsʲs, ρʲs, Tʲs, q_totʲs, q_liqʲs, q_iceʲs, sigma_S,
         thermo_params, microphysics_model, turbconv_params, σ_abs,
-        c_u, α_min, α_max,
+        c_u, α_min, α_max, [λ_env, p_λ, mu_S, p_S],
     )
 
 Variance fidelity of the updraft rule (`sgs_variance_fidelity_model: updraft`):
@@ -1577,16 +1596,26 @@ with `a_j` the area, `q_c,j = q_lcl + q_icl` the condensate and `f_j` the cloud
 cover (`_updraft_cloud_fraction`) of updraft `j`, and `α_max = 1 / (1 − w_eq)`
 the bound of the equilibrium rule. The result is `(1 − W) α + W α_up`, with
 
-    W = Σ a_j f_j L_j / Σ a_j,
+    W = (Σ a_j f_j L_j / Σ a_j) λ_env^p_λ Φ(μ_S / σ_S)^p_S,
 
 `L_j` the lower area limiter factor of EDMF (`lower_area_limiter_factor`, `0` at
 the minimum area): `α` is unchanged without cloudy updrafts, and updrafts held
-at the minimum area by the limiters carry no weight.
+at the minimum area by the limiters carry no weight. The last two factors
+restrict the rule to environments whose cloud is set by the updrafts:
+`λ_env = q_lcl / (q_lcl + q_icl)` is the liquid fraction of the environment
+condensate (`TD.liquid_fraction`, which falls back to the freezing switch
+without condensate), so glaciated environment cloud (anvils, cirrus) keeps the
+equilibrium fidelity, and `Φ(μ_S / σ_S)` is the probability that the
+environment is saturated at the mean saturation excess `mu_S`, so the rule
+weakens in subsaturated environments. A zero exponent drops its factor
+(the defaults reproduce `W = Σ a_j f_j L_j / Σ a_j`).
 """
 @inline function updraft_variance_fidelity(
     α, sgsʲs, ρʲs, Tʲs, q_totʲs, q_liqʲs, q_iceʲs, sigma_S,
     thermo_params, microphysics_model, turbconv_params, σ_abs,
     c_u, α_min, α_max,
+    λ_env = one(typeof(α)), p_λ = zero(typeof(α)),
+    mu_S = zero(typeof(α)), p_S = zero(typeof(α)),
 )
     FT = typeof(α)
     terms = unrolled_map(
@@ -1600,13 +1629,12 @@ at the minimum area by the limiters carry no weight.
         (x, y) -> (x[1] + y[1], x[2] + y[2], x[3] + y[3], x[4] + y[4]),
         terms,
     )
+    σ_S = max(FT(sigma_S), ϵ_numerics(FT))
     q_c_up = aq / max(af, floatmin(FT))
-    α_up = clamp(
-        FT(c_u) * q_c_up / max(FT(sigma_S), ϵ_numerics(FT)),
-        FT(α_min),
-        FT(α_max),
-    )
-    W = afL / max(a, floatmin(FT))
+    α_up = clamp(FT(c_u) * q_c_up / σ_S, FT(α_min), FT(α_max))
+    f_λ = p_λ > 0 ? clamp(FT(λ_env), zero(FT), one(FT))^FT(p_λ) : one(FT)
+    f_S = p_S > 0 ? normal_cdf(FT(mu_S) / σ_S)^FT(p_S) : one(FT)
+    W = afL / max(a, floatmin(FT)) * (f_λ * f_S)
     return (one(FT) - W) * α + W * α_up
 end
 

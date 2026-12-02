@@ -6,6 +6,8 @@ Unit tests for the updraft rule of the variance fidelity
     fallback to the equilibrium rule without cloudy updrafts, the weight from
     the updraft cloud cover and the lower area-limiter factor, and several
     updrafts,
+  - the factors of the blend weight (liquid fraction and saturation
+    probability of the environment),
   - config parsing and parameters,
   - no allocations,
   - dispatch: a no-op outside its models.
@@ -34,9 +36,17 @@ rule(α, ups, σ_S, thp, mm, tcp, σ_abs, c_u, α_min, α_max) =
         σ_S, thp, mm, tcp, σ_abs, c_u, α_min, α_max,
     )
 
-function allocs_updraft(α, ups, σ_S, thp, mm, tcp, σ_abs, c_u, α_min, α_max)
-    rule(α, ups, σ_S, thp, mm, tcp, σ_abs, c_u, α_min, α_max)
-    return @allocated rule(α, ups, σ_S, thp, mm, tcp, σ_abs, c_u, α_min, α_max)
+# The rule with the blend-weight factors `λ_env^p_λ Φ(μ_S / σ_S)^p_S`.
+rule(α, ups, σ_S, thp, mm, tcp, σ_abs, c_u, α_min, α_max, λ_env, p_λ, μ_S, p_S) =
+    CA.updraft_variance_fidelity(
+        α, map(u -> u.sgs, ups), map(u -> u.ρ, ups), map(u -> u.T, ups),
+        map(u -> u.q_tot, ups), map(u -> u.q_liq, ups), map(u -> u.q_ice, ups),
+        σ_S, thp, mm, tcp, σ_abs, c_u, α_min, α_max, λ_env, p_λ, μ_S, p_S,
+    )
+
+function allocs_updraft(args...)
+    rule(args...)
+    return @allocated rule(args...)
 end
 
 @testset "Updraft variance fidelity" begin
@@ -112,6 +122,41 @@ end
         end
     end
 
+    @testset "blend-weight factors" begin
+        for FT in (Float32, Float64)
+            params = CA.ClimaAtmosParameters(FT)
+            thp = CAP.thermodynamics_params(params)
+            tcp = CAP.turbconv_params(params)
+            σ_abs = CAP.cloud_fraction_sigma_abs(params)
+            mm = CA.NonEquilibriumMicrophysics2M()
+            c_u, α_min, α_max, α_eq = FT(0.6), FT(0.05), FT(2), FT(1.3)
+            σ_S, μ_S = FT(3e-4), FT(-2e-4)
+            u = updraft(thp, 0.1, 1e-4, 0)
+            f(λ_env, p_λ, p_S) = rule(
+                α_eq, (u,), σ_S, thp, mm, tcp, σ_abs, c_u, α_min, α_max,
+                FT(λ_env), FT(p_λ), μ_S, FT(p_S),
+            )
+            base = rule(α_eq, (u,), σ_S, thp, mm, tcp, σ_abs, c_u, α_min, α_max)
+            Δ = base - α_eq
+            @test Δ < 0
+            # zero exponents: the rule without factors, exactly
+            @test f(1, 0, 0) == base
+            @test f(0.3, 0, 0) == base
+            # each factor scales the departure from the equilibrium rule
+            λ = FT(0.3)
+            @test f(1, 1, 0) ≈ base rtol = 10 * eps(FT)
+            @test f(λ, 1, 0) - α_eq ≈ λ * Δ rtol = 1000 * eps(FT)
+            @test f(λ, 2, 0) - α_eq ≈ λ^2 * Δ rtol = 1000 * eps(FT)
+            # all-ice environment condensate: the equilibrium rule
+            @test f(0, 1, 0) == α_eq
+            Φ = CA.normal_cdf(μ_S / σ_S)
+            @test 0 < Φ < FT(0.5)
+            @test f(1, 0, 0.5) - α_eq ≈ sqrt(Φ) * Δ rtol = 1000 * eps(FT)
+            @test f(λ, 1, 0.5) - α_eq ≈ λ * sqrt(Φ) * Δ rtol = 1000 * eps(FT)
+            @test f(λ, 1, 0.5) isa FT
+        end
+    end
+
     @testset "config and parameters" begin
         @test CA.get_sgs_variance_fidelity_model(Dict()) ==
               CA.EquilibriumVarianceFidelity()
@@ -129,6 +174,30 @@ end
             params = CA.ClimaAtmosParameters(FT)
             @test CAP.sgs_fidelity_updraft_coeff(params) == FT(0.6)
             @test CAP.sgs_fidelity_updraft_min(params) == FT(0.05)
+            @test CAP.sgs_fidelity_updraft_phase_exponent(params) == FT(1)
+            @test CAP.sgs_fidelity_updraft_saturation_exponent(params) == FT(0.5)
+        end
+        # the exponents must be non-negative
+        for (key, val, ok) in (
+            ("sgs_fidelity_updraft_phase_exponent", 0.0, true),
+            ("sgs_fidelity_updraft_saturation_exponent", 2.0, true),
+            ("sgs_fidelity_updraft_phase_exponent", -1.0, false),
+            ("sgs_fidelity_updraft_saturation_exponent", -0.5, false),
+        )
+            mktemp() do path, io
+                write(io, "[$key]\nvalue = $val\ntype = \"float\"\n")
+                flush(io)
+                config = CA.AtmosConfig(
+                    Dict("toml" => [path]);
+                    job_id = "updraft_fidelity_exponents",
+                )
+                if ok
+                    params = CA.ClimaAtmosParameters(config)
+                    @test getproperty(CAP, Symbol(key))(params) == val
+                else
+                    @test_throws ArgumentError CA.ClimaAtmosParameters(config)
+                end
+            end
         end
         # `w_eq = 1` is allowed (no upper bound on α); `w_eq > 1` is not
         for (w_eq, ok) in ((1.0, true), (1.5, false))
@@ -165,6 +234,11 @@ end
             FT(1), ups, FT(3e-4), thp, CA.NonEquilibriumMicrophysics2M(),
             CAP.turbconv_params(params), CAP.cloud_fraction_sigma_abs(params),
             FT(0.6), FT(0.05), FT(2),
+        ) == 0
+        @test allocs_updraft(
+            FT(1), ups, FT(3e-4), thp, CA.NonEquilibriumMicrophysics2M(),
+            CAP.turbconv_params(params), CAP.cloud_fraction_sigma_abs(params),
+            FT(0.6), FT(0.05), FT(2), FT(0.7), FT(1), FT(-1e-4), FT(0.5),
         ) == 0
     end
 

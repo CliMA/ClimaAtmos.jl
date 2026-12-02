@@ -3,6 +3,13 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-🔥behavioralΔ] Weight the updraft rule of the variance fidelity
+  (`sgs_variance_fidelity_model: updraft`) by the environment's liquid fraction
+  and saturation probability: its blend weight is multiplied by
+  `λ_env^p_λ Φ(μ_S / σ_S)^p_S`, with `λ_env = q_lcl / (q_lcl + q_icl)` and the
+  new parameters `sgs_fidelity_updraft_phase_exponent` (`p_λ`, 1) and
+  `sgs_fidelity_updraft_saturation_exponent` (`p_S`, 0.5); `0` drops a factor.
+  The default `equilibrium` fidelity is unchanged.
 
 0.43.1
 ------

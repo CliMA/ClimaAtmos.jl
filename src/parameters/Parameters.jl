@@ -387,6 +387,12 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     cloud cover and area-limiter factor of the updrafts
     (`updraft_variance_fidelity`). `α_min` is a provisional floor that keeps
     the environment condensate from spreading uniformly over the cell [-].
+  - `sgs_fidelity_updraft_phase_exponent`, `sgs_fidelity_updraft_saturation_exponent`:
+    Exponents `p_λ, p_S ≥ 0` of the factor `λ_env^p_λ Φ(μ_S / σ_S)^p_S` on the
+    blend weight of the updraft rule (`updraft_variance_fidelity`), with
+    `λ_env` the liquid fraction of the environment condensate and
+    `Φ(μ_S / σ_S)` the probability that the environment is saturated; `0`
+    drops the factor [-].
   - `cloud_fraction_sigma_abs`: Absolute floor `σ_abs` on the cloud-fraction
     width (`_sgs_augmented_sigma`) and on the updraft cover width
     (`_updraft_cloud_fraction`) [kg/kg].
@@ -448,6 +454,8 @@ Base.@kwdef struct SGSQuadratureParameters{FT} <: ASQP
     sgs_fidelity_equilibrium_weight::FT
     sgs_fidelity_updraft_coeff::FT
     sgs_fidelity_updraft_min::FT
+    sgs_fidelity_updraft_phase_exponent::FT
+    sgs_fidelity_updraft_saturation_exponent::FT
     cloud_fraction_sigma_abs::FT
     cloud_fraction_eps_rel::FT
     sgs_cloud_species_constant_timescales::FT

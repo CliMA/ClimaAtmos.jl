@@ -847,7 +847,19 @@ set by the in-cloud condensate of the updrafts,
 cloud cover and EDMF lower area-limiter factor (`updraft_variance_fidelity`): in
 cumulus, environmental cloud is mostly detrained, and its spread follows the
 updraft condensate rather than the variance closure. ``c_u = 0.6`` is
-provisional, from FastEddy BOMEX and SGP environment liquid.
+provisional, from FastEddy BOMEX and SGP environment liquid. The blend weight
+is further multiplied by
+``\lambda_{\mathrm{env}}^{p_\lambda} \Phi(\mu_S / \sigma_S)^{p_S}``, with
+``\lambda_{\mathrm{env}} = q_{lcl} / (q_{lcl} + q_{icl})`` the liquid fraction
+of the environment condensate and ``\Phi(\mu_S / \sigma_S)`` the probability
+that the environment is saturated (`sgs_fidelity_updraft_phase_exponent`
+``p_\lambda = 1``, `sgs_fidelity_updraft_saturation_exponent` ``p_S = 0.5``):
+the rule acts on liquid, saturated environment cloud such as stratocumulus and
+shallow cumulus, while glaciated cloud (anvils, cirrus) and subsaturated cells
+keep the equilibrium fidelity. The exponents were chosen in the coupled AMIP:
+there they keep about half of the stratocumulus reflectance gain of the
+unweighted rule at about a quarter of its change in global reflected
+shortwave, most of which comes from deep-convective and trade-cumulus regions.
 
 The rule follows from the shape of the integrand: the
 node evaluator is piecewise linear in ``S'`` between the three edges, so the

@@ -845,6 +845,14 @@ function SGSQuadratureParameters(
         # against the LES updraft). α_min is provisional.
         sgs_fidelity_updraft_coeff = FT(0.6),
         sgs_fidelity_updraft_min = FT(0.05),
+        # Exponents of the environment liquid fraction λ_env and saturation
+        # probability Φ(μ_S / σ_S) on the blend weight of the updraft rule:
+        # the rule acts on liquid, saturated environment cloud (stratocumulus,
+        # shallow cumulus) and leaves glaciated and subsaturated cells to the
+        # equilibrium rule. Calibrated in the coupled AMIP (August Sc-deck
+        # rsut gain per global rsut change; p_λ 1, p_S 0.5).
+        sgs_fidelity_updraft_phase_exponent = FT(1),
+        sgs_fidelity_updraft_saturation_exponent = FT(0.5),
         # Precipitation-fraction placement of rain and snow over the quadrature:
         # the fraction of the rain and snow on the precipitation shaft
         # (0 = uniform, 1 = all on the shaft). A uniform placement evaporates
@@ -918,6 +926,14 @@ function SGSQuadratureParameters(
     for (name, value) in (
         (:sgs_fidelity_updraft_coeff, parameters.sgs_fidelity_updraft_coeff),
         (:sgs_fidelity_updraft_min, parameters.sgs_fidelity_updraft_min),
+        (
+            :sgs_fidelity_updraft_phase_exponent,
+            parameters.sgs_fidelity_updraft_phase_exponent,
+        ),
+        (
+            :sgs_fidelity_updraft_saturation_exponent,
+            parameters.sgs_fidelity_updraft_saturation_exponent,
+        ),
         (:cloud_fraction_eps_rel, parameters.cloud_fraction_eps_rel),
         (
             :sgs_env_autoconversion_updraft_velocity_weight,
