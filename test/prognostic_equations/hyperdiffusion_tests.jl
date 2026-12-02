@@ -14,7 +14,7 @@ using ClimaComms
 ClimaComms.@import_required_backends
 import ClimaAtmos as CA
 import ClimaAtmos.Parameters as CAP
-import ClimaCore: Fields, MatrixFields, Spaces
+import ClimaCore: Fields, MatrixFields, Spaces, Topologies
 const TD = CA.TD
 
 include("../test_helpers.jl")
@@ -237,7 +237,9 @@ bitwise_equal(a, b) = all(parent(a) .=== parent(b))
         )
         # The named Laplacians are the fields that `ᶜ∇²` groups.
         @test p.hyperdiff.ᶜ∇²T === p.hyperdiff.ᶜ∇².T
-        @test keys(p.hyperdiff.hyperdiffusion_ghost_buffer) == keys(p.hyperdiff.ᶜ∇²)
+        @test p.hyperdiff.hyperdiffusion_ghost_buffer isa Topologies.MultiDSSBuffer
+        @test length(p.hyperdiff.hyperdiffusion_ghost_buffer.buffers) ==
+              length(p.hyperdiff.ᶜ∇²)
 
         # Perturb every input along all three dimensions, so that a Laplacian
         # read from the wrong component or level would not match.

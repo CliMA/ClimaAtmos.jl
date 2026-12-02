@@ -70,13 +70,16 @@ main
   `Chen2022` defaults used for rain and snow.
 - ![][badge-🚀performance] Hyperdiffusion computes all its Laplacians,
   including those of passive grid-scale and SGS tracers, in one slab loop
-  (`p.hyperdiff.ᶜ∇²` groups their fields), and the halo exchange of their DSS
-  runs while the horizontal advection tendencies are computed. Dry runs carry no
+  (`p.hyperdiff.ᶜ∇²` groups their fields), and one halo exchange for the DSS of
+  all of them runs while the horizontal advection tendencies are computed. Dry runs carry no
   `∇²q_tot_eff`, and only passive tracers have Laplacian fields. Results are
   bitwise unchanged.
-- ![][badge-🚀performance] The three horizontal-gradient invariants of
-  `set_covariance_cache_and_cloud_fraction!` are DSSed in one
-  `Spaces.weighted_dss!` call. Results are bitwise unchanged.
+- ![][badge-🚀performance] The DSS of the state (`Y.c` and `Y.f`), of the
+  hyperdiffusion Laplacians, and of the three horizontal-gradient invariants of
+  `set_covariance_cache_and_cloud_fraction!` each sends one message per
+  neighboring process, using the multi-field DSS buffers of ClimaCore 1.1
+  (`Spaces.create_dss_buffer(field1, field2, ...)`). `p.ghost_buffer` is one
+  `Topologies.MultiDSSBuffer` for `Y.c` and `Y.f`. Results are bitwise unchanged.
 - ![][badge-💥breaking] `Jacobian(alg, Y, atmos)` allocates its two state-sized
   Krylov work vectors (`ΔY_krylov`, `R_krylov`) only with the new keyword
   `krylov = true`, which defaults to `false`. Code that constructs a `Jacobian`

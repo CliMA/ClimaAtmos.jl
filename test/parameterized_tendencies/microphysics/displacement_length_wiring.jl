@@ -13,7 +13,7 @@ import ClimaComms
 ClimaComms.@import_required_backends
 import ClimaAtmos as CA
 import ClimaAtmos.Parameters as CAP
-import ClimaCore: Fields, Spaces
+import ClimaCore: Fields, Spaces, Topologies
 
 include("../../test_helpers.jl")
 
@@ -131,8 +131,8 @@ end
     @test !any(q′q′[binds] .≈ bound_gm[binds])
 end
 
-@noinline _alloc_batched_hgrad_dss!(ᶜinv_q, ᶜinv_θ, ᶜinv_θq, b1, b2, b3) =
-    @allocated Spaces.weighted_dss!(ᶜinv_q => b1, ᶜinv_θ => b2, ᶜinv_θq => b3)
+@noinline _alloc_batched_hgrad_dss!(ᶜinv_q, ᶜinv_θ, ᶜinv_θq, buffer) =
+    @allocated Spaces.weighted_dss!((ᶜinv_q, ᶜinv_θ, ᶜinv_θq) => buffer)
 
 @testset "Batched 3D horizontal-gradient-invariant DSS parity and 0 B allocations" begin
     for FT in (Float32, Float64)
@@ -164,8 +164,7 @@ end
         (; Y, p, simulation) = generate_test_simulation(config)
         @test CA.do_dss(axes(Y.c))
         @test !isnothing(p.scratch.ᶜscalar_dss_buffer)
-        @test !isnothing(p.scratch.ᶜscalar_dss_buffer_2)
-        @test !isnothing(p.scratch.ᶜscalar_dss_buffer_3)
+        @test p.scratch.ᶜinvariants_dss_buffer isa Topologies.MultiDSSBuffer
 
         ᶜcoord = Fields.coordinate_field(Y.c)
         ᶜpert_q = @. FT(1) +
@@ -207,18 +206,9 @@ end
         @test all(parent(ᶜinv_θq) .=== parent(ref_θq))
 
         if Base.JLOptions().check_bounds != 1
-            b1 = p.scratch.ᶜscalar_dss_buffer
-            b2 = p.scratch.ᶜscalar_dss_buffer_2
-            b3 = p.scratch.ᶜscalar_dss_buffer_3
-            _alloc_batched_hgrad_dss!(ᶜinv_q, ᶜinv_θ, ᶜinv_θq, b1, b2, b3)
-            @test _alloc_batched_hgrad_dss!(
-                ᶜinv_q,
-                ᶜinv_θ,
-                ᶜinv_θq,
-                b1,
-                b2,
-                b3,
-            ) == 0
+            buffer = p.scratch.ᶜinvariants_dss_buffer
+            _alloc_batched_hgrad_dss!(ᶜinv_q, ᶜinv_θ, ᶜinv_θq, buffer)
+            @test _alloc_batched_hgrad_dss!(ᶜinv_q, ᶜinv_θ, ᶜinv_θq, buffer) == 0
         end
     end
 end

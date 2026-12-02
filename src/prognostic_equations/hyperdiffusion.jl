@@ -35,8 +35,9 @@ Allocate the cache fields that hold the DSSed Laplacians (`∇²`) used by the
 hyperdiffusion tendencies.
 
 Returns an empty `NamedTuple` when `atmos.hyperdiff` is `nothing`. Otherwise
-allocates one field per Laplacian, and a DSS buffer for each
-(`hyperdiffusion_ghost_buffer`) when the space requires DSS. The `NamedTuple`
+allocates one field per Laplacian and, when the space requires DSS, one DSS
+buffer for all of them (`hyperdiffusion_ghost_buffer`), so that their halo
+exchange sends one message per neighboring process. The `NamedTuple`
 `ᶜ∇²` groups the fields, so that one slab loop fills them and the DSS runs over
 all of them, and each field is also a cache entry of its own: `ᶜ∇²u`, the energy-split
 fields `ᶜ∇²T`, `ᶜ∇²Φ`, and, when `ρq_tot` is prognostic, `ᶜ∇²q_tot_eff`
@@ -123,7 +124,7 @@ function hyperdiffusion_cache(Y, ::Hyperdiffusion, turbconv_model)
     if do_dss(axes(Y.c))
         quantities = (;
             quantities...,
-            hyperdiffusion_ghost_buffer = map(Spaces.create_dss_buffer, ᶜ∇²),
+            hyperdiffusion_ghost_buffer = Spaces.create_dss_buffer(values(ᶜ∇²)...),
         )
     end
     # Per-updraft scratch, not DSSed: the coefficients and tendencies that the
@@ -268,16 +269,12 @@ end
     start_hyperdiffusion_dss!(p)
 
 Start the DSS of every Laplacian field of `p.hyperdiff.ᶜ∇²`: fill the send
-buffers and post the halo exchanges. `finish_hyperdiffusion_dss!` completes it.
+buffer and post one halo exchange for all fields. `finish_hyperdiffusion_dss!` completes it.
 Requires a space that needs DSS. Returns `nothing`.
 """
 function start_hyperdiffusion_dss!(p)
     (; ᶜ∇², hyperdiffusion_ghost_buffer) = p.hyperdiff
-    unrolled_foreach(
-        Spaces.weighted_dss_start!,
-        values(ᶜ∇²),
-        values(hyperdiffusion_ghost_buffer),
-    )
+    Spaces.weighted_dss_start!(values(ᶜ∇²), hyperdiffusion_ghost_buffer)
     return nothing
 end
 
@@ -290,10 +287,8 @@ values. Returns `nothing`.
 """
 function finish_hyperdiffusion_dss!(p)
     (; ᶜ∇², hyperdiffusion_ghost_buffer) = p.hyperdiff
-    ᶜ∇²s = values(ᶜ∇²)
-    buffers = values(hyperdiffusion_ghost_buffer)
-    unrolled_foreach(Spaces.weighted_dss_internal!, ᶜ∇²s, buffers)
-    unrolled_foreach(Spaces.weighted_dss_ghost!, ᶜ∇²s, buffers)
+    Spaces.weighted_dss_internal!(values(ᶜ∇²), hyperdiffusion_ghost_buffer)
+    Spaces.weighted_dss_ghost!(values(ᶜ∇²), hyperdiffusion_ghost_buffer)
     return nothing
 end
 

@@ -46,9 +46,9 @@ Perform a weighted Direct Stiffness Summation (DSS) on the center (`Y.c`) and fa
 
 DSS makes fields continuous across spectral-element boundaries by summing the
 contributions to degrees of freedom shared between elements, exchanging data
-between MPI ranks where needed. The ghost buffers `p.ghost_buffer.c` and
-`p.ghost_buffer.f`, created with `ClimaCore.Spaces.create_dss_buffer`, hold the
-communicated data. Nothing is done when `do_dss(axes(Y.c))` is `false`, as for a
+between MPI ranks where needed. The ghost buffer `p.ghost_buffer`, created with
+`ClimaCore.Spaces.create_dss_buffer(Y.c, Y.f)`, holds the communicated data of
+both components, which share one halo exchange. Nothing is done when `do_dss(axes(Y.c))` is `false`, as for a
 single-column or finite-difference-only space.
 
 `t` is unused; it is present because `ClimaTimeSteppers` calls this as its `dss!`
@@ -58,7 +58,7 @@ See also `ClimaCore.Spaces.weighted_dss!`, the underlying `ClimaCore` function.
 """
 NVTX.@annotate function dss!(Y, p, t)
     if do_dss(axes(Y.c))
-        Spaces.weighted_dss!(Y.c => p.ghost_buffer.c, Y.f => p.ghost_buffer.f)
+        Spaces.weighted_dss!((Y.c, Y.f) => p.ghost_buffer)
     end
     return nothing
 end

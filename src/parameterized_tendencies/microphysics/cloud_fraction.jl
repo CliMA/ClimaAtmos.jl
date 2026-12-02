@@ -49,7 +49,7 @@ function set_covariance_cache_and_cloud_fraction!(Y, p)
     # they depend only on `(ᶜq_tot_nonneg, ᶜθ_li)`, which are fixed during
     # Picard. The invariants of `hgrad_invariant!` for q_tot and θ_li and the
     # cross invariant of `hgrad_cross_invariant!` for (θ_li, q_tot) are computed
-    # in one slab loop and then DSSed. The slab loop requests the shared memory
+    # in one slab loop and then DSSed with one halo exchange. The slab loop requests the shared memory
     # of the `:medium` level, which its lumped restrictions need, so that it is
     # not first compiled without it.
     if uses_hgrad
@@ -67,16 +67,9 @@ function set_covariance_cache_and_cloud_fraction!(Y, p)
             @. ᶜinv_θ = lumpedₕ(norm_sqr(ᶜ∇θ))
             @. ᶜinv_θq = lumpedₕ(dot(Geometry.Contravariant12Vector(ᶜ∇θ), ᶜ∇q))
         end
-        buf1 = p.scratch.ᶜscalar_dss_buffer
-        if !isnothing(buf1)
-            buf2 = p.scratch.ᶜscalar_dss_buffer_2
-            buf3 = p.scratch.ᶜscalar_dss_buffer_3
-            Spaces.weighted_dss!(
-                ᶜinv_q => buf1,
-                ᶜinv_θ => buf2,
-                ᶜinv_θq => buf3,
-            )
-        end
+        buffer = p.scratch.ᶜinvariants_dss_buffer
+        isnothing(buffer) ||
+            Spaces.weighted_dss!((ᶜinv_q, ᶜinv_θ, ᶜinv_θq) => buffer)
     end
 
     if p.atmos.numerics.reproducible_restart
