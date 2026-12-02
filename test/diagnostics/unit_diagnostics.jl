@@ -1026,7 +1026,6 @@ end
     @test all(<(0), parent(pr_en))
     @test Array(parent(pr_up) .+ parent(pr_en)) ≈ Array(parent(pr_tot))
 
-    p_pr.scratch.updraft_1m_tendency_is_stale[] = true
     p_pr.scratch.implicit_1m_tendency_is_stale[] = true
     prprod_up = copy(getdiag("prprod1mup").compute(Y_pr, p_pr, 0))
     prprod_en = copy(getdiag("prprod1men").compute(Y_pr, p_pr, 0))
