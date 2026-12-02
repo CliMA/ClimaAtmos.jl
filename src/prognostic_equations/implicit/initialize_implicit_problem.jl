@@ -79,7 +79,13 @@ For `PrognosticEDMFX`:
     increment, so that the environment keeps its stage-entering values
     (`warm_start_grid_mean_tracers!`).
 
-All of this only sets the initial guess: the Newton residual is unchanged.
+ 6. For `EquilibriumMicrophysics0M`, re-evaluate the updraft precipitation
+    removal `ᶜmp_tendencyʲs` at the predicted drafts with the stage window
+    `dtγ` (`refresh_updraft_microphysics_tendency!`). The Newton residual
+    applies this rate frozen through the stage.
+
+Steps 1–5 only set the initial guess. Step 6 sets the frozen 0M updraft rate
+that the Newton residual reads.
 """
 NVTX.@annotate function initialize_implicit_stage_problem!(Y, p, dtγ)
     reset_precip_stage_accumulator!(p)
@@ -105,6 +111,7 @@ NVTX.@annotate function initialize_implicit_stage_problem!(Y, p, dtγ)
     predict_sgs_ρa!(Y, p, dtγ)
     predict_sgs_tracers!(Y, p, dtγ)
     warm_start_grid_mean_tracers!(Y, p)
+    refresh_updraft_microphysics_tendency!(Y, p, dtγ)
     return nothing
 end
 

@@ -1593,22 +1593,22 @@ function set_microphysics_tendency_cache!(Y, p, ::EquilibriumMicrophysics0M, _)
     return nothing
 end
 
-function set_microphysics_tendency_cache!(
-    Y, p, ::EquilibriumMicrophysics0M, tm::PrognosticEDMFX,
-)
+"""
+    set_updraft_0m_tendency_cache!(Y, p, tm, dt)
+
+Evaluate the 0-moment precipitation removal `ᶜmp_tendencyʲs` of every updraft
+at the draft thermodynamics in `p.precomputed` (`ᶜρʲs`, `ᶜTʲs`, and the phase
+partition), with the updraft precipitation timescale and the removal limited
+over `dt`. Returns `nothing`.
+"""
+function set_updraft_0m_tendency_cache!(Y, p, tm::PrognosticEDMFX, dt)
     (; ᶜΦ) = p.core
-    (; dt) = p
-    (; ᶜp) = p.precomputed
-
-    (; ᶜmp_tendencyʲs, ᶜmp_tendency⁰) = p.precomputed
+    (; ᶜmp_tendencyʲs) = p.precomputed
     (; ᶜρʲs, ᶜTʲs, ᶜq_tot_nonnegʲs, ᶜq_liqʲs, ᶜq_iceʲs) = p.precomputed
-    (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = p.precomputed
-
     thp = CAP.thermodynamics_params(p.params)
     cm0 = CAP.microphysics_0m_params(p.params)
     # Updraft (convective) condensate precipitates with its own timescale.
     cm0_up = CMP.Microphysics0MParams(; precip = cm0.precip_updraft)
-
     DataLayouts.foreach_point(
         ᶜmp_tendencyʲs,
         ᶜρʲs,
@@ -1626,6 +1626,46 @@ function set_microphysics_tendency_cache!(
             )
         end
     end
+    return nothing
+end
+
+"""
+    refresh_updraft_microphysics_tendency!(Y, p, dtγ)
+
+Re-evaluate the frozen updraft microphysics tendency `ᶜmp_tendencyʲs` at the
+Newton initial guess of an implicit stage. Only `EquilibriumMicrophysics0M`
+with `PrognosticEDMFX` needs this: it has no prognostic draft condensate, so
+its updraft precipitation removal is a function of the draft `mse` and `q_tot`
+alone, and the rate of the last `cache!` call belongs to drafts that the
+predictor has since transported up the column. The 1M and 2M rates act on
+prognostic condensate, and their implicit part is re-evaluated at every Newton
+iterate (`ensure_1m_tendencies!`). Returns `nothing`.
+"""
+refresh_updraft_microphysics_tendency!(Y, p, dtγ) =
+    refresh_updraft_microphysics_tendency!(
+        Y, p, dtγ, p.atmos.microphysics_model, p.atmos.turbconv_model,
+    )
+refresh_updraft_microphysics_tendency!(Y, p, dtγ, _, _) = nothing
+function refresh_updraft_microphysics_tendency!(
+    Y, p, dtγ, ::EquilibriumMicrophysics0M, tm::PrognosticEDMFX,
+)
+    set_prognostic_edmf_precomputed_quantities_draft_thermo!(Y, p)
+    set_updraft_0m_tendency_cache!(Y, p, tm, dtγ)
+    return nothing
+end
+
+function set_microphysics_tendency_cache!(
+    Y, p, ::EquilibriumMicrophysics0M, tm::PrognosticEDMFX,
+)
+    (; ᶜΦ) = p.core
+    (; dt) = p
+    (; ᶜp) = p.precomputed
+    (; ᶜmp_tendencyʲs, ᶜmp_tendency⁰) = p.precomputed
+    (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = p.precomputed
+    thp = CAP.thermodynamics_params(p.params)
+    cm0 = CAP.microphysics_0m_params(p.params)
+
+    set_updraft_0m_tendency_cache!(Y, p, tm, dt)
 
     ### Environment contribution with/without quadrature sampling.
     eps_FT = eps(eltype(thp))
