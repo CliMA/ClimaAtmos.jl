@@ -246,7 +246,8 @@ end
 Map a YAML frequency string (`"stage"`, `"step"`, `"dss"`) to the matching
 ClimaTimeSteppers `UpdateSignalHandler` for `ClimaODEFunction`'s
 `update_constrain_state` field. `"dss"` fires `constrain_state!` at every
-`dss!` site (including pre-implicit and post-`initialize_imp!` DSSes).
+`dss!` site (including the pre-implicit DSS and, when `initialize_imp!` is
+registered, the DSS after it; see `initialize_implicit_stage_hook`).
 """
 function update_constrain_state_signal_handler(freq_str)
     if freq_str == "stage"
@@ -273,7 +274,7 @@ Passes the tendency and stage hooks to a `ClimaODEFunction`: the explicit and
 limited tendencies, the implicit tendency with its Jacobian (both replaced by
 `fully_explicit_tendency!` when `prescribed_flow` is set, so sound waves are not
 treated implicitly), the implicit-stage initializer
-(`initialize_implicit_stage_problem!`), the cache and implicit-cache updates,
+(`initialize_implicit_stage_hook`), the cache and implicit-cache updates,
 the limiter, DSS, and the state constraints. The cache and constraint update
 frequencies come from `update_cache_signal_handler` and
 `update_constrain_state_signal_handler`.
@@ -341,7 +342,7 @@ function args_integrator(Y, p, tspan, ode_algo, callback,
             update_constrain_state = update_constrain_state_signal_handler(
                 update_constrain_state_every,
             ),
-            initialize_imp! = initialize_implicit_stage_problem!,
+            initialize_imp! = initialize_implicit_stage_hook(p),
         )
     end
     problem = CTS.ODEProblem(tendency_function, Y, tspan, p)

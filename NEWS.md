@@ -3,6 +3,16 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-🚀performance] Models without `PrognosticEDMFX` or the
+  stage-weighted precipitation accumulator (dry and 0-moment microphysics)
+  register no `initialize_imp!` stage hook
+  (`initialize_implicit_stage_hook`), so ClimaTimeSteppers applies one state DSS
+  per implicit stage fewer (3 of 10 per `ARS343` step), and one
+  `constrain_state!` fewer with `update_constrain_state_every = "dss"`. Results
+  with horizontal DSS change at roundoff, and by more where
+  `TracerNonnegativityElementConstraint` limits tracers at the pre-implicit DSS
+  (`"dss"`) or before an implicit first stage (`SSP222`, `SSP322`, `SSP332`,
+  `SSP433`), as the Newton solve then starts from the limited state.
 - ![][badge-🔥behavioralΔ] The `tas` diagnostic (near-surface air temperature)
   is the air temperature 2 m above the apparent sink for heat, reconstructed
   from the Monin-Obukhov profiles of the surface flux solve with

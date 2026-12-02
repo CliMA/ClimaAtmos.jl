@@ -72,6 +72,7 @@ if TEST_GROUP in ("dynamics", "all")
     @safetestset "Consistent energy and water transport" begin @time include("prognostic_equations/consistent_transport_tests.jl") end
     @safetestset "Deferred 1M tendencies" begin @time include("prognostic_equations/deferred_1m_tendency_tests.jl") end
     @safetestset "Surface precipitation budget" begin @time include("prognostic_equations/surface_precipitation_budget_tests.jl") end
+    @safetestset "Implicit stage hook" begin @time include("prognostic_equations/implicit_stage_hook_tests.jl") end
     @safetestset "Vertical diffusion tendency" begin @time include("prognostic_equations/vertical_diffusion_tests.jl") end
 
     # Conservation tests
