@@ -241,6 +241,45 @@ add_diagnostic_variable!(short_name = "cliup", units = "kg kg^-1",
 )
 
 ###
+# Updraft (convective) precipitation (2d)
+###
+compute_prup(state, cache, time) = compute_prup(state, cache, time,
+    cache.atmos.microphysics_model, cache.atmos.turbconv_model,
+)
+compute_prup(_, _, _, _, _) =
+    error_diagnostic_variable("Can only compute updraft precipitation \
+                               with 0M microphysics and with PrognosticEDMFX")
+
+function compute_prup(state, cache, _,
+    ::EquilibriumMicrophysics0M, turbconv_model::PrognosticEDMFX,
+)
+    (; ᶜmp_tendencyʲs) = cache.precomputed
+    ᶜρ_dq_tot_dtʲs = cache.scratch.ᶜtemp_scalar
+    @. ᶜρ_dq_tot_dtʲs = 0
+    for j in 1:n_mass_flux_subdomains(turbconv_model)
+        @. ᶜρ_dq_tot_dtʲs +=
+            state.c.sgsʲs.:($$j).ρa * ᶜmp_tendencyʲs.:($$j).dq_tot_dt
+    end
+    out = cache.scratch.ᶠtemp_field_level
+    Operators.column_integral_definite!(out, ᶜρ_dq_tot_dtʲs)
+    return out
+end
+
+add_diagnostic_variable!(short_name = "prup", units = "kg m^-2 s^-1",
+    long_name = "Updraft Precipitation",
+    comments = """
+    Column integral of the 0-moment precipitation sink of all updrafts,
+    sum over j of ρaʲ dq_totʲ/dt: the gross updraft (convective) production,
+    before below-cloud evaporation. Same sign convention as `pr`
+    (upward-positive, so negative when it precipitates). `pr` is net of
+    below-cloud evaporation, so the gross environment (stratiform) production
+    is `pr - prevap - prup` with `precipitation_evaporation_0m` on and
+    `pr - prup` with it off.
+    """,
+    compute = compute_prup,
+)
+
+###
 # Updraft rain water specific humidity and number mixing ratio (3d)
 ###
 compute_husraup(state, cache, time) = compute_husraup(state, cache, time,
@@ -313,14 +352,12 @@ compute_entr(state, cache, time) =
 compute_entr(_, _, _, turbconv_model) = error_diagnostic_variable("entr", turbconv_model)
 
 function compute_entr(state, cache, _, ::PrognosticEDMFX)
-    (; ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs, ᶜarea_bounding_entr_detrʲs, ᶜuʲs) =
-        cache.precomputed
+    (; ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs, ᶜuʲs) = cache.precomputed
     ᶜlg = Fields.local_geometry_field(state.c)
     return @. lazy(
         compute_entrainment(
             ᶜentr_vel_scaleʲs.:1,
             ᶜentr_nonvel_rateʲs.:1,
-            ᶜarea_bounding_entr_detrʲs.:1,
             get_physical_w(ᶜuʲs.:1, ᶜlg),
         ),
     )
@@ -354,7 +391,7 @@ compute_detr(state, cache, time) =
 compute_detr(_, _, _, turbconv_model) = error_diagnostic_variable("detr", turbconv_model)
 
 function compute_detr(state, cache, _, ::PrognosticEDMFX)
-    (; ᶜρ_diffʲs, ᶜρʲs, ᶜarea_bounding_entr_detrʲs) = cache.precomputed
+    (; ᶜρ_diffʲs, ᶜρʲs) = cache.precomputed
     (; ᶠgradᵥ_ᶜΦ) = cache.core
     turbconv_params = CAP.turbconv_params(cache.params)
     entr_detr_buoy_inv_tau_max = CAP.entr_detr_buoy_inv_tau_max(turbconv_params)
@@ -387,7 +424,6 @@ function compute_detr(state, cache, _, ::PrognosticEDMFX)
             ρaʲ,
             ᶜbuoy_inv_time_scale,
             ᶜdivᵥ(ᶠbottom_bias_zero_bot(ρaʲ) * u₃ʲ),
-            ᶜarea_bounding_entr_detrʲs.:1,
             detr_model,
         ),
     )

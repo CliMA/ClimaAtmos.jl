@@ -8,11 +8,36 @@ import CloudMicrophysics as CM
 import StaticArrays as SA
 
 """
+    create_toml_dict(FT; override_file = nothing)
+
+Build a ClimaParams dictionary for `FT` from the ClimaParams defaults, then
+`Parameters.DEFAULT_PARAMS_FILEPATH`, then `override_file` (a path or a `Dict`).
+
+Only `override_file` counts as overrides, so `strict_params` does not flag the
+ClimaAtmos defaults a run does not use.
+
+# Examples
+
+```julia
+import ClimaAtmos as CA
+toml_dict = CA.create_toml_dict(Float64; override_file = "my_parameters.toml")
+params = CA.ClimaAtmosParameters(toml_dict)
+```
+"""
+function create_toml_dict(::Type{FT}; override_file = nothing) where {FT}
+    # Workaround because ClimaParams doesn't allow layering param dicts
+    defaults =
+        CP.create_toml_dict(FT; override_file = CAP.DEFAULT_PARAMS_FILEPATH).data
+    return CP.create_toml_dict(FT; override_file, default_file = defaults)
+end
+
+"""
     ClimaAtmosParameters(::Type{FT})
     ClimaAtmosParameters(
         toml_dict;
         microphysics_model = nothing,
         implicit_microphysics = true,
+        precipitation_evaporation_0m = false,
         has_non_orographic_gw = false,
         has_orographic_gw = false,
         has_beres_source = false,
@@ -20,10 +45,10 @@ import StaticArrays as SA
 
 Construct the parameter set for a ClimaAtmos configuration.
 
-Every value is read from a ClimaParams TOML dictionary. The `FT` method builds
-the default dictionary for that float type; the `toml_dict` method takes a
+Every value is read from a ClimaParams TOML dictionary. The `FT` method uses
+`create_toml_dict(FT)`; the `toml_dict` method takes a
 dictionary that may already carry overrides, e.g. one created with
-`CP.create_toml_dict(FT; override_file)` from a run or calibration TOML. An
+`create_toml_dict(FT; override_file)` from a run or calibration TOML. An
 override therefore reaches every parameter set through the same dictionary, and
 the sub-parameter sets of Thermodynamics, CloudMicrophysics, SurfaceFluxes,
 RRTMGP, and Insolation are constructed from it here.
@@ -48,6 +73,9 @@ set is loaded only when its flag is `true`. Passing `microphysics_model = nothin
     `default_config.yml`'s `implicit_microphysics: true`, so direct
     constructor calls (e.g. in `test/parameter_tests.jl`) agree with the
     config-driven path.
+  - `precipitation_evaporation_0m = false`: Build the parameters of the
+    below-cloud evaporation of the 0-moment precipitation flux (config key
+    `precipitation_evaporation_0m`); see `microphysics_0m_parameters`.
   - `has_non_orographic_gw = false`: Load the non-orographic gravity-wave
     parameters.
   - `has_orographic_gw = false`: Load the orographic gravity-wave parameters.
@@ -65,12 +93,13 @@ params = CA.ClimaAtmosParameters(Float64)
 ```
 """
 ClimaAtmosParameters(::Type{FT}; kwargs...) where {FT <: AbstractFloat} =
-    ClimaAtmosParameters(CP.create_toml_dict(FT); kwargs...)
+    ClimaAtmosParameters(create_toml_dict(FT); kwargs...)
 
 function ClimaAtmosParameters(
     toml_dict::TD;
     microphysics_model = nothing,
     implicit_microphysics::Bool = true,
+    precipitation_evaporation_0m::Bool = false,
     has_non_orographic_gw::Bool = false,
     has_orographic_gw::Bool = false,
     has_beres_source::Bool = false,
@@ -105,13 +134,17 @@ function ClimaAtmosParameters(
     microphysics_cloud_params = cloud_parameters(toml_dict)
     MPC = typeof(microphysics_cloud_params)
 
-    microphysics_0m_params = CM.Parameters.Microphysics0MParams(toml_dict)
+    microphysics_0m_params = microphysics_0m_parameters(
+        toml_dict;
+        microphysics_model,
+        precipitation_evaporation_0m,
+    )
     # Two 1M parameter sets: `bulk` carries the user's process choices for CM
-    # BMT; `implicit` carries ONLY `cloud_liquid_formation` and
-    # `cloud_ice_formation` (all other processes nulled) so a second CM BMT
-    # call isolates the condensation / sublimation tendency the implicit stage
-    # treats separately. `implicit_microphysics` moves the two formation
-    # options from `bulk` to `implicit`.
+    # BMT; `implicit` carries only `cloud_liquid_formation`, `cloud_ice_formation`,
+    # `rain_condensation_evaporation`, and `snow_deposition_sublimation` (all
+    # other processes nulled) so a second CM BMT call isolates the implicit
+    # condensation / sublimation tendency. `implicit_microphysics` moves those
+    # four options from `bulk` to `implicit`.
     _mp1m_opts = microphysics_1m_options(microphysics_model)
     _clf =
         microphysics_model isa NonEquilibriumMicrophysics1M ?
@@ -121,17 +154,33 @@ function ClimaAtmosParameters(
         microphysics_model isa NonEquilibriumMicrophysics1M ?
         microphysics_model.processes.cloud_ice_formation :
         CM.Parameters.ConstantTimescale()
+    _rce =
+        microphysics_model isa NonEquilibriumMicrophysics1M ?
+        microphysics_model.processes.rain_condensation_evaporation :
+        CM.Parameters.RainEvaporation()
+    _sds =
+        microphysics_model isa NonEquilibriumMicrophysics1M ?
+        microphysics_model.processes.snow_deposition_sublimation :
+        CM.Parameters.DepositionAndSublimation()
+    _vr =
+        microphysics_model isa NonEquilibriumMicrophysics1M ?
+        microphysics_model.processes.vapor_relaxation :
+        CM.Parameters.JointVaporRelaxation()
     _bulk_clf, _implicit_clf = _split_formation(_clf, implicit_microphysics)
     _bulk_cif, _implicit_cif = _split_formation(_cif, implicit_microphysics)
+    _bulk_rce, _implicit_rce = _split_formation(_rce, implicit_microphysics)
+    _bulk_sds, _implicit_sds = _split_formation(_sds, implicit_microphysics)
     microphysics_1m_params = microphys_1m_parameters(
         toml_dict;
         _mp1m_opts...,
         cloud_liquid_formation = _bulk_clf,
         cloud_ice_formation = _bulk_cif,
+        rain_condensation_evaporation = _bulk_rce,
+        snow_deposition_sublimation = _bulk_sds,
     )
     # Null out every other process on the implicit set so CM BMT with this
-    # set returns only the cond/subl contribution. Explicitly list the other
-    # processes rather than merging options to keep the implicit kernel's
+    # set returns only the cond/evap/subl contribution. Explicitly list the
+    # other processes rather than merging options to keep the implicit kernel's
     # output narrow regardless of `_mp1m_opts`.
     microphysics_1m_implicit_params = microphys_1m_parameters(
         toml_dict;
@@ -141,14 +190,15 @@ function ClimaAtmosParameters(
         cloud_liquid_freezing = nothing,
         rain_autoconversion = nothing,
         snow_autoconversion = nothing,
-        rain_condensation_evaporation = nothing,
-        snow_deposition_sublimation = nothing,
+        rain_condensation_evaporation = _implicit_rce,
+        snow_deposition_sublimation = _implicit_sds,
         snow_melt = nothing,
         cloud_liquid_rain_accretion = nothing,
         cloud_liquid_snow_accretion = nothing,
         cloud_ice_rain_accretion = nothing,
         cloud_ice_snow_accretion = nothing,
         rain_snow_accretion = nothing,
+        vapor_relaxation = _vr,
     )
     microphysics_2m_params = microphys_2m_parameters(toml_dict)
     microphysics_2mp3_params = get_microphysics_2m_p3_parameters(toml_dict)
@@ -303,25 +353,91 @@ A `NamedTuple` with:
     parameters.
   - `N_cloud_liquid_droplets`: Prescribed cloud droplet number concentration
     [1/m³].
-  - `aml`: Aerosol-ML coefficients, see `aerosol_ml_parameters`.
+  - `aerosol_nd_reference_number`: Reference droplet number `N_0` [1/m³]
+    for `aerosol_N_cloud_liquid_droplets` (default `9.0e7`).
+  - `aerosol_nd_mass_exponent`: Power-law exponent `β_N` [-] on ambient
+    submicron CCN mass in `aerosol_N_cloud_liquid_droplets` (default `0.41`).
   - `activation`: `CloudMicrophysics` aerosol-activation parameters.
 """
 cloud_parameters(::Type{FT}) where {FT <: AbstractFloat} =
-    cloud_parameters(CP.create_toml_dict(FT))
+    cloud_parameters(create_toml_dict(FT))
 
-cloud_parameters(toml_dict::CP.ParamDict) = (;
-    liquid = CM.Parameters.CloudLiquid(toml_dict),
-    ice = CM.Parameters.CloudIce(toml_dict),
-    stokes = CM.Parameters.StokesRegimeVelType(toml_dict),
-    Ch2022 = CM.Parameters.Chen2022VelType(toml_dict),
-    N_cloud_liquid_droplets = CP.get_parameter_values(
-        toml_dict,
-        "prescribed_cloud_droplet_number_concentration",
-        "ClimaAtmos",
-    ).prescribed_cloud_droplet_number_concentration,
-    aml = aerosol_ml_parameters(toml_dict),
-    activation = CM.Parameters.AerosolActivationParameters(toml_dict),
+function cloud_parameters(toml_dict::CP.ParamDict)
+    FT = CP.float_type(toml_dict)
+    nd_defaults = (
+        aerosol_nd_reference_number = FT(9.0e7),
+        aerosol_nd_mass_exponent = FT(0.41),
+    )
+    nd_present = filter(collect(keys(nd_defaults))) do name
+        haskey(toml_dict.data, string(name))
+    end
+    nd_overrides =
+        isempty(nd_present) ? (;) :
+        CP.get_parameter_values(toml_dict, String.(nd_present), "ClimaAtmos")
+    nd_params = merge(nd_defaults, nd_overrides)
+    return (;
+        liquid = CM.Parameters.CloudLiquid(toml_dict),
+        ice = CM.Parameters.CloudIce(toml_dict),
+        stokes = CM.Parameters.StokesRegimeVelType(toml_dict),
+        Ch2022 = CM.Parameters.Chen2022VelType(toml_dict),
+        N_cloud_liquid_droplets = CP.get_parameter_values(
+            toml_dict,
+            "prescribed_cloud_droplet_number_concentration",
+            "ClimaAtmos",
+        ).prescribed_cloud_droplet_number_concentration,
+        nd_params.aerosol_nd_reference_number,
+        nd_params.aerosol_nd_mass_exponent,
+        activation = CM.Parameters.AerosolActivationParameters(toml_dict),
+    )
+end
+
+"""
+    microphysics_0m_parameters(
+        toml_dict;
+        microphysics_model = nothing,
+        precipitation_evaporation_0m = false,
+    )
+
+Build the `CloudMicrophysics` 0-moment parameter set, `CMP.Microphysics0MParams`.
+
+The below-cloud evaporation of the precipitation flux is a model option (config
+key `precipitation_evaporation_0m`): with `precipitation_evaporation_0m = false`
+the evaporation parameters are `nothing` and no `precipitation_evaporation_*`
+parameter is read. With `true` they are read from `toml_dict` (ClimaParams
+defaults unless overridden), and `precipitation_evaporation_coefficient` must
+be positive; otherwise this errors. The option applies only to
+`EquilibriumMicrophysics0M` and errors for any other `microphysics_model`
+(`nothing` is allowed).
+"""
+function microphysics_0m_parameters(
+    toml_dict;
+    microphysics_model = nothing,
+    precipitation_evaporation_0m::Bool = false,
 )
+    if precipitation_evaporation_0m && !(
+        isnothing(microphysics_model) ||
+        microphysics_model isa EquilibriumMicrophysics0M
+    )
+        error(
+            "`precipitation_evaporation_0m` applies only to \
+             `microphysics_model: \"0M\"` (got $(nameof(typeof(microphysics_model))))",
+        )
+    end
+    mp0 = CM.Parameters.Microphysics0MParams(
+        toml_dict;
+        with_evaporation = precipitation_evaporation_0m,
+    )
+    if precipitation_evaporation_0m && !(mp0.evaporation.k_E > 0)
+        error(
+            "`precipitation_evaporation_0m` is on, but \
+             `precipitation_evaporation_coefficient` = \
+             $(mp0.evaporation.k_E), which gives no evaporation; set a \
+             positive value [1/s] in the parameter TOML, or remove the \
+             entry to use the ClimaParams default",
+        )
+    end
+    return mp0
+end
 
 """
     microphysics_1m_options(microphysics_model)
@@ -364,7 +480,7 @@ microphys_1m_parameters(
     ::Type{FT};
     options_kwargs...,
 ) where {FT <: AbstractFloat} =
-    microphys_1m_parameters(CP.create_toml_dict(FT); options_kwargs...)
+    microphys_1m_parameters(create_toml_dict(FT); options_kwargs...)
 
 microphys_1m_parameters(
     toml_dict::CP.ParamDict;
@@ -381,7 +497,7 @@ Build the `CloudMicrophysics` 2-moment warm-rain parameter set, without ice.
 See `get_microphysics_2m_p3_parameters` for the variant that includes P3 ice.
 """
 microphys_2m_parameters(::Type{FT}) where {FT <: AbstractFloat} =
-    microphys_2m_parameters(CP.create_toml_dict(FT))
+    microphys_2m_parameters(create_toml_dict(FT))
 
 function microphys_2m_parameters(toml_dict::CP.ParamDict)
     CM.Parameters.Microphysics2MParams(toml_dict; with_ice = false)
@@ -401,7 +517,7 @@ scheme.
     `ClimaParams.create_toml_dict`.
 """
 get_microphysics_2m_p3_parameters(::Type{FT}) where {FT <: AbstractFloat} =
-    get_microphysics_2m_p3_parameters(CP.create_toml_dict(FT))
+    get_microphysics_2m_p3_parameters(create_toml_dict(FT))
 
 function get_microphysics_2m_p3_parameters(toml_dict::CP.ParamDict)
     CM.Parameters.Microphysics2MParams(toml_dict; with_ice = true)
@@ -434,29 +550,6 @@ function external_forcing_parameters(toml_dict)
         "gcmdriven_relaxation_maximum_height",
     ]
     return CP.get_parameter_values(toml_dict, efp_fields, "ClimaAtmos")
-end
-
-"""
-    aerosol_ml_parameters(toml_dict)
-
-Return the coefficients of the ML-based aerosol-activation correction as a
-`NamedTuple`: the calibration coefficients `α_dust`, `α_seasalt`, `α_SO4`, and
-`α_q_liq` [-], and the reference concentrations `c₀_dust`, `c₀_seasalt`,
-`c₀_SO4`, and `q₀_liq` [kg/kg]. The reference droplet number is the prescribed
-`N_cloud_liquid_droplets` of `cloud_parameters`.
-"""
-function aerosol_ml_parameters(toml_dict)
-    name_map = (;
-        :dust_calibration_coefficient => :α_dust,
-        :seasalt_calibration_coefficient => :α_seasalt,
-        :ammonium_sulfate_calibration_coefficient => :α_SO4,
-        :liquid_water_specific_humidity_calibration_coefficient => :α_q_liq,
-        :reference_dust_aerosol_mass_concentration => :c₀_dust,
-        :reference_seasalt_aerosol_mass_concentration => :c₀_seasalt,
-        :reference_ammonium_sulfate_mass_concentration => :c₀_SO4,
-        :reference_liquid_water_specific_humidity => :q₀_liq,
-    )
-    return CP.get_parameter_values(toml_dict, name_map, "ClimaAtmos")
 end
 
 """
@@ -541,15 +634,13 @@ TurbulenceConvectionParameters(
     ::Type{FT},
     overrides = NamedTuple(),
 ) where {FT <: AbstractFloat} =
-    TurbulenceConvectionParameters(CP.create_toml_dict(FT), overrides)
+    TurbulenceConvectionParameters(create_toml_dict(FT), overrides)
 
 function TurbulenceConvectionParameters(
     toml_dict::CP.ParamDict,
     overrides = NamedTuple(),
 )
     name_map = (;
-        :min_area_limiter_scale => :min_area_limiter_scale,
-        :max_area_limiter_scale => :max_area_limiter_scale,
         :mixing_length_tke_surf_scale => :tke_surf_scale,
         :mixing_length_tke_surf_flux_coeff => :tke_surf_flux_coeff,
         :mixing_length_Ri_crit => :Ri_crit,
@@ -595,6 +686,22 @@ function TurbulenceConvectionParameters(
     FT = CP.float_type(toml_dict)
     provisional_defaults = (;
         edmfx_updraft_kh_diffusion_factor = FT(1),
+        # Tail entrainment (`tail_entrainment_increments`): the dynamical
+        # entrainment draws the upper half, in moist static energy, of the
+        # environment; fraction 1 = environment-mean air.
+        edmf_tail_entr_fraction = FT(0.5),
+        # Weight of the clear part of the environment in the updraft buoyancy
+        # reference density (`set_updraft_reference_density_excess!`): 0 = the
+        # grid-mean density, 1 = the clear-fraction blend.
+        edmf_buoyancy_clear_env_weight = FT(1),
+        # Subsaturation term of the `InvZEntrainment` dynamical entrainment
+        # (`subsaturation_entrainment_inv_length`); coefficient 0 = off.
+        entr_subsat_coeff = FT(0),
+        entr_subsat_power = FT(2),
+        turb_entr_height_scale = FT(0),
+        turb_entr_tke_coeff = FT(0),
+        pressure_drag_plume_radius_slope = FT(0),
+        pressure_drag_plume_radius_max = FT(0),
     )
     provisional_present = filter(collect(keys(provisional_defaults))) do name
         haskey(toml_dict.data, string(name))
@@ -608,7 +715,31 @@ function TurbulenceConvectionParameters(
         )
     parameters =
         merge(parameters, provisional_defaults, provisional_params, overrides)
+    f_tail = parameters.edmf_tail_entr_fraction
+    # The entrained air is the mean of a nonempty top fraction of the
+    # environment, at most all of it.
+    0 < f_tail <= 1 || throw(
+        ArgumentError("edmf_tail_entr_fraction must lie in (0, 1]; got $f_tail"),
+    )
+    f_ev = parameters.edmf_buoyancy_clear_env_weight
+    0 <= f_ev <= 1 || throw(
+        ArgumentError("edmf_buoyancy_clear_env_weight must lie in [0, 1]; got $f_ev"),
+    )
+    (; entr_subsat_coeff, entr_subsat_power) = parameters
+    entr_subsat_coeff >= 0 || throw(
+        ArgumentError("entr_subsat_coeff must be nonnegative; got $entr_subsat_coeff"),
+    )
+    # A power below one gives the humidity factor an infinite derivative where
+    # the draft and environment humidities meet.
+    entr_subsat_power >= 1 || throw(
+        ArgumentError("entr_subsat_power must be at least 1; got $entr_subsat_power"),
+    )
     parameters = to_svec(parameters)
+    # Held in the type, which keeps it out of GPU kernel arguments.
+    parameters = merge(
+        parameters,
+        (; cloud_fraction_param_vec = Val(parameters.cloud_fraction_param_vec)),
+    )
     VFT1 = typeof(parameters.entr_param_vec)
     VFT2 = typeof(parameters.turb_entr_param_vec)
     VTF3 = typeof(parameters.cloud_fraction_param_vec)
@@ -626,8 +757,8 @@ provisional parameters (the cloud-species timescale switch, the
 displacement-closure scales, the precipitation placement and the radiative
 condensate inhomogeneity) take the defaults set here and are read from
 `toml_dict` only when a run or calibration TOML defines them; the provisional
-default of `sgs_variance_horizontal_scale_factor` supersedes its ClimaParams
-value the same way.
+defaults of `sgs_variance_horizontal_scale_factor` and `cloud_fraction_eps_rel`
+supersede their ClimaParams values the same way.
 
 `overrides` is merged last, so it wins over both the TOML values and the
 defaults above.
@@ -636,7 +767,7 @@ SGSQuadratureParameters(
     ::Type{FT},
     overrides = NamedTuple(),
 ) where {FT <: AbstractFloat} =
-    SGSQuadratureParameters(CP.create_toml_dict(FT), overrides)
+    SGSQuadratureParameters(create_toml_dict(FT), overrides)
 
 function SGSQuadratureParameters(
     toml_dict::CP.ParamDict,
@@ -662,9 +793,10 @@ function SGSQuadratureParameters(
     # Provisional parameters: defaults set here ahead of ClimaParams. Each is
     # read from the run/calibration toml when defined there and otherwise
     # falls back to the default below, which for a parameter that ClimaParams
-    # already defines (`sgs_variance_horizontal_scale_factor`) supersedes the
-    # ClimaParams default. Such a parameter is kept out of `name_map`, so the
-    # parameter log does not record the superseded ClimaParams value.
+    # already defines (`sgs_variance_horizontal_scale_factor`,
+    # `cloud_fraction_eps_rel`) supersedes the ClimaParams default. Such a
+    # parameter is kept out of `name_map`, so the parameter log does not
+    # record the superseded ClimaParams value.
     # TODO: promote each default to ClimaParams (and the name_map above) once
     # it has been calibrated, and remove it from this block.
     provisional_defaults = (;
@@ -673,7 +805,13 @@ function SGSQuadratureParameters(
         # `condensation_evaporation_timescale` and
         # `sublimation_deposition_timescale`; zero uses the per-cell 1M
         # relaxation times (`cloud_species_relaxation_time`).
-        sgs_cloud_species_constant_timescales = FT(0),
+        sgs_cloud_species_constant_timescales = FT(1),
+        # Weight [-] of the mean updraft velocity and velocity [m/s] of
+        # detrained condensate in the `Kessler1M` autoconversion velocity of
+        # the environment (`env_autoconversion_velocity`): with both zero, the
+        # autoconversion is evaluated at the environment vertical velocity.
+        sgs_env_autoconversion_updraft_velocity_weight = FT(0),
+        sgs_env_autoconversion_detrained_velocity = FT(0),
         # Unresolved vertical motions and horizontal scale factor in the
         # variance closure (`floor_displacement_length`,
         # `set_covariance_cache!`): horizontal grid scale multiplier [-],
@@ -713,22 +851,33 @@ function SGSQuadratureParameters(
         sgs_fidelity_updraft_coeff = FT(0.6),
         sgs_fidelity_updraft_min = FT(0.05),
         # Precipitation-fraction placement of rain and snow over the quadrature:
-        # all of the rain and snow on the precipitation shaft (0 = uniform). A
-        # uniform placement evaporates 2.5-4.5x the rain of 3.75 km MPAS truth
-        # within ne30 cells; the shaft with a floor of 0.1 matches it to ~0.9-1.4.
-        sgs_precip_incloud_fraction = FT(1),
+        # the fraction of the rain and snow on the precipitation shaft
+        # (0 = uniform, 1 = all on the shaft). A uniform placement evaporates
+        # 2.5-4.5x the rain of 3.75 km MPAS truth within ne30 cells; the shaft
+        # with a floor of 0.1 matches it to ~0.9-1.4.
+        sgs_precip_incloud_fraction = FT(0.55),
         # Overlap precipitation fraction (`set_precip_fraction!`): per-level
         # decay of the max-random overlap recursion; 1 = maximum overlap.
-        sgs_precip_overlap_decay = FT(1),
+        sgs_precip_overlap_decay = FT(0.9),
         # Floor on the overlap precipitation fraction seen by the placement:
-        # the shaft is never narrower than a tenth of the cell.
-        sgs_precip_fraction_floor = FT(0.1),
+        # the shaft is never narrower than about a fifth of the cell.
+        sgs_precip_fraction_floor = FT(0.21),
+        # Cloud-fraction floor of the in-cloud specific humidity at which the
+        # 1M cloud liquid and cloud ice terminal velocities are evaluated
+        # (`set_precipitation_velocities!`): 1 = the mean specific humidity.
+        sgs_cloud_sedimentation_cf_floor = FT(1),
         # Unresolved in-cloud condensate inhomogeneity seen by radiation
         # (`cloud_condensate_relative_variance`): relative variance 0.25, a
         # relative standard deviation of 0.5, within the 0.4–0.8 observed for
         # the liquid water path of overcast marine stratocumulus. Applied to all
         # cloud types; ice and convective clouds are likely more inhomogeneous.
         cloud_condensate_relative_variance_floor = FT(0.25),
+        # Floor on the cloud-fraction width as a fraction of the subsaturation
+        # deficit (`_sgs_augmented_sigma`): 0 = the absolute floor alone.
+        # TODO: ClimaParams defines `cloud_fraction_eps_rel` with default 0.02
+        # and describes it as the scale of a `q_sat` term; update the default
+        # and the description there when this default moves to ClimaParams.
+        cloud_fraction_eps_rel = FT(0.05),
     )
     # A run toml defines a parameter that ClimaParams also defines when it
     # appears in the override dictionary or, for a `toml_dict` assembled
@@ -774,6 +923,15 @@ function SGSQuadratureParameters(
     for (name, value) in (
         (:sgs_fidelity_updraft_coeff, parameters.sgs_fidelity_updraft_coeff),
         (:sgs_fidelity_updraft_min, parameters.sgs_fidelity_updraft_min),
+        (:cloud_fraction_eps_rel, parameters.cloud_fraction_eps_rel),
+        (
+            :sgs_env_autoconversion_updraft_velocity_weight,
+            parameters.sgs_env_autoconversion_updraft_velocity_weight,
+        ),
+        (
+            :sgs_env_autoconversion_detrained_velocity,
+            parameters.sgs_env_autoconversion_detrained_velocity,
+        ),
     )
         value >= 0 || throw(ArgumentError("$name must be non-negative; got $value"))
     end
@@ -786,6 +944,13 @@ function SGSQuadratureParameters(
         ArgumentError(
             "cloud_condensate_relative_variance_floor must be non-negative; " *
             "got $rv_floor",
+        ),
+    )
+    cf_floor = parameters.sgs_cloud_sedimentation_cf_floor
+    0 < cf_floor <= 1 || throw(
+        ArgumentError(
+            "sgs_cloud_sedimentation_cf_floor must lie in (0, 1]; " *
+            "got $cf_floor",
         ),
     )
     CAP.SGSQuadratureParameters{FT}(; parameters...)
@@ -802,7 +967,7 @@ SurfaceTemperatureParameters(
     ::Type{FT},
     overrides = NamedTuple(),
 ) where {FT <: AbstractFloat} =
-    SurfaceTemperatureParameters(CP.create_toml_dict(FT), overrides)
+    SurfaceTemperatureParameters(create_toml_dict(FT), overrides)
 
 function SurfaceTemperatureParameters(
     toml_dict::CP.ParamDict,
@@ -831,7 +996,7 @@ NonOrographicGravityWaveParameters(
     ::Type{FT},
     overrides = NamedTuple(),
 ) where {FT <: AbstractFloat} =
-    NonOrographicGravityWaveParameters(CP.create_toml_dict(FT), overrides)
+    NonOrographicGravityWaveParameters(create_toml_dict(FT), overrides)
 
 function NonOrographicGravityWaveParameters(
     toml_dict::CP.ParamDict,
@@ -877,7 +1042,7 @@ OrographicGravityWaveParameters(
     ::Type{FT},
     overrides = NamedTuple(),
 ) where {FT <: AbstractFloat} =
-    OrographicGravityWaveParameters(CP.create_toml_dict(FT), overrides)
+    OrographicGravityWaveParameters(create_toml_dict(FT), overrides)
 
 function OrographicGravityWaveParameters(
     toml_dict::CP.ParamDict,
@@ -894,6 +1059,7 @@ function OrographicGravityWaveParameters(
         :ogw_nonlinear_drag_coefficient => :a1, # a_1 = 3.0
         :ogw_critical_froude_number => :Fr_crit, # Fr_crit = 0.7
         :ogw_smoothing_scale_fraction => :α_smoothing, # L = α·Δx
+        :ogw_tofd_coefficient => :a_tofd, # TOFD amplitude relative to the IFS
     )
     parameters = CP.get_parameter_values(toml_dict, name_map, "ClimaAtmos")
     parameters = merge(parameters, overrides)
@@ -913,7 +1079,7 @@ BeresSourceParameters(
     ::Type{FT},
     overrides = NamedTuple(),
 ) where {FT <: AbstractFloat} =
-    BeresSourceParameters(CP.create_toml_dict(FT), overrides)
+    BeresSourceParameters(create_toml_dict(FT), overrides)
 
 function BeresSourceParameters(toml_dict::CP.ParamDict, overrides = NamedTuple())
     name_map = (;

@@ -31,25 +31,57 @@ The bulk and implicit sets are process-disjoint by construction
 (`_split_formation`):
 
   - `implicit_microphysics: true` → bulk carries every process except
-    `cloud_liquid_formation` and `cloud_ice_formation`; implicit carries only
-    those two.
-  - `implicit_microphysics: false` → bulk carries every process (including the
-    two formations); implicit carries no active process, so its contribution
+    `cloud_liquid_formation`, `cloud_ice_formation`, `rain_condensation_evaporation`,
+    and `snow_deposition_sublimation`; implicit carries only those four.
+  - `implicit_microphysics: false` → bulk carries every process (including
+    those four); implicit carries no active process, so its contribution
     for every source term is zero.
 
-Either way the sum equals the single-set evaluation that `microphysics_tendency!`
-applies to the state, with no double counting.
+Either way, each process appears in exactly one parameter set, with no double
+counting. Floors each condensate species (`q_lcl`, `q_icl`, `q_rai`, `q_sno`) at
+zero and raises `q_tot` to at least their sum before calling `BMT`, matching the
+non-quadrature `microphysics_tendencies_1m`.
 """
 @inline function _mp1m_source_term(
     ::Val{F}, mp_bulk, mp_imp, tps, ρ, T, w, q_tot, q_lcl, q_icl, q_rai, q_sno,
 ) where {F}
+    FT = typeof(ρ)
+    q_lcl_pos = max(zero(FT), q_lcl)
+    q_icl_pos = max(zero(FT), q_icl)
+    q_rai_pos = max(zero(FT), q_rai)
+    q_sno_pos = max(zero(FT), q_sno)
+    q_tot_safe = max(
+        zero(FT),
+        q_tot,
+        q_lcl_pos + q_icl_pos + q_rai_pos + q_sno_pos,
+    )
     src_bulk = BMT.bulk_microphysics_tendencies(
-        BMT.InstantaneousVerbose(), BMT.Microphysics1Moment(),
-        mp_bulk, tps, ρ, T, w, q_tot, q_lcl, q_icl, q_rai, q_sno,
+        BMT.InstantaneousVerbose(),
+        BMT.Microphysics1Moment(),
+        mp_bulk,
+        tps,
+        ρ,
+        T,
+        w,
+        q_tot_safe,
+        q_lcl_pos,
+        q_icl_pos,
+        q_rai_pos,
+        q_sno_pos,
     )
     src_imp = BMT.bulk_microphysics_tendencies(
-        BMT.InstantaneousVerbose(), BMT.Microphysics1Moment(),
-        mp_imp, tps, ρ, T, w, q_tot, q_lcl, q_icl, q_rai, q_sno,
+        BMT.InstantaneousVerbose(),
+        BMT.Microphysics1Moment(),
+        mp_imp,
+        tps,
+        ρ,
+        T,
+        w,
+        q_tot_safe,
+        q_lcl_pos,
+        q_icl_pos,
+        q_rai_pos,
+        q_sno_pos,
     )
     return getfield(src_bulk, F) + getfield(src_imp, F)
 end
@@ -76,11 +108,11 @@ const MP1M_SOURCE_TERMS = [
     (:S_accr_lcl_sno_cold, "Cloud liquid + snow accretion (cold)"),
     (:S_accr_lcl_sno_warm, "Cloud liquid + snow accretion (warm)"),
     (:S_accr_melt_lcl_sno, "Thermal melt of snow by warm cloud liquid"),
-    (:S_accr_icl_rai, "Cloud ice + rain accretion"),
+    (:S_accr_icl_rai, "Cloud ice + rain accretion (cold, ice → snow)"),
+    (:S_accr_melt_icl_rai, "Cloud ice + rain accretion (warm, ice → rain)"),
     (:S_accr_freeze_icl_rai, "Rain frozen in ice-rain collision"),
     (:S_accr_icl_sno, "Cloud ice + snow accretion"),
     (:S_accr_rai_sno_cold, "Rain-snow accretion (cold, rain → snow)"),
-    (:S_accr_rai_sno_warm, "Rain-snow accretion (warm, snow → rain)"),
     (:S_accr_melt_rai_sno, "Thermal melt of snow by warm rain"),
     (:S_phase_change_vap_rai, "Rain condensation/evaporation"),
     (:S_phase_change_vap_sno, "Snow deposition/sublimation"),
@@ -190,19 +222,29 @@ The four-argument form dispatches jointly on `cache.atmos.microphysics_model` an
 `cache.atmos.turbconv_model`, and errors unless both `NonEquilibriumMicrophysics1M` and
 `PrognosticEDMFX` are active. The environment density is diagnosed from the environment
 temperature and the grid-mean pressure; the condensate and precipitation mixing ratios
-come from `ᶜspecific_env_value`.
+come from `ᶜspecific_env_value`. The vertical velocity is that of the environment
+tendency (`env_autoconversion_velocity` where it is active).
 """
 function compute_mp1m_source_env(state, cache, ::Val{F}) where {F}
     cmp = CAP.microphysics_1m_params(cache.params)
     cmp_i = CAP.microphysics_1m_implicit_params(cache.params)
     thp = CAP.thermodynamics_params(cache.params)
     (; ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = cache.precomputed
+    eps_FT = eps(eltype(thp))
     ᶜρ⁰ = @. lazy(
-        TD.air_density(thp, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰),
+        max(
+            eps_FT,
+            TD.air_density(thp, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰),
+        ),
     )
-    ᶜw⁰ = @. lazy(w_component(Geometry.WVector(cache.precomputed.ᶜu⁰)))
     ᶜq_lcl⁰ = ᶜspecific_env_value(@name(q_lcl), state, cache)
     ᶜq_icl⁰ = ᶜspecific_env_value(@name(q_icl), state, cache)
+    # The velocity of the environment tendency (`set_environment_1m_tendency!`).
+    ᶜw⁰ = if uses_env_autoconversion_velocity(cmp, cache.params)
+        ᶜenv_autoconversion_velocity(state, cache, ᶜq_lcl⁰, ᶜq_icl⁰)
+    else
+        @. lazy(w_component(Geometry.WVector(cache.precomputed.ᶜu⁰)))
+    end
     ᶜq_rai⁰ = ᶜspecific_env_value(@name(q_rai), state, cache)
     ᶜq_sno⁰ = ᶜspecific_env_value(@name(q_sno), state, cache)
     return @. lazy(

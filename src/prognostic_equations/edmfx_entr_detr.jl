@@ -10,7 +10,7 @@ import Thermodynamics.Parameters as TDP
 """
     calculate_pi_groups(
         elev_above_sfc, ref_H, ᶜaʲ, ᶜwʲ, ᶜRHʲ, ᶜbuoyʲ,
-        ᶜw⁰, ᶜRH⁰, ᶜbuoy⁰, ᶜtke
+        ᶜw⁰, ᶜRH⁰ʲ, ᶜbuoy⁰, ᶜtke
     )
 
 Compute the non-dimensional Π-groups of the PROPHET (`EDMFX` in code)
@@ -25,7 +25,8 @@ entrainment closure.
   - `ᶜRHʲ`: Updraft relative humidity [-].
   - `ᶜbuoyʲ`: Updraft buoyancy [m/s²].
   - `ᶜw⁰`: Environment physical vertical velocity [m/s].
-  - `ᶜRH⁰`: Environment relative humidity [-].
+  - `ᶜRH⁰ʲ`: Environment relative humidity against the saturation reference of
+    the updraft condensate (`environment_relative_humidity_draft_phase`) [-].
   - `ᶜbuoy⁰`: Environment buoyancy [m/s²].
   - `ᶜtke`: Turbulent kinetic energy [m²/s²].
 
@@ -50,7 +51,7 @@ function calculate_pi_groups(
     ᶜRHʲ,
     ᶜbuoyʲ,
     ᶜw⁰,
-    ᶜRH⁰,
+    ᶜRH⁰ʲ,
     ᶜbuoy⁰,
     ᶜtke,
 )
@@ -59,7 +60,7 @@ function calculate_pi_groups(
     Π₁_raw = elev_above_sfc * (ᶜbuoyʲ - ᶜbuoy⁰) / vel_diff_sq
     Π₂_raw = max(ᶜtke, 0) / vel_diff_sq
     Π₃ = sqrt(max(ᶜaʲ, 0))
-    Π₄ = ᶜRHʲ - ᶜRH⁰
+    Π₄ = ᶜRHʲ - ᶜRH⁰ʲ
     Π₅ = elev_above_sfc / max(ref_H, eps(FT))
 
     Π₁ = min(max(Π₁_raw / FT(100), FT(-1)), FT(1))
@@ -152,8 +153,9 @@ the rate is capped at `entr_detr_buoy_inv_tau_max` so a vanishing `Δwʲ` doesn'
 produce an unbounded rate.
 
 Extracted as a helper so it can be reused by `detrainment_rate` (the
-explicit detrainment closure) and the implicit ρa solve (where the same
-buoyancy-detrainment piece appears in the `(ε − δ)` denominator).
+explicit detrainment closure) and the `ρa` Newton residual
+`sgs_ρa_implicit_tendency!` (where the same buoyancy-detrainment piece appears
+in `(ε − δ)`).
 """
 @inline function detr_buoy_inv_time_scale(Δwʲ, Δbuoyʲ, entr_detr_buoy_inv_tau_max)
     FT = typeof(Δwʲ)
@@ -164,43 +166,30 @@ buoyancy-detrainment piece appears in the `(ε − δ)` denominator).
 end
 
 """
-    compute_entrainment(ᶜentr_vel_scale, ᶜentr_nonvel_rate,
-                        ᶜarea_bounding_entr_detr, ᶜwʲ)
+    compute_entrainment(ᶜentr_vel_scale, ᶜentr_nonvel_rate, ᶜwʲ)
 
-Total entrainment rate [1/s], assembled from the three precomputed pieces:
+Total entrainment rate [1/s], assembled from the two precomputed pieces:
 
-    entr = entr_vel_scale * |wʲ|           # velocity-proportional  [1/m] * [m/s]
-         + entr_nonvel_rate                # buoyancy-driven + constant [1/s]
-         + max(0, area_bounding_entr_detr)  # area-bounding          [1/s]
+    entr = entr_vel_scale * |wʲ|  # velocity-proportional  [1/m] * [m/s]
+         + entr_nonvel_rate        # buoyancy-driven + constant [1/s]
 
-`entr_vel_scale` [1/m] is precomputed by `entrainment_velocity_scale`,
-`entr_nonvel_rate` [1/s] by `entrainment_nonvel_rate`, and
-`area_bounding_entr_detr` [1/s] is the signed rate produced by
-`area_bounding_entr_detr` (positive ⇒ this entrainment branch,
-negative ⇒ the detrainment branch in `compute_detrainment`).
+`entr_vel_scale` [1/m] is precomputed by `entrainment_velocity_scale` and
+`entr_nonvel_rate` [1/s] by `entrainment_nonvel_rate`.
 `ᶜwʲ` is the physical updraft vertical velocity [m/s].
 
 TODO: scale the velocity-proportional term with the relative velocity
 `|wʲ - w⁰|`, as the formulation has it. Setting `w⁰ = 0` bounds the entrainment
-of a draft with `wʲ ≈ 0`, whose area would otherwise grow without limit; the
-analytic `ρa` stage solve holds the area fixed through the Newton iteration,
-which closes that path. The implicit `u₃` solve already assumes the
-relative-velocity form, so the two solves use rates that differ by `1/a⁰`.
+of a draft with `wʲ ≈ 0`, whose area would otherwise grow without limit. The
+implicit `u₃` residual already assumes the relative-velocity form, so the `u₃`
+and `ρa` residuals use rates that differ by `1/a⁰`.
 """
-compute_entrainment(
-    ᶜentr_vel_scale,
-    ᶜentr_nonvel_rate,
-    ᶜarea_bounding_entr_detr,
-    ᶜwʲ,
-) =
-    ᶜentr_vel_scale * abs(ᶜwʲ) +
-    ᶜentr_nonvel_rate +
-    max(zero(ᶜarea_bounding_entr_detr), ᶜarea_bounding_entr_detr)
+compute_entrainment(ᶜentr_vel_scale, ᶜentr_nonvel_rate, ᶜwʲ) =
+    ᶜentr_vel_scale * abs(ᶜwʲ) + ᶜentr_nonvel_rate
 
 """
     entrainment_velocity_scale(
         thermo_params, turbconv_params, ᶜz, z_sfc, ᶜp, ᶜρ,
-        ᶜaʲ, ᶜwʲ, ᶜRHʲ, ᶜbuoyʲ, ᶜw⁰, ᶜRH⁰, ᶜbuoy⁰, ᶜtke,
+        ᶜaʲ, ᶜwʲ, ᶜRHʲ, ᶜbuoyʲ, ᶜw⁰, ᶜRH⁰ʲ, ᶜbuoy⁰, ᶜtke,
         model_option::AbstractEntrainmentModel,
     )
 
@@ -208,16 +197,21 @@ Velocity-scaling prefactor [1/m] for the model-specific entrainment rate.
 The total entrainment rate [1/s] is assembled by `compute_entrainment` as
 
     entr = entr_vel_scale * abs(wʲ) + entr_nonvel_rate
-         + max(0, area_bounding_entr_detr)
 
-where the second term comes from `entrainment_nonvel_rate` and the
-third from `area_bounding_entr_detr` (its positive branch).
+where the second term comes from `entrainment_nonvel_rate`.
 `model_option` selects the entrainment model:
 
   - `PiGroupsEntrainment`: `Π`-group closure
     (`calculate_pi_groups`), `entr_vel_scale = limiter · max(0, Σᵢ cᵢ|Πᵢ| + c₆) / (ᶜz - z_sfc)` with the coefficients
     `entr_param_vec`.
-  - `InvZEntrainment`: `entr_vel_scale = limiter · (entr_inv_length + entr_coeff / (ᶜz - z_sfc))`.
+  - `InvZEntrainment`:
+    `entr_vel_scale = limiter · (entr_inv_length + entr_coeff / Δz + S)` with
+    `Δz = ᶜz - z_sfc` and the subsaturation term
+    `S = (c_subsat / ref_H) max(0, ᶜRHʲ - ᶜRH⁰ʲ)^p`
+    (`subsaturation_entrainment_inv_length`) raises entrainment where the draft
+    is moister than its environment: mixtures with drier air evaporate draft
+    condensate and lose buoyancy. Here, `ref_H = ᶜp / (ᶜρ g)` is the pressure
+    scale height.
 
 Both non-trivial models multiply by `upper_area_limiter_factor` and
 return zero at or below the surface, where `1/(ᶜz - z_sfc)` is singular.
@@ -237,7 +231,8 @@ All state arguments are cell-centered.
   - `ᶜRHʲ`: Updraft relative humidity [-].
   - `ᶜbuoyʲ`: Updraft buoyancy [m/s²].
   - `ᶜw⁰`: Environment physical vertical velocity [m/s].
-  - `ᶜRH⁰`: Environment relative humidity [-].
+  - `ᶜRH⁰ʲ`: Environment relative humidity against the saturation reference of
+    the updraft condensate (`environment_relative_humidity_draft_phase`) [-].
   - `ᶜbuoy⁰`: Environment buoyancy [m/s²].
   - `ᶜtke`: Turbulent kinetic energy [m²/s²].
   - `model_option`: Entrainment model dispatch tag.
@@ -258,7 +253,7 @@ function entrainment_velocity_scale(
     ᶜRHʲ,
     ᶜbuoyʲ,
     ᶜw⁰,
-    ᶜRH⁰,
+    ᶜRH⁰ʲ,
     ᶜbuoy⁰,
     ᶜtke,
     ::PiGroupsEntrainment,
@@ -269,7 +264,7 @@ function entrainment_velocity_scale(
     # If elevation above surface is not positive, terms like 1/elev_above_sfc
     # become singular. Model assumes operation above the surface.
     if elev_above_sfc <= eps(FT)
-        return 0
+        return zero(FT)
     end
 
     g = TDP.grav(thermo_params)
@@ -283,7 +278,7 @@ function entrainment_velocity_scale(
         ᶜRHʲ,
         ᶜbuoyʲ,
         ᶜw⁰,
-        ᶜRH⁰,
+        ᶜRH⁰ʲ,
         ᶜbuoy⁰,
         ᶜtke,
     )
@@ -314,7 +309,7 @@ function entrainment_velocity_scale(
     ᶜRHʲ,
     ᶜbuoyʲ,
     ᶜw⁰,
-    ᶜRH⁰,
+    ᶜRH⁰ʲ,
     ᶜbuoy⁰,
     ᶜtke,
     ::InvZEntrainment,
@@ -327,13 +322,95 @@ function entrainment_velocity_scale(
     # If elevation above surface is not positive, terms like 1/elev_above_sfc
     # become singular. Model assumes operation above the surface.
     if elev_above_sfc <= eps(FT)
-        return 0
+        return zero(FT)
     end
 
     area_limiter_factor = upper_area_limiter_factor(ᶜaʲ, turbconv_params)
+    subsat_inv_length = subsaturation_entrainment_inv_length(
+        thermo_params,
+        turbconv_params,
+        ᶜp,
+        ᶜρ,
+        ᶜRHʲ,
+        ᶜRH⁰ʲ,
+    )
     entr_vel_scale =
-        area_limiter_factor * (entr_inv_length + entr_coeff / elev_above_sfc)
+        area_limiter_factor *
+        (entr_inv_length + entr_coeff / elev_above_sfc + subsat_inv_length)
     return max(0, entr_vel_scale)
+end
+
+"""
+    subsaturation_entrainment_inv_length(
+        thermo_params, turbconv_params, ᶜp, ᶜρ, ᶜRHʲ, ᶜRH⁰ʲ,
+    )
+
+Subsaturation term [1/m] of the `InvZEntrainment` velocity-scaling prefactor,
+
+    (c_subsat / ref_H) max(0, ᶜRHʲ - ᶜRH⁰ʲ)^p,
+
+with `ref_H = ᶜp / (ᶜρ g)` the pressure scale height, `c_subsat` =
+`entr_subsat_coeff`, and `p` = `entr_subsat_power`.
+
+The humidity factor is the updraft–environment relative-humidity contrast, with
+both relative humidities taken against saturation over the updraft condensate
+(`environment_relative_humidity_draft_phase`). For a saturated updraft, it is
+the deficit that evaporates updraft condensate in mixtures with environmental
+air, including supercooled liquid mixed with air at ice saturation. The factor
+vanishes where the updraft is no moister than its environment and inside
+overcast layers, and it is small below cloud base, where the updraft is only
+slightly moister than its environment.
+"""
+function subsaturation_entrainment_inv_length(
+    thermo_params,
+    turbconv_params,
+    ᶜp,
+    ᶜρ,
+    ᶜRHʲ,
+    ᶜRH⁰ʲ,
+)
+    FT = eltype(thermo_params)
+    c_subsat = CAP.entr_subsat_coeff(turbconv_params)
+    # The coefficient is uniform across the domain, so this branch takes the
+    # same path in every thread and skips the power below when the term is off.
+    c_subsat == 0 && return zero(FT)
+    p_subsat = CAP.entr_subsat_power(turbconv_params)
+    ref_H = ᶜp / (ᶜρ * TDP.grav(thermo_params))
+    ΔRH = max(0, ᶜRHʲ - ᶜRH⁰ʲ)
+    return (c_subsat / ref_H) * ΔRH^p_subsat
+end
+
+"""
+    environment_relative_humidity_draft_phase(
+        thermo_params, ᶜT⁰, ᶜp, ᶜq_tot⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜq_liqʲ, ᶜq_iceʲ,
+    )
+
+Environment relative humidity [-] against saturation over the updraft
+condensate: the environment vapor pressure divided by the saturation vapor
+pressure at the environment temperature `ᶜT⁰` for the liquid fraction of
+`(ᶜq_liqʲ, ᶜq_iceʲ)`, clipped to `[0, 1]`. Without updraft condensate, the
+liquid fraction follows the temperature, as in `TD.relative_humidity`.
+
+`TD.relative_humidity` measures each subdomain against its own condensate:
+below freezing, a condensate-free environment against ice and a liquid updraft
+against liquid. Their difference understates the deficit that evaporates the
+updraft liquid, by a factor of about 3 at 258 K and 80% relative humidity over
+liquid.
+"""
+@inline function environment_relative_humidity_draft_phase(
+    thermo_params,
+    ᶜT⁰,
+    ᶜp,
+    ᶜq_tot⁰,
+    ᶜq_liq⁰,
+    ᶜq_ice⁰,
+    ᶜq_liqʲ,
+    ᶜq_iceʲ,
+)
+    FT = eltype(thermo_params)
+    p_vap = TD.partial_pressure_vapor(thermo_params, ᶜp, ᶜq_tot⁰, ᶜq_liq⁰, ᶜq_ice⁰)
+    p_vap_sat = TD.saturation_vapor_pressure(thermo_params, ᶜT⁰, ᶜq_liqʲ, ᶜq_iceʲ)
+    return clamp(p_vap / (p_vap_sat + ϵ_numerics(FT)), 0, 1)
 end
 
 """
@@ -380,61 +457,11 @@ function entrainment_nonvel_rate(
 end
 
 """
-    area_bounding_entr_detr(turbconv_params, a)
-
-Signed velocity-independent rate [1/s] that smoothly relaxes the updraft
-area `a` back into `[a_min, a_max]`, applied unconditionally (no
-dispatch on the entrainment/detrainment model). The sign convention is
-
-    > 0  ⇒  acts as additional entrainment (drives the area up; a < a_min)
-    < 0  ⇒  acts as additional detrainment (drives the area down; a > a_max)
-    = 0  ⇒  inactive (a_min ≤ a ≤ a_max)
-
-The result is
-
-    +min_area_limiter_scale · (max(0, a_min − a)/a_min)^min_area_limiter_power
-    −max_area_limiter_scale · (max(0, a − a_max)/(1 − a_max))^max_area_limiter_power.
-
-The two ranges (`a < a_min` and `a > a_max`) are mutually exclusive, so
-exactly one term is non-zero outside `[a_min, a_max]` and both are zero
-inside it.
-
-The positive part is consumed by `compute_entrainment` via
-`max(0, area_bounding_entr_detr)`; the negative part is consumed by
-`compute_detrainment` via `max(0, -area_bounding_entr_detr)`.
-"""
-@inline function area_bounding_entr_detr(turbconv_params, a)
-    FT = typeof(a)
-    a_min = CAP.min_area(turbconv_params)
-    a_max = CAP.max_area(turbconv_params)
-    min_scale = CAP.min_area_limiter_scale(turbconv_params)
-    min_power = CAP.min_area_limiter_power(turbconv_params)
-    max_scale = CAP.max_area_limiter_scale(turbconv_params)
-    max_power = CAP.max_area_limiter_power(turbconv_params)
-
-    # Extra entrainment for a < a_min (0 at a_min, min_scale at a = 0).
-    min_relax = min_scale * (max(FT(0), a_min - a) / a_min)^min_power
-    # Extra detrainment for a > a_max (0 at a_max, max_scale at a = 1).
-    max_relax = max_scale * (max(FT(0), a - a_max) / (1 - a_max))^max_power
-
-    return min_relax - max_relax
-end
-
-"""
     compute_detrainment(turbconv_params, aʲ, ρaʲ, buoy_inv_time_scale,
-                        massflux_vert_div, area_bounding_entr_detr, detr_model)
+                        massflux_vert_div, detr_model)
 
-Total detrainment rate [1/s] as the sum of the model-specific rate from
-`detrainment_rate` (which internally applies
-`lower_area_limiter_factor` so that detrainment is damped as
-`a → a_min`) with the negative part of the signed area-bounding rate:
-
-    detr = detrainment_rate(...) + max(0, -area_bounding_entr_detr)
-
-`area_bounding_entr_detr` is produced by `area_bounding_entr_detr`;
-its positive branch feeds `compute_entrainment` while the
-negative branch (the only one that contributes here) drives the area back
-below `a_max`.
+Total detrainment rate [1/s] from `detrainment_rate`, which internally applies
+`lower_area_limiter_factor` so that detrainment is damped as `a → a_min`.
 
 Arguments:
 
@@ -445,8 +472,6 @@ Arguments:
     `detr_buoy_inv_time_scale`. The caller chooses where to evaluate
     it (centers, or faces with subsequent `ᶜinterp`) to control smoothness.
   - `massflux_vert_div`: Vertical divergence of the updraft mass flux [kg/(m³ s)].
-  - `area_bounding_entr_detr`: Signed area-bounding rate [1/s] from
-    `area_bounding_entr_detr`.
   - `detr_model`: Object specifying the detrainment model.
 
 Returns the total detrainment rate [1/s].
@@ -457,11 +482,9 @@ function compute_detrainment(
     ρaʲ,
     buoy_inv_time_scale,
     massflux_vert_div,
-    area_bounding_entr_detr,
     detr_model,
 )
-
-    detr = detrainment_rate(
+    return detrainment_rate(
         turbconv_params,
         aʲ,
         ρaʲ,
@@ -469,8 +492,6 @@ function compute_detrainment(
         massflux_vert_div,
         detr_model,
     )
-
-    return detr + max(zero(area_bounding_entr_detr), -area_bounding_entr_detr)
 end
 
 """
@@ -543,22 +564,134 @@ function detrainment_rate(
 end
 
 """
-    turbulent_entrainment(turbconv_params, ᶜaʲ)
+    turbulent_entrainment(turbconv_params, ᶜaʲ, ᶜz = 0, z_sfc = 0, tke = 0, R = 1)
 
 Turbulent (diffusive) entrainment rate [1/s] of an updraft of area fraction
-`ᶜaʲ`:
+`ᶜaʲ` and radius `R` [m] at altitude `ᶜz` above the surface `z_sfc`, with `tke`
+the isotropic TKE [m²/s²]:
 
-    turb_entr = max(0, c₁ exp(-c₂ aʲ)),
+    turb_entr = (max(0, c₁ exp(-c₂ aʲ)) + 2 c_e √max(0, tke) / R) ·
+                exp(-(max(0, z - z_sfc) / H_t)²),
 
-with `(c₁, c₂) = turb_entr_param_vec`. Unlike the dynamical entrainment of
-`compute_entrainment`, it does not scale with the updraft velocity, and
-it decays as the updraft fills the grid box. Precomputed into
-`p.precomputed.ᶜturb_entrʲs` and added to the dynamical rate in
-`edmfx_entr_detr_tendency!`.
+with `(c₁, c₂) = turb_entr_param_vec`, `c_e = turb_entr_tke_coeff` and
+`H_t = turb_entr_height_scale` (`gaussian_height_taper`; no taper for
+`H_t = 0`). The first term decays as the updraft fills the grid box. The
+second is the exchange across the updraft edge by the turbulence the updraft
+is embedded in: an edge velocity `c_e √tke` on the perimeter `2πR` of a plume
+of cross section `πR²`, with `R` from `plume_radius`, the radius of the form
+drag. Unlike the dynamical
+entrainment of `compute_entrainment`, neither term scales with the updraft
+velocity. Precomputed into `p.precomputed.ᶜturb_entrʲs` and added to the
+dynamical rate in `edmfx_entr_detr_tendency!`.
 """
-function turbulent_entrainment(turbconv_params, ᶜaʲ)
-    turb_entr_param_vec = CAP.turb_entr_param_vec(turbconv_params)
-    return max(turb_entr_param_vec[1] * exp(-turb_entr_param_vec[2] * ᶜaʲ), 0)
+function turbulent_entrainment(
+    turbconv_params,
+    ᶜaʲ,
+    ᶜz = zero(ᶜaʲ),
+    z_sfc = zero(ᶜaʲ),
+    tke = zero(ᶜaʲ),
+    R = one(ᶜaʲ),
+)
+    (c₁, c₂) = CAP.turb_entr_param_vec(turbconv_params)
+    c_e = CAP.turb_entr_tke_coeff(turbconv_params)
+    H_t = CAP.turb_entr_height_scale(turbconv_params)
+    rate = max(c₁ * exp(-c₂ * ᶜaʲ), 0) + 2 * c_e * sqrt(max(tke, zero(tke))) / R
+    return rate * gaussian_height_taper(ᶜz, z_sfc, H_t)
+end
+
+"""
+    environment_tail_shift(T′T′, q′q′, corr_Tq, α_T, α_q, f)
+
+Shift `(ΔT, Δq)` of the mean of the top fraction `f` of the environment's
+Gaussian subgrid `(T′, q′)` distribution, ranked by the linear selector
+`s′ = α_T T′ + α_q q′`, relative to its mean:
+
+    Δx = C(f) Cov(x′, s′) / σ_s,
+    σ_s² = α_T² σ_T² + 2 α_T α_q r σ_T σ_q + α_q² σ_q²,
+
+with `r` the T–q correlation and `C(f) = percentile_bounds_mean_norm(1 - f, 1)`
+the mean of a standard normal over its top fraction `f` (the conditional mean of
+a jointly Gaussian variable over a half-space beyond a quantile of `s′`).
+`C(1/2) = √(2/π)` and `C(1) = 0`. Returns zeros where the subgrid variance
+vanishes, so the environment mean is recovered as the variance goes to zero
+(fine grids).
+"""
+@inline function environment_tail_shift(T′T′, q′q′, corr_Tq, α_T, α_q, f)
+    FT = typeof(T′T′)
+    σ_T = sqrt(max(T′T′, zero(FT)))
+    σ_q = sqrt(max(q′q′, zero(FT)))
+    r = clamp(corr_Tq, -one(FT), one(FT))
+    cov_Ts = α_T * σ_T^2 + α_q * r * σ_T * σ_q
+    cov_qs = α_q * σ_q^2 + α_T * r * σ_T * σ_q
+    σ_s² = α_T * cov_Ts + α_q * cov_qs
+    has_variance = σ_s² > floatmin(FT)
+    k =
+        percentile_bounds_mean_norm(one(FT) - FT(f), one(FT)) /
+        sqrt(max(σ_s², floatmin(FT)))
+    return (
+        ifelse(has_variance, k * cov_Ts, zero(FT)),
+        ifelse(has_variance, k * cov_qs, zero(FT)),
+    )
+end
+
+"""
+    tail_entrainment_increments(
+        thermo_params, f, T⁰, q_tot⁰, q_liq⁰, q_ice⁰,
+        T′T′, q′q′, corr_Tq, ρa⁰, ρaʲ, entr, dt,
+    )
+
+Increments `(; mse, q_tot)` of the air drawn in by the dynamical entrainment
+`entr` [1/s], relative to the environment mean, when that air is the top
+fraction `f` of the environment's subgrid distribution in moist static energy,
+`s′ = c_p T′ + L_v q′` (`environment_tail_shift`); `f = 1` is the environment
+mean.
+
+Both increments come from the same tail state `(T⁰ + ΔT, q_tot⁰ + Δq)`, and
+the moist static energy uses the model's enthalpy with the environment's
+condensate, so the entrained air is one realizable parcel. Realizability: the
+top fraction `f` holds `f ρa⁰`. When the mass entrained in one step,
+`M = entr ρaʲ dt`, exceeds it, the step draws the top fraction `M / ρa⁰`
+instead, the most moist static energy that mass can carry, and the environment
+mean once `M ≥ ρa⁰`. Because the environment is diagnosed as grid mean minus
+updrafts, the environment gives up exactly what the updraft entrains, and total
+water and energy are unchanged.
+"""
+@inline function tail_entrainment_increments(
+    thermo_params, f, T⁰, q_tot⁰, q_liq⁰, q_ice⁰,
+    T′T′, q′q′, corr_Tq, ρa⁰, ρaʲ, entr, dt,
+)
+    FT = typeof(T⁰)
+    α_T = FT(TDP.cp_d(thermo_params))
+    α_q = FT(TDP.LH_v0(thermo_params))
+    entrained_per_step = max(entr, zero(FT)) * max(ρaʲ, zero(FT)) * FT(dt)
+    f_eff = min(
+        one(FT),
+        max(FT(f), entrained_per_step / max(ρa⁰, floatmin(FT))),
+    )
+    ΔT, Δq = environment_tail_shift(T′T′, q′q′, corr_Tq, α_T, α_q, f_eff)
+    q_tot_e = max(q_tot⁰ + Δq, zero(FT))
+    T_e = T⁰ + ΔT
+    Δmse =
+        TD.enthalpy(thermo_params, T_e, q_tot_e, q_liq⁰, q_ice⁰) -
+        TD.enthalpy(thermo_params, T⁰, q_tot⁰, q_liq⁰, q_ice⁰)
+    return (; mse = Δmse, q_tot = q_tot_e - q_tot⁰)
+end
+
+"""
+    tail_entrainment_fields(p, f_tail)
+
+The environment fields that `tail_entrainment_increments` reads,
+`(ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq)`, for the
+column loops of the entrainment tendency, or
+an empty tuple when tail entrainment is off: for `f_tail = 1`, and without the
+SGS covariance cache (`uses_covariances`), where the environment has no subgrid
+variance and its tail is its mean.
+"""
+function tail_entrainment_fields(p, f_tail)
+    (f_tail < 1 && hasproperty(p.precomputed, :ᶜT′T′)) || return ()
+    (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq) =
+        p.precomputed
+    return (ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq)
 end
 
 """
@@ -567,18 +700,19 @@ end
 Add the entrainment contribution to the EDMF scalar tendencies (`mse`,
 `q_tot`, and the microphysics tracers carried by the updraft).
 
-Detrainment is **not** applied here because it is absorbed into the
-analytic implicit ρa solve (see
-`solve_sgs_ρa_implicit_stage_analytic!`); scalars are detrained
-implicitly through the area divergence of the mass flux.
+Detrainment is **not** applied here; scalars are detrained implicitly through
+the area divergence of the mass flux in `sgs_ρa_implicit_tendency!`.
 
 The entrainment rate is assembled lazily from the precomputed
-`ᶜentr_vel_scaleʲs`, `ᶜentr_nonvel_rateʲs`, `ᶜarea_bounding_entr_detrʲs`, and the updraft physical
+`ᶜentr_vel_scaleʲs`, `ᶜentr_nonvel_rateʲs`, and the updraft physical
 velocity via `compute_entrainment`, and the turbulent entrainment
 `ᶜturb_entrʲs` (`turbulent_entrainment`) is added to it. Each updraft
 scalar `χʲ` is relaxed toward its **environment** value,
 
-    ∂χʲ/∂t += (entr + turb_entr) (χ⁰ - χʲ).
+    ∂χʲ/∂t += (entr + turb_entr) (χ⁰ - χʲ),
+
+plus `entr Δχ_tail` for `mse` and `q_tot` when `edmf_tail_entr_fraction < 1`
+(`tail_entrainment_increments`).
 
 The generic method is a no-op; the `PrognosticEDMFX` method mutates
 `Yₜ.c.sgsʲs` and returns `nothing`. See the "PROPHET: Closures" page
@@ -587,45 +721,60 @@ The generic method is a no-op; the `PrognosticEDMFX` method mutates
 edmfx_entr_detr_tendency!(Yₜ, Y, p, t, turbconv_model) = nothing
 
 function edmfx_entr_detr_tendency!(Yₜ, Y, p, t, turbconv_model::PrognosticEDMFX)
-
-    n = n_mass_flux_subdomains(turbconv_model)
-    (;
-        ᶜturb_entrʲs,
-        ᶜentr_vel_scaleʲs,
-        ᶜentr_nonvel_rateʲs,
-        ᶜarea_bounding_entr_detrʲs,
-        ᶜuʲs,
-    ) = p.precomputed
-
-    ᶜmse⁰ = ᶜspecific_env_mse(Y, p)
-    ᶜq_tot⁰ = ᶜspecific_env_value(@name(q_tot), Y, p)
-    ᶜlg = Fields.local_geometry_field(Y.c)
-
-    for j in 1:n
-        ᶜentrʲ = @. lazy(
-            compute_entrainment(
+    (; ᶜK, ᶜh_tot, ᶜturb_entrʲs, ᶜuʲs) = p.precomputed
+    (; ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs) = p.precomputed
+    χ_names = sgs_tracer_names(Y)
+    FT = eltype(p.params)
+    thermo_params = CAP.thermodynamics_params(p.params)
+    f_tail = FT(CAP.edmf_tail_entr_fraction(p.params))
+    (; dt) = p
+    tail_fields = tail_entrainment_fields(p, f_tail)
+    # One fused column loop for every draft and scalar.
+    DataLayouts.foreach_column(
+        Yₜ.c, Y.c, Fields.local_geometry_field(Y.c), ᶜK, ᶜh_tot,
+        (ᶜturb_entrʲs, ᶜuʲs, ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs),
+        tail_fields,
+    ) do Yₜc, Yc, ᶜlg, ᶜK, ᶜh_tot,
+    (ᶜturb_entrʲs, ᶜuʲs, ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs),
+    tail_fields
+        ᶜρa⁰ = @. ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model)
+        ᶜmse⁰ = @. specific_env_mse(
+            Yc.ρ, Yc.sgsʲs, ᶜh_tot, ᶜK, ᶜρa⁰, turbconv_model,
+        )
+        ᶜχ⁰s = unrolled_map((@name(q_tot), χ_names...)) do χ_name
+            @inline
+            Base.materialize(ᶜspecific_env_value(χ_name, Yc, ᶜρa⁰, turbconv_model))
+        end
+        for j in 1:n_mass_flux_subdomains(turbconv_model)
+            ᶜsgsʲ = Yc.sgsʲs.:($j)
+            ᶜsgsʲₜ = Yₜc.sgsʲs.:($j)
+            ᶜuʲ = ᶜuʲs.:($j)
+            ᶜentrʲ = @. compute_entrainment(
                 ᶜentr_vel_scaleʲs.:($$j),
                 ᶜentr_nonvel_rateʲs.:($$j),
-                ᶜarea_bounding_entr_detrʲs.:($$j),
-                get_physical_w(ᶜuʲs.:($$j), ᶜlg),
-            ),
-        )
-        ᶜturb_entrʲ = ᶜturb_entrʲs.:($j)
-        ᶜmseʲ = Y.c.sgsʲs.:($j).mse
-        ᶜq_totʲ = Y.c.sgsʲs.:($j).q_tot
-
-        @. Yₜ.c.sgsʲs.:($$j).mse += (ᶜentrʲ .+ ᶜturb_entrʲ) * (ᶜmse⁰ - ᶜmseʲ)
-
-        @. Yₜ.c.sgsʲs.:($$j).q_tot +=
-            (ᶜentrʲ .+ ᶜturb_entrʲ) * (ᶜq_tot⁰ - ᶜq_totʲ)
-
-        # Auto-discovered SGS tracers (microphysics species and any
-        # user-defined passive tracers)
-        for χ_name in sgs_tracer_names(Y)
-            ᶜχ⁰ = ᶜspecific_env_value(χ_name, Y, p)
-            ᶜχʲ = MatrixFields.get_field(Y.c.sgsʲs.:($j), χ_name)
-            ᶜχʲₜ = MatrixFields.get_field(Yₜ.c.sgsʲs.:($j), χ_name)
-            @. ᶜχʲₜ += (ᶜentrʲ .+ ᶜturb_entrʲ) * (ᶜχ⁰ - ᶜχʲ)
+                get_physical_w(ᶜuʲ, ᶜlg),
+            )
+            ᶜentr_totʲ = @. ᶜentrʲ + ᶜturb_entrʲs.:($$j)
+            @. ᶜsgsʲₜ.mse += ᶜentr_totʲ * (ᶜmse⁰ - ᶜsgsʲ.mse)
+            unrolled_foreach((@name(q_tot), χ_names...), ᶜχ⁰s) do χ_name, ᶜχ⁰
+                @inline
+                ᶜχʲ = MatrixFields.get_field(ᶜsgsʲ, χ_name)
+                ᶜχʲₜ = MatrixFields.get_field(ᶜsgsʲₜ, χ_name)
+                @. ᶜχʲₜ += ᶜentr_totʲ * (ᶜχ⁰ - ᶜχʲ)
+            end
+            # Dynamical entrainment draws from the environment's tail
+            # (`tail_entrainment_increments`); turbulent entrainment, a two-way
+            # exchange outside the ρa equation, mixes the environment and updraft means.
+            if !isempty(tail_fields)
+                (ᶜT⁰, ᶜq_tot⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq) = tail_fields
+                ᶜρaʲ = ᶜsgsʲ.ρa
+                ᶜtailʲ = @. tail_entrainment_increments(
+                    thermo_params, f_tail, ᶜT⁰, ᶜq_tot⁰, ᶜq_liq⁰, ᶜq_ice⁰,
+                    ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜρa⁰, ᶜρaʲ, ᶜentrʲ, dt,
+                )
+                @. ᶜsgsʲₜ.mse += ᶜentrʲ * ᶜtailʲ.mse
+                @. ᶜsgsʲₜ.q_tot += ᶜentrʲ * ᶜtailʲ.q_tot
+            end
         end
     end
     return nothing

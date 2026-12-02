@@ -6,246 +6,143 @@ import ClimaCore
 import ClimaCore: Fields, Spaces
 
 """
+    has_precip_stage_accumulator(p)
+
+Return `true` when `p.scratch` holds an active stage-weighted surface
+precipitation accumulator (`n_imp_stages > 0`).
+"""
+@inline has_precip_stage_accumulator(p) =
+    hasproperty(p.scratch, :precip_stage_idx) &&
+    hasproperty(p.scratch, :n_imp_stages) &&
+    p.scratch.n_imp_stages > 0
+
+"""
+    reset_precip_stage_accumulator!(p)
+
+Mark the start of an implicit stage for the stage-weighted precipitation
+accumulator: set `p.scratch.precip_stage_pending`, so that the next `cache!`
+call (at the Newton-solved stage value) samples the stage, and reset
+`p.scratch.precip_stage_idx` to `0` when it has reached `n_imp_stages`, i.e. at
+the first implicit stage of a new timestep. Called only from
+`initialize_implicit_stage_problem!`, which ClimaTimeSteppers invokes only for
+stages with a non-zero implicit diagonal. A no-op when the accumulator is not
+active in `p.scratch`.
+"""
+@inline function reset_precip_stage_accumulator!(p)
+    if has_precip_stage_accumulator(p)
+        if p.scratch.precip_stage_idx[] >= p.scratch.n_imp_stages
+            p.scratch.precip_stage_idx[] = 0
+        end
+        p.scratch.precip_stage_pending[] = true
+    end
+    return nothing
+end
+
+"""
     initialize_implicit_stage_problem!(Y, p, dtγ)
 
 Prepare the state `Y` for an IMEX implicit stage with step fraction `dtγ`,
-registered as the `initialize_imp!` hook of `ClimaODEFunction`. A no-op
+registered as the `initialize_imp!` hook of `ClimaODEFunction`. Resets the
+implicit-stage index for the stage-weighted precipitation surface-flux
+accumulator at the first implicit stage of a timestep, and is otherwise a no-op
 unless `p.atmos.turbconv_model isa PrognosticEDMFX`.
 
 For `PrognosticEDMFX`:
 
- 1. Run `edmfx_model.updraft_picard_rounds` Picard rounds that alternate
-    the analytic `u₃` solve with the semi-implicit tracer sweep, each
-    round starting from the stage-initial `Y.(f,c).sgsʲs` (snapshotted
-    into pre-allocated scratch). The sweep transports every solved tracer
-    and, for the non-equilibrium microphysics, evaluates the draft
-    thermodynamics and `ᶜmp_tendencyʲs` at the transported state and adds
-    `dtγ` times the source to the condensate and precipitation tracers;
-    the draft thermodynamics and buoyancy are refreshed again at the full
-    iterate, and the precipitation terminal velocities are refreshed after
-    the last round.
+ 1. Refresh the `Y`-dependent precomputed quantities
+    (`set_implicit_precomputed_quantities_core!`), so that the updraft density
+    `ρʲ` (the draft area and its bound `ρʲ a_max` in the sweeps) and the
+    grid-mean `h_tot` and `K` (the environment `mse`) are those of the
+    stage-entering state rather than of the last `cache!` call.
 
- 2. Solve `u₃` and `ρa` analytically with the stage-initial values as
-    `*_old` and the Picard-converged buoyancy, microphysics, and
-    sedimentation inputs, then cache the implied tendencies
-    `(u₃_stage - u₃_old) / dtγ` and
-    `(ρa_stage - ρa_old) / dtγ` in `p.precomputed.ᶠu₃_tendencyʲs` and
-    `p.precomputed.ᶜρa_tendencyʲs`. The matching `sgs_*_implicit_tendency!`
-    routines feed these to the Newton solve so it reproduces the analytic
-    values exactly. `ᶜmp_tendencyʲs` is held fixed through Newton so the
-    Jacobian — which does not include its derivatives — stays consistent.
+ 2. Copy the stage-entering drafts `Y.c.sgsʲs` to
+    `p.precomputed.ᶜsgsʲs_stage_snapshot`.
 
- 3. With 1M microphysics and at least one Picard round, set the grid-mean
-    `ρq_lcl`, `ρq_icl`, `ρq_rai`, `ρq_sno`, `ρq_tot`, and `ρe_tot` of the
-    guess so that each environment specific content / mse keeps its
-    stage-initial value (`warm_start_grid_mean_tracers!`).
+ 3. Solve `u₃` analytically (`predict_sgs_u₃!`) from the stage-entering
+    velocity, the buoyancy `ᶜρ_diffʲs` of the last `cache!` call (the refreshed
+    `ρʲ` carries the extrapolation error of the stage), and the precomputed
+    entrainment and drag inputs, then impose the impenetrable velocity on the
+    boundary faces (`set_velocity_at_surface!`, `set_velocity_at_top!`), where
+    the sweep gives zero or a swept value.
+
+ 4. Transport `ρa` (`predict_sgs_ρa!`) and then the draft scalars
+    (`predict_sgs_tracers!`) up the column with that velocity, with
+    entrainment and detrainment, the surface sources, and the cached updraft
+    microphysics, and then apply the implicit updraft microphysics to the
+    transported draft condensate. Newton transmits a signal one or two cells up
+    per iteration through the lower-bidiagonal advection blocks; the sweeps
+    carry it through the whole column. The terms the sweeps leave out (the
+    pressure work, sedimentation, and the bounds restoring of `ρa`) and the
+    buoyancy at the guess are left to Newton.
+
+ 5. Shift the grid-mean `ρe_tot`, `ρq_tot`, and tracer densities by the updraft
+    increment, so that the environment keeps its stage-entering values
+    (`warm_start_grid_mean_tracers!`).
+
+All of this only sets the initial guess: the Newton residual is unchanged.
 """
-function initialize_implicit_stage_problem!(Y, p, dtγ)
-
+NVTX.@annotate function initialize_implicit_stage_problem!(Y, p, dtγ)
+    reset_precip_stage_accumulator!(p)
     p.atmos.turbconv_model isa PrognosticEDMFX || return nothing
 
-    (; microphysics_model, turbconv_model, edmfx_model) = p.atmos
-    (; ᶠu₃_tendencyʲs, ᶜρa_tendencyʲs) = p.precomputed
-    (; ᶜρ_diffʲs, ᶜρʲs) = p.precomputed
-    n = n_mass_flux_subdomains(turbconv_model)
-    n_picard = edmfx_model.updraft_picard_rounds
-    nonequilibrium_mp =
-        microphysics_model isa
-        Union{NonEquilibriumMicrophysics1M, NonEquilibriumMicrophysics2M}
-    # Cast `dtγ` to the parameter float type so broadcasts stay type-stable
-    # (ClimaTimeSteppers passes `dtγ` as `Float64` even when the state is
-    # `Float32`).
-    dtγ = eltype(p.params)(dtγ)
-
-    for j in 1:n
-        @. ᶠu₃_tendencyʲs.:($$j) = -Y.f.sgsʲs.:($$j).u₃ / dtγ
-        @. ᶜρa_tendencyʲs.:($$j) = -Y.c.sgsʲs.:($$j).ρa / dtγ
-    end
-
-    if n_picard > 0
-        ᶠsnapshot = p.precomputed.ᶠsgsʲs_picard_snapshot
-        ᶜsnapshot = p.precomputed.ᶜsgsʲs_picard_snapshot
-        for j in 1:n
-            @. ᶠsnapshot.:($$j) = Y.f.sgsʲs.:($$j)
-            @. ᶜsnapshot.:($$j) = Y.c.sgsʲs.:($$j)
-            @. ᶜρ_diffʲs.:($$j) = (ᶜρʲs.:($$j) - Y.c.ρ) / ᶜρʲs.:($$j)
-        end
-        for round in 1:n_picard
-            solve_sgs_u₃_implicit_stage_analytic!(Y, p, dtγ)
-            solve_sgs_updraft_tracers_implicit_stage_analytic!(Y, p, dtγ)
-            # Refresh the buoyancy inputs for the next u₃ solve. For the
-            # non-equilibrium schemes, the tracer sweep evaluates
-            # ᶜmp_tendencyʲs at the transported state and applies it, and
-            # that value is kept for the Newton solve; the 0-moment scheme
-            # has no prognostic condensate tracers and evaluates it here, at
-            # the full iterate. ᶜρ_diffʲs is only read by the next u₃ solve,
-            # so it is safe to fuse into the restore loop.
-            set_prognostic_edmf_precomputed_quantities_draft_thermo!(Y, p)
-            nonequilibrium_mp || update_updraft_microphysics_tendency_cache!(
-                Y, p, microphysics_model, turbconv_model, dtγ,
-            )
-            # Restore for the next round (or for the final u₃ solve).
-            # Faces: always, so u₃_old = stage u₃. Centers: only between
-            # rounds — the last round leaves the Picard-converged draft
-            # scalars as a warm start for the Newton solve.
-            for j in 1:n
-                @. ᶜρ_diffʲs.:($$j) = (ᶜρʲs.:($$j) - Y.c.ρ) / ᶜρʲs.:($$j)
-                @. Y.f.sgsʲs.:($$j) = ᶠsnapshot.:($$j)
-                round == n_picard || @. Y.c.sgsʲs.:($$j) = ᶜsnapshot.:($$j)
-            end
-        end
-        nonequilibrium_mp && set_precipitation_velocities!(
-            Y, p, microphysics_model, turbconv_model,
-        )
-    end
-
-    solve_sgs_u₃_implicit_stage_analytic!(Y, p, dtγ)
-    solve_sgs_ρa_implicit_stage_analytic!(Y, p, dtγ)
-    n_picard > 0 && warm_start_grid_mean_tracers!(Y, p)
-
-    for j in 1:n
-        @. ᶠu₃_tendencyʲs.:($$j) += Y.f.sgsʲs.:($$j).u₃ / dtγ
-        @. ᶜρa_tendencyʲs.:($$j) += Y.c.sgsʲs.:($$j).ρa / dtγ
-    end
-    return nothing
-end
-
-"""
-    warm_start_grid_mean_tracers!(Y, p)
-
-Set the grid-mean `ρq_χ` of the Newton initial guess for each 1M water
-tracer `χ ∈ {q_lcl, q_icl, q_rai, q_sno, q_tot}` so that the environment
-specific content equals its stage-initial value, floored at zero,
-
-    ρq_χ = ρa⁰ max(0, q_χ⁰_old) + Σⱼ ρaʲ q_χʲ,
-
-with `ρa⁰`, `ρaʲ`, and `q_χʲ` the Picard-converged draft state and
-`q_χ⁰_old` diagnosed from `Y.c.ρq_χ` and the stage-initial draft scalars in
-`p.precomputed.ᶜsgsʲs_picard_snapshot`. The Picard predictor moves `q_χʲ`
-(by transport, entrainment, and the explicit / implicit microphysics
-sources); without this update the environment of the guess loses
-`Σⱼ ρaʲ Δq_χʲ / ρa⁰` and goes negative where the environment is clear.
-For `q_lcl` / `q_icl` the environment source has zero derivative on that
-clipped branch; for `q_rai` / `q_sno` the same holds for the precip
-evaporation / sublimation branches; for `q_tot` the floor is a safety that
-rarely fires in practice.
-
-The energy warm-start uses the EDMFX decomposition
-
-    ρe_tot = ρa⁰·mse⁰ + Σⱼ ρaʲ·mseʲ + (ρK − p)
-
-(from `ρ·mse_bar = ρ·(h_tot − K)` and `ρe_tot = ρ·h_tot − p`) with `mse⁰`
-and `(ρK − p)` held at their stage-initial values and `ρaʲ`, `mseʲ`, `ρa⁰`
-taken from the Picard-converged state. `mse⁰_old` is recovered from the
-stage-initial draft scalars via `specific_env_mse` and the current
-precomputed `ᶜh_tot`, `ᶜK`.
-
-Applies with `PrognosticEDMFX` 1M microphysics, regardless of which
-implicit microphysics sources are on. Writes `p.scratch.ᶜtemp_scalar`.
-"""
-function warm_start_grid_mean_tracers!(Y, p)
-    (; microphysics_model, turbconv_model) = p.atmos
-    microphysics_model isa NonEquilibriumMicrophysics1M || return nothing
-    ᶜsnapshot = p.precomputed.ᶜsgsʲs_picard_snapshot
-    ᶜq⁰_old = p.scratch.ᶜtemp_scalar
+    (; turbconv_model) = p.atmos
     FT = eltype(p.params)
-
-    tracer_names = (
-        (@name(c.ρq_lcl), @name(q_lcl)),
-        (@name(c.ρq_icl), @name(q_icl)),
-        (@name(c.ρq_rai), @name(q_rai)),
-        (@name(c.ρq_sno), @name(q_sno)),
-        (@name(c.ρq_tot), @name(q_tot)),
-    )
-    MatrixFields.unrolled_foreach(tracer_names) do (gm_name, sgs_name)
-        MatrixFields.has_field(Y, gm_name) || return nothing
-        ρq_χ = MatrixFields.get_field(Y, gm_name)
-        contrib(sgsʲ) = sgsʲ.ρa * MatrixFields.get_field(sgsʲ, sgs_name)
-        @. ᶜq⁰_old = max(
-            zero(FT),
-            specific(
-                env_value(ρq_χ, contrib, ᶜsnapshot),
-                ρa⁰(Y.c.ρ, ᶜsnapshot, turbconv_model),
-                ρq_χ,
-                Y.c.ρ,
-                turbconv_model,
-            ),
-        )
-        @. ρq_χ =
-            ρa⁰(Y.c.ρ, Y.c.sgsʲs, turbconv_model) * ᶜq⁰_old +
-            draft_sum(contrib, Y.c.sgsʲs)
-        return nothing
+    # Cast dtγ to the parameter float type so broadcasts stay type-stable
+    # (ClimaTimeSteppers passes dtγ as Float64 even when the state is Float32).
+    dtγ = FT(dtγ)
+    zero_FT = zero(FT)
+    # `t` is unused by the core refresh.
+    set_implicit_precomputed_quantities_core!(Y, p, zero_FT)
+    ᶜsnapshot = p.precomputed.ᶜsgsʲs_stage_snapshot
+    @. ᶜsnapshot = Y.c.sgsʲs
+    predict_sgs_u₃!(Y, p, dtγ)
+    if !(p.atmos.prescribed_flow isa PrescribedFlow)
+        ᶠuₕ³ = p.scratch.ᶠtemp_CT3
+        @. ᶠuₕ³ = $compute_ᶠuₕ³(Y.c.uₕ, Y.c.ρ)
+        set_velocity_at_surface!(Y, ᶠuₕ³, turbconv_model)
+        set_velocity_at_top!(Y, ᶠuₕ³, turbconv_model)
     end
-
-    # Energy warm-start. The EDMFX decomposition
-    #   ρe_tot = ρa⁰·mse⁰ + Σⱼ ρaʲ·mseʲ + (ρK − p)
-    # follows from `ρ·mse_bar = ρ·(h_tot − K)` and `ρe_tot = ρ·h_tot − p`.
-    # Holding `mse⁰` and `(ρK − p)` at their stage-initial values while
-    # swapping in the predictor's updated `ρaʲ`, `mseʲ`, `ρa⁰` gives
-    #   Δρe_tot = (ρa⁰_new − ρa⁰_old)·mse⁰_old
-    #           + Σⱼ (ρaʲ_new·mseʲ_new − ρaʲ_old·mseʲ_old).
-    if MatrixFields.has_field(Y, @name(c.ρe_tot))
-        (; ᶜh_tot, ᶜK) = p.precomputed
-        ᶜmse⁰_old = p.scratch.ᶜtemp_scalar
-        ᶜρa⁰_old = @. lazy(ρa⁰(Y.c.ρ, ᶜsnapshot, turbconv_model))
-        @. ᶜmse⁰_old =
-            specific_env_mse(Y.c.ρ, ᶜsnapshot, ᶜh_tot, ᶜK, ᶜρa⁰_old, turbconv_model)
-        @. Y.c.ρe_tot +=
-            (ρa⁰(Y.c.ρ, Y.c.sgsʲs, turbconv_model) - ᶜρa⁰_old) * ᶜmse⁰_old +
-            draft_sum(sgsʲ -> sgsʲ.ρa * sgsʲ.mse, Y.c.sgsʲs) -
-            draft_sum(sgsʲ -> sgsʲ.ρa * sgsʲ.mse, ᶜsnapshot)
-    end
-
+    predict_sgs_ρa!(Y, p, dtγ)
+    predict_sgs_tracers!(Y, p, dtγ)
+    warm_start_grid_mean_tracers!(Y, p)
     return nothing
 end
 
 """
-    sgs_u₃_implicit_tendency!(Yₜ, Y, p, t, turbconv_model)
+    initialize_implicit_stage_hook(p)
 
-Write the cached SGS/updraft `u₃` tendency into `Yₜ.f.sgsʲs.:(j).u₃`.
+The `initialize_imp!` hook of `ClimaODEFunction`:
+`initialize_implicit_stage_problem!` when it acts on the stage, that is, for
+`PrognosticEDMFX` or with an active stage-weighted precipitation accumulator
+(`has_precip_stage_accumulator`), and `nothing` otherwise.
 
-For `PrognosticEDMFX`, the implicit-stage value of `u₃` is computed
-analytically in `initialize_implicit_stage_problem!` and written directly
-into `Y`. This routine then supplies the corresponding cached tendency,
-
-    (u₃_stage - u₃_old) / dtγ,
-
-read from `p.precomputed.ᶠu₃_tendencyʲs`, to the implicit ODE solve so that the
-analytically computed `u₃` value is preserved. Note that the tendency is
-assigned, not accumulated, so any earlier updraft `u₃` tendency is discarded.
-
-For all other `turbconv_model` subtypes this is a no-op. Mutates `Yₜ` and
-returns `nothing`.
+After a non-`nothing` hook, ClimaTimeSteppers applies `dss!` to the stage state,
+then `constrain_state!` (for `update_constrain_state_every = "dss"`), then
+`cache_imp!`. With `nothing`, it calls only `cache_imp!`, from the second stage
+on, and the Newton solve starts from the state after the pre-implicit `dss!`
+and `constrain_state!`. A first-stage solve (SSP222, SSP322, SSP332, SSP433)
+then uses the cache of the end-of-step `cache!` call, at the same state. The
+starting state is continuous unless `TracerNonnegativityElementConstraint`
+limits tracers element by element under `"dss"` or before an implicit first
+stage; the `dss!` after the Newton solve restores continuity.
 """
-sgs_u₃_implicit_tendency!(Yₜ, Y, p, t, _) = nothing
-
-function sgs_u₃_implicit_tendency!(
-    Yₜ,
-    Y,
-    p,
-    t,
-    turbconv_model::PrognosticEDMFX,
-)
-    (; ᶠu₃_tendencyʲs) = p.precomputed
-    n = n_mass_flux_subdomains(turbconv_model)
-
-    # Use the implied tendency cached during implicit-stage initialization.
-    # This keeps the analytically solved u₃ value fixed during the ODE solve.
-    for j in 1:n
-        @. Yₜ.f.sgsʲs.:($$j).u₃ = ᶠu₃_tendencyʲs.:($$j)
-    end
-end
+initialize_implicit_stage_hook(p) =
+    p.atmos.turbconv_model isa PrognosticEDMFX || has_precip_stage_accumulator(p) ?
+    initialize_implicit_stage_problem! : nothing
 
 """
-    solve_sgs_u₃_implicit_stage_analytic!(Y, p, dtγ)
+    predict_sgs_u₃!(Y, p, dtγ)
 
 Solve the IMEX/ARK implicit-stage equation for the SGS/updraft vertical
 velocity `u₃` analytically, overwriting `Y.f.sgsʲs.:(j).u₃` in each EDMFX
 mass-flux subdomain `j`.
 
-The result is intended to remain fixed during the subsequent Newton solve; see
-`initialize_implicit_stage_problem!` for how it is held fixed. Returns early
-for any `turbconv_model` other than `PrognosticEDMFX`.
+The result is used as the Newton predictor (warm start) for the subsequent
+Newton solve. The buoyancy is read from `p.precomputed.ᶜρ_diffʲs`, set at the
+last full cache update, rather than from the draft density `ᶜρʲs` refreshed at
+the stage-entering state, whose extrapolation error would otherwise drive the
+predicted velocity; the Newton residual keeps the refreshed buoyancy. Returns
+early for any `turbconv_model` other than `PrognosticEDMFX`.
 
 The underlying evolution equation for the physical vertical velocity `w` is
 
@@ -259,21 +156,23 @@ velocity is eliminated with the mass-flux constraint,
     w₀ − w ≈ −w / a⁰,
 
 so that each velocity difference brings one factor of `1/a⁰`: the
-velocity-independent entrainment rates (background, the entrainment branch of
-the signed area-bounding rate, and turbulent) contribute the linear sink
+velocity-independent entrainment rates (background and turbulent) contribute
+the linear sink
 `E w / a⁰`; the velocity-proportional entrainment rate, which scales with the
 relative velocity `entr_vel_scale · |w − w₀|`, contributes the quadratic sink
 `entr_vel_scale w² / a⁰²`; and the drag contributes the quadratic sink
 `d_c w² / a⁰`, its weight `a⁰` cancelling one of the two factors. After
 rearrangement, the stage equation for face `i` reduces to
 
-    a u₃² + b u₃ + c − (u₃[i−1] / Δz)² / 2 = 0,
+    a u₃² + b u₃ + c − (u₃[i−1] / Δz[i−1])² / 2 = 0,
 
 where the prognostic variable is the covariant component `u₃ = w · Δz`, so the
-whole equation carries one factor of `Δz` relative to the equation for `w`.
+whole equation carries one factor of `Δz` relative to the equation for `w`, and
+the inflow kinetic energy `w[i−1]² / 2` converts `u₃[i−1]` with the spacing
+`Δz[i−1]` of its own face.
 The coefficients `(a, b, c)` collect the implicit stage term `(w − w_old)/dtγ`,
 entrainment, nonhydrostatic pressure drag (only when `edmfx_model.nh_pressure`
-is `Val(true)`), the Rayleigh sponge damping rate (only when a sponge is
+is `true`), the Rayleigh sponge damping rate (only when a sponge is
 configured), buoyancy reduced by the buoyancy-pressure coefficient
 `(1 − α_b)`, and the local part of the vertical advection of kinetic energy.
 
@@ -281,579 +180,637 @@ The equation is swept upward with `Operators.column_accumulate!`, which couples
 each face to the one below through `u₃[i−1]`, and each face takes the `+` root
 of the quadratic. Clamping the constant term with `min(0, ⋅)` keeps the
 discriminant non-negative and the root non-negative, so the solve can never
-produce a downward updraft velocity.
+produce a downward updraft velocity. Since `a > 0`, the sweep takes the root of
+the equation divided by `a`,
+
+    u₃ = −B + √(B² − min(0, C − K u₃[i−1]²)),
+
+with `B = b / 2a`, `C = c / a`, and `K = 1 / (2a Δz[i−1]²)`, so that it reads
+three values per face and divides by none. The quadratic sinks contribute
+`S / Δz` to `a`, with `S` the face value of their rates, and advection
+contributes `1 / 2Δz²`, so `2a Δz² = 1 + 2 S Δz`; with `K₀ = 1 / (1 + 2 S Δz)`,
+`1 / 2a = Δz² K₀` and `K = K₀ (Δz / Δz[i−1])²`. The coefficients of each draft
+are computed in one column loop, which writes `B` and `K` to `p.scratch.ᶠtemp_scalar` and
+`ᶠtemp_scalar_2` and overwrites `u₃_old` in `u₃` with `C`; the sweep reads `C`
+at each face before overwriting it with the solution.
 """
-function solve_sgs_u₃_implicit_stage_analytic!(Y, p, dtγ)
+NVTX.@annotate function predict_sgs_u₃!(Y, p, dtγ)
 
     p.atmos.turbconv_model isa PrognosticEDMFX || return
 
     (; params) = p
     (; turbconv_model, rayleigh_sponge) = p.atmos
-    (; ᶜρ_diffʲs, ᶜρʲs) = p.precomputed
+    (; ᶜρʲs, ᶜρ_diffʲs) = p.precomputed
     (; ᶠgradᵥ_ᶜΦ) = p.core
     (;
         ᶜturb_entrʲs,
         ᶜentr_vel_scaleʲs,
         ᶜentr_nonvel_rateʲs,
-        ᶜarea_bounding_entr_detrʲs,
     ) = p.precomputed
     FT = eltype(p.params)
+    (zero_FT, one_FT) = (zero(FT), one(FT))
+    inv_dtγ = 1 / dtγ
 
     turbconv_params = CAP.turbconv_params(params)
     α_b = CAP.pressure_normalmode_buoy_coeff1(turbconv_params)
     α_d = CAP.pressure_normalmode_drag_coeff(turbconv_params)
     a_min = CAP.min_area(turbconv_params)
     a_max = CAP.max_area(turbconv_params)
+    c_R = CAP.pressure_drag_plume_radius_slope(turbconv_params)
+    R_max = CAP.pressure_drag_plume_radius_max(turbconv_params)
     scale_height = CAP.R_d(params) * CAP.T_surf_ref(params) / CAP.grav(params)
-
-    # Approximation factor used in w₀ - w ≈ -(1 / a⁰) w (single-updraft case).
-    # Guard against unphysical extrapolated areas (ρa is solved analytically
-    # AFTER u₃, so the u₃ solve sees a possibly out-of-range ρa). Clamp
-    # a⁰ ∈ [1−a_max, 1].
-    ᶜa⁰_inv = p.scratch.ᶜtemp_scalar
-    @. ᶜa⁰_inv = FT(1) / clamp(a⁰(Y.c.sgsʲs, ᶜρʲs, turbconv_model), 1 - a_max, FT(1))
+    nh_pressure = p.atmos.edmfx_model.nh_pressure
+    (sponge, ᶠz) =
+        isnothing(rayleigh_sponge) ? ((), ()) :
+        ((rayleigh_sponge, Spaces.z_max(axes(Y.f))), Fields.coordinate_field(Y.f).z)
+    ᶜz = Fields.coordinate_field(Y.c).z
+    z_sfc = Fields.level(Fields.coordinate_field(Y.f).z, Fields.half)
 
     ᶠdz = Fields.Δz_field(axes(Y.f))
+    # Spacing of the face below; the bottom face has none, and its inflow
+    # velocity is zero, so any positive value serves there.
+    ᶠface_below = Operators.BottomBiasedC2F(bottom = Operators.SetValue(one_FT))
+    ᶠdz_below = @. lazy(ᶠface_below(ᶜbottom_bias(ᶠdz)))
 
-    # Face-local coefficients of the rearranged quadratic equation
-    #     a w² + b w + c = 0.
-    ᶠa = p.scratch.ᶠtemp_scalar
-    ᶠb = p.scratch.ᶠtemp_scalar_2
-    ᶠc = p.scratch.ᶠtemp_scalar_3
+    # Face coefficients of the quadratic equation divided by a,
+    #     u₃² + 2B u₃ + C − K u₃[i−1]² = 0.
+    ᶠB = p.scratch.ᶠtemp_scalar
+    ᶠK = p.scratch.ᶠtemp_scalar_2
 
     n = n_mass_flux_subdomains(turbconv_model)
     for j in 1:n
+        rates = (
+            ᶜentr_vel_scaleʲs.:($j),
+            ᶜentr_nonvel_rateʲs.:($j), ᶜturb_entrʲs.:($j),
+        )
+        DataLayouts.foreach_column(
+            ᶠB, ᶠK, Y.c.sgsʲs.:($j).ρa, ᶜρʲs.:($j), Y.c.sgsʲs, ᶜρʲs,
+            Y.f.sgsʲs.:($j).u₃, rates, ᶜρ_diffʲs.:($j), ᶠgradᵥ_ᶜΦ, ᶠdz,
+            ᶠdz_below, ᶠz, ᶜz, z_sfc,
+        ) do ᶠB, ᶠK, ᶜρaʲ, ᶜρʲ, ᶜsgsʲs, ᶜρʲs, ᶠu₃ʲ, rates, ᶜρ_diffʲ,
+        ᶠgradᵥ_ᶜΦ, ᶠdz, ᶠdz_below, ᶠz, ᶜz, z_sfc
+            @inline
+            (ᶜentr_vel_scaleʲ, ᶜentr_nonvel_rateʲ, ᶜturb_entrʲ) = rates
+            # Approximation factor used in w₀ - w ≈ -(1 / a⁰) w (single-updraft
+            # case). Guard against an out-of-range stage-entering ρa.
+            # Clamp a⁰ ∈ [1−a_max, 1].
+            ᶜa⁰ = @. clamp(a⁰(ᶜsgsʲs, ᶜρʲs, turbconv_model), 1 - a_max, one_FT)
+            ᶜa⁰_inv = @. one_FT / ᶜa⁰
 
-        # Start from the implicit stage term (w - wᵢ) / (γ Δt).
-        @. ᶠa = 0
-        @. ᶠb = 1 / dtγ
-        @. ᶠc = -1 * (Y.f.sgsʲs.:($$j).u₃.components.data.:1 / dtγ)
+            # Implicit entrainment E (w₀ - w) ≈ -E w / a⁰. The velocity-dependent
+            # rate scales with the relative velocity, `entr_vel_scale · |w - w₀|`
+            # ≈ `entr_vel_scale · w / a⁰`, so it contributes a quadratic sink (∝ w²)
+            # with two factors of 1/a⁰; the velocity-independent rates contribute a
+            # linear sink (∝ w) with one. The ρa residual evaluates the same rate
+            # with w₀ ≈ 0 (`compute_entrainment`). `entr_nonvel_rate` is included in
+            # the linear sink, with the assumption that the change in b/w is slow.
+            # Implicit NH pressure drag a⁰ d_c (w - w₀)|w - w₀| ≈ d_c w² / a⁰
+            # contributes a quadratic sink: two factors of 1/a⁰ from the velocity
+            # differences, one cancelled by the environment weight a⁰ of the
+            # pairwise form. The clamp inside the coefficient is idempotent. (The
+            # flag is tested at each point, so that the loop body has one type.)
+            ᶜquadratic_rate = @. u₃_quadratic_sink_rate(
+                ᶜentr_vel_scaleʲ, draft_area(ᶜρaʲ, ᶜρʲ), ᶜa⁰, ᶜa⁰_inv,
+                nh_pressure, α_d, scale_height, a_min, a_max, ᶜz, z_sfc, c_R, R_max,
+            )
+            ᶜlinear_rate = @. u₃_linear_sink_rate(
+                ᶜentr_nonvel_rateʲ, ᶜturb_entrʲ, ᶜa⁰_inv,
+            )
 
-        # Implicit entrainment E (w₀ - w) ≈ -E w / a⁰. The velocity-dependent
-        # rate scales with the relative velocity, `entr_vel_scale · |w - w₀|`
-        # ≈ `entr_vel_scale · w / a⁰`, so it contributes a quadratic sink (∝ w²)
-        # with two factors of 1/a⁰; the velocity-independent rates contribute a
-        # linear sink (∝ w) with one. The ρa solve evaluates the same rate with
-        # w₀ ≈ 0 (`compute_entrainment`). The positive part of
-        # `area_bounding_entr_detr` is the entrainment branch of the signed
-        # area-bounding rate (see `area_bounding_entr_detr`). `entr_nonvel_rate`
-        # is included in the linear sink, with the assumption that the change
-        # in b/w is slow.
-        @. ᶠa += ᶠinterp(ᶜentr_vel_scaleʲs.:($$j) * ᶜa⁰_inv * ᶜa⁰_inv) / ᶠdz
-        @. ᶠb +=
-            ᶠinterp(
+            # Start from the implicit stage term (w - wᵢ) / (γ Δt). The optional
+            # Rayleigh sponge adds extra linear damping near the top.
+            ᶠb_entr = @. inv_dtγ + ᶠinterp(ᶜlinear_rate)
+            ᶠb = if isempty(sponge)
+                ᶠb_entr
+            else
+                (sponge_model, zmax) = sponge
+                @. ᶠb_entr + β_rayleigh_u₃(sponge_model, ᶠz, zmax)
+            end
+
+            # Implicit advection adds the local w² term 1 / 2Δz² to a and
+            # couples each face to the previously solved face through w_prev².
+            ᶠK_value = @. one_FT / (1 + 2 * ᶠinterp(ᶜquadratic_rate) * ᶠdz)
+            ᶠinv_2a = @. ᶠdz^2 * ᶠK_value
+            @. ᶠB = ᶠb * ᶠinv_2a
+            @. ᶠK = ᶠK_value * (ᶠdz / ᶠdz_below)^2
+            # `C` overwrites the stage-initial velocity `u₃_old` that it is
+            # computed from. The buoyancy reads the cached `ᶜρ_diffʲs` of the
+            # last full cache update, not the draft density `ᶜρʲs` refreshed
+            # at the stage-entering state, which carries the extrapolation
+            # error of the stage; the Newton residual uses the refreshed one.
+            ᶠC = ᶠu₃ʲ.components.data.:1
+            @. ᶠC =
+                2 *
                 (
-                    max(FT(0), ᶜarea_bounding_entr_detrʲs.:($$j)) +
-                    ᶜentr_nonvel_rateʲs.:($$j) +
-                    ᶜturb_entrʲs.:($$j)
-                ) * ᶜa⁰_inv,
-            )
-
-        # Implicit NH pressure drag a⁰ d_c (w - w₀)|w - w₀| ≈ d_c w² / a⁰
-        # contributes a quadratic sink: two factors of 1/a⁰ from the velocity
-        # differences, one cancelled by the environment weight a⁰ of the
-        # pairwise form.
-        if p.atmos.edmfx_model.nh_pressure
-            ᶜaʲ = @. lazy(draft_area(Y.c.sgsʲs.:($$j).ρa, ᶜρʲs.:($$j)))
-            # Use a scratch scalar here as @lazy results in a large fused kernel
-            # that doesn't work on P100 GPUs. `1 / ᶜa⁰_inv` is the clamped
-            # environment area, which keeps the subdomain sum out of this
-            # kernel; the clamp inside the coefficient is then idempotent.
-            ᶜdrag_coeff = p.scratch.ᶜtemp_scalar_2
-            @. ᶜdrag_coeff = pressure_drag_coefficient(
-                α_d, scale_height, ᶜaʲ, 1 / ᶜa⁰_inv, a_min, a_max,
-            )
-            @. ᶠa += ᶠinterp(ᶜdrag_coeff * ᶜa⁰_inv) / ᶠdz
+                    -(ᶠC / dtγ) +
+                    (1 - α_b) * ᶠinterp(ᶜρ_diffʲ) *
+                    ᶠgradᵥ_ᶜΦ.components.data.:1
+                ) * ᶠinv_2a
         end
 
-        # Optional Rayleigh sponge adds extra linear damping near the top.
-        if !isnothing(rayleigh_sponge)
-            ᶠz = Fields.coordinate_field(Y.f.u₃).z
-            zmax = Spaces.z_max(axes(ᶠz))
-            @. ᶠb += β_rayleigh_u₃(rayleigh_sponge, ᶠz, zmax)
-        end
-
-        # Implicit advection adds a local w² term and couples each face
-        # to the previously solved face through w_prev².
-        @. ᶠa += (1 / ᶠdz)^2 / 2
-        @. ᶠc += (1 - α_b) * ᶠinterp(ᶜρ_diffʲs.:($$j)) * ᶠgradᵥ_ᶜΦ.components.data.:1
-
-        input = @. lazy(tuple(ᶠa, ᶠb, ᶠc, ᶠdz))
+        ᶠu₃ʲ = Y.f.sgsʲs.:($j).u₃
+        input = @. lazy(tuple(ᶠB, ᶠK, ᶠu₃ʲ.components.data.:1))
         Operators.column_accumulate!(
-            Y.f.sgsʲs.:($j).u₃,
+            ᶠu₃ʲ,
             input;
-            init = C3(FT(0)),
-        ) do u₃_prev_face, (a_face, b_face, c_face, dz_face)
-
+            init = C3(zero_FT),
+        ) do u₃_prev_face, (B_face, K_face, C_face)
             return C3(
-                (
-                    -b_face + sqrt(
-                        b_face * b_face -
-                        4 * a_face *
-                        min(0, c_face - (u₃_prev_face[1] / dz_face)^2 / 2),
-                    )
-                ) / (2 * a_face),
+                -B_face +
+                sqrt(B_face * B_face - min(0, C_face - K_face * u₃_prev_face[1]^2)),
             )
-
         end
     end
 
 end
 
 """
-    sgs_ρa_implicit_tendency!(Yₜ, Y, p, t, turbconv_model)
+    predict_sgs_ρa!(Y, p, dtγ)
 
-Write the cached updraft area-weighted density tendency into
-`Yₜ.c.sgsʲs.:(j).ρa`.
+Advance the updraft area-weighted density `ρa` of the Newton initial guess over
+the implicit stage, overwriting `Y.c.sgsʲs.:(j).ρa`.
 
-For `PrognosticEDMFX`, the implicit-stage value of `ρa` is computed
-analytically in `initialize_implicit_stage_problem!` and written directly
-into `Y`. This routine supplies the corresponding cached tendency,
+The predictor keeps the terms of the `ρa` residual (`sgs_ρa_implicit_tendency!`)
+that carry a signal up the column, which a few Newton iterations with a
+lower-bidiagonal coupling transmit only one or two cells per iteration: the
+first-order upwind flux divergence with the velocity of the analytic `u₃` solve,
+the detrainment of converging mass flux (`ρa_mass_flux_detr_prefactor`), and the
+surface mass-flux source of the first cell, together with the net entrainment
+minus detrainment `ρa_net_entr_detr_rate` at the predicted velocity and the
+cached buoyancy `ᶜρ_diffʲs`. The mass sources of sedimentation and of 0M
+precipitation removal and the bounds restoring are left to Newton. With
+`u³ = CT3(u₃) + max(0, ᶠuₕ³)` on the faces (the residual upwinds the two parts
+separately, `updraft_ρa_flux`, and a downward horizontal part is left to
+Newton), `f` the detrainment prefactor, and `r` the net rate, of which a loss
+is implicit and a gain explicit so that the update of a non-negative `ρa_old`
+stays non-negative, backward Euler reads
 
-    (ρa_stage - ρa_old) / dtγ,
+```
+ρa[i] (1/dtγ + f[i] J⁺u³⁺ / J[i] − min(r[i], 0))
+    = ρa_old[i] (1/dtγ + max(r[i], 0)) + δ_{i,1} S_sfc
+      + f[i] J⁻u³⁻ / J[i] ρa[i−1],
+```
 
-read from `p.precomputed.ᶜρa_tendencyʲs`, to the implicit ODE solve so that the
-analytically computed `ρa` value is preserved. The tendency is assigned, not
-accumulated, so any earlier updraft `ρa` tendency is discarded.
-
-For all other `turbconv_model` subtypes this is a no-op. Mutates `Yₜ` and
-returns `nothing`.
+which is swept bottom-to-top with `Operators.column_accumulate!`, with no
+inflow through the surface. The prefactor, the net rate, and the area limiters
+inside them are evaluated once, at the stage-entering area. Each cell
+is clamped to `[0, ρʲ a_max]`. Writes `p.scratch.ᶜtemp_scalar`,
+`ᶜtemp_scalar_2`, and `ᶠtemp_CT3`.
 """
-sgs_ρa_implicit_tendency!(Yₜ, Y, p, t, _) = nothing
-
-function sgs_ρa_implicit_tendency!(
-    Yₜ,
-    Y,
-    p,
-    t,
-    turbconv_model::PrognosticEDMFX,
-)
-    (; ᶜρa_tendencyʲs) = p.precomputed
-    n = n_mass_flux_subdomains(turbconv_model)
-    for j in 1:n
-        @. Yₜ.c.sgsʲs.:($$j).ρa = ᶜρa_tendencyʲs.:($$j)
-    end
-end
-
-"""
-    solve_sgs_ρa_implicit_stage_analytic!(Y, p, dtγ)
-
-Solve the IMEX/ARK implicit-stage equation for the updraft area-weighted
-density `ρa` analytically, overwriting `Y.c.sgsʲs.:(j).ρa` in each EDMFX
-mass-flux subdomain `j`.
-
-Returns early for any `turbconv_model` other than `PrognosticEDMFX`; see
-`initialize_implicit_stage_problem!` for how the result is held fixed during
-the Newton solve.
-
-The flux-form stage equation `∂ρa/∂t + ∂(ρa·w)/∂z = (ε − δ)·ρa` reduces
-under first-order upwinding (for upward `ᶠu₃ʲ`) to the forward recurrence
-
-    ρa_new[i] = (numerator[i] + α_bot[i] · ρa_new[i−1]) / denominator[i],
-    numerator[i] = ρa_old[i]/dtγ,
-    denominator[i] = max(0.1/dtγ, 1/dtγ + α_top[i] − (ε − δ)[i] − r_mass[i]),
-    α_face = (ᶠinterp(ρʲ·J)/ᶠJ · ᶠu₃ʲ/Δz_face) / (ρʲ_upwind · Δz[i]),
-
-evaluated bottom-to-top with `Operators.column_accumulate!`. The floor on the
-denominator caps the per-step growth at roughly a factor of ten.
-
-`r_mass` is the mass source rate of the updraft condensate. Under the
-non-equilibrium microphysics, it is the sedimentation rate from
-`updraft_sedimentation_rate!`, `Σ_μ Δq_μ / dtγ` with `Δq_μ` the change of the
-updraft condensate by sedimentation in one linearized backward-Euler step from
-the Picard-converged updraft tracers and terminal velocities, at the
-stage-start area and grid-mean state. The Newton solve takes the same step for
-the condensate, so `r_mass ρ̂` matches the sum `S_sed` of the condensate
-sedimentation tendencies in the dilution `χ S_sed ρ̂⁻¹` that it applies, also
-at Courant numbers above one, where the condensate arriving over the stage
-differs from the stage-start flux convergence. Where the draft narrows
-downward, `S_sed` and its derivative are proportional to the local area and
-`Δq_μ` does not depend on it, so the rate also holds at the stage area. Under
-the 0-moment microphysics with implicit microphysics tendencies, `r_mass` is
-the updraft precipitation removal rate `ᶜmp_tendencyʲs.dq_tot_dt`, the rate at
-which the Newton solve removes `q_totʲ` (with explicit tendencies, the removal
-enters `ρaʲ` through the explicit tendency, and `r_mass` is zero). The stage
-source is `r_mass · ρa_new`, so `ρaʲ` receives the mass that `q_totʲ` receives,
-as the grid-mean `ρ` does.
-
-`(ε − δ)` is assembled inline from area-bounding, velocity-scale, and
-buoyancy-driven pieces (see `detr_buoy_inv_time_scale`). The
-mass-flux-divergence component of detrainment is not part of `(ε − δ)`: it
-becomes a multiplicative prefactor on both `α_top` and `α_bot`, so that it is
-treated implicitly together with the flux divergence. In the first cell,
-`α_bot` is zeroed (the surface flux vanishes because `u₃ = 0` there, and the
-upwind density would otherwise read an undefined ghost cell), and the capped
-surface mass-flux source `F_sfc/Δz` from `p.precomputed.sfc_mass_flux_sourceʲs`
-is added to the numerator as an area-independent constant.
-
-The area limiters in `(ε − δ)` are evaluated at the previous-iterate area
-(explicit treatment), so they cannot guarantee `a ∈ [0, a_max]` at the
-implicit stage value. The sweep therefore clamps `ρa ∈ [0, ρʲ·a_max]`
-per-cell, using the updraft density `ρʲ` so that the cap acts on the draft
-area `a = ρa/ρʲ`. Clipping from above is mass-conserving — the excess `ρa` is
-absorbed by the environment automatically, acting like instantaneous
-detrainment. Clipping from below at `ρʲ·a_min` would *not* be conservative
-because it would create updraft mass out of nothing, so the lower bound is set
-to zero instead.
-"""
-function solve_sgs_ρa_implicit_stage_analytic!(Y, p, dtγ)
-
-    p.atmos.turbconv_model isa PrognosticEDMFX || return
-
+NVTX.@annotate function predict_sgs_ρa!(Y, p, dtγ)
     (; turbconv_model) = p.atmos
-    (; ᶜρ_diffʲs, ᶜρʲs) = p.precomputed
+    (; ᶜρʲs, sfc_mass_flux_sourceʲs, ᶜρ_diffʲs) = p.precomputed
+    (; ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs) = p.precomputed
     (; ᶠgradᵥ_ᶜΦ) = p.core
-    (; ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs, ᶜarea_bounding_entr_detrʲs) =
-        p.precomputed
     FT = eltype(p.params)
-
+    (zero_FT, one_FT) = (zero(FT), one(FT))
     turbconv_params = CAP.turbconv_params(p.params)
-    ᶜJ = Fields.local_geometry_field(Y.c).J
-    ᶠJ = Fields.local_geometry_field(Y.f).J
-    ᶜdz = Fields.Δz_field(axes(Y.c))
-    ᶠdz = Fields.Δz_field(axes(Y.f))
-    ᶠlg = Fields.local_geometry_field(Y.f)
-    detr_buoy_coeff = CAP.detr_buoy_coeff(turbconv_params)
-    entr_detr_buoy_inv_tau_max = CAP.entr_detr_buoy_inv_tau_max(turbconv_params)
+    a_max = CAP.max_area(turbconv_params)
     detr_massflux_vertdiv_coeff =
         CAP.detr_massflux_vertdiv_coeff(turbconv_params)
-    a_max = CAP.max_area(turbconv_params)
-
-    # Cell-centred coefficients of the recurrence:
-    #   ᶜnumerator            = ρa_old[i] / dtγ
-    #   ᶜdenominator          = 1/dtγ + α_top · (1 − implicit_detr_prefactor) − (ε − δ)
-    #                           − r_mass
-    #   ᶜmass_flux_factor_bot = α_bot · (1 − implicit_detr_prefactor)
-    # where α_face = (ᶠinterp(ρʲ·J)/ᶠJ · ᶠu₃ʲ/Δz_face) / (ρʲ_upwind · Δz).
-    # For upward flow the upwind density at the bottom face is ρʲ[i−1], which we
-    # extract via `ᶠbottom_bias(ᶜρʲs)`. The mass-flux-divergence component of the
-    # detrainment is folded into `ᶜone_minus_implicit_detr_prefactor` (a
-    # multiplicative correction on the implicit advection term), leaving the
-    # `(ε − δ)` term to carry only the area-bounding, velocity-scale
-    # entrainment, and buoyancy-based detrainment pieces.
-    ᶜnumerator = p.scratch.ᶜtemp_scalar
-    ᶜdenominator = p.scratch.ᶜtemp_scalar_2
-    ᶜmass_flux_factor_bot = p.scratch.ᶜtemp_scalar_3
-    ᶜexplicit_entr_minus_detr = p.scratch.ᶜtemp_scalar_4
-    ᶠw = p.scratch.ᶠtemp_scalar
-    ᶜmass_source_rate = p.scratch.ᶜtemp_scalar_5
-    nonequilibrium_mp =
-        p.atmos.microphysics_model isa
-        Union{NonEquilibriumMicrophysics1M, NonEquilibriumMicrophysics2M}
-    implicit_0m_mp =
-        p.atmos.microphysics_model isa EquilibriumMicrophysics0M
-
-    n = n_mass_flux_subdomains(turbconv_model)
-    for j in 1:n
-        # Computed first because `updraft_sedimentation!` writes the face
-        # scratch that holds ᶠw.
-        if nonequilibrium_mp
-            updraft_sedimentation_rate!(ᶜmass_source_rate, Y, p, j, dtγ)
-        elseif implicit_0m_mp
-            @. ᶜmass_source_rate = p.precomputed.ᶜmp_tendencyʲs.:($$j).dq_tot_dt
-        else
-            @. ᶜmass_source_rate = 0
-        end
-        @. ᶠw = Y.f.sgsʲs.:($$j).u₃.components.data.:1 / ᶠdz
-
-        # entr and detr
-        ᶜlower_limiter_factor = @. lazy(
-            lower_area_limiter_factor(
-                draft_area(Y.c.sgsʲs.:($$j).ρa, ᶜρʲs.:($$j)),
-                turbconv_params,
-            ),
-        )
-        ᶜupper_limiter_factor = @. lazy(
-            upper_area_limiter_factor(
-                draft_area(Y.c.sgsʲs.:($$j).ρa, ᶜρʲs.:($$j)),
-                turbconv_params,
-            ),
-        )
-        # Mass-flux-divergence detrainment fraction:
-        #   detr_coeff = 1 − U · (1 − L · C)
-        # with U = upper limiter (→ 0 as a → a_max), L = lower limiter
-        # (→ 0 as a → a_min), C = detr_massflux_vertdiv_coeff.
-        # At U = 0 (a → a_max): detr_coeff = 1 — all converging mass is
-        # detrained, capping area at a_max regardless of C.
-        # The recurrence uses `one_minus_prefactor = U · (1 − L · C)`.
-        ᶜone_minus_implicit_detr_prefactor = @. lazy(
-            ifelse(
-                ᶜdivᵥ(ᶠbottom_bias(Y.c.sgsʲs.:($$j).ρa) * Y.f.sgsʲs.:($$j).u₃) < 0,
-                ᶜupper_limiter_factor *
-                (FT(1) - ᶜlower_limiter_factor * detr_massflux_vertdiv_coeff),
-                FT(1),
-            ),
-        )
-        # Inverse buoyancy time-scale on faces (where w lives), interpolated
-        # to centers for a smoother (ε − δ).
-        ᶜbuoy_inv_time_scale = @. lazy(
-            ᶜinterp(
-                detr_buoy_inv_time_scale(
-                    ᶠw,
-                    vertical_buoyancy_acceleration(
-                        ᶠinterp(ᶜρ_diffʲs.:($$j)),
-                        ᶠgradᵥ_ᶜΦ,
-                        ᶠlg,
-                    ),
-                    entr_detr_buoy_inv_tau_max,
+    detr_buoy_coeff = CAP.detr_buoy_coeff(turbconv_params)
+    entr_detr_buoy_inv_tau_max = CAP.entr_detr_buoy_inv_tau_max(turbconv_params)
+    ᶜoffset = p.scratch.ᶜtemp_scalar
+    ᶜfactor = p.scratch.ᶜtemp_scalar_2
+    ᶠu³ʲ = p.scratch.ᶠtemp_CT3
+    for j in 1:n_mass_flux_subdomains(turbconv_model)
+        # The upward velocity: the analytic `u₃` solve plus the upward part of
+        # the horizontal wind's component across sloping levels, which the
+        # residual upwinds separately (`updraft_ρa_flux`,
+        # `updraft_vertical_advection`); a downward part is left to Newton.
+        @. ᶠu³ʲ = CT3(Y.f.sgsʲs.:($$j).u₃) +
+                  upward_u³($compute_ᶠuₕ³(Y.c.uₕ, Y.c.ρ))
+        rates = (ᶜentr_vel_scaleʲs.:($j), ᶜentr_nonvel_rateʲs.:($j))
+        DataLayouts.foreach_column(
+            ᶜoffset, ᶜfactor, Y.c.sgsʲs.:($j).ρa, ᶠu³ʲ, ᶜρʲs.:($j),
+            sfc_mass_flux_sourceʲs.:($j), Y.f.sgsʲs.:($j).u₃, ᶜρ_diffʲs.:($j),
+            rates, ᶠgradᵥ_ᶜΦ,
+        ) do ᶜoffset, ᶜfactor, ᶜρaʲ, ᶠu³ʲ, ᶜρʲ, mass_flux_source, ᶠu₃ʲ,
+        ᶜρ_diffʲ, rates, ᶠgradᵥ_ᶜΦ
+            @inline
+            (ᶜentr_vel_scaleʲ, ᶜentr_nonvel_rateʲ) = rates
+            ᶜJ = Fields.local_geometry_field(axes(ᶜρaʲ)).J
+            ᶠlg = Fields.local_geometry_field(axes(ᶠu³ʲ))
+            ᶠJ = ᶠlg.J
+            # The upward face fluxes per unit ρa, J u³ / J at the cell.
+            ᶠJu³⁺ = @. lazy(ᶠJ * max(zero_FT, ᶠu³ʲ.components.data.:1))
+            ᶜaʲ = @. lazy(draft_area(ᶜρaʲ, ᶜρʲ))
+            ᶜprefactor = @. lazy(
+                ρa_mass_flux_detr_prefactor(
+                    ᶜadvdivᵥ(ᶠupwind1(ᶠu³ʲ, ᶜρaʲ)),
+                    upper_area_limiter_factor(ᶜaʲ, turbconv_params),
+                    lower_area_limiter_factor(ᶜaʲ, turbconv_params),
+                    detr_massflux_vertdiv_coeff,
                 ),
-            ),
-        )
-        @. ᶜexplicit_entr_minus_detr =
-            ᶜarea_bounding_entr_detrʲs.:($$j) +
-            ᶜentr_vel_scaleʲs.:($$j) * ᶜinterp(ᶠw) +
-            ᶜentr_nonvel_rateʲs.:($$j) -
-            ᶜlower_limiter_factor * detr_buoy_coeff * ᶜbuoy_inv_time_scale
-
-        @. ᶜnumerator = Y.c.sgsʲs.:($$j).ρa / dtγ
-        # Floor at 0.1/dtγ ⇒ (ε − δ) + r_mass ≤ 0.9/dtγ
-        # (≈10× per-step growth cap).
-        @. ᶜdenominator =
-            max(
-                FT(0.1) / dtγ,
-                1 / dtγ - ᶜexplicit_entr_minus_detr - ᶜmass_source_rate +
-                ᶜone_minus_implicit_detr_prefactor * ᶜtop_bias(
-                    ᶠinterp(ᶜρʲs.:($$j) * ᶜJ) / ᶠJ * ᶠw,
-                ) / ᶜρʲs.:($$j) / ᶜdz,
             )
-        @. ᶜmass_flux_factor_bot =
-            ᶜone_minus_implicit_detr_prefactor * ᶜbottom_bias(
-                ᶠinterp(ᶜρʲs.:($$j) * ᶜJ) / ᶠJ * ᶠw / ᶠbottom_bias(ᶜρʲs.:($$j)),
-            ) / ᶜdz
-        # Cell 1: overwrite α_bot[1] with 0 to bypass the NaN from
-        # `ᶠbottom_bias(ᶜρʲ)` reading the undefined ghost cell below
-        # (physical flux is zero there: u₃ = 0 at the surface).
-        ᶜmass_flux_factor_bot_first =
-            Fields.field_values(Fields.level(ᶜmass_flux_factor_bot, 1))
-        @. ᶜmass_flux_factor_bot_first = FT(0)
-
-        # Surface mass-flux BC: add the capped volumetric source `F_sfc/dz`
-        # (an a-independent constant, precomputed) to the cell-1 numerator.
-        mass_flux_source_val = Fields.field_values(
-            Fields.level(p.precomputed.sfc_mass_flux_sourceʲs.:($j), 1),
-        )
-        ᶜnumerator_first = Fields.field_values(Fields.level(ᶜnumerator, 1))
-        @. ᶜnumerator_first += mass_flux_source_val
-
-        # ρʲ is in the input tuple so the per-cell cap `ρʲ·a_max` is available
-        # inside the closure.
-        input = @. lazy(tuple(
-            ᶜnumerator,
-            ᶜdenominator,
-            ᶜmass_flux_factor_bot,
-            ᶜρʲs.:($$j),
-        ))
-
-        # Bottom-to-top sweep. `clamp` to `ρa ∈ [0, ρʲ·a_max]` per-cell.
+            ᶜzero_first_cell =
+                Operators.SetBoundaryOperator(bottom = Operators.SetValue(zero_FT))
+            ᶜone_first_cell =
+                Operators.SetBoundaryOperator(bottom = Operators.SetValue(one_FT))
+            # Net entrainment minus detrainment of the residual
+            # (`ρa_net_entr_detr_rate`), at the predicted velocity, the
+            # stage-entering area and the cached buoyancy: a net loss is
+            # implicit, a net gain explicit, so the update of a non-negative
+            # `ρa_old` stays non-negative.
+            ᶠw = @. lazy(get_physical_w(ᶠu₃ʲ, ᶠlg))
+            ᶜnet_rate = @. lazy(
+                ρa_net_entr_detr_rate(
+                    ᶜentr_vel_scaleʲ, ᶜinterp(ᶠw), ᶜentr_nonvel_rateʲ,
+                    lower_area_limiter_factor(ᶜaʲ, turbconv_params),
+                    detr_buoy_coeff,
+                    ᶜinterp(
+                        detr_buoy_inv_time_scale(
+                            ᶠw,
+                            vertical_buoyancy_acceleration(
+                                ᶠinterp(ᶜρ_diffʲ), ᶠgradᵥ_ᶜΦ, ᶠlg,
+                            ),
+                            entr_detr_buoy_inv_tau_max,
+                        ),
+                    ),
+                ),
+            )
+            # `ᶜfactor` holds the denominator until the offset is computed.
+            @. ᶜfactor =
+                1 / dtγ + ᶜprefactor * ᶜtop_bias(ᶠJu³⁺) / ᶜJ -
+                min(ᶜnet_rate, zero_FT)
+            @. ᶜoffset =
+                (
+                    ᶜρaʲ * (1 / dtγ + max(ᶜnet_rate, zero_FT)) +
+                    ᶜone_first_cell(zero_FT * ᶜJ) * mass_flux_source
+                ) / ᶜfactor
+            @. ᶜfactor =
+                ᶜzero_first_cell(ᶜprefactor * ᶜbottom_bias(ᶠJu³⁺) / ᶜJ) / ᶜfactor
+        end
+        input = @. lazy(tuple(ᶜoffset, ᶜfactor, ᶜρʲs.:($$j)))
         Operators.column_accumulate!(
             Y.c.sgsʲs.:($j).ρa,
             input;
-            init = FT(0),
-        ) do ρa_prev, (num, den, mf_bot, ρ_cell)
-            return clamp(
-                (num + mf_bot * ρa_prev) / den,
-                zero(ρa_prev),
-                a_max * ρ_cell,
-            )
+            init = zero_FT,
+        ) do ρa_prev, (offset, factor, ρʲ)
+            return clamp(offset + factor * ρa_prev, zero(ρa_prev), a_max * ρʲ)
         end
     end
-end
-
-"""
-    solve_sgs_updraft_tracers_implicit_stage_analytic!(Y, p, dtγ)
-
-Advance the buoyancy-affecting SGS/updraft specific tracers over the implicit
-stage by a semi-implicit first-order upwind sweep, overwriting
-`Y.c.sgsʲs.:(j).χ` in each EDMFX mass-flux subdomain `j`. For the
-non-equilibrium microphysics, also refresh the draft thermodynamics
-(`ᶜTʲs`, `ᶜρʲs`, and the draft condensate fields) and `ᶜmp_tendencyʲs` in
-`p.precomputed`. Uses `p.scratch`. A no-op for any `turbconv_model` other
-than `PrognosticEDMFX`; returns `nothing`.
-
-Solved: `mse`, `q_tot`, and, for the non-equilibrium microphysics, `q_lcl`,
-`q_icl`, `q_rai`, `q_sno`. The advective form with lateral and turbulent
-entrainment `ε_tot = ε + ε_turb` toward the environment value `χ⁰` and, in
-cell 1 for `mse` and `q_tot`, the surface mass-flux relaxation at the rate
-`r_sfc` (`edmfx_sfc_relaxation_rate`) toward the buoyant surface value
-`χ_sfc`,
-
-    (χ_new - χ_old) / dtγ + α · (χ_new - χ_new[i-1])
-        = ε_tot · (χ⁰ - χ_new) + δ_{i,1} r_sfc · (χ_sfc - χ_new),
-    α = ᶜbottom_bias(ᶠw) / ᶜdz,
-
-is swept bottom-to-top with `Operators.column_accumulate!` as
-
-    χ_new[i] =
-        (χ_old[i]/dtγ + ε_tot[i] · χ⁰[i]
-            + δ_{i,1} r_sfc · χ_sfc + α[i] · χ_new[i-1]) /
-        (1/dtγ + α[i] + ε_tot[i] + δ_{i,1} r_sfc).
-
-`α[1]` is zero: the bottom face of cell 1 is the surface, through which there
-is no flow, while the covariant `u₃` there is nonzero over sloped terrain
-(`set_velocity_at_surface!`). The entrainment rate uses the `u₃` iterate of
-the current Picard round, which is the velocity the Newton solve's entrainment
-tendency sees once `ᶜuʲs` is refreshed from the stage `u₃`. `χ⁰` is diagnosed
-from `Y` before the sweep overwrites the draft scalar.
-
-For the non-equilibrium microphysics, the source follows the transport:
-`set_prognostic_edmf_precomputed_quantities_draft_thermo!` and
-`update_updraft_microphysics_tendency_cache!` evaluate the draft
-thermodynamics and `ᶜmp_tendencyʲs` at the transported state, and each
-condensate and precipitation tracer then receives `dtγ · S_mp`. Evaluating
-the source after the transport keeps the vapor of each cell consistent with
-the condensate that arrives with it, so water that arrives as condensate is
-not condensed a second time, and the cached source is the rate that takes
-the transported condensate to the stage condensate, as the Newton solve
-with frozen `ᶜmp_tendencyʲs` requires.
-
-Called from the Picard loop in `initialize_implicit_stage_problem!` as a
-predictor between successive `u₃` solves. The final analytic `u₃` and `ρa`
-solves at the end of `initialize_implicit_stage_problem!` evaluate buoyancy and
-`ᶜmp_tendencyʲs` at the final predictor iterate, which is also the initial
-guess for the Newton solve. Detrainment does not enter the intensive tracer
-equation because it removes updraft mass at the updraft's own scalar value.
-"""
-function solve_sgs_updraft_tracers_implicit_stage_analytic!(Y, p, dtγ)
-    p.atmos.turbconv_model isa PrognosticEDMFX || return
-    (; microphysics_model, turbconv_model) = p.atmos
-
-    # Names missing from the SGS schema (the condensates under 0M) are
-    # skipped by the sweep.
-    sgs_tracers = (
-        @name(mse),
-        @name(q_tot),
-        @name(q_lcl),
-        @name(q_icl),
-        @name(q_rai),
-        @name(q_sno),
-    )
-    _sweep_sgs_updraft_tracers!(Y, p, dtγ, sgs_tracers)
-
-    microphysics_model isa
-    Union{NonEquilibriumMicrophysics1M, NonEquilibriumMicrophysics2M} ||
-        return nothing
-    set_prognostic_edmf_precomputed_quantities_draft_thermo!(Y, p)
-    update_updraft_microphysics_tendency_cache!(
-        Y, p, microphysics_model, turbconv_model, dtγ,
-    )
-
-    # (χ_name, S_name): a tracer and its entry in `ᶜmp_tendencyʲs` /
-    # `ᶜmp_tendency_implicitʲs`; a pair with either name missing is skipped.
-    # Reading the implicit tendency from CM BMT (substep-averaged) directly
-    # subsumes the earlier manual τ·(1 − exp(−dtγ/τ))·S damping and the
-    # single-shot backward-Euler draft increment `dtγ·S / (1 + dtγ/τ)`.
-    condensate_sources = (
-        (@name(q_lcl), @name(dq_lcl_dt)),
-        (@name(q_icl), @name(dq_icl_dt)),
-        (@name(q_rai), @name(dq_rai_dt)),
-        (@name(q_sno), @name(dq_sno_dt)),
-    )
-    has_implicit_mp =
-        microphysics_model isa NonEquilibriumMicrophysics1M
-    for j in 1:n_mass_flux_subdomains(turbconv_model)
-        sgsʲ = Y.c.sgsʲs.:($j)
-        ᶜmp_tendencyʲ = p.precomputed.ᶜmp_tendencyʲs.:($j)
-        ᶜmp_tendency_implicitʲ =
-            has_implicit_mp ?
-            p.precomputed.ᶜmp_tendency_implicitʲs.:($j) : nothing
-        MatrixFields.unrolled_foreach(condensate_sources) do (χ_name, S_name)
-            MatrixFields.has_field(sgsʲ, χ_name) &&
-            MatrixFields.has_field(ᶜmp_tendencyʲ, S_name) || return
-            χ = MatrixFields.get_field(sgsʲ, χ_name)
-            S = MatrixFields.get_field(ᶜmp_tendencyʲ, S_name)
-            @. χ += dtγ * S
-            if has_implicit_mp
-                S_i = MatrixFields.get_field(ᶜmp_tendency_implicitʲ, S_name)
-                @. χ += dtγ * S_i
-            end
-        end
-    end
-
     return nothing
 end
 
 """
-    _sweep_sgs_updraft_tracers!(Y, p, dtγ, sgs_tracers)
+    predict_sgs_tracers!(Y, p, dtγ)
 
-Run the transport sweep of `solve_sgs_updraft_tracers_implicit_stage_analytic!`
-for the tracer names in `sgs_tracers`, skipping any name missing from the SGS
-schema.
+Advance the updraft specific scalars of the Newton initial guess (`mse`,
+`q_tot`, and every SGS tracer) over the implicit stage, overwriting them in
+`Y.c.sgsʲs.:(j)`; call after `predict_sgs_ρa!`. The transport sweep
+(`_sweep_sgs_updraft_tracers!`) applies the cached updraft microphysics sources
+`ᶜmp_tendencyʲs`, which the residual applies frozen through the stage
+(`microphysics_tendency!`), before the transport. With implicit 1M
+microphysics, the processes of `microphysics_1m_implicit_params` are then
+evaluated at the draft thermodynamics of the transported state, averaged over
+`dtγ` (the CM BMT substep averager), and `dtγ` times them is added to `q_lcl`,
+`q_icl`, `q_rai`, and `q_sno`, each floored at zero; the four are then
+multiplied by `condensate_rescale_ratio` of their sum and `q_tot` (zero where
+either is below `ϵ_numerics`), so that their sum does not exceed `q_tot`. The
+implicit evaluation uses `ᶜmp_tendency_implicitʲs` and the rescaling
+`p.scratch.ᶜtemp_scalar` as scratch; the first Newton residual refreshes the
+former, and `cache_imp!` refreshes the draft thermodynamics at the guess.
 """
-function _sweep_sgs_updraft_tracers!(Y, p, dtγ, sgs_tracers)
+function predict_sgs_tracers!(Y, p, dtγ)
+    _sweep_sgs_updraft_tracers!(Y, p, dtγ)
+    (; turbconv_model, microphysics_model) = p.atmos
+    (
+        microphysics_model isa NonEquilibriumMicrophysics1M &&
+        has_implicit_1m_microphysics(p)
+    ) || return nothing
+    set_prognostic_edmf_precomputed_quantities_draft_thermo!(Y, p)
+    (; ᶜρʲs, ᶜTʲs, ᶜq_tot_nonnegʲs, ᶜmp_tendency_implicitʲs) = p.precomputed
     FT = eltype(p.params)
+    thp = CAP.thermodynamics_params(p.params)
+    cmp_i = CAP.microphysics_1m_implicit_params(p.params)
+    dev = ClimaComms.device(Y.c)
+    vcmp_i, vthp = _fold(dev, cmp_i), _fold(dev, thp)
+    nsubs = microphysics_model.n_substeps
+    ϵ = ϵ_numerics(FT)
+    ᶠlg = Fields.local_geometry_field(Y.f)
+    ᶜratio = p.scratch.ᶜtemp_scalar
+    for j in 1:n_mass_flux_subdomains(turbconv_model)
+        ᶜsgsʲ = Y.c.sgsʲs.:($j)
+        ᶜSʲ = ᶜmp_tendency_implicitʲs.:($j)
+        ᶜwʲ = @. lazy(ᶜinterp(get_physical_w(Y.f.sgsʲs.:($$j).u₃, ᶠlg)))
+        @. ᶜSʲ = microphysics_tendencies_1m(
+            ᶜρʲs.:($$j), ᶜq_tot_nonnegʲs.:($$j),
+            ᶜsgsʲ.q_lcl, ᶜsgsʲ.q_icl, ᶜsgsʲ.q_rai, ᶜsgsʲ.q_sno,
+            ᶜTʲs.:($$j), ᶜwʲ, vcmp_i, vthp, FT(dtγ), nsubs,
+        )
+        ᶜq_lcl = @. lazy(max(zero(FT), ᶜsgsʲ.q_lcl + dtγ * ᶜSʲ.dq_lcl_dt))
+        ᶜq_icl = @. lazy(max(zero(FT), ᶜsgsʲ.q_icl + dtγ * ᶜSʲ.dq_icl_dt))
+        ᶜq_rai = @. lazy(max(zero(FT), ᶜsgsʲ.q_rai + dtγ * ᶜSʲ.dq_rai_dt))
+        ᶜq_sno = @. lazy(max(zero(FT), ᶜsgsʲ.q_sno + dtγ * ᶜSʲ.dq_sno_dt))
+        @. ᶜratio = condensate_rescale_ratio(
+            ᶜq_lcl + ᶜq_icl + ᶜq_rai + ᶜq_sno, ᶜsgsʲ.q_tot, ϵ,
+        )
+        @. ᶜsgsʲ.q_lcl = ᶜq_lcl * ᶜratio
+        @. ᶜsgsʲ.q_icl = ᶜq_icl * ᶜratio
+        @. ᶜsgsʲ.q_rai = ᶜq_rai * ᶜratio
+        @. ᶜsgsʲ.q_sno = ᶜq_sno * ᶜratio
+    end
+    return nothing
+end
+
+"""
+    _sweep_sgs_updraft_tracers!(Y, p, dtγ)
+
+Run the transport sweep of `predict_sgs_tracers!` for every draft and every
+draft scalar. The sweep keeps the advective-form first-order upwind transport of
+`edmfx_sgs_vertical_advection_tendency!` with the velocity of the analytic `u₃`
+solve, the relaxation of `mse` and `q_tot` toward their buoyant surface values
+in the first cell (`edmfx_boundary_condition_tendency!`), at the rate `r_sfc` of
+the predicted area, the entrainment of `edmfx_entr_detr_tendency!` toward the
+stage-entering environment, with the tail increments of `mse` and `q_tot`, and
+the cached updraft microphysics `ᶜmp_tendencyʲs`, which the residual applies
+frozen through the stage (`microphysics_tendency!`) and which acts on each
+scalar before its transport (`cached_mp_rate`). The pressure work,
+sedimentation, and the implicit microphysics are left out. With
+`c = α dtγ`, `α = J⁻ max(0, u³⁻) / J` from the bottom face (zero in the first
+cell, where nothing flows through the surface), `e = dtγ (entr + turb_entr)`,
+the local source rate `s`, and, for `mse` and `q_tot` in the first cell, the
+surface relaxation `r = dtγ r_sfc` toward `χ_sfc`, backward Euler gives
+
+    χ[i] = (χ_old[i] + dtγ s[i] + e χ⁰[i] + r χ_sfc + c χ[i−1]) / (1 + c + e + r).
+
+For every scalar other than `mse`, `χ_old + dtγ s` and `χ⁰` are floored at
+zero, so the predicted values are non-negative. One column loop per draft
+writes the offset of the recurrence of every scalar into `Y.c.sgsʲs.:(j)` and
+the factor of `χ[i−1]`, shared by all scalars, into `p.scratch.ᶜtemp_scalar`;
+each scalar is then swept with `Operators.column_accumulate!`. Writes
+`p.scratch.ᶜtemp_scalar` and `ᶠtemp_CT3`.
+"""
+NVTX.@annotate function _sweep_sgs_updraft_tracers!(Y, p, dtγ)
+    (; turbconv_model, microphysics_model) = p.atmos
+    (; ᶜK, ᶜh_tot, ᶜρʲs, ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs, ᶜturb_entrʲs) =
+        p.precomputed
+    (; sfc_mass_flux_sourceʲs, sfc_mse_buoyantʲs, sfc_q_tot_buoyantʲs) =
+        p.precomputed
+    ᶜsnapshot = p.precomputed.ᶜsgsʲs_stage_snapshot
+    ᶜmp_tendencyʲs =
+        hasproperty(p.precomputed, :ᶜmp_tendencyʲs) ?
+        p.precomputed.ᶜmp_tendencyʲs : nothing
+    # The scheme of `cached_mp_rate`, as a singleton the column kernel can
+    # carry.
+    mp_scheme = cached_mp_scheme(microphysics_model)
+    ᶜadvection_factor = p.scratch.ᶜtemp_scalar
+    ᶠu³ʲ = p.scratch.ᶠtemp_CT3
+    FT = eltype(p.params)
+    (zero_FT, one_FT) = (zero(FT), one(FT))
     a_min = CAP.min_area(CAP.turbconv_params(p.params))
-    ᶜdz = Fields.Δz_field(axes(Y.c))
-    ᶠdz = Fields.Δz_field(axes(Y.f))
-    ᶜnumerator = p.scratch.ᶜtemp_scalar
-    ᶜdenominator = p.scratch.ᶜtemp_scalar_2
-    ᶜadvection_factor = p.scratch.ᶜtemp_scalar_3
-    ᶜentr_tot = p.scratch.ᶜtemp_scalar_4
-    ᶠw = p.scratch.ᶠtemp_scalar
-    # Cell-1 views: the surface relaxation rate `r_sfc` and the entries it
-    # modifies.
-    sfc_rate_val = p.scratch.temp_data_level
-    num_first = Fields.field_values(Fields.level(ᶜnumerator, 1))
-    den_first = Fields.field_values(Fields.level(ᶜdenominator, 1))
-    advection_factor_first =
-        Fields.field_values(Fields.level(ᶜadvection_factor, 1))
-
-    for j in 1:n_mass_flux_subdomains(p.atmos.turbconv_model)
-        sgsʲ = Y.c.sgsʲs.:($j)
-        @. ᶠw = Y.f.sgsʲs.:($$j).u₃.components.data.:1 / ᶠdz
-        @. ᶜadvection_factor = ᶜbottom_bias(ᶠw) / ᶜdz
-        # Cell 1: no flow through the surface, whatever the covariant `u₃`
-        # there; with α[1] = 0 the sweep's `init` value drops out.
-        @. advection_factor_first = FT(0)
-        @. ᶜentr_tot =
-            compute_entrainment(
-                p.precomputed.ᶜentr_vel_scaleʲs.:($$j),
-                p.precomputed.ᶜentr_nonvel_rateʲs.:($$j),
-                p.precomputed.ᶜarea_bounding_entr_detrʲs.:($$j),
-                ᶜinterp(ᶠw),
-            ) + p.precomputed.ᶜturb_entrʲs.:($$j)
-        @. ᶜdenominator = 1 / dtγ + ᶜadvection_factor + ᶜentr_tot
-
-        ρʲ_int_val =
-            Fields.field_values(Fields.level(p.precomputed.ᶜρʲs.:($j), 1))
-        ρaʲ_int_val = Fields.field_values(Fields.level(sgsʲ.ρa, 1))
-        mass_flux_source_val = Fields.field_values(
-            Fields.level(p.precomputed.sfc_mass_flux_sourceʲs.:($j), 1),
+    thermo_params = CAP.thermodynamics_params(p.params)
+    f_tail = FT(CAP.edmf_tail_entr_fraction(p.params))
+    (; dt) = p
+    tail_fields = tail_entrainment_fields(p, f_tail)
+    χ_names = (@name(mse), @name(q_tot), sgs_tracer_names(Y)...)
+    for j in 1:n_mass_flux_subdomains(turbconv_model)
+        # The upward velocity: the analytic `u₃` solve plus the upward part of
+        # the horizontal wind's component across sloping levels, which the
+        # residual upwinds separately (`updraft_ρa_flux`,
+        # `updraft_vertical_advection`); a downward part is left to Newton.
+        @. ᶠu³ʲ = CT3(Y.f.sgsʲs.:($$j).u₃) +
+                  upward_u³($compute_ᶠuₕ³(Y.c.uₕ, Y.c.ρ))
+        rates = (
+            ᶜentr_vel_scaleʲs.:($j), ᶜentr_nonvel_rateʲs.:($j), ᶜturb_entrʲs.:($j),
         )
-        @. sfc_rate_val = edmfx_sfc_relaxation_rate(
-            mass_flux_source_val, ρaʲ_int_val, ρʲ_int_val, a_min,
+        sfc = (
+            sfc_mass_flux_sourceʲs.:($j), sfc_mse_buoyantʲs.:($j),
+            sfc_q_tot_buoyantʲs.:($j),
         )
-
-        MatrixFields.unrolled_foreach(sgs_tracers) do χ_name
-            MatrixFields.has_field(sgsʲ, χ_name) || return
-            χ = MatrixFields.get_field(sgsʲ, χ_name)
-            ᶜχ⁰ =
-                χ_name === @name(mse) ? ᶜspecific_env_mse(Y, p) :
-                ᶜspecific_env_value(χ_name, Y, p)
-            @. ᶜnumerator = χ / dtγ + ᶜentr_tot * ᶜχ⁰
-            # Cell 1 of `mse` and `q_tot` relaxes toward the buoyant surface
-            # value; the denominator includes `r_sfc` only while one of them
-            # is swept.
-            sfc_forced = χ_name === @name(mse) || χ_name === @name(q_tot)
-            if sfc_forced
-                sfc_buoyant_field =
-                    χ_name === @name(mse) ?
-                    p.precomputed.sfc_mse_buoyantʲs.:($j) :
-                    p.precomputed.sfc_q_tot_buoyantʲs.:($j)
-                buoyant_val =
-                    Fields.field_values(Fields.level(sfc_buoyant_field, 1))
-                @. num_first += sfc_rate_val * buoyant_val
-                @. den_first += sfc_rate_val
+        # Without a tendency cache (dry), a placeholder that
+        # `cached_mp_rate` ignores.
+        ᶜmp_tendencyʲ =
+            isnothing(ᶜmp_tendencyʲs) ? zero_FT : ᶜmp_tendencyʲs.:($j)
+        DataLayouts.foreach_column(
+            Y.c.sgsʲs.:($j), Y.c, ᶜsnapshot, ᶜsnapshot.:($j).ρa,
+            Y.f.sgsʲs.:($j).u₃, ᶠu³ʲ, ᶜρʲs.:($j), ᶜadvection_factor, ᶜK, ᶜh_tot,
+            rates, sfc, tail_fields, ᶜmp_tendencyʲ,
+        ) do ᶜsgsʲ, Yc, ᶜsnapshot, ᶜρaʲ_old, ᶠu₃ʲ, ᶠu³ʲ, ᶜρʲ, ᶜadvection_factor,
+        ᶜK, ᶜh_tot, rates, (mass_flux_source, mse_sfc, q_tot_sfc), tail_fields,
+        ᶜmp_tendencyʲ
+            (ᶜentr_vel_scaleʲ, ᶜentr_nonvel_rateʲ, ᶜturb_entrʲ) = rates
+            ᶜJ = Fields.local_geometry_field(axes(ᶜρʲ)).J
+            ᶠlg = Fields.local_geometry_field(axes(ᶠu³ʲ))
+            # Cell 1: no flow through the surface, so α[1] = 0. The surface
+            # relaxation rate `r_sfc` acts only in cell 1.
+            ᶜzero_first_cell =
+                Operators.SetBoundaryOperator(bottom = Operators.SetValue(zero_FT))
+            ᶜone_first_cell =
+                Operators.SetBoundaryOperator(bottom = Operators.SetValue(one_FT))
+            ᶜα = @. ᶜzero_first_cell(
+                ᶜbottom_bias(ᶠlg.J * max(zero_FT, ᶠu³ʲ.components.data.:1)) / ᶜJ,
+            )
+            ᶜr_sfc = @. ᶜone_first_cell(zero_FT * ᶜJ) *
+               edmfx_sfc_relaxation_rate(mass_flux_source, ᶜsgsʲ.ρa, ᶜρʲ, a_min)
+            # Entrainment of `edmfx_entr_detr_tendency!` at the predicted
+            # velocity, toward the stage-entering environment, which the warm
+            # start (`warm_start_grid_mean_tracers!`) keeps for the guess.
+            ᶜentrʲ = @. compute_entrainment(
+                ᶜentr_vel_scaleʲ, ᶜentr_nonvel_rateʲ,
+                ᶜinterp(get_physical_w(ᶠu₃ʲ, ᶠlg)),
+            )
+            ᶜentr_tot = @. ᶜentrʲ + ᶜturb_entrʲ
+            # Tail-entrainment sources `ε Δχ_tail` of `mse` and `q_tot`, as in
+            # `edmfx_entr_detr_tendency!`, at the stage-entering areas; zero
+            # when tail entrainment is off.
+            (ᶜtail_mse, ᶜtail_q_tot) = if isempty(tail_fields)
+                (zero_FT, zero_FT)
+            else
+                (ᶜT⁰, ᶜq_tot⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq) = tail_fields
+                ᶜρa⁰_old = @. ρa⁰(Yc.ρ, ᶜsnapshot, turbconv_model)
+                ᶜtailʲ = @. tail_entrainment_increments(
+                    thermo_params, f_tail, ᶜT⁰, ᶜq_tot⁰, ᶜq_liq⁰, ᶜq_ice⁰,
+                    ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜρa⁰_old, ᶜρaʲ_old, ᶜentrʲ, dt,
+                )
+                (
+                    @inline(@. lazy(ᶜentrʲ * ᶜtailʲ.mse)),
+                    @inline(@. lazy(ᶜentrʲ * ᶜtailʲ.q_tot)),
+                )
             end
-            # Sweep bottom-to-top:
-            #   χ_new[i] = (num[i] + α[i] · χ_new[i-1]) / den[i]
-            input = @. lazy(tuple(ᶜnumerator, ᶜdenominator, ᶜadvection_factor))
-            Operators.column_accumulate!(
-                χ, input; init = zero(eltype(χ)),
-            ) do χ_prev, (num, den, α)
-                return (num + α * χ_prev) / den
+            ᶜden = @. 1 / dtγ + ᶜα + ᶜentr_tot
+            @. ᶜadvection_factor = ᶜα / ᶜden
+            # The grid-mean density of each solved scalar (for mse, ρ (h_tot - K))
+            # and its tail-entrainment source.
+            ᶜρχs = unrolled_map(χ_names) do χ_name
+                χ_name === @name(mse) ? (@inline @. lazy(Yc.ρ * (ᶜh_tot - ᶜK))) :
+                MatrixFields.get_field(Yc, get_ρχ_name(χ_name))
             end
-            sfc_forced && (@. den_first -= sfc_rate_val)
+            ᶜtails = unrolled_map(χ_names) do χ_name
+                χ_name === @name(mse) ? ᶜtail_mse :
+                χ_name === @name(q_tot) ? ᶜtail_q_tot : zero_FT
+            end
+            # The state of draft `j` at each point, with each solved scalar
+            # replaced by the offset `b = num / den` of its recurrence, with
+            # `num = χ_start / dtγ + ε_tot χ⁰` and `χ_start = χ_old + dtγ s` the
+            # old value transformed by the local source `s`, the tail
+            # entrainment plus the cached updraft microphysics
+            # (`cached_mp_rate`), where the
+            # environment value `χ⁰` is diagnosed from the grid-mean densities
+            # `ρχs` and the stage-entering drafts (as by `specific_env_value`),
+            # and where `χ_start` and `χ⁰` of every scalar other than `mse` are
+            # floored at zero. `mse` and `q_tot` also relax toward their
+            # buoyant surface values at the rate `r_sfc`, which is zero above
+            # cell 1.
+            ᶜsgsʲ .=
+                (@inline (
+                    sgsʲs,
+                    env_sgsʲs,
+                    ρ,
+                    ρχs,
+                    tails,
+                    mpʲ,
+                    entr_tot,
+                    den,
+                    r_sfc,
+                    mse_sfc,
+                    q_tot_sfc,
+                ) -> begin
+                    sgsʲ = drop_auto_broadcasters(sgsʲs)[j]
+                    ρa⁰_val = ρa⁰(ρ, env_sgsʲs, turbconv_model)
+                    names_ρχs_tails = unrolled_map(
+                        tuple, χ_names, drop_auto_broadcasters(ρχs),
+                        drop_auto_broadcasters(tails),
+                    )
+                    unrolled_reduce(
+                        names_ρχs_tails,
+                        sgsʲ,
+                    ) do sgs_offsets, (χ_name, ρχ, tail)
+                        χ_old = MatrixFields.get_field(sgsʲ, χ_name)
+                        s = tail + cached_mp_rate(mp_scheme, mpʲ, χ_name, χ_old)
+                        χ⁰ = specific_env_value(
+                            χ_name, ρχ, ρ, env_sgsʲs, ρa⁰_val, turbconv_model,
+                        )
+                        num =
+                            χ_name === @name(mse) ?
+                            (χ_old + dtγ * s) / dtγ + entr_tot * χ⁰ :
+                            max(zero_FT, χ_old + dtγ * s) / dtγ +
+                            entr_tot * max(zero_FT, χ⁰)
+                        b =
+                            χ_name === @name(mse) ?
+                            (num + r_sfc * mse_sfc) / (den + r_sfc) :
+                            χ_name === @name(q_tot) ?
+                            (num + r_sfc * q_tot_sfc) / (den + r_sfc) :
+                            num / den
+                        merge(
+                            sgs_offsets,
+                            NamedTuple{(MatrixFields.extract_first(χ_name),)}((b,)),
+                        )
+                    end
+                end).(
+                    Yc.sgsʲs,
+                    ᶜsnapshot,
+                    Yc.ρ,
+                    tuple.(ᶜρχs...),
+                    tuple.(ᶜtails...),
+                    ᶜmp_tendencyʲ,
+                    ᶜentr_tot,
+                    ᶜden,
+                    ᶜr_sfc,
+                    mse_sfc,
+                    q_tot_sfc,
+                )
+        end
+        MatrixFields.unrolled_foreach(χ_names) do χ_name
+            ᶜχʲ = MatrixFields.get_field(Y.c.sgsʲs.:($j), χ_name)
+            input = @. lazy(tuple(ᶜχʲ, ᶜadvection_factor))
+            Operators.column_accumulate!(ᶜχʲ, input; init = zero_FT) do χ_prev, (b, a)
+                return b + a * χ_prev
+            end
         end
     end
+    return nothing
+end
+
+"""
+    cached_mp_scheme(microphysics_model)
+    cached_mp_rate(scheme, mpʲ, χ_name, χ_old)
+
+The rate of change of the draft scalar `χ_name`, at its value `χ_old`, from the
+cached updraft microphysics tendency `mpʲ` (a point of `ᶜmp_tendencyʲs`), as
+`microphysics_tendency!` applies it to the drafts: for 0M, the precipitation
+removal `dq_tot_dt` of `q_tot`, as `dq_tot_dt (1 − q_tot)`, and of `mse`, as
+`dq_tot_dt (e_tot_hlpr − mse)`; for 1M and 2M, the specific tendency of each
+condensate species and, for 2M, of each number. Zero for every other scalar
+and microphysics model.
+
+`cached_mp_scheme` reduces the microphysics model to the singleton `scheme`
+that selects the method, which a GPU kernel can carry.
+"""
+cached_mp_scheme(_) = Val(:none)
+cached_mp_scheme(::EquilibriumMicrophysics0M) = Val(:mp0m)
+cached_mp_scheme(::NonEquilibriumMicrophysics1M) = Val(:mp1m)
+cached_mp_scheme(::NonEquilibriumMicrophysics2M) = Val(:mp2m)
+@inline cached_mp_rate(::Val{:none}, mpʲ, χ_name, χ_old) = zero(χ_old)
+@inline cached_mp_rate(::Val{:mp0m}, mpʲ, χ_name, χ_old) =
+    χ_name === @name(q_tot) ? mpʲ.dq_tot_dt * (1 - χ_old) :
+    χ_name === @name(mse) ? mpʲ.dq_tot_dt * (mpʲ.e_tot_hlpr - χ_old) :
+    zero(χ_old)
+@inline cached_mp_rate(::Val{:mp1m}, mpʲ, χ_name, χ_old) =
+    χ_name === @name(q_lcl) ? mpʲ.dq_lcl_dt :
+    χ_name === @name(q_icl) ? mpʲ.dq_icl_dt :
+    χ_name === @name(q_rai) ? mpʲ.dq_rai_dt :
+    χ_name === @name(q_sno) ? mpʲ.dq_sno_dt : zero(χ_old)
+@inline cached_mp_rate(::Val{:mp2m}, mpʲ, χ_name, χ_old) =
+    χ_name === @name(q_lcl) ? mpʲ.dq_lcl_dt :
+    χ_name === @name(n_lcl) ? mpʲ.dn_lcl_dt :
+    χ_name === @name(q_rai) ? mpʲ.dq_rai_dt :
+    χ_name === @name(n_rai) ? mpʲ.dn_rai_dt :
+    χ_name === @name(q_icl) ? mpʲ.dq_ice_dt : zero(χ_old)
+
+"""
+    warm_start_grid_mean_tracers!(Y, p)
+
+Move the grid-mean `ρe_tot`, `ρq_tot`, and the grid-mean density `ρχ` of every
+SGS tracer `χ` of the Newton initial guess by the updraft increment of the
+predictor, so that each environment specific value (and `mse⁰`) keeps its
+stage-entering value:
+
+    Δρχ     = (ρa⁰_new − ρa⁰_old) max(0, χ⁰_old)
+            + Σⱼ (ρaʲ_new χʲ_new − ρaʲ_old χʲ_old),
+    Δρe_tot = (ρa⁰_new − ρa⁰_old) mse⁰_old
+            + Σⱼ (ρaʲ_new mseʲ_new − ρaʲ_old mseʲ_old),
+
+with the `*_old` values diagnosed from `Y.c` and the stage-entering draft state
+in `p.precomputed.ᶜsgsʲs_stage_snapshot`, and the energy decomposition
+`ρe_tot = ρa⁰ mse⁰ + Σⱼ ρaʲ mseʲ + (ρK − p)` at fixed `ρK − p`. Without this
+update, the environment of the guess absorbs the change of the updraft
+content. The grid-mean `ρ` is unchanged. Tracers without a grid-mean
+counterpart are skipped. Writes `p.scratch.ᶜtemp_scalar`.
+"""
+function warm_start_grid_mean_tracers!(Y, p)
+    (; turbconv_model) = p.atmos
+    (; ᶜh_tot, ᶜK) = p.precomputed
+    ᶜsnapshot = p.precomputed.ᶜsgsʲs_stage_snapshot
+    ᶜχ⁰_old = p.scratch.ᶜtemp_scalar
+    zero_FT = zero(eltype(p.params))
+    ᶜρa⁰_old = @. lazy(ρa⁰(Y.c.ρ, ᶜsnapshot, turbconv_model))
+    ᶜΔρa⁰ = @. lazy(ρa⁰(Y.c.ρ, Y.c.sgsʲs, turbconv_model) - ᶜρa⁰_old)
+
+    χ_names = unrolled_filter(
+        χ_name -> MatrixFields.has_field(Y.c, get_ρχ_name(χ_name)),
+        (@name(q_tot), sgs_tracer_names(Y)...),
+    )
+    MatrixFields.unrolled_foreach(χ_names) do χ_name
+        ᶜρχ = MatrixFields.get_field(Y.c, get_ρχ_name(χ_name))
+        contrib(sgsʲ) = sgsʲ.ρa * MatrixFields.get_field(sgsʲ, χ_name)
+        @. ᶜχ⁰_old = max(
+            zero_FT,
+            specific_env_value(
+                χ_name, ᶜρχ, Y.c.ρ, ᶜsnapshot, ᶜρa⁰_old, turbconv_model,
+            ),
+        )
+        @. ᶜρχ +=
+            ᶜΔρa⁰ * ᶜχ⁰_old + draft_sum(contrib, Y.c.sgsʲs) -
+            draft_sum(contrib, ᶜsnapshot)
+    end
+
+    contrib_mse(sgsʲ) = sgsʲ.ρa * sgsʲ.mse
+    @. ᶜχ⁰_old =
+        specific_env_mse(Y.c.ρ, ᶜsnapshot, ᶜh_tot, ᶜK, ᶜρa⁰_old, turbconv_model)
+    @. Y.c.ρe_tot +=
+        ᶜΔρa⁰ * ᶜχ⁰_old + draft_sum(contrib_mse, Y.c.sgsʲs) -
+        draft_sum(contrib_mse, ᶜsnapshot)
     return nothing
 end

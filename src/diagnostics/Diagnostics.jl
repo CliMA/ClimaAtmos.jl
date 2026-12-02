@@ -90,8 +90,11 @@ import ..turbulent_prandtl_number
 import ..smagorinsky_lilly_length
 import ..ᶜcompute_eddy_diffusivity_coefficient
 import ..ρa⁰
+import ..n_mass_flux_subdomains
 import ..specific
 import ..ᶜspecific_env_value
+import ..uses_env_autoconversion_velocity
+import ..ᶜenv_autoconversion_velocity
 
 # DG horizontal discretization helpers (used by the vorticity diagnostic)
 import ..is_dg_horizontal

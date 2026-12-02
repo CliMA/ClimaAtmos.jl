@@ -51,12 +51,30 @@ R'(Y[k]) \, \Delta Y[k] = R(Y[k]) ,
 and updates ``Y[k+1] = Y[k] - \Delta Y[k]``. The update follows from the
 linearization ``R(Y - \Delta Y) \approx R(Y) - R'(Y) \Delta Y``, set to zero.
 
-By default, a single iteration is taken (`max_newton_iters_ode`), so ``Y[1]`` is
+By default, two iterations are taken (`max_newton_iters_ode`), so ``Y[2]`` is
 the solution of the implicit step. Iterating to a tolerance instead is available
 through `use_newton_rtol` and `newton_rtol`. The linear system is solved
 directly by default; setting `use_krylov_method` solves it instead with a
 Jacobian-free Krylov method, which forms Jacobian-vector products by finite
 differences and uses the Jacobian below as a left preconditioner.
+
+Two stage hooks surround the Newton solve on each implicit stage:
+
+  - Before the solve, `initialize_implicit_stage_problem!` (`initialize_imp!`)
+    opens the stage for the stage-weighted precipitation accumulator and, for
+    prognostic PROPHET (`PrognosticEDMFX`), clamps the draft area and
+    warm-starts the draft velocity with its closed-form column solve; see
+    [PROPHET Discretization and Time Stepping](prophet_numerics.md). Models
+    without the accumulator or `PrognosticEDMFX` register no `initialize_imp!`
+    hook, and the solve starts from
+    the stage state after its pre-implicit DSS.
+  - After the solve, the `cache!` call at the Newton-solved state ``U^*``
+    (`set_precomputed_quantities!`) adds the stage-weighted surface
+    precipitation flux ``F(U^*)`` to the accumulator.
+
+Upwinding of ``e_{tot} - \Phi``, ``q_t``, and the sedimenting condensates is
+handled directly in the Newton residual via `add_energy_transport!` and
+`add_vertical_transport!`; see [Discretization and Operators](discretization.md).
 
 ## Jacobian algorithms
 
@@ -89,8 +107,10 @@ treated implicitly. Which blocks are nonzero follows from the `AtmosModel` —
 the presence of topography, the diffusion mode, and the prognostic variables in
 ``Y`` — and is fixed when the cache is built, not configured by the user.
 
-When grid-scale diffusion is implicit, the linear solve is itself approximate;
-`approximate_linear_solve_iters` sets how many iterations it takes.
+When grid-scale diffusion is implicit, the configuration is moist, or prognostic
+`ρtke` is active, the linear solve is itself approximate;
+`approximate_linear_solve_iters` (default `2`) sets how many iterations it
+takes.
 
 ### Automatic differentiation
 
@@ -276,6 +296,8 @@ through the tables as follows.
 | Implicit tendency          | [src/prognostic_equations/implicit/implicit_tendency.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/implicit_tendency.jl)                                                                                                          |
 | Jacobian wrapper and types | [src/prognostic_equations/implicit/jacobian.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/jacobian.jl)                                                                                                                            |
 | Manual sparse algorithm    | [src/prognostic_equations/implicit/manual_sparse_jacobian.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/manual_sparse_jacobian.jl)                                                                                                |
+| 1M microphysics blocks     | [src/prognostic_equations/implicit/implicit_microphysics_jacobian.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/implicit_microphysics_jacobian.jl)                                                                                |
+| Coupled water solve        | [src/prognostic_equations/implicit/water_coupled_solve.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/water_coupled_solve.jl)                                                                                                      |
 | Automatic algorithms       | [auto_dense_jacobian.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/auto_dense_jacobian.jl), [auto_sparse_jacobian.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/auto_sparse_jacobian.jl) |
 | Dual-number support        | [src/prognostic_equations/implicit/autodiff_utils.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/autodiff_utils.jl)                                                                                                                |
 | Timestepper interface      | [ClimaTimeSteppers.jl](https://clima.github.io/ClimaTimeSteppers.jl/stable/)                                                                                                                                                                                               |

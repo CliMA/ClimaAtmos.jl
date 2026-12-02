@@ -35,28 +35,30 @@ so that what subdomain ``m`` gains from ``n`` is what ``n`` loses to ``m``, and
 the exchange terms cancel in the sum over subdomains that recovers the resolved
 equations.
 
-In the code, the total entrainment rate of draft ``j`` is assembled from three
+In the code, the total entrainment rate of draft ``j`` is assembled from two
 pieces (`compute_entrainment`):
 
 ```math
-E^j = \varepsilon_w \, |w^j| + \varepsilon_r + \max(0, \Lambda_a) ,
+E^j = \varepsilon_w \, |w^j| + \varepsilon_r ,
 ```
 
 a velocity-proportional part with an inverse-length prefactor
-``\varepsilon_w``, a velocity-independent rate ``\varepsilon_r``, and the
-positive branch of a signed area-bounding rate ``\Lambda_a`` (below). Two models
+``\varepsilon_w`` and a velocity-independent rate ``\varepsilon_r``. Two models
 supply ``\varepsilon_w`` and ``\varepsilon_r``, selected by
 `edmfx_entr_model`:
 
   - **`"Generalized"`** ([`InvZEntrainment`](@ref ClimaAtmos.InvZEntrainment),
     the default). The velocity-proportional prefactor is a fixed inverse length
-    plus an inverse
-    height above the surface, and the velocity-independent rate combines a
-    buoyancy timescale with a constant relaxation rate:
+    plus an inverse height above the surface and an optional humidity-contrast
+    term, and the velocity-independent rate combines a buoyancy timescale with
+    a constant relaxation rate:
 
     ```math
     \varepsilon_w = \Lambda_{\max} \left( \frac{1}{L_\varepsilon}
-      + \frac{c_\varepsilon}{z - z_s} \right) ,
+      + \frac{c_\varepsilon}{z - z_s}
+      + \frac{c_{\mathrm{sub}}}{H}
+        \left[ (\mathrm{RH}^j - \mathrm{RH}^{0j})_+ \right]^{p_{\mathrm{sub}}}
+      \right) ,
     \qquad
     \varepsilon_r = \Lambda_{\max} \left( c_{\varepsilon b} \,
       \tau_{\mathrm{buoy}}^{-1} + \tau_\varepsilon^{-1} \right) ,
@@ -66,6 +68,19 @@ supply ``\varepsilon_w`` and ``\varepsilon_r``, selected by
     the clipped inverse buoyancy timescale built from the draft–environment
     buoyancy and velocity contrasts, and ``\Lambda_{\max}`` the upper-area
     limiter.
+
+    The third term of ``\varepsilon_w`` raises entrainment where the draft is
+    moister than its environment, since mixtures with drier air evaporate draft
+    condensate and lose buoyancy (`subsaturation_entrainment_inv_length`).
+    Here, ``H`` is the pressure scale height, and ``\mathrm{RH}^{0j}`` is the
+    environment relative humidity against saturation over the draft
+    condensate, the reference of ``\mathrm{RH}^j``, so that supercooled draft
+    liquid mixed with air at ice saturation counts as subsaturated. For a
+    saturated draft, the humidity factor is the deficit
+    ``1 - \mathrm{RH}^{0j}``; it vanishes inside overcast layers and is small
+    below cloud base, where the draft is only slightly moister than its
+    environment. The coefficient ``c_{\mathrm{sub}}`` is zero by default, which
+    turns the term off.
 
   - **`"PiGroups"`** ([`PiGroupsEntrainment`](@ref
     ClimaAtmos.PiGroupsEntrainment)). The prefactor is a linear function of five
@@ -81,22 +96,32 @@ supply ``\varepsilon_w`` and ``\varepsilon_r``, selected by
     ``\Pi_1 \propto z \, \Delta b^j / (\Delta w^j)^2``,
     ``\Pi_2 \propto \kappa_{\mathrm{iso}} / (\Delta w^j)^2``,
     ``\Pi_3 = \sqrt{a^j}``,
-    ``\Pi_4 = \mathrm{RH}^j - \mathrm{RH}^0``, and
+    ``\Pi_4 = \mathrm{RH}^j - \mathrm{RH}^{0j}``, the humidity contrast of the
+    subsaturation term above, and
     ``\Pi_5 = z / H`` with ``H`` the pressure scale height. ``\Pi_1`` and
     ``\Pi_2`` are rescaled to ``O(1)`` and clipped to ``[-1, 1]``. The
     coefficients are `entr_param_vec` and are the natural target of calibration
     or of a learned closure.
 
 A separate *turbulent* entrainment rate, which does not scale with the draft
-velocity and decays as the draft fills the cell,
+velocity,
 
 ```math
-E_{\mathrm{turb}}^j = \varepsilon_{t} \exp(-c_t a^j) ,
+E_{\mathrm{turb}}^j = \left[ \varepsilon_{t} \exp(-c_t a^j)
+  + \frac{2 c_e \sqrt{\kappa_{\mathrm{iso}}}}{r^j} \right]
+  \exp\!\left[-\left(\frac{z - z_s}{H_t}\right)^2\right] ,
 ```
 
 is added to the dynamical rate in the scalar tendencies
 (`turbulent_entrainment`; ``(\varepsilon_t, c_t)`` are the two entries of
-`turb_entr_param_vec`).
+`turb_entr_param_vec`). The first term decays as the draft fills the cell. The
+second is the exchange across the draft edge by the isotropic turbulence the
+draft is embedded in: an edge velocity ``c_e \sqrt{\kappa_{\mathrm{iso}}}`` on
+the perimeter ``2 \pi r^j`` of a draft of cross section ``\pi (r^j)^2``, with
+``c_e`` = `turb_entr_tke_coeff` (default `0`, off) and ``r^j`` the draft
+radius of the form drag below (`plume_radius`). The Gaussian taper with height
+``H_t`` = `turb_entr_height_scale` above the surface ``z_s`` is off for
+``H_t = 0`` (default).
 
 Detrainment (`edmfx_detr_model: "Generalized"`,
 [`BuoyancyVelocityDetrainment`](@ref ClimaAtmos.BuoyancyVelocityDetrainment))
@@ -106,36 +131,34 @@ combines a negative-buoyancy timescale with a converging mass flux:
 \Delta^j = \max\!\left(0, \; \Lambda_{\min} \left[
     c_\delta \, \tau_{\mathrm{buoy}}^{-1}
     - c_{\delta \nabla} \frac{\min(0, \nabla \cdot (\hat{\rho}^j \boldsymbol{w}^j))}{\hat{\rho}^j}
-  \right] \right) + \max(0, -\Lambda_a) ,
+  \right] \right) ,
 ```
 
 with ``\tau_{\mathrm{buoy}}^{-1}`` now built from the *negative* part of the
 buoyancy contrast, and ``\Lambda_{\min}`` the lower-area limiter. Only a
 converging (negative) mass-flux divergence detrains.
 
-**Area limiters.** Two mechanisms keep the draft area fraction inside
-``[a_{\min}, a_{\max}]``. Multiplicative limiters damp the rate that would push
-the area toward the bound it is approaching,
+**Area limiters.** Multiplicative limiters damp the rate that would push the
+draft area fraction toward the bound of ``[a_{\min}, a_{\max}]`` it is
+approaching,
 
 ```math
 \Lambda_{\max} = \left[ \left(1 - \frac{a}{a_{\max}}\right)_+ \right]^{p_{\max}}
 \quad \text{on entrainment,} \qquad
 \Lambda_{\min} = \left[ \left(1 - \frac{a_{\min}}{a}\right)_+ \right]^{p_{\min}}
-\quad \text{on detrainment,}
+\quad \text{on detrainment.}
 ```
 
-and a signed additive rate ``\Lambda_a`` (`area_bounding_entr_detr`) relaxes the
-area back if it leaves the interval at all:
-
-```math
-\Lambda_a = s_{\min} \left[ \frac{(a_{\min} - a)_+}{a_{\min}} \right]^{p_{\min}}
-  - s_{\max} \left[ \frac{(a - a_{\max})_+}{1 - a_{\max}} \right]^{p_{\max}} .
-```
-
-The two ranges are disjoint, so at most one term is nonzero. The small positive
-``a_{\min}`` keeps the equations from becoming singular and maintains a seed
-draft across convective gaps; ``a_{\max}`` keeps the environment from being
-displaced entirely.
+They cannot by themselves keep the area inside the interval. The implicit
+draft-mass equation adds a numerical bounds-restoring term that relaxes
+``\hat{\rho}^j`` back into ``[0, \rho^j a_{\max}]``, and the stage
+initialization and state filter clamp it there; see
+[Discretization and Time Stepping](prophet_numerics.md). Nothing raises the
+area back to ``a_{\min}``: below it, ``\Lambda_{\min} = 0`` and detrainment is
+switched off. The small positive
+``a_{\min}`` keeps a small draft from detraining away entirely, which keeps
+the equations from becoming singular across convective gaps; ``a_{\max}``
+keeps the environment from being displaced entirely.
 
 !!! note "Departure from the formulation"
 
@@ -146,15 +169,30 @@ displaced entirely.
     one-sided limiters, and evaluates the entrainment relaxation with ``w^0``
     set to zero at the call site in place of the velocity difference. Setting
     ``w^0 = 0`` bounds the entrainment of a draft with ``w^j \approx 0``, whose
-    area would otherwise grow without limit. The analytic area solve holds the
-    draft area fixed through the Newton iteration, which closes that path, so
-    restoring the velocity difference is a code-side task, as is a symmetric
-    redesign of the limiters.
+    area would otherwise grow without limit. The implicit ``u_3^j`` equation
+    already uses the relative-velocity form, so the ``u_3^j`` and
+    ``\hat{\rho}^j`` equations use rates that differ by ``1/a^0``. Restoring
+    the velocity difference in the draft-mass equation is a code-side task, as
+    is a symmetric redesign of the limiters.
 
-Detrainment does not appear in the explicit scalar tendencies. It is absorbed
-into the analytic implicit solve for ``\hat{\rho}^j``, and scalars are detrained
+Detrainment does not appear in the explicit scalar tendencies. It enters the
+implicit draft-mass equation for ``\hat{\rho}^j``, and scalars are detrained
 implicitly through the area divergence of the mass flux; see
 [Discretization and Time Stepping](prophet_numerics.md).
+
+**Tail entrainment.** The dynamical entrainment draws the mean of the top
+fraction ``f`` of the environment's Gaussian subgrid ``(T, q_t)`` distribution,
+ranked by moist static energy (`tail_entrainment_increments`;
+``f`` = `edmf_tail_entr_fraction`, ``1/2`` by default, and ``f = 1`` recovers
+the environment mean); turbulent entrainment keeps the mean. The ranking
+follows buoyancy sorting [Blyth1986, Fritsch1990](@cite): of the mixtures
+formed at the updraft edge, the moist ones stay buoyant and continue with the
+updraft, and the dry ones sink away. Moist static energy is conserved under
+mixing and phase change, so the selection carries moisture and heat, and the
+entrained air's buoyancy develops inside the updraft. The clear-air buoyancy
+reference rests on the same picture of the cloud edge: the updraft mixes with
+the moist near field and is buoyed against the clear remainder (see the note
+on the reference density in [PROPHET: Overview and Equations](prophet.md)).
 
 ## Pressure closure
 
@@ -181,13 +219,17 @@ diverges [Weller2019](@cite).
 The code implements this in the single-draft, environment-only setting, inside
 the implicit vertical-velocity solve. The virtual-mass effect appears as a
 buoyancy reduction factor ``(1 - \alpha_b)`` with
-``\alpha_b`` = `pressure_normalmode_buoy_coeff1`, applied unconditionally. The
+``\alpha_b`` = `pressure_normalmode_buoy_coeff1`, applied unconditionally.
+With `edmf_buoyancy_clear_env_weight` positive, the buoyancy it multiplies is
+taken against the reference density of `set_updraft_reference_density_excess!`, which adds
+an updraft–environment force pair to the virtual-mass term (see the note on the
+reference density in [PROPHET: Overview and Equations](prophet.md)). The
 form drag,
 
 ```math
 d^j = a^0 \, d_c^j \, (w^j - w^0) |w^j - w^0| , \qquad
 d_c^j = \frac{\alpha_d}{2 H}
-  \left( \frac{1}{\sqrt{\mathrm{clamp}(a^j, a_{\min}, a_{\max})}}
+  \left( \frac{1}{\sqrt{\mathrm{clamp}(a^j, a_{\mathrm{lb}}, a_{\max})}}
        + \frac{1}{\sqrt{\mathrm{clamp}(a^0, 1 - a_{\max}, 1)}} \right) ,
 ```
 
@@ -196,9 +238,15 @@ with ``\alpha_d`` = `pressure_normalmode_drag_coeff` and
 `edmfx_nh_pressure` and contributes a quadratic sink to the stage equation for
 ``w^j``. This is the pairwise form above for the draft–environment pair with
 ``r^m = H \sqrt{a^m}``, so the harmonic mean gives the sum of ``1/\sqrt{a}``
-terms. The two subdomains are floored differently: the draft radius may shrink
-to ``a_{\min}``, so ``r^j \to 0`` and the drag on a vanishing draft diverges,
-but the environment is clamped from below at ``1 - a_{\max}``. Because the
+terms. The two subdomains are floored differently. The draft area is bounded
+below by ``a_{\mathrm{lb}} = \min(\max(a_{\min}, (r_{\min}/H)^2), a_{\max})``,
+with the minimum draft radius
+``r_{\min} = \min(c_R \max(0, z - z_s), r_{\max})`` growing linearly with height
+above the surface at slope ``c_R`` = `pressure_drag_plume_radius_slope` up to
+``r_{\max}`` = `pressure_drag_plume_radius_max` (`plume_radius`). With
+these at their default `0`, ``a_{\mathrm{lb}} = a_{\min}``, so ``r^j \to 0``
+and the drag on a vanishing draft diverges. The environment is clamped from
+below at ``1 - a_{\max}``. Because the
 vertical-velocity solve runs before the area solve, it can be handed an
 extrapolated ``a^0`` outside ``[0, 1]``, and the clamp keeps the drag finite
 there; with the default ``a_{\max} = 0.7`` the environment factor never exceeds
@@ -676,24 +724,82 @@ beyond a few standard deviations lies outside the air the displacement reaches.
 With the default ``c = 3`` (``s c \approx 3.04``), the condensate of a cell
 comes from within three standard deviations of its mean excess.
 ``c = \infty`` restores the Gaussian.
+
 The cloud fraction is then the fraction of the distribution carrying positive
-local condensate. Its width ``\sigma_{\mathrm{aug}}`` is the gradient width
-floored by an absolute ``\sigma_{\mathrm{abs}}`` (`_sgs_augmented_sigma`).
-Condensate up to the equilibrium amount ``\min(q_c, q_{c,\mathrm{eq}})``, which
-the subdomain's own saturation-excess fluctuations support, is normalized by
-``\sigma_{\mathrm{aug}}``; in subsaturated air, ``q_{c,\mathrm{eq}}`` vanishes
-faster than ``\sigma_S`` as the deficit grows, so this part stays patchy on its
-own. Condensate beyond it, ``\max(0, q_c - q_{c,\mathrm{eq}})``, such as
-condensate detrained from updrafts into subsaturated air, is normalized by
-``\sqrt{\sigma_{\mathrm{aug}}^2 + \delta_{\mathrm{sub}}^2}``, with the
-subsaturation deficit ``\delta_{\mathrm{sub}} = \max(0, -\mu_S)`` of the
-cloud-available water (`_compute_cloud_fraction`), because filling the clear
-fraction at mean deficit ``\delta_{\mathrm{sub}}`` takes condensate of that
-order. Subsaturated air with detrained or residual condensate therefore stays
-patchy, and quiescent saturated decks become overcast. Microphysical rates are
-evaluated at each node and aggregated linearly, which preserves total water
-and total energy at the subdomain level because the bulk rates preserve them
-pointwise.
+local condensate, ``f_c = \Phi(z)``, where ``z`` solves the truncated-Gaussian
+condensate relation ``C = z \Phi(z) + \phi(z)`` for the normalized condensate
+
+```math
+C = \frac{\min(q_c, q_{c,\mathrm{eq}})}{\sigma_{\mathrm{aug}}}
+  + \frac{\max(0, q_c - q_{c,\mathrm{eq}})}
+    {\sqrt{\sigma_{\mathrm{aug}}^2 + \delta_{\mathrm{sub}}^2}} ,
+\qquad
+\sigma_{\mathrm{aug}}^2 = (\alpha \sigma_S)^2
+  + (\varepsilon_{\mathrm{rel}} \delta_{\mathrm{sub}})^2
+  + \sigma_{\mathrm{abs}}^2
+```
+
+(`_compute_cloud_fraction`, `_sgs_augmented_sigma`). Here,
+``\delta_{\mathrm{sub}} = \max(0, -\mu_S)`` is the subsaturation deficit of the
+cloud-available water and ``\alpha`` the variance fidelity described below.
+Condensate up to the equilibrium amount ``q_{c,\mathrm{eq}}``, which the
+subdomain's own saturation-excess fluctuations support, is normalized by the
+width ``\sigma_{\mathrm{aug}}``. Condensate beyond it, such as condensate
+detrained from updrafts into subsaturated air, is normalized by
+``\sqrt{\sigma_{\mathrm{aug}}^2 + \delta_{\mathrm{sub}}^2}``, because filling
+the clear fraction at mean deficit ``\delta_{\mathrm{sub}}`` takes condensate
+of that order.
+
+The width ``\sigma_{\mathrm{aug}}`` is the gradient width ``\alpha \sigma_S``
+with two floors. The absolute floor ``\sigma_{\mathrm{abs}}`` keeps it finite
+in quiescent air. The deficit floor
+``\varepsilon_{\mathrm{rel}} \delta_{\mathrm{sub}}`` (`cloud_fraction_eps_rel`,
+default 0.05) sets the width where
+``\alpha \sigma_S < \varepsilon_{\mathrm{rel}} \delta_{\mathrm{sub}}``.
+
+At full fidelity (``\alpha = 1``), ``q_{c,\mathrm{eq}}`` vanishes faster than
+``\sigma_S`` as the deficit grows, so the equilibrium part stays patchy on its
+own. The deficit floor lowers its normalized condensate by the factor
+``(1 + \varepsilon_{\mathrm{rel}}^2 \delta_{\mathrm{sub}}^2 / \sigma_S^2)^{-1/2}``,
+which is at most 1.1% for ``\varepsilon_{\mathrm{rel}} = 0.05`` within the
+truncation ``\delta_{\mathrm{sub}} \le s c \sigma_S``. Where the condensate
+falls short of equilibrium, however, the equilibrium-ratio factor of the variance fidelity
+narrows the ramp in proportion to the condensate
+(``\alpha_{\mathrm{eq}} \approx q_c / (w_{\mathrm{eq}} q_{c,\mathrm{eq}})`` for
+``q_c \ll q_{c,\mathrm{eq}}``), so ``q_c / (\alpha \sigma_S)``, and with it the
+cloud fraction, stays fixed as the condensate decreases toward the absolute
+floor. The deficit floor bounds the normalized condensate by
+``C \le q_c / (\varepsilon_{\mathrm{rel}} \delta_{\mathrm{sub}})``: the cloud
+fraction of subsaturated air vanishes with its condensate, and a cloud fraction
+of one half (``C = 1/\sqrt{2\pi}``) takes condensate of at least
+``\varepsilon_{\mathrm{rel}} \delta_{\mathrm{sub}} / \sqrt{2\pi}``. For
+``\delta_{\mathrm{sub}} = \sigma_S = 0.2~\mathrm{g~kg^{-1}}``,
+``\alpha_{\mathrm{Da}} = 1`` and ``w_{\mathrm{eq}} = 0.5``, the cloud fraction
+without the deficit floor is 9–10% for any condensate between ``10^{-3}`` and
+``10^{-1}`` of ``q_{c,\mathrm{eq}}``; with ``\varepsilon_{\mathrm{rel}} = 0.05``,
+it decreases from 9.5% at ``10^{-1} q_{c,\mathrm{eq}}`` to 0.6% at
+``10^{-3} q_{c,\mathrm{eq}}``, and it is 16% for condensate in equilibrium with
+or without the floor. A small Damköhler factor narrows the ramp for any
+condensate, so the deficit floor then also lowers the cloud fraction of
+condensate near equilibrium: for ``\alpha_{\mathrm{Da}} = 0.1`` in the same
+example, from 76% to 72%.
+
+The deficit term and its first derivative in ``\mu_S`` vanish at saturation, so
+the cloud fraction remains continuously differentiable there, and the floor
+leaves saturated air unchanged. Subsaturated air with detrained or residual
+condensate therefore stays patchy, and quiescent saturated decks become
+overcast.
+
+The two floors and the deficit normalization of the excess enter the cloud
+fraction only. The microphysics nodes keep the ramp width ``\alpha \sigma_S``,
+so where a floor or the deficit widens the normalization, the cloud fraction is
+smaller than the fraction of the node distribution that carries condensate. The
+precipitation shaft is assigned by node weight (`set_precip_fraction!`), so
+conservation holds whether or not the two fractions agree.
+
+Microphysical rates are evaluated at each node and aggregated linearly, which
+preserves total water and total energy at the subdomain level because the bulk
+rates preserve them pointwise.
 
 The one-moment microphysics nodes are placed from the conditional moments of
 the Gaussian. Every quantity the one-moment evaluator reads at a node is a
@@ -721,7 +827,19 @@ The zero-moment microphysics is integrated with the Gauss–Hermite tensor rule.
 
 The slope ``\alpha`` of the condensate ramp ``\max(0, \lambda + \alpha S')`` is
 the variance fidelity ``\alpha_{\mathrm{Da}} \alpha_{\mathrm{eq}}``
-(`sgs_variance_fidelity`). With `sgs_variance_fidelity_model: updraft`
+(`sgs_variance_fidelity`). The Damköhler factor
+``\alpha_{\mathrm{Da}} = 1 / (1 + A \tau_{\mathrm{mp}} c_d \sqrt{\mathrm{TKE}} / l)``
+compares the microphysical relaxation time ``\tau_{\mathrm{mp}}`` with the
+turbulent mixing time ``l / (c_d \sqrt{\mathrm{TKE}})``, scaled by ``A``
+(`cloud_fraction_steepness_scale`): it is one in quiescent air and tends to zero
+where mixing homogenizes the condensate faster than the microphysics restores
+its spread. The equilibrium-ratio factor
+``\alpha_{\mathrm{eq}} = r / (w_{\mathrm{eq}} + (1 - w_{\mathrm{eq}}) r)``, with
+``r = (q_c + q_{\min}) / (q_{c,\mathrm{eq}} + q_{\min})`` and the weight
+``w_{\mathrm{eq}}`` (`sgs_fidelity_equilibrium_weight`), scales the ramp width
+with the condensate relative to its equilibrium value: it is one at
+equilibrium, ``r / w_{\mathrm{eq}}`` for ``q_c \ll q_{c,\mathrm{eq}}``, and
+``1 / (1 - w_{\mathrm{eq}})`` for ``q_c \gg q_{c,\mathrm{eq}}``. With `sgs_variance_fidelity_model: updraft`
 (PrognosticEDMFX with non-equilibrium microphysics), the ramp width is instead
 set by the in-cloud condensate of the updrafts,
 ``\alpha \sigma_S = c_u q_{c,\mathrm{up}}``, bounded to
@@ -885,13 +1003,14 @@ covariance, quadrature and cloud-fraction closures,
 | ``a_{s,\max}``                                                                                  | `max_surface_area`                                                                                                                                                                                                                   | `EDMF_max_surface_area`                                                                                 |
 | ``c_u``, ``z_i``, ``\alpha``                                                                    | `sfc_mass_flux_ustar_coeff`, `convective_zi`, `sfc_mass_flux_cap_fraction`                                                                                                                                                           | `EDMF_sfc_mass_flux_ustar_coeff`, `EDMF_convective_zi`, `EDMF_sfc_mass_flux_cap_fraction`               |
 | ``c_\varepsilon``, ``1/L_\varepsilon``                                                          | `entr_coeff`, `entr_inv_length`                                                                                                                                                                                                      | `entr_coeff`, `entr_inv_length`                                                                         |
+| ``c_{\mathrm{sub}}``, ``p_{\mathrm{sub}}``                                                      | `entr_subsat_coeff`, `entr_subsat_power`                                                                                                                                                                                             | `entr_subsat_coeff`, `entr_subsat_power`                                                                |
 | ``c_{\varepsilon b}``, ``\tau_\varepsilon^{-1}``                                                | `entr_buoy_coeff`, `entr_inv_tau`                                                                                                                                                                                                    | `entr_buoy_coeff`, `entr_inv_tau`                                                                       |
 | ``\tau_{\max}^{-1}``                                                                            | `entr_detr_buoy_inv_tau_max`                                                                                                                                                                                                         | `entr_detr_buoy_inv_tau_max`                                                                            |
 | ``c_1 \dots c_6`` (Π groups)                                                                    | `entr_param_vec`                                                                                                                                                                                                                     | `entr_param_vec`                                                                                        |
 | ``\varepsilon_t``, ``c_t``                                                                      | `turb_entr_param_vec`                                                                                                                                                                                                                | `turb_entr_param_vec`                                                                                   |
 | ``c_\delta``, ``c_{\delta \nabla}``                                                             | `detr_buoy_coeff`, `detr_massflux_vertdiv_coeff`                                                                                                                                                                                     | `detr_buoy_coeff`, `detr_massflux_vertdiv_coeff`                                                        |
-| ``s_{\min}``, ``p_{\min}``                                                                      | `min_area_limiter_scale`, `min_area_limiter_power`                                                                                                                                                                                   | `min_area_limiter_scale`, `min_area_limiter_power`                                                      |
-| ``s_{\max}``, ``p_{\max}``                                                                      | `max_area_limiter_scale`, `max_area_limiter_power`                                                                                                                                                                                   | `max_area_limiter_scale`, `max_area_limiter_power`                                                      |
+| ``p_{\min}``                                                                                    | `min_area_limiter_power`                                                                                                                                                                                                             | `min_area_limiter_power`                                                                                |
+| ``p_{\max}``                                                                                    | `max_area_limiter_power`                                                                                                                                                                                                             | `max_area_limiter_power`                                                                                |
 | ``\alpha_b``, ``\alpha_d``                                                                      | `pressure_normalmode_buoy_coeff1`, `pressure_normalmode_drag_coeff`                                                                                                                                                                  | same                                                                                                    |
 | ``c_m``                                                                                         | `tke_ed_coeff`                                                                                                                                                                                                                       | `mixing_length_eddy_viscosity_coefficient`                                                              |
 | ``c_b``                                                                                         | `static_stab_coeff`                                                                                                                                                                                                                  | `mixing_length_static_stab_coeff`                                                                       |
@@ -906,6 +1025,7 @@ covariance, quadrature and cloud-fraction closures,
 | ``r_{\Delta x,\theta}``, ``r_{v,\theta}``, ``r_{h,\theta q}``                                   | `sgs_variance_theta_horizontal_scale_ratio`, `sgs_variance_theta_vertical_scale_ratio`, `sgs_variance_horizontal_cross_correlation`                                                                                                  | —, —, —                                                                                                 |
 | ``r_{\max}``                                                                                    | `sgs_variance_max_rel_std` (bound ``\sigma_q \le r_{\max} q_t``)                                                                                                                                                                     | `sgs_variance_max_rel_std`                                                                              |
 | ``c``                                                                                           | `sgs_displacement_truncation` (displacement truncation, in standard deviations)                                                                                                                                                      | —                                                                                                       |
+| ``\sigma_{\mathrm{abs}}``, ``\varepsilon_{\mathrm{rel}}``                                       | `cloud_fraction_sigma_abs`, `cloud_fraction_eps_rel` (absolute and deficit floors of the cloud-fraction width)                                                                                                                       | `cloud_fraction_sigma_abs`, `cloud_fraction_eps_rel` (ClimaParams default `0.02` superseded by `0.05`)  |
 
 The generated [Configuration Options](configuration_options.md) table lists the
 YAML keys; [Configuring and Tuning PROPHET](prophet_howto.md) explains which of

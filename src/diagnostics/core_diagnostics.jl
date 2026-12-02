@@ -465,11 +465,26 @@ add_diagnostic_variable!(short_name = "ts", units = "K",
 ###
 # Near-surface air temperature (2d)
 ###
+# The screen-level temperature of the surface flux solve, or the temperature of
+# the bottom cell center where there is none: `T_2m` is NaN in coupled runs
+# until the coupler first writes it (see `init_sfc_conditions_zero!`)
+function compute_tas(_, cache, _)
+    (; ᶜT, sfc_conditions) = cache.precomputed
+    (; T_2m) = sfc_conditions
+    T_bottom = Fields.Field(Fields.field_values(Fields.level(ᶜT, 1)), axes(T_2m))
+    return @. lazy(ifelse(isnan(T_2m), T_bottom, T_2m))
+end
+
 add_diagnostic_variable!(short_name = "tas", units = "K",
     long_name = "Near-Surface Air Temperature",
     standard_name = "air_temperature",
-    comments = "Temperature at the bottom cell center of the atmosphere",
-    compute = (_, cache, _) -> Fields.level(cache.precomputed.ᶜT, 1),
+    comments = "Air temperature 2 m above the surface, reconstructed from the \
+                Monin-Obukhov profiles of the surface flux solve (supplied by \
+                the coupler in coupled runs); the temperature of the bottom \
+                cell center where there is no such profile (exchange \
+                coefficients, prescribed fluxes, or a coupled run before the \
+                coupler supplies it)",
+    compute = compute_tas,
 )
 
 ###
@@ -658,6 +673,56 @@ add_diagnostic_variable!(short_name = "prsn", units = "kg m^-2 s^-1",
     standard_name = "snowfall_flux",
     comments = "Precipitation including all forms of water in the solid phase",
     compute = compute_prsn,
+)
+
+###
+# Below-cloud evaporation of 0M precipitation (2d and 3d)
+###
+compute_prevap(state, cache, time) =
+    compute_prevap(state, cache, time, cache.atmos.microphysics_model)
+compute_prevap(_, _, _, model) = error_diagnostic_variable("prevap", model)
+
+compute_prevap(_, cache, _, ::EquilibriumMicrophysics0M) = @. lazy(
+    cache.precomputed.precip_evap_scale_rai *
+    cache.precomputed.col_integrated_precip_evap_rai +
+    cache.precomputed.precip_evap_scale_sno *
+    cache.precomputed.col_integrated_precip_evap_sno,
+)
+
+add_diagnostic_variable!(short_name = "prevap", units = "kg m^-2 s^-1",
+    long_name = "Column-Integrated Evaporation of Precipitation",
+    comments = """
+    Column integral of the below-cloud evaporation and sublimation of the
+    0-moment precipitation flux (positive: water returned to the air). Zero
+    unless `precipitation_evaporation_0m` is on. `pr` is already net of it, so
+    `-pr + prevap` is the precipitation produced in the column.
+    """,
+    compute = compute_prevap,
+)
+
+compute_tnhusevp(state, cache, time) =
+    compute_tnhusevp(state, cache, time, cache.atmos.microphysics_model)
+compute_tnhusevp(_, _, _, model) = error_diagnostic_variable("tnhusevp", model)
+
+# The water is added to both ρq_tot and ρ, so d(ρq_tot/ρ)/dt = (1 - q_tot) ρE / ρ.
+compute_tnhusevp(state, cache, _, ::EquilibriumMicrophysics0M) = @. lazy(
+    (1 - specific(state.c.ρq_tot, state.c.ρ)) * (
+        cache.precomputed.precip_evap_scale_rai *
+        cache.precomputed.ᶜprecip_evap.ρ_evap_rai +
+        cache.precomputed.precip_evap_scale_sno *
+        cache.precomputed.ᶜprecip_evap.ρ_evap_sno
+    ) / state.c.ρ,
+)
+
+add_diagnostic_variable!(short_name = "tnhusevp", units = "kg kg^-1 s^-1",
+    long_name = "Tendency of Specific Humidity due to Evaporation of Precipitation",
+    comments = """
+    Tendency of the grid-mean specific total water, `(1 - q_tot) E / ρ`, from
+    below-cloud evaporation and sublimation of the 0-moment precipitation flux
+    (`E` [kg m^-3 s^-1], added to both `ρq_tot` and `ρ`). Zero unless
+    `precipitation_evaporation_0m` is on.
+    """,
+    compute = compute_tnhusevp,
 )
 
 ###

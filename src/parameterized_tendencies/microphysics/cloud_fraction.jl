@@ -38,21 +38,41 @@ function set_covariance_cache_and_cloud_fraction!(Y, p)
 
     # Materialize the pointwise buoyancy-gradient chain-rule coefficients,
     # exact face gradients, and centered vertical gradients of (θ_li, q_tot)
-    # once (`ᶜθ_li` remains in `p.scratch.ᶜtemp_scalar`).
-    set_buoyancy_gradient_inputs!(Y, p, thermo_params)
+    # once, and `ᶜθ_li` in `p.scratch.ᶜtemp_scalar` where the horizontal
+    # gradient invariants read it.
+    uses_hgrad =
+        uses_covariances(p.atmos) &&
+        !iszero(CAP.sgs_variance_horizontal_scale_factor(p.params))
+    set_buoyancy_gradient_inputs!(Y, p, thermo_params, uses_hgrad)
 
     # Precompute horizontal gradient invariants once before the Picard loop:
     # they depend only on `(ᶜq_tot_nonneg, ᶜθ_li)`, which are fixed during
-    # Picard.
-    c_Δx = CAP.sgs_variance_horizontal_scale_factor(p.params)
-    if uses_covariances(p.atmos) && !iszero(c_Δx)
+    # Picard. The invariants of `hgrad_invariant!` for q_tot and θ_li and the
+    # cross invariant of `hgrad_cross_invariant!` for (θ_li, q_tot) are computed
+    # in one slab loop and then DSSed. The slab loop requests the shared memory
+    # of the `:medium` level, which its lumped restrictions need, so that it is
+    # not first compiled without it.
+    if uses_hgrad
         ᶜθ_li = p.scratch.ᶜtemp_scalar
         ᶜinv_q = p.scratch.ᶜtemp_scalar_5
         ᶜinv_θ = Fields.Field(p.scratch.temp_data, axes(Y.c))
         ᶜinv_θq = p.scratch.ᶜtemp_scalar_6
-        hgrad_invariant!(ᶜinv_q, ᶜq_tot_nonneg, p)
-        hgrad_invariant!(ᶜinv_θ, ᶜθ_li, p)
-        hgrad_cross_invariant!(ᶜinv_θq, ᶜθ_li, ᶜq_tot_nonneg, p)
+        DataLayouts.foreach_slab(
+            ᶜinv_q, ᶜinv_θ, ᶜinv_θq, ᶜq_tot_nonneg, ᶜθ_li;
+            shmem = Val(:medium),
+        ) do ᶜinv_q, ᶜinv_θ, ᶜinv_θq, ᶜq, ᶜθ
+            ᶜ∇q = @. gradₕ(ᶜq)
+            ᶜ∇θ = @. gradₕ(ᶜθ)
+            @. ᶜinv_q = lumpedₕ(norm_sqr(ᶜ∇q))
+            @. ᶜinv_θ = lumpedₕ(norm_sqr(ᶜ∇θ))
+            @. ᶜinv_θq = lumpedₕ(dot(Geometry.Contravariant12Vector(ᶜ∇θ), ᶜ∇q))
+        end
+        buf = p.scratch.ᶜscalar_dss_buffer
+        if buf !== nothing
+            Spaces.weighted_dss!(ᶜinv_q, buf)
+            Spaces.weighted_dss!(ᶜinv_θ, buf)
+            Spaces.weighted_dss!(ᶜinv_θq, buf)
+        end
     end
 
     if p.atmos.numerics.reproducible_restart
@@ -69,25 +89,21 @@ function set_covariance_cache_and_cloud_fraction!(Y, p)
         fused ? cloud_env_state(Y, p, thermo_params; materialize = is_edmf) :
         nothing
 
-    # Picard iterates: c0 = initial cloud fraction, c1 = first Picard iterate.
+    # Picard iterates: `c0` holds the initial cloud fraction, and the first
+    # iterate stays in `ᶜcloud_fraction` until the Aitken step reads it.
     c0 = p.scratch.ᶜtemp_scalar_4
-    c1 = p.scratch.ᶜtemp_scalar_7
     @. c0 = ᶜcloud_fraction
 
     # One Picard step: fused buoygrad + covariance + l_mix + α, then the cloud
-    # fraction. The first step stores its iterate in `c1`; the second applies
-    # the Aitken acceleration.
+    # fraction. The second step applies the Aitken acceleration.
     function picard_step!(::Val{aitken}) where {aitken}
         set_covariance_cache!(Y, p, thermo_params; env_state)
         if fused
-            set_quadrature_cloud_fraction!(Y, p, env_state, c0, c1, Val(aitken))
+            set_quadrature_cloud_fraction!(Y, p, env_state, c0, Val(aitken))
         else
-            set_cloud_fraction!(Y, p, microphysics_model, cloud_model)
-            if aitken
-                @. ᶜcloud_fraction = _aitken_picard_helper(c0, c1, ᶜcloud_fraction)
-            else
-                @. c1 = ᶜcloud_fraction
-            end
+            set_cloud_fraction!(
+                Y, p, microphysics_model, cloud_model, aitken ? c0 : nothing,
+            )
         end
         return nothing
     end
@@ -129,7 +145,8 @@ i.e. when the iterates oscillate about the fixed point and the Aitken value is
 expected to lie between them, and when the denominator is above roundoff.
 Otherwise the second Picard iterate `c2` is retained.
 
-Called from `set_covariance_cache_and_cloud_fraction!`.
+Called in the Aitken step of `set_covariance_cache_and_cloud_fraction!`, by
+`set_quadrature_cloud_fraction!` and `set_ml_cloud_fraction!`.
 """
 @inline function _aitken_picard_helper(c0, c1, c2)
     FT = typeof(c0)
@@ -147,7 +164,6 @@ end
 # ============================================================================
 # Utility Functions
 # ============================================================================
-
 
 """
     uses_covariances(atmos)
@@ -552,7 +568,7 @@ Each column is evaluated in one fused loop (`_set_covariance_cache_loop!`):
 Scratch: the caller fills `ᶜtemp_scalar_5`, `temp_data`, and `ᶜtemp_scalar_6`
 with the moisture, potential-temperature, and cross invariants.
 `ᶜtemp_scalar`, `ᶜtemp_scalar_2`, and `ᶜtemp_scalar_3` hold the environment
-density and cloud condensates, and `ᶜtemp_C3` the precipitation, when they are
+density and cloud condensates, and `ᶜtemp_scalar_7` the precipitation, when they are
 not fields already and `env_state` does not provide them.
 """
 function set_covariance_cache!(
@@ -788,7 +804,7 @@ function _set_covariance_cache_loop!(
     ᶜlg, ᶜΔz, z_sfc, ᶜΔ_f,
     sfc_conditions, ᶜstrain_rate_norm
         ᶜz = ᶜlg.coordinates.z
-        ᶜtke = has_tke ? (@. lazy(specific(Yc.ρtke, Yc.ρ))) : zero_FT
+        ᶜtke = has_tke ? (@inline @. lazy(specific(Yc.ρtke, Yc.ρ))) : zero_FT
         sfc_tke =
             has_tke ?
             (lazy.(specific.(Fields.level(Yc.ρtke, 1), Fields.level(Yc.ρ, 1)))) :
@@ -802,10 +818,10 @@ function _set_covariance_cache_loop!(
             )
         end
         if is_edmf
-            ᶜprandtl_nvec = @. lazy(
+            ᶜprandtl_nvec = @inline @. lazy(
                 turbulent_prandtl_number(turbconv_params, ᶜbuoygrad, ᶜstrain_rate_norm),
             )
-            ᶜml = @. lazy(
+            ᶜml = @inline @. lazy(
                 mixing_length_lopez_gomez_2020(
                     turbconv_params,
                     sf_params,
@@ -845,13 +861,13 @@ function _set_covariance_cache_loop!(
         )
 
         if has_tke
-            ᶜtke_pos = @. lazy(max(ᶜtke, zero_FT))
+            ᶜtke_pos = @inline @. lazy(max(ᶜtke, zero_FT))
             ᶜl_mix_disp = @. buoyancy_bounded_mixing_length(
                 ᶜl_mix,
                 κ_b_per_tke * ᶜtke_pos,
                 ᶜN²_disp,
             )
-            ᶜτ_turb = @. lazy(
+            ᶜτ_turb = @inline @. lazy(
                 turbulent_lagrangian_time(ᶜl_mix_disp, κ_b_per_tke * ᶜtke_pos),
             )
             ᶜl_d = @. displacement_length(
@@ -872,18 +888,18 @@ function _set_covariance_cache_loop!(
             )
         end
 
-        ᶜℓ_v_q² = @. lazy(2 * c_σ * ᶜl_d^2)
-        ᶜℓ_v_θ² = @. lazy(r_v_θ^2 * ᶜℓ_v_q²)
-        ᶜℓ_v_θq = @. lazy(r_v_θ * ᶜℓ_v_q²)
-        ᶜ∂q∂z = @. lazy(projected_vector_data(C3, ᶜgradᵥ_q_tot, ᶜlg))
-        ᶜ∂θ∂z = @. lazy(projected_vector_data(C3, ᶜgradᵥ_θ_liq_ice, ᶜlg))
+        ᶜℓ_v_q² = @inline @. lazy(2 * c_σ * ᶜl_d^2)
+        ᶜℓ_v_θ² = @inline @. lazy(r_v_θ^2 * ᶜℓ_v_q²)
+        ᶜℓ_v_θq = @inline @. lazy(r_v_θ * ᶜℓ_v_q²)
+        ᶜ∂q∂z = @inline @. lazy(projected_vector_data(C3, ᶜgradᵥ_q_tot, ᶜlg))
+        ᶜ∂θ∂z = @inline @. lazy(projected_vector_data(C3, ᶜgradᵥ_θ_liq_ice, ᶜlg))
 
         # The Jacobian at the mean state of the domain that carries the SGS
         # closure, with its total water and cloud condensate.
-        ᶜρ_mean = @. lazy(_1(ᶜenv_pack))
-        ᶜT_mean = @. lazy(_2(ᶜenv_pack))
-        ᶜq_mean = @. lazy(_7(ᶜenv_pack))
-        ᶜθ_li_mean = @. lazy(
+        ᶜρ_mean = @inline @. lazy(_1(ᶜenv_pack))
+        ᶜT_mean = @inline @. lazy(_2(ᶜenv_pack))
+        ᶜq_mean = @inline @. lazy(_7(ᶜenv_pack))
+        ᶜθ_li_mean = @inline @. lazy(
             TD.liquid_ice_pottemp(
                 thermo_params, ᶜT_mean, ᶜρ_mean, ᶜq_mean, _5(ᶜenv_pack), _6(ᶜenv_pack),
             ),
@@ -907,7 +923,7 @@ function _set_covariance_cache_loop!(
             ))
         end
         if has_curvature
-            ᶜχ = @. lazy(
+            ᶜχ = @inline @. lazy(
                 r_v_θ * TD.∂q_vap_sat_∂T(thermo_params, ᶜT_mean, ᶜρ_mean) * ᶜ∂T_∂θ,
             )
             @. ᶜdisp_S = displacement_curvature_coefficients(
@@ -933,17 +949,17 @@ function _set_covariance_cache_loop!(
             if is_0m
                 @. ᶜα = one_FT / A
             else
-                ᶜγ = @. lazy(TD.∂q_vap_sat_∂T(thermo_params, _2(ᶜenv_pack), _1(ᶜenv_pack)))
-                ᶜsigma_S = @. lazy(
-                    sqrt(
-                        max(
-                            ᶜq′q′ - 2 * ᶜγ * ᶜcorr_Tq * sqrt(max(ᶜT′T′ * ᶜq′q′, zero_FT)) +
-                            ᶜγ^2 * ᶜT′T′,
-                            zero_FT,
-                        ),
+                ᶜsigma_S = @inline @. lazy(
+                    _sgs_linear_sigma_S(
+                        thermo_params,
+                        ᶜρ_mean,
+                        ᶜT_mean,
+                        ᶜT′T′,
+                        ᶜq′q′,
+                        ᶜcorr_Tq,
                     ),
                 )
-                ᶜmu_S = @. lazy(
+                ᶜmu_S = @inline @. lazy(
                     _3(ᶜenv_pack) -
                     TD.q_vap_saturation(thermo_params, _2(ᶜenv_pack), _1(ᶜenv_pack)),
                 )
@@ -972,7 +988,6 @@ function _set_covariance_cache_loop!(
                 )
             end
         end
-        return nothing
     end
     return nothing
 end
@@ -1019,15 +1034,19 @@ end
     _sgs_linear_sigma_S(thp, ρ, T, T′T′, q′q′, corr_Tq)
 
 Linearized Clausius–Clapeyron saturation-excess standard deviation
-`σ_S = sqrt(max(σ_q² − 2 γ corr_Tq σ_T σ_q + γ² σ_T², 0))` with
-`γ = ∂q_sat/∂T(T, ρ)`, floored at `ϵ_numerics(FT)`.
+`σ_S = sqrt(σ_q² − 2 γ corr_Tq σ_T σ_q + γ² σ_T²)` with
+`γ = ∂q_sat/∂T(T, ρ)`, floored at `ϵ_numerics(FT)`. The variance is evaluated
+as `(σ_q − γ σ_T)² + 2 γ σ_T σ_q (1 − corr_Tq)`, a sum of two nonnegative
+terms, which keeps its relative precision where the terms of the expanded form
+cancel: where the fluctuations follow the saturation curve, `q′ ≈ γ T′`
+(`σ_q ≈ γ σ_T`, `corr_Tq ≈ 1`).
 """
 @inline function _sgs_linear_sigma_S(thp, ρ, T, T′T′, q′q′, corr_Tq)
     FT = typeof(ρ)
     (σ_q, σ_T, corr) = sgs_stddevs_and_correlation(q′q′, T′T′, corr_Tq)
     γ = FT(TD.∂q_vap_sat_∂T(_unwrapped(thp), T, ρ))
-    var_S = σ_q^2 - 2 * γ * corr * σ_T * σ_q + γ^2 * σ_T^2
-    return max(sqrt(max(var_S, zero(FT))), ϵ_numerics(FT))
+    var_S = (σ_q - γ * σ_T)^2 + 2 * γ * σ_T * σ_q * (one(FT) - corr)
+    return max(sqrt(var_S), ϵ_numerics(FT))
 end
 
 # ============================================================================
@@ -1066,14 +1085,17 @@ end
 #
 # The *cloud fraction* uses the augmented width (`_sgs_augmented_sigma`)
 #
-#     σ_aug = sqrt((α · σ_S)² + σ_abs²),
+#     σ_aug = sqrt((α · σ_S)² + (ε_rel · δ_sub)² + σ_abs²),
 #
-# whose absolute floor `σ_abs` keeps CF finite in the singular limit
-# `(q_c, σ_S²) → 0`. Equilibrium condensate `min(q_c, q_c_eq)` is normalized
-# by `σ_aug` and the non-equilibrium excess `max(0, q_c − q_c_eq)` by
-# `sqrt(σ_aug² + δ_sub²)`, with the subsaturation deficit
-# `δ_sub = max(0, −μ_S)` (`_compute_cloud_fraction`). Saturated cloud decks
-# (`μ_S ≥ 0`) reach overcast.
+# with the subsaturation deficit `δ_sub = max(0, −μ_S)`. The absolute floor
+# `σ_abs` keeps CF finite in the singular limit `(q_c, σ_S²) → 0`. The
+# deficit floor `ε_rel · δ_sub` (`cloud_fraction_eps_rel`, default 0.05) bounds
+# the normalized condensate by `q_c / (ε_rel · δ_sub)`, so the cover of
+# subsaturated air vanishes with its condensate where `α · σ_S` shrinks with
+# `q_c`. Equilibrium condensate `min(q_c, q_c_eq)` is normalized by `σ_aug`
+# and the non-equilibrium excess `max(0, q_c − q_c_eq)` by
+# `sqrt(σ_aug² + δ_sub²)` (`_compute_cloud_fraction`). Saturated cloud decks
+# (`μ_S ≥ 0`, where `δ_sub = 0`) reach overcast.
 #
 # Inverting C = z·Φ(z)+φ(z) for z uses Newton iteration on
 # F(z) = z·Φ(z)+φ(z)−C with F′(z) = Φ(z):
@@ -1538,7 +1560,6 @@ reconstruction `E[max(0, λ + α·S′)] = q_c`.
     return α_Da * α_eq
 end
 
-
 """
     updraft_variance_fidelity(
         α, sgsʲs, ρʲs, Tʲs, q_totʲs, q_liqʲs, q_iceʲs, sigma_S,
@@ -1653,31 +1674,67 @@ high.
 end
 
 """
-    _sgs_augmented_sigma(sigma_S, α, σ_abs)
+    CloudFractionFloor{FT}
+
+Floors of the augmented saturation-excess width `σ_aug` of the cloud-fraction
+closure (`_sgs_augmented_sigma`). It broadcasts as a scalar, so the two floors
+enter a cloud-fraction kernel as one argument.
+
+# Fields
+
+  - `σ_abs`: Absolute floor (`cloud_fraction_sigma_abs`) [kg/kg].
+  - `ε_rel`: Floor as a fraction of the subsaturation deficit
+    (`cloud_fraction_eps_rel`) [-].
+"""
+struct CloudFractionFloor{FT}
+    σ_abs::FT
+    ε_rel::FT
+end
+Base.broadcastable(σ_floor::CloudFractionFloor) = tuple(σ_floor)
+
+"""
+    cloud_fraction_floor(params)
+
+The `CloudFractionFloor` of the model parameters `params`.
+"""
+cloud_fraction_floor(params) = CloudFractionFloor(
+    CAP.cloud_fraction_sigma_abs(params),
+    CAP.cloud_fraction_eps_rel(params),
+)
+
+"""
+    _sgs_augmented_sigma(sigma_S, α, σ_floor, δ_sub)
 
 Augmented saturation-excess standard deviation of the cloud-fraction closure
 [kg/kg],
 
-    σ_aug = sqrt((α · σ_S)² + σ_abs²),
+    σ_aug = sqrt((α · σ_S)² + (ε_rel · δ_sub)² + σ_abs²),
 
-floored at `ϵ_numerics(FT)`.
+floored at `ϵ_numerics(FT)`. Called from `_compute_cloud_fraction`.
 
 `σ_S` is the saturation-excess width from the resolved gradients, scaled by
-the variance fidelity `α`, and `σ_abs` the absolute floor that keeps the width
-finite where `σ_S` vanishes. The equilibrium condensate `q_c_eq` vanishes with
-`σ_S` in subsaturated air, so the absolute floor suffices for the equilibrium
-part of the condensate; the subsaturation deficit widens the normalization of
-the non-equilibrium excess only (`_compute_cloud_fraction`).
+the variance fidelity `α`; `δ_sub = max(0, −μ_S)` is the subsaturation deficit
+of the cloud-available water; and the `CloudFractionFloor` `σ_floor` holds the
+floors `σ_abs` and `ε_rel`.
+
+The absolute floor keeps the width finite where `σ_S` vanishes. The deficit
+floor sets the width where `α · σ_S < ε_rel · δ_sub`, and bounds the
+normalized condensate of subsaturated air by `q_c / (ε_rel · δ_sub)`, so its
+cover vanishes with its condensate where `α · σ_S` shrinks with `q_c`
+(`sgs_variance_fidelity`). The deficit term and its first derivative in `μ_S`
+vanish at saturation. The microphysics nodes keep the ramp width `α · σ_S`
+(`_compute_sgs_moments`).
 """
-@inline function _sgs_augmented_sigma(sigma_S, α, σ_abs)
+@inline function _sgs_augmented_sigma(sigma_S, α, σ_floor::CloudFractionFloor, δ_sub)
     FT = typeof(sigma_S)
     σ_var = FT(α) * FT(sigma_S)
-    return max(sqrt(σ_var^2 + FT(σ_abs)^2), ϵ_numerics(FT))
+    σ_floor_sq = (FT(σ_floor.ε_rel) * FT(δ_sub))^2 + FT(σ_floor.σ_abs)^2
+    return max(sqrt(σ_var^2 + σ_floor_sq), ϵ_numerics(FT))
 end
 
 """
     _compute_cloud_fraction(
-        q_c, mu_S, sigma_S, α, σ_abs,
+        q_c, mu_S, sigma_S, α, σ_floor,
         lin = zero(mu_S), curv = zero(mu_S), c = oftype(mu_S, 3),
     )
 
@@ -1687,41 +1744,44 @@ Cloud fraction `CF = Φ(z)` [-] of a subdomain holding condensate `q_c`, where
 
     C = min(q_c, q_c_eq) / σ_aug + max(0, q_c − q_c_eq) / √(σ_aug² + δ_sub²).
 
-Here `σ_aug = _sgs_augmented_sigma(sigma_S, α, σ_abs)` is the augmented
-width, `δ_sub = max(0, −μ_S)` the subsaturation deficit, and
+Here `δ_sub = max(0, −μ_S)` is the subsaturation deficit,
+`σ_aug = _sgs_augmented_sigma(sigma_S, α, σ_floor, δ_sub)` the augmented width
+with the floors of the `CloudFractionFloor` `σ_floor`, and
 `q_c_eq = equilibrium_condensate(mu_S, sigma_S, lin, curv, c)` the condensate
 that the subdomain's own saturation-excess fluctuations support.
 
 Condensate up to `q_c_eq` is normalized by `σ_aug`. In subsaturated air,
-`q_c_eq` vanishes faster than `σ_S` as the deficit grows, so this part stays
-patchy on its own. The excess `max(0, q_c − q_c_eq)`, such as condensate
-detrained into subsaturated air, is normalized by `√(σ_aug² + δ_sub²)`:
-filling the clear fraction at mean deficit `δ_sub` takes condensate of that
-order, so the excess covers less area than the same amount of equilibrium
-condensate. The sum amounts to one effective width `σ_eff = q_c / C`, the
-condensate-weighted harmonic mean of the two widths, over which the
-truncated-Gaussian relation spreads the whole condensate. Where
-`q_c ≤ q_c_eq` or `μ_S ≥ 0`, `C` reduces to `q_c / σ_aug`. Without condensate
-the cloud fraction is zero.
+`q_c_eq` vanishes faster than `σ_S` as the deficit grows, so at full variance
+fidelity (`α = 1`) this part stays patchy on its own; where `α · σ_S` shrinks
+with the condensate, the deficit floor of `σ_aug` keeps it patchy.
+
+The excess `max(0, q_c − q_c_eq)`, such as condensate detrained into
+subsaturated air, is normalized by `√(σ_aug² + δ_sub²)`: filling the clear
+fraction at mean deficit `δ_sub` takes condensate of that order, so the excess
+covers less area than the same amount of equilibrium condensate. The sum
+amounts to one effective width `σ_eff = q_c / C`, the condensate-weighted
+harmonic mean of the two widths, over which the truncated-Gaussian relation
+spreads the whole condensate. Where `q_c ≤ q_c_eq` or `μ_S ≥ 0`, `C` reduces
+to `q_c / σ_aug`. Without condensate, the cloud fraction is zero.
 """
 @inline function _compute_cloud_fraction(
     q_c,
     mu_S,
     sigma_S,
     α,
-    σ_abs,
+    σ_floor,
     lin = zero(mu_S),
     curv = zero(mu_S),
     c = oftype(mu_S, 3),
 )
     FT = typeof(mu_S)
     FT(q_c) <= zero(FT) && return normal_cdf(_compute_z(zero(FT)))
-    σ_aug = _sgs_augmented_sigma(FT(sigma_S), α, σ_abs)
+    δ_sub = max(zero(FT), -FT(mu_S))
+    σ_aug = _sgs_augmented_sigma(FT(sigma_S), α, σ_floor, δ_sub)
     q_c_eq =
         equilibrium_condensate(FT(mu_S), FT(sigma_S), FT(lin), FT(curv), c)
     q_c_eq_part = min(FT(q_c), q_c_eq)
     q_c_neq_part = max(zero(FT), FT(q_c) - q_c_eq)
-    δ_sub = max(zero(FT), -FT(mu_S))
     σ_neq = sqrt(σ_aug^2 + δ_sub^2)
     return normal_cdf(_compute_z(q_c_eq_part / σ_aug + q_c_neq_part / σ_neq))
 end
@@ -1729,7 +1789,7 @@ end
 """
     _compute_cloud_fraction(
         thermo_params, T, ρ, q_tot, q_liq, q_ice,
-        sgs_quad, T′T′, q′q′, corr_Tq, α, σ_abs, c,
+        sgs_quad, T′T′, q′q′, corr_Tq, α, σ_floor, c,
     )
 
 Fused overload for the Picard iterates of `set_quadrature_cloud_fraction!`.
@@ -1754,7 +1814,7 @@ fraction with the curvature-aware coefficients where they are configured.
     q′q′,
     corr_Tq,
     α,
-    σ_abs,
+    σ_floor,
     c,
 )
     q_c = q_liq + q_ice
@@ -1764,7 +1824,7 @@ fraction with the curvature-aware coefficients where they are configured.
         thermo_params, ρ, T, q_tot, sgs_quad, T′T′, q′q′, corr_Tq,
     )
     return _compute_cloud_fraction(
-        q_c, moments.mu_S, moments.sigma_S, α, σ_abs,
+        q_c, moments.mu_S, moments.sigma_S, α, σ_floor,
         zero(moments.mu_S), zero(moments.mu_S), c,
     )
 end
@@ -1855,7 +1915,7 @@ State of the domain that carries the SGS cloud closure — the environment under
 `_get_condensate_means`, and `_get_precip_mean`).
 
 With `materialize`, the lazy fields are written to `ᶜtemp_scalar`,
-`ᶜtemp_scalar_2`, `ᶜtemp_scalar_3`, and `ᶜtemp_C3`; otherwise they stay lazy.
+`ᶜtemp_scalar_2`, `ᶜtemp_scalar_3`, and `ᶜtemp_scalar_7`; otherwise they stay lazy.
 Without EDMF, the grid-mean mixing length overwrites `ᶜtemp_scalar` and
 `ᶜtemp_scalar_2` in every covariance update, so a state that must outlive one
 update stays lazy.
@@ -1869,13 +1929,7 @@ function cloud_env_state(Y, p, thermo_params; materialize)
         ᶜρ_env = _materialized(p.scratch.ᶜtemp_scalar, ᶜρ_env)
         ᶜq_lcl = _materialized(p.scratch.ᶜtemp_scalar_2, ᶜq_lcl)
         ᶜq_icl = _materialized(p.scratch.ᶜtemp_scalar_3, ᶜq_icl)
-        ᶜq_precip = _materialized(
-            Fields.Field(
-                Fields.field_values(p.scratch.ᶜtemp_C3.components.data.:1),
-                axes(Y.c),
-            ),
-            ᶜq_precip,
-        )
+        ᶜq_precip = _materialized(p.scratch.ᶜtemp_scalar_7, ᶜq_precip)
     end
     return (; ᶜρ_env, ᶜT_mean, ᶜq_mean, ᶜq_lcl, ᶜq_icl, ᶜq_precip)
 end
@@ -1883,18 +1937,20 @@ _materialized(dest, src::Union{Fields.Field, Number}) = src
 _materialized(dest, src) = (dest .= src)
 
 """
-    set_quadrature_cloud_fraction!(Y, p, env_state, c0, c1, ::Val{aitken})
+    set_quadrature_cloud_fraction!(Y, p, env_state, c0, ::Val{aitken})
 
 Picard update of the `QuadratureCloud` cloud fraction in one column loop: the
 truncated-Gaussian closure with the linearized `σ_S` (see
 `_compute_cloud_fraction`) at the state `env_state` (`cloud_env_state`),
 centred on the cloud-available water (total water less precipitation), with
 EDMF updraft weighting (`_edmf_weight_cloud_fraction!`). Without `aitken`, the
-result is also stored in the first Picard iterate `c1`; with it, the result is
-the guarded Aitken acceleration of `c0`, `c1`, and the new iterate.
+new iterate replaces the cloud fraction; with it, the guarded Aitken
+acceleration of the initial iterate `c0`, the current cloud fraction (the first
+Picard iterate), and the new iterate does, so the new iterate is not stored
+until the current cloud fraction is read.
 """
 function set_quadrature_cloud_fraction!(
-    Y, p, env_state, c0, c1, ::Val{aitken},
+    Y, p, env_state, c0, ::Val{aitken},
 ) where {aitken}
     (; ᶜρ_env, ᶜT_mean, ᶜq_mean, ᶜq_lcl, ᶜq_icl, ᶜq_precip) = env_state
     (; ᶜcloud_fraction, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα) = p.precomputed
@@ -1902,7 +1958,7 @@ function set_quadrature_cloud_fraction!(
     thermo_params = CAP.thermodynamics_params(p.params)
     zero_FT = zero(eltype(p.params))
     sgs_quad = p.atmos.sgs_quadrature
-    σ_abs = CAP.cloud_fraction_sigma_abs(p.params)
+    σ_floor = cloud_fraction_floor(p.params)
     c = equilibrium_condensate_truncation(p)
     # Carried in by type, so the parameters fold to literals in the kernel.
     vthermo = _fold(ClimaComms.device(Y.c), thermo_params)
@@ -1911,24 +1967,23 @@ function set_quadrature_cloud_fraction!(
     # cannot slice on its own.
     ᶜq_cloud = @. lazy(max(zero_FT, ᶜq_mean - ᶜq_precip))
     DataLayouts.foreach_column(
-        ᶜcloud_fraction, c0, c1, Y.c, ᶜT_mean, ᶜρ_env, ᶜq_cloud, ᶜq_lcl, ᶜq_icl,
+        ᶜcloud_fraction, c0, Y.c, ᶜT_mean, ᶜρ_env, ᶜq_cloud, ᶜq_lcl, ᶜq_icl,
         ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα, _edmf_weighting_fields(Y, p),
-    ) do ᶜcloud_fraction, c0, c1, Yc, ᶜT_mean, ᶜρ_env, ᶜq_cloud, ᶜq_lcl, ᶜq_icl,
+    ) do ᶜcloud_fraction, c0, Yc, ᶜT_mean, ᶜρ_env, ᶜq_cloud, ᶜq_lcl, ᶜq_icl,
     ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα, drafts
-        @. ᶜcloud_fraction = _compute_cloud_fraction(
+        ᶜcf = @. _compute_cloud_fraction(
             $(vthermo), ᶜT_mean, ᶜρ_env, ᶜq_cloud, ᶜq_lcl, ᶜq_icl,
-            $(sgs_quad), ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα, $(σ_abs), $(c),
+            $(sgs_quad), ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα, $(σ_floor), $(c),
         )
         _edmf_weight_cloud_fraction!(
-            ᶜcloud_fraction, Yc, drafts, ᶜρ_env, turbconv_model, microphysics_model,
-            thermo_params, σ_abs,
+            ᶜcf, Yc, drafts, ᶜρ_env, turbconv_model, microphysics_model,
+            thermo_params, σ_floor.σ_abs,
         )
         if aitken
-            @. ᶜcloud_fraction = _aitken_picard_helper(c0, c1, ᶜcloud_fraction)
+            @. ᶜcloud_fraction = _aitken_picard_helper(c0, ᶜcloud_fraction, ᶜcf)
         else
-            @. c1 = ᶜcloud_fraction
+            @. ᶜcloud_fraction = ᶜcf
         end
-        return nothing
     end
     return nothing
 end
@@ -1940,7 +1995,8 @@ Final post-Aitken update for the 1M and 2M schemes, in one column loop: fill
 `ᶜsgs_moments = (sigma_S, λ_lagrange, λ_eq)` (`_compute_sgs_moments`), then
 compute `ᶜcloud_fraction` consistently with the augmented `σ_aug` closure (see
 `_compute_cloud_fraction`) at the state `env_state` (`cloud_env_state`), with
-EDMF updraft weighting (`_edmf_weight_cloud_fraction!`).
+EDMF updraft weighting (`_edmf_weight_cloud_fraction!`). Where it is allocated,
+`ᶜcloud_fraction⁰` keeps the environment cloud fraction before the weighting.
 """
 NVTX.@annotate function set_sgs_moments_and_cloud_fraction!(Y, p, env_state)
     (; ᶜρ_env, ᶜT_mean, ᶜq_mean, ᶜq_lcl, ᶜq_icl, ᶜq_precip) = env_state
@@ -1950,7 +2006,7 @@ NVTX.@annotate function set_sgs_moments_and_cloud_fraction!(Y, p, env_state)
     thermo_params = CAP.thermodynamics_params(p.params)
     zero_FT = zero(eltype(p.params))
     sgs_quad = p.atmos.sgs_quadrature
-    σ_abs = CAP.cloud_fraction_sigma_abs(p.params)
+    σ_floor = cloud_fraction_floor(p.params)
     # Carried in by type, so the parameters fold to literals in the kernel.
     vthermo = _fold(ClimaComms.device(Y.c), thermo_params)
     c = equilibrium_condensate_truncation(p)
@@ -1960,24 +2016,30 @@ NVTX.@annotate function set_sgs_moments_and_cloud_fraction!(Y, p, env_state)
     # `displacement_condensate` is the truncated-Gaussian expectation.
     ᶜdisp_S_or_zero =
         p.atmos.sgs_variance_curvature ? p.precomputed.ᶜdisp_S : ᶜcorr_Tq
+    # Without `ᶜcloud_fraction⁰`, the copy of the environment cloud fraction
+    # writes `ᶜcloud_fraction` onto itself.
+    ᶜcloud_fraction⁰ =
+        hasproperty(p.precomputed, :ᶜcloud_fraction⁰) ?
+        p.precomputed.ᶜcloud_fraction⁰ : ᶜcloud_fraction
     DataLayouts.foreach_column(
-        ᶜsgs_moments, ᶜcloud_fraction, Y.c, ᶜρ_env, ᶜT_mean, ᶜq_mean,
-        ᶜq_lcl, ᶜq_icl, ᶜq_precip, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα, ᶜdisp_S_or_zero,
-        _edmf_weighting_fields(Y, p),
-    ) do ᶜsgs_moments, ᶜcloud_fraction, Yc, ᶜρ_env, ᶜT_mean, ᶜq_mean,
-    ᶜq_lcl, ᶜq_icl, ᶜq_precip, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα, ᶜdisp_S, drafts
+        ᶜsgs_moments, ᶜcloud_fraction, ᶜcloud_fraction⁰, Y.c, ᶜρ_env, ᶜT_mean,
+        ᶜq_mean, ᶜq_lcl, ᶜq_icl, ᶜq_precip, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα,
+        ᶜdisp_S_or_zero, _edmf_weighting_fields(Y, p),
+    ) do ᶜsgs_moments, ᶜcloud_fraction, ᶜcloud_fraction⁰, Yc, ᶜρ_env, ᶜT_mean,
+    ᶜq_mean, ᶜq_lcl, ᶜq_icl, ᶜq_precip, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα, ᶜdisp_S,
+    drafts
         _sgs_moments_and_cloud_fraction_point!(
             ᶜsgs_moments, ᶜcloud_fraction, ᶜρ_env, ᶜT_mean, ᶜq_mean,
-            (@. lazy(max(zero_FT, ᶜq_mean - ᶜq_precip))),
+            (@inline @. lazy(max(zero_FT, ᶜq_mean - ᶜq_precip))),
             ᶜq_lcl, ᶜq_icl, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα,
-            (@. lazy(_disp_lin(ᶜdisp_S))), (@. lazy(_disp_curv(ᶜdisp_S))),
-            c, vthermo, thermo_params, sgs_quad, σ_abs,
+            (@inline @. lazy(_disp_lin(ᶜdisp_S))), (@inline @. lazy(_disp_curv(ᶜdisp_S))),
+            c, vthermo, thermo_params, sgs_quad, σ_floor,
         )
+        @. ᶜcloud_fraction⁰ = ᶜcloud_fraction
         _edmf_weight_cloud_fraction!(
             ᶜcloud_fraction, Yc, drafts, ᶜρ_env, turbconv_model, microphysics_model,
-            thermo_params, σ_abs,
+            thermo_params, σ_floor.σ_abs,
         )
-        return nothing
     end
     return nothing
 end
@@ -1987,7 +2049,7 @@ end
 
 Refresh `ᶜsgs_moments = (sigma_S, λ_lagrange, λ_eq)` from the current state
 `Y` without touching `ᶜcloud_fraction` or `ᶜprecip_frac`. Used by
-`set_implicit_precomputed_quantities!` on each Newton iterate (`λ_lagrange`
+`ensure_1m_tendencies!` on each Newton iterate (`λ_lagrange`
 follows `q_lcl + q_icl`, which Newton moves): the implicit 1M BMT reads
 `ᶜsgs_moments` directly, while `ᶜcloud_fraction` is not a BMT input and
 `ᶜprecip_frac` only enters the BMT when `sgs_precip_incloud_fraction > 0`
@@ -2039,14 +2101,15 @@ end
     _sgs_moments_and_cloud_fraction_point!(
         ᶜsgs_moments, ᶜcloud_fraction, ᶜρ_env, ᶜT_mean, ᶜq_mean, ᶜq_cloud,
         ᶜq_lcl, ᶜq_icl, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα, lin, curv, c,
-        vthermo, thermo_params, sgs_quad, σ_abs,
+        vthermo, thermo_params, sgs_quad, σ_floor,
     )
 
 Part of the column loop of `set_sgs_moments_and_cloud_fraction!`: fill the SGS
 moments (`_compute_sgs_moments`) and the cloud fraction
 (`_compute_cloud_fraction`) of one column. `lin` and `curv` are the
-displacement coefficients, read from `ᶜdisp_S` or zero, and `c` the
-displacement truncation (`sgs_displacement_truncation`). `vthermo` carries the
+displacement coefficients, read from `ᶜdisp_S` or zero, `c` the
+displacement truncation (`sgs_displacement_truncation`), and `σ_floor` the
+`CloudFractionFloor` of the cloud-fraction width. `vthermo` carries the
 thermodynamics parameters in its type, so they fold to literals in the quadrature
 kernel; `thermo_params` is the same parameters as a value, for the saturation
 calls beside it.
@@ -2054,7 +2117,7 @@ calls beside it.
 @inline function _sgs_moments_and_cloud_fraction_point!(
     ᶜsgs_moments, ᶜcloud_fraction, ᶜρ_env, ᶜT_mean, ᶜq_mean, ᶜq_cloud,
     ᶜq_lcl, ᶜq_icl, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα, lin, curv, c,
-    vthermo, thermo_params, sgs_quad, σ_abs,
+    vthermo, thermo_params, sgs_quad, σ_floor,
 )
     @. ᶜsgs_moments = _compute_sgs_moments(
         vthermo, ᶜρ_env, ᶜT_mean, ᶜq_mean, ᶜq_lcl + ᶜq_icl,
@@ -2072,7 +2135,7 @@ calls beside it.
         ᶜq_cloud - TD.q_vap_saturation(thermo_params, ᶜT_mean, ᶜρ_env),
         ᶜsgs_moments.sigma_S,
         ᶜα,
-        $(σ_abs),
+        $(σ_floor),
         lin,
         curv,
         c,
@@ -2104,11 +2167,10 @@ precipitation). No-op without `PrognosticEDMFX`. The draft fields come from
     ᶜcloud_fraction, Yc, drafts, ᶜρ_env, turbconv_model::PrognosticEDMFX,
     microphysics_model, thermo_params, σ_abs,
 )
-    ᶜρa⁰ = @. lazy(ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model))
+    ᶜρa⁰ = @inline @. lazy(ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model))
     @. ᶜcloud_fraction *= draft_area(ᶜρa⁰, ᶜρ_env)
     is_noneq = microphysics_model isa NonEquilibriumMicrophysics
-    unrolled_foreach(StaticOneTo(n_mass_flux_subdomains(turbconv_model))) do j
-        @inline
+    for j in 1:n_mass_flux_subdomains(turbconv_model)
         ᶜsgsʲ = Yc.sgsʲs.:($j)
         ᶜq_lclʲ, ᶜq_iclʲ =
             is_noneq ? (ᶜsgsʲ.q_lcl, ᶜsgsʲ.q_icl) :
@@ -2126,7 +2188,6 @@ precipitation). No-op without `PrognosticEDMFX`. The draft fields come from
                 σ_abs,
                 microphysics_model,
             )
-        return nothing
     end
     return nothing
 end
@@ -2302,19 +2363,19 @@ function _precip_fraction_sweep!(ᶜprecip_frac, ᶜcf, ᶜq_precip, f_decay, q_
     # A negative value is the sentinel for a precipitation-free level, so the
     # seed takes the cover clamped non-negative.
     @. ᶜprecip_frac =
-        ifelse(ᶜq_precip > q_precip_min, max(ᶜcf, zero(FT)), -one(FT))
+        ifelse(ᶜq_precip > q_precip_min, max(ᶜcf, zero_FT), -one_FT)
     # Level 1 is the bottom model level, so the recursion runs from the last
     # level down. The top level has no shaft above it, so its sentinel just
     # resolves to zero.
     nz = Spaces.nlevels(axes(ᶜprecip_frac))
     ᶜa_p_above = Fields.level(ᶜprecip_frac, nz)
-    @. ᶜa_p_above = max(ᶜa_p_above, zero(FT))
+    @. ᶜa_p_above = max(ᶜa_p_above, zero_FT)
     for level in (nz - 1):-1:1
         ᶜa_p = Fields.level(ᶜprecip_frac, level)
         @. ᶜa_p = ifelse(
-            ᶜa_p < zero(FT),
-            zero(FT),
-            min(one(FT), max(ᶜa_p, f_decay * ᶜa_p_above)),
+            ᶜa_p < zero_FT,
+            zero_FT,
+            min(one_FT, max(ᶜa_p, f_decay * ᶜa_p_above)),
         )
         ᶜa_p_above = ᶜa_p
     end
@@ -2326,10 +2387,14 @@ end
 # ============================================================================
 
 """
-    set_cloud_fraction!(Y, p, microphysics_model, cloud_model)
+    set_cloud_fraction!(Y, p, microphysics_model, cloud_model, c0 = nothing)
 
 Compute the grid-scale cloud fraction from subgrid-scale properties and store it in
-`p.precomputed.ᶜcloud_fraction`.
+`p.precomputed.ᶜcloud_fraction`. Given the initial Picard iterate `c0` of
+`set_covariance_cache_and_cloud_fraction!`, store the guarded Aitken acceleration
+(`_aitken_picard_helper`) of `c0`, the current cloud fraction, and the new value
+instead. Only the `MLCloud` value depends on the covariances; the others have equal
+Picard iterates, which are their own acceleration, so they ignore `c0`.
 
 Dispatches on `microphysics_model` and `cloud_model`:
 
@@ -2343,7 +2408,7 @@ A moist `QuadratureCloud` is updated in fused column loops instead
 
 Mutates `p.precomputed.ᶜcloud_fraction`; the return value is unused.
 """
-NVTX.@annotate function set_cloud_fraction!(Y, p, ::DryModel, _)
+NVTX.@annotate function set_cloud_fraction!(Y, p, ::DryModel, cloud_model, c0 = nothing)
     FT = eltype(p.params)
     p.precomputed.ᶜcloud_fraction .= FT(0)
 end
@@ -2352,6 +2417,7 @@ NVTX.@annotate function set_cloud_fraction!(
     p,
     microphysics_model::MoistMicrophysics,
     ::GridScaleCloud,
+    c0 = nothing,
 )
     ᶜq_lcl, ᶜq_icl = _grid_mean_cloud_condensate(Y, p, microphysics_model)
     thermo_params = CAP.thermodynamics_params(p.params)
@@ -2396,6 +2462,7 @@ NVTX.@annotate function set_cloud_fraction!(
     p,
     ::MoistMicrophysics,
     qc::MLCloud,
+    c0 = nothing,
 )
     thermo_params = CAP.thermodynamics_params(p.params)
     turbconv_model = p.atmos.turbconv_model
@@ -2415,6 +2482,7 @@ NVTX.@annotate function set_cloud_fraction!(
         ᶜT_mean,
         ᶜq_mean,
         ᶜθ_mean,
+        c0,
     )
 end
 
@@ -2429,14 +2497,18 @@ Lazy environment air density `ᶜρ⁰` [kg/m³] for `PrognosticEDMFX`.
 """
 function _env_air_density(p, thermo_params)
     (; ᶜp, ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = p.precomputed
+    eps_FT = eps(eltype(thermo_params))
     return @. lazy(
-        TD.air_density(
-            thermo_params,
-            ᶜT⁰,
-            ᶜp,
-            ᶜq_tot_nonneg⁰,
-            ᶜq_liq⁰,
-            ᶜq_ice⁰,
+        max(
+            eps_FT,
+            TD.air_density(
+                thermo_params,
+                ᶜT⁰,
+                ᶜp,
+                ᶜq_tot_nonneg⁰,
+                ᶜq_liq⁰,
+                ᶜq_ice⁰,
+            ),
         ),
     )
 end
@@ -2620,7 +2692,7 @@ function _updraft_cloud_condensate_and_area!(
     (; ᶜρʲs, ᶜTʲs, ᶜq_tot_nonnegʲs, ᶜq_liqʲs, ᶜq_iceʲs) = p.precomputed
     σ_abs = CAP.cloud_fraction_sigma_abs(p.params)
     ᶜq_liqʲ, ᶜq_iceʲ = _updraft_cloud_condensate(Y, p, j, microphysics_model)
-    ᶜq_draftʲ = @. lazy(max(zero(FT), ᶜq_liqʲ + ᶜq_iceʲ))
+    ᶜq_draftʲ = @. lazy(max(zero(FT), ᶜq_liqʲ) + max(zero(FT), ᶜq_iceʲ))
     @. ᶜcf_upʲ = _updraft_cloud_fraction(
         thermo_params,
         ᶜTʲs.:($$j),
@@ -2651,9 +2723,11 @@ end
 
 """
     set_ml_cloud_fraction!(Y, p, ml_cloud, thermo_params, turbconv_model,
-                          ᶜρ_env, ᶜT_mean, ᶜq_mean, ᶜθ_mean)
+                          ᶜρ_env, ᶜT_mean, ᶜq_mean, ᶜθ_mean, c0 = nothing)
 
-Overwrite `p.precomputed.ᶜcloud_fraction` with the ML prediction.
+Overwrite `p.precomputed.ᶜcloud_fraction` with the ML prediction, or, given the
+initial Picard iterate `c0`, with the guarded Aitken acceleration
+(`_aitken_picard_helper`) of `c0`, the current cloud fraction, and the prediction.
 
 The network is evaluated point-wise on non-dimensional π groups built from the
 thermodynamic state, the mixing length, and the vertical gradients of `q_tot` and
@@ -2673,6 +2747,7 @@ not applied in machine learning cloud fracrtion.
   - `ᶜT_mean`: Mean temperature [K].
   - `ᶜq_mean`: Mean total specific humidity [kg/kg].
   - `ᶜθ_mean`: Mean liquid-ice potential temperature [K].
+  - `c0`: Initial Picard iterate of the cloud fraction, or `nothing`.
 
 Mutates `p.precomputed.ᶜcloud_fraction`; the return value is unused.
 """
@@ -2686,6 +2761,7 @@ function set_ml_cloud_fraction!(
     ᶜT_mean,
     ᶜq_mean,
     ᶜθ_mean,
+    c0 = nothing,
 )
     ᶜmixing_length_field = materialized_mixing_length!(Y, p)
 
@@ -2697,7 +2773,8 @@ function set_ml_cloud_fraction!(
     ᶜ∇θ = p.scratch.ᶜtemp_scalar_3
     @. ᶜ∇θ = projected_vector_data(C3, p.precomputed.ᶜgradᵥ_θ_liq_ice, ᶜlg)
 
-    p.precomputed.ᶜcloud_fraction .=
+    ᶜcloud_fraction = p.precomputed.ᶜcloud_fraction
+    ᶜcloud_fraction_ml = lazy.(
         compute_ml_cloud_fraction.(
             Ref(ml_cloud.model),
             ᶜmixing_length_field,
@@ -2708,7 +2785,14 @@ function set_ml_cloud_fraction!(
             ᶜq_mean,
             ᶜθ_mean,
             thermo_params,
-        )
+        ),
+    )
+    if isnothing(c0)
+        ᶜcloud_fraction .= ᶜcloud_fraction_ml
+    else
+        @. ᶜcloud_fraction =
+            _aitken_picard_helper(c0, ᶜcloud_fraction, ᶜcloud_fraction_ml)
+    end
 end
 
 """

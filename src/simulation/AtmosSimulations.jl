@@ -74,7 +74,7 @@ function setup_diagnostics_and_writers(
         debug_tendency,
     ) = diagnostics_config
 
-    all_diagnostics = []
+    all_diagnostics = CAD.ScheduledDiagnostic[]
 
     num_points = if isnothing(interpolation_num_points)
         ClimaDiagnostics.Writers.default_num_points(axes(Y.c))
@@ -145,7 +145,10 @@ function setup_diagnostics_and_writers(
             if any(d -> get(d, "pressure_coordinates", false), dict_specs) &&
                length(writers) < 4
                 pressure_z_sampling = ClimaDiagnostics.Writers.RealPressureLevelsMethod(
-                    p.precomputed.ᶜp, t_start,
+                    p.precomputed.ᶜp, t_start;
+                    pressure_intp_kwargs = (;
+                        method = ClimaCore.Remapping.LogLinearInPressure(),
+                    ),
                 )
                 pressure_space =
                     ClimaDiagnostics.Writers.pressure_space(pressure_z_sampling)
@@ -268,13 +271,13 @@ entry point for simulations written as scripts; configuration-driven runs go thr
 
 ### Numerics
 
-  - `ode_config`: Time-stepping algorithm. Defaults to `IMEXAlgorithm(ARS343(), NewtonsMethod(; max_iters = 1, update_j = UpdateEvery(NewNewtonIteration)))`.
-  - `jacobian = ManualSparseJacobian(; approximate_solve_iters = 1)`: Jacobian algorithm
+  - `ode_config`: Time-stepping algorithm. Defaults to `IMEXAlgorithm(ARS343(), NewtonsMethod(; max_iters = 2, update_j = UpdateEvery(NewNewtonIteration)))`.
+  - `jacobian = ManualSparseJacobian(; approximate_solve_iters = 2)`: Jacobian algorithm
     for the implicit solve. Use [`ManualSparseJacobian`](@ref),
     [`AutoSparseJacobian`](@ref), or [`AutoDenseJacobian`](@ref).
   - `debug_jacobian = false`: Print Jacobian diagnostics while solving.
   - `update_cache_every = "stage"`: When the cache is refreshed, `"stage"` or `"step"`.
-  - `update_constrain_state_every = "step"`: When state constraints are applied,
+  - `update_constrain_state_every = "stage"`: When state constraints are applied,
     `"stage"`, `"step"`, or `"dss"`. A model with a `ZhangShuLimiter` needs
     `"stage"` or `"dss"`.
 
@@ -315,7 +318,7 @@ function AtmosSimulation(
     ode_config = CTS.IMEXAlgorithm(
         CTS.ARS343(),
         CTS.NewtonsMethod(;
-            max_iters = 1,
+            max_iters = 2,
             update_j = CTS.UpdateEvery(CTS.NewNewtonIteration),
         ),
     ),
@@ -332,10 +335,10 @@ function AtmosSimulation(
     # Diagnostics
     diagnostics = CAD.DiagnosticsConfig(),
     # Numerics
-    jacobian::JacobianAlgorithm = ManualSparseJacobian(approximate_solve_iters = 1),
+    jacobian::JacobianAlgorithm = ManualSparseJacobian(approximate_solve_iters = 2),
     debug_jacobian = false,
     update_cache_every = "stage",
-    update_constrain_state_every = "step",
+    update_constrain_state_every = "stage",
     # Misc
     checkpoint_frequency = Inf,
     log_to_file = false,
@@ -406,6 +409,7 @@ function AtmosSimulation(
     p = @timed_log verbose "Built cache" build_cache(
         Y, model, params, dt, start_date, resolved_steady_state_velocity;
         ode_algo = ode_config,
+        jacobian,
         update_cache_every,
     )
 

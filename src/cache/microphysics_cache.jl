@@ -58,7 +58,7 @@ the air velocity.
   - `ᶜu_air`: Air velocity [m/s].
 """
 @inline function Kin(ᶜw_precip, ᶜu_air)
-    return @. lazy(
+    return @inline @. lazy(
         norm_sqr(
             Geometry.UVWVector(0, 0, -(ᶜw_precip)) + Geometry.UVWVector(ᶜu_air),
         ) / 2,
@@ -95,6 +95,53 @@ function fill_column_max!(ᶜw_max, ᶜw)
 end
 
 """
+    incloud_specific_humidity(q, cf, cf_floor)
+
+In-cloud specific humidity `max(q, 0) / clamp(cf, cf_floor, 1)` [kg/kg] of a
+condensate species with mean specific humidity `q` that is confined to the
+cloud fraction `cf`. The floor `cf_floor ∈ (0, 1]` bounds the concentration
+factor by `1 / cf_floor`; `cf_floor = 1` returns the mean `max(q, 0)`.
+"""
+@inline incloud_specific_humidity(q, cf, cf_floor) =
+    max(zero(q), q) / clamp(cf, cf_floor, one(cf_floor))
+
+"""
+    is_cloud_condensate(χ_name)
+
+Whether the tracer `χ_name` is cloud liquid or cloud ice, the species that the
+cloud fraction confines.
+"""
+is_cloud_condensate(::MatrixFields.FieldName) = false
+is_cloud_condensate(
+    ::Union{MatrixFields.FieldName{(:q_lcl,)}, MatrixFields.FieldName{(:q_icl,)}},
+) = true
+
+"""
+    sedimentation_reads_cloud_fraction(atmos, params)
+
+Whether `set_precipitation_velocities!` reads the cloud fraction: the 1M scheme
+with `sgs_cloud_sedimentation_cf_floor < 1`, which evaluates the cloud liquid
+and cloud ice velocities at the in-cloud specific humidity.
+`set_explicit_precomputed_quantities!` then sets the velocities after it has
+updated the cloud fraction.
+"""
+sedimentation_reads_cloud_fraction(atmos, params) =
+    atmos.microphysics_model isa NonEquilibriumMicrophysics1M &&
+    CAP.sgs_cloud_sedimentation_cf_floor(params) < 1
+
+"""
+    sedimentation_reads_precip_fraction(atmos, params)
+
+Whether `set_precipitation_velocities!` reads the precipitation fraction
+`ᶜprecip_frac`: the 1M scheme with rain and snow placed on the precipitation
+shaft (`precip_shaft_options`). `set_explicit_precomputed_quantities!` then sets
+the velocities after it has updated the precipitation fraction.
+"""
+sedimentation_reads_precip_fraction(atmos, params) =
+    atmos.microphysics_model isa NonEquilibriumMicrophysics1M &&
+    precip_shaft_options(atmos, params).shaft_placement
+
+"""
     set_precipitation_velocities!(Y, p, microphysics_model, turbconv_model)
 
 Update the grid-mean precipitation terminal velocities and cloud sedimentation
@@ -114,6 +161,22 @@ For `PrognosticEDMFX`, the per-subdomain velocities (`ᶜwₗʲs`, `ᶜwᵢʲs`,
 `ᶜwₛʲs`, ...) are also computed, and the grid-mean velocities are mass-weighted
 averages over the subdomains, so that the grid-scale flux equals the sum of the
 sub-grid-scale fluxes.
+
+With `sgs_cloud_sedimentation_cf_floor < 1`, the 1M cloud liquid and cloud ice
+terminal velocities are evaluated at the in-cloud specific humidity
+(`incloud_specific_humidity`): of the grid mean with the cloud fraction
+`ᶜcloud_fraction`, or, for `PrognosticEDMFX`, of the environment with its cloud
+fraction `ᶜcloud_fraction⁰`. Both are those of the last
+`set_covariance_cache_and_cloud_fraction!`. The velocity multiplies the mean
+condensate, so the sedimentation flux is the in-cloud flux weighted by the
+cloud fraction.
+
+For the 1M scheme under SGS quadrature, the grid-mean and environment rain and
+snow velocities are the mass-weighted means over the precipitation shaft of the
+microphysics and the rest of the cell (`shaft_weighted_terminal_velocity`,
+`precip_shaft_options`), with the precipitation fraction `ᶜprecip_frac` of the
+last `set_covariance_cache_and_cloud_fraction!`; the updraft velocities use the
+updraft means.
 """
 function set_precipitation_velocities!(Y, p, _, _)
     (; ᶜwₕhₜ) = p.precomputed
@@ -126,13 +189,25 @@ function set_precipitation_velocities!(
     microphysics_model::NonEquilibriumMicrophysics1M,
     _,
 )
-    (; ᶜwₗ, ᶜwᵢ, ᶜwᵣ, ᶜwₛ, ᶜwₕhₜ, ᶜT, ᶜu) = p.precomputed
+    (; ᶜwₗ, ᶜwᵢ, ᶜwᵣ, ᶜwₛ, ᶜwₕhₜ, ᶜT, ᶜu, ᶜcloud_fraction) = p.precomputed
     (; ᶜΦ) = p.core
+    ᶜρ = Y.c.ρ
     atmos = p.atmos
     params = p.params
+    cf_floor = CAP.sgs_cloud_sedimentation_cf_floor(params)
+    use_incloud = sedimentation_reads_cloud_fraction(atmos, params)
     cmc = CAP.microphysics_cloud_params(params)
     cmp = CAP.microphysics_1m_params(params)
     thp = CAP.thermodynamics_params(params)
+    eps_FT = eps(eltype(thp))
+    # Carried into the terminal-velocity kernels in the type, so the Chen 2022
+    # coefficients fold to literals instead of being read from a struct per point.
+    # Only the velocity members: `aml` and `activation` are not needed here and
+    # a type parameter has to be isbits.
+    vcmc, vcmp = let dev = ClimaComms.device(Y.c)
+        tv = (; cmc.liquid, cmc.ice, cmc.stokes, cmc.Ch2022)
+        _fold(dev, tv), _fold(dev, cmp)
+    end
 
     # scratch for adding energy fluxes over subdomains
     ᶜρwₕhₜ = p.scratch.ᶜtemp_scalar
@@ -143,11 +218,16 @@ function set_precipitation_velocities!(
         velocity_mode(atmos, name),
         name,
         params,
-        cmc,
-        cmp,
+        vcmc,
+        vcmp,
         ρ,
         q,
     )
+    (; β_p, a_floor, shaft_placement) = precip_shaft_options(atmos, params)
+    shaft_terminal_velocity_function(name, ρ, q, a_p) =
+        shaft_weighted_terminal_velocity(
+            terminal_velocity_function, name, ρ, q, β_p, a_p, a_floor,
+        )
 
     microphysics_tracers = (
         (@name(q_lcl), @name(ᶜwₗ)),
@@ -162,13 +242,32 @@ function set_precipitation_velocities!(
 
         ᶜρχ = MatrixFields.get_field(Y.c, get_ρχ_name(χ_name))
         ᶜw = MatrixFields.get_field(p.precomputed, w_name)
-        @. ᶜw = terminal_velocity_function(χ_name, Y.c.ρ, max(zero(Y.c.ρ), ᶜρχ / Y.c.ρ))
+        if use_incloud && is_cloud_condensate(χ_name)
+            @. ᶜw = terminal_velocity_function(
+                χ_name,
+                ᶜρ,
+                incloud_specific_humidity(ᶜρχ / ᶜρ, ᶜcloud_fraction, cf_floor),
+            )
+        elseif shaft_placement && on_precip_shaft(χ_name)
+            (; ᶜprecip_frac) = p.precomputed
+            @. ᶜw = shaft_terminal_velocity_function(
+                χ_name, ᶜρ, ᶜρχ / ᶜρ, ᶜprecip_frac,
+            )
+        else
+            @. ᶜw = terminal_velocity_function(χ_name, ᶜρ, max(zero(ᶜρ), ᶜρχ / ᶜρ))
+        end
 
-        @. ᶜρwₕhₜ += ᶜw * ᶜρχ * (e_int_func(thp, ᶜT) + ᶜΦ + $(Kin(ᶜw, ᶜu)))
+        # The energy flux carries the same clamped mass as the sedimentation
+        # flux in `implicit_vertical_advection_tendency!`, so a negative cell
+        # moves neither water nor energy.
+        @. ᶜρwₕhₜ +=
+            ᶜw *
+            max(zero(ᶜρ), ᶜρχ) *
+            (e_int_func(thp, ᶜT) + ᶜΦ + $(Kin(ᶜw, ᶜu)))
     end
 
     # compute their contribution to the precipitation energy flux
-    @. ᶜwₕhₜ = WVec(ᶜρwₕhₜ) / Y.c.ρ
+    @. ᶜwₕhₜ = WVec(ᶜρwₕhₜ) / ᶜρ
     return nothing
 end
 function set_precipitation_velocities!(
@@ -181,15 +280,26 @@ function set_precipitation_velocities!(
     (; ᶜp) = p.precomputed
     (; ᶜwₗ, ᶜwᵢ, ᶜwᵣ, ᶜwₛ, ᶜwₕhₜ) = p.precomputed
     (; ᶜwₗʲs, ᶜwᵢʲs, ᶜwᵣʲs, ᶜwₛʲs, ᶜTʲs, ᶜρʲs, ᶜuʲs) = p.precomputed
-    (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜu⁰) = p.precomputed
+    (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜu⁰, ᶜcloud_fraction⁰) = p.precomputed
     # `velocity_mode` reads the terminal velocity modes from the water model, so
     # the loop does not capture the whole `p.atmos`, which is not a bits type.
     water = p.atmos.water
     params = p.params
+    cf_floor = CAP.sgs_cloud_sedimentation_cf_floor(params)
+    use_incloud = sedimentation_reads_cloud_fraction(p.atmos, params)
 
     cmc = CAP.microphysics_cloud_params(params)
     cmp = CAP.microphysics_1m_params(params)
     thp = CAP.thermodynamics_params(params)
+    eps_FT = eps(eltype(thp))
+    # Carried into the terminal-velocity kernels in the type, so the Chen 2022
+    # coefficients fold to literals instead of being read from a struct per point.
+    # Only the velocity members: `aml` and `activation` are not needed here and
+    # a type parameter has to be isbits.
+    vcmc, vcmp = let dev = ClimaComms.device(Y.c)
+        tv = (; cmc.liquid, cmc.ice, cmc.stokes, cmc.Ch2022)
+        _fold(dev, tv), _fold(dev, cmp)
+    end
     draft_indices = StaticOneTo(n_mass_flux_subdomains(turbconv_model))
 
     terminal_velocity_function(name, ρ, q) = terminal_velocity(
@@ -197,11 +307,20 @@ function set_precipitation_velocities!(
         velocity_mode(water, name),
         name,
         params,
-        cmc,
-        cmp,
+        vcmc,
+        vcmp,
         ρ,
         q,
     )
+    (; β_p, a_floor, shaft_placement) =
+        precip_shaft_options(p.atmos, params)
+    shaft_terminal_velocity_function(name, ρ, q, a_p) =
+        shaft_weighted_terminal_velocity(
+            terminal_velocity_function, name, ρ, q, β_p, a_p, a_floor,
+        )
+    # The column loop needs a field in the slot of `ᶜprecip_frac` even when
+    # the shaft placement is off; `ᶜp` has the same type and is unread then.
+    ᶜa_p = shaft_placement ? p.precomputed.ᶜprecip_frac : ᶜp
 
     # Fuse the column loop across all 4 species and the final WVec outputs so
     # `ᶜρ⁰`, `ᶜρa⁰`, and `ᶜρwₕhₜ` stay in registers across species.
@@ -217,9 +336,14 @@ function set_precipitation_velocities!(
     DataLayouts.foreach_column(
         ((ᶜwₗ, ᶜwₗʲs), (ᶜwᵢ, ᶜwᵢʲs), (ᶜwᵣ, ᶜwᵣʲs), (ᶜwₛ, ᶜwₛʲs)), ᶜwₕhₜ,
         Y.c, ᶜΦ, ᶜTʲs, ᶜρʲs, ᶜuʲs, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜu⁰,
+        ᶜcloud_fraction⁰, ᶜa_p,
     ) do ᶜw_pairs, ᶜwₕhₜ,
-    Yc, ᶜΦ, ᶜTʲs, ᶜρʲs, ᶜuʲs, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜu⁰
-        ᶜρ⁰ = @. TD.air_density(thp, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰)
+    Yc, ᶜΦ, ᶜTʲs, ᶜρʲs, ᶜuʲs, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜu⁰,
+    ᶜcloud_fraction⁰, ᶜa_p
+        ᶜρ⁰ = @. max(
+            eps_FT,
+            TD.air_density(thp, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰),
+        )
         ᶜρa⁰ = @. ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model)
         ᶜρa⁰_pos = @. max(zero(Yc.ρ), ᶜρa⁰)
         ᶜρwₕhₜ = @. zero(Yc.ρ)
@@ -242,11 +366,25 @@ function set_precipitation_velocities!(
 
             ᶜρa⁰χ⁰ = @. ᶜρa⁰_pos * max(zero(Yc.ρ), ᶜχ⁰)
             ᶜρχ = @. ᶜρa⁰χ⁰
-            @. ᶜw = ᶜρa⁰χ⁰ * terminal_velocity_function(χ_name, ᶜρ⁰, ᶜχ⁰)
+            if use_incloud && is_cloud_condensate(χ_name)
+                @. ᶜw =
+                    ᶜρa⁰χ⁰ * terminal_velocity_function(
+                        χ_name,
+                        ᶜρ⁰,
+                        incloud_specific_humidity(ᶜχ⁰, ᶜcloud_fraction⁰, cf_floor),
+                    )
+            elseif shaft_placement && on_precip_shaft(χ_name)
+                @. ᶜw =
+                    ᶜρa⁰χ⁰ *
+                    shaft_terminal_velocity_function(χ_name, ᶜρ⁰, ᶜχ⁰, ᶜa_p)
+            else
+                @. ᶜw =
+                    ᶜρa⁰χ⁰ *
+                    terminal_velocity_function(χ_name, ᶜρ⁰, max(zero(Yc.ρ), ᶜχ⁰))
+            end
             ᶜimplied_env_mass_flux = @. zero(Yc.ρ)
 
-            unrolled_foreach(draft_indices) do j
-                @inline
+            for j in draft_indices
                 ᶜsgsʲ = Yc.sgsʲs.:($j)
                 ᶜχʲ = MatrixFields.get_field(ᶜsgsʲ, χ_name)
                 ᶜwʲ = ᶜwʲs.:($j)
@@ -258,11 +396,10 @@ function set_precipitation_velocities!(
                 @. ᶜρχ += ᶜρaʲχʲ
                 @. ᶜwʲ = terminal_velocity_function(χ_name, ᶜρʲ, max(zero(Yc.ρ), ᶜχʲ))
                 @. ᶜw += ᶜρaʲχʲ * ᶜwʲ
-                @. ᶜimplied_env_mass_flux -= ᶜsgsʲ.ρa * ᶜχʲ * ᶜwʲ
+                @. ᶜimplied_env_mass_flux -= ᶜρaʲχʲ * ᶜwʲ
                 @. ᶜρwₕhₜ +=
-                    ᶜsgsʲ.ρa * ᶜwʲ * ᶜχʲ *
+                    ᶜρaʲχʲ * ᶜwʲ *
                     (e_int_func(thp, ᶜTʲ) + ᶜΦ + $(Kin(ᶜwʲ, ᶜuʲ)))
-                return nothing
             end
 
             @. ᶜw = gs_terminal_velocity(
@@ -273,7 +410,12 @@ function set_precipitation_velocities!(
                 ᶜw,
                 ᶜρχ,
             )
-            @. ᶜimplied_env_mass_flux += ᶜρχ_gs * ᶜw
+            # Clamping `ᶜimplied_env_mass_flux ≥ 0` departs from
+            # `env + Σ updrafts = total` where the updraft sedimentation flux
+            # exceeds the grid-mean flux, keeping the environment sedimentation
+            # flux downward.
+            @. ᶜimplied_env_mass_flux =
+                max(zero(Yc.ρ), ᶜimplied_env_mass_flux + max(zero(Yc.ρ), ᶜρχ_gs) * ᶜw)
             @. ᶜρwₕhₜ +=
                 ᶜimplied_env_mass_flux *
                 (e_int_func(thp, ᶜT⁰) + ᶜΦ + $(Kin(ᶜw, ᶜuvw⁰)))
@@ -281,7 +423,6 @@ function set_precipitation_velocities!(
         end
 
         @. ᶜwₕhₜ = WVec(ᶜρwₕhₜ) / Yc.ρ
-        return nothing
     end
     return nothing
 end
@@ -356,13 +497,15 @@ function set_precipitation_velocities!(
         max(zero(Y.c.ρ), specific(Y.c.ρq_icl, Y.c.ρ)),
     )
 
-    # compute their contribution to the precipitation energy flux
+    # The energy flux carries the same clamped mass as the sedimentation flux in
+    # `implicit_vertical_advection_tendency!`, so a negative cell moves neither
+    # water nor energy.
     @. ᶜwₕhₜ =
         WVec(
-            ᶜwₗ * Y.c.ρq_lcl * (Iₗ(thp, ᶜT) + ᶜΦ + $(Kin(ᶜwₗ, ᶜu))) +
-            ᶜwᵢ * Y.c.ρq_icl * (Iᵢ(thp, ᶜT) + ᶜΦ + $(Kin(ᶜwᵢ, ᶜu))) +
-            ᶜwᵣ * Y.c.ρq_rai * (Iₗ(thp, ᶜT) + ᶜΦ + $(Kin(ᶜwᵣ, ᶜu))) +
-            ᶜwₛ * Y.c.ρq_sno * (Iᵢ(thp, ᶜT) + ᶜΦ + $(Kin(ᶜwₛ, ᶜu))),
+            ᶜwₗ * max(zero(Y.c.ρ), Y.c.ρq_lcl) * (Iₗ(thp, ᶜT) + ᶜΦ + $(Kin(ᶜwₗ, ᶜu))) +
+            ᶜwᵢ * max(zero(Y.c.ρ), Y.c.ρq_icl) * (Iᵢ(thp, ᶜT) + ᶜΦ + $(Kin(ᶜwᵢ, ᶜu))) +
+            ᶜwᵣ * max(zero(Y.c.ρ), Y.c.ρq_rai) * (Iₗ(thp, ᶜT) + ᶜΦ + $(Kin(ᶜwᵣ, ᶜu))) +
+            ᶜwₛ * max(zero(Y.c.ρ), Y.c.ρq_sno) * (Iᵢ(thp, ᶜT) + ᶜΦ + $(Kin(ᶜwₛ, ᶜu))),
         ) / Y.c.ρ
     return nothing
 end
@@ -382,244 +525,337 @@ function set_precipitation_velocities!(
     cm2p = CAP.microphysics_2m_params(p.params)
     thp = CAP.thermodynamics_params(p.params)
     FT = eltype(p.params)
+    zero_FT = FT(0)
 
+    eps_FT = eps(FT)
     ᶜρ⁰ = @. lazy(
-        TD.air_density(thp, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰),
+        max(
+            eps_FT,
+            TD.air_density(thp, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰),
+        ),
     )
     ᶜρa⁰ = @. lazy(ρa⁰(Y.c.ρ, Y.c.sgsʲs, turbconv_model))
-    n = n_mass_flux_subdomains(turbconv_model)
 
-    # scratch to compute env velocities
-    ᶜw⁰ = p.scratch.ᶜtemp_scalar
-    # scratch to add positive masses of subdomains
-    # TODO use Y.c.ρq instead of ᶜρχ for computing gs velocities by averaging velocities
-    # over subdomains once negative subdomain mass issues are resolved
-    ᶜρχ = p.scratch.ᶜtemp_scalar_2
     # scratch for adding energy fluxes over subdomains
     ᶜρwₕhₜ = p.scratch.ᶜtemp_scalar_3
 
     # Compute grid-scale sedimentation velocity based on subdomain velocities
-    # assuming grid-scale flux is equal to the  sum of sub-grid-scale fluxes.
+    # assuming grid-scale flux is equal to the  sum of sub-grid-scale fluxes,
+    # with the positive masses of the subdomains summed in `ᶜρχ`.
+    # TODO use Y.c.ρq instead of ᶜρχ for computing gs velocities by averaging velocities
+    # over subdomains once negative subdomain mass issues are resolved
 
     ᶜq_lcl⁰ = ᶜspecific_env_value(@name(q_lcl), Y, p)
     ᶜn_lcl⁰ = ᶜspecific_env_value(@name(n_lcl), Y, p)
     ###
     ### Cloud liquid (number)
     ###
-    @. ᶜw⁰ = getindex(
-        CM2.cloud_terminal_velocity(
-            cm2p.warm_rain.seifert_beheng.pdf_c,
-            cmc.stokes,
-            max(zero(Y.c.ρ), ᶜq_lcl⁰),
-            ᶜρ⁰,
-            max(zero(Y.c.ρ), ᶜρ⁰ * ᶜn_lcl⁰),
-        ),
-        1,
-    )
-    @. ᶜwₙₗ = ᶜρa⁰ * ᶜn_lcl⁰ * ᶜw⁰
-    @. ᶜρχ = max(zero(Y.c.ρ), ᶜρa⁰ * ᶜn_lcl⁰)
-    for j in 1:n
-        @. ᶜwₙₗʲs.:($$j) = getindex(
+    DataLayouts.foreach_column(
+        Y.c,
+        ᶜq_lcl⁰,
+        ᶜρ⁰,
+        ᶜn_lcl⁰,
+        ᶜwₙₗ,
+        ᶜρa⁰,
+        ᶜwₙₗʲs,
+        ᶜρʲs,
+    ) do Yc, ᶜq_lcl⁰, ᶜρ⁰, ᶜn_lcl⁰, ᶜwₙₗ, ᶜρa⁰, ᶜwₙₗʲs, ᶜρʲs
+        ᶜw⁰ = @. getindex(
             CM2.cloud_terminal_velocity(
                 cm2p.warm_rain.seifert_beheng.pdf_c,
                 cmc.stokes,
-                max(zero(Y.c.ρ), Y.c.sgsʲs.:($$j).q_lcl),
-                ᶜρʲs.:($$j),
-                max(zero(Y.c.ρ), ᶜρʲs.:($$j) * Y.c.sgsʲs.:($$j).n_lcl),
+                max(zero(Yc.ρ), ᶜq_lcl⁰),
+                ᶜρ⁰,
+                max(zero(Yc.ρ), ᶜρ⁰ * ᶜn_lcl⁰),
             ),
             1,
         )
-        @. ᶜwₙₗ += Y.c.sgsʲs.:($$j).ρa * Y.c.sgsʲs.:($$j).n_lcl * ᶜwₙₗʲs.:($$j)
-        @. ᶜρχ += max(zero(Y.c.ρ), Y.c.sgsʲs.:($$j).ρa * Y.c.sgsʲs.:($$j).n_lcl)
+        @. ᶜwₙₗ = ᶜρa⁰ * ᶜn_lcl⁰ * ᶜw⁰
+        ᶜρχ = @. max(zero(Yc.ρ), ᶜρa⁰ * ᶜn_lcl⁰)
+        for j in 1:n_mass_flux_subdomains(turbconv_model)
+            @. ᶜwₙₗʲs.:($$j) = getindex(
+                CM2.cloud_terminal_velocity(
+                    cm2p.warm_rain.seifert_beheng.pdf_c,
+                    cmc.stokes,
+                    max(zero(Yc.ρ), Yc.sgsʲs.:($$j).q_lcl),
+                    ᶜρʲs.:($$j),
+                    max(zero(Yc.ρ), ᶜρʲs.:($$j) * Yc.sgsʲs.:($$j).n_lcl),
+                ),
+                1,
+            )
+            @. ᶜwₙₗ += Yc.sgsʲs.:($$j).ρa * Yc.sgsʲs.:($$j).n_lcl * ᶜwₙₗʲs.:($$j)
+            @. ᶜρχ += max(zero(Yc.ρ), Yc.sgsʲs.:($$j).ρa * Yc.sgsʲs.:($$j).n_lcl)
+        end
+        @. ᶜwₙₗ = ifelse(ᶜρχ > zero_FT, ᶜwₙₗ / ᶜρχ, zero_FT)
     end
-    @. ᶜwₙₗ = ifelse(ᶜρχ > FT(0), ᶜwₙₗ / ᶜρχ, FT(0))
 
     ###
     ### Cloud liquid (mass)
     ###
-    @. ᶜw⁰ = getindex(
-        CM2.cloud_terminal_velocity(
-            cm2p.warm_rain.seifert_beheng.pdf_c,
-            cmc.stokes,
-            max(zero(Y.c.ρ), ᶜq_lcl⁰),
-            ᶜρ⁰,
-            max(zero(Y.c.ρ), ᶜρ⁰ * ᶜn_lcl⁰),
-        ),
-        2,
-    )
-    @. ᶜwₗ = ᶜρa⁰ * ᶜq_lcl⁰ * ᶜw⁰
-    @. ᶜρχ = max(zero(Y.c.ρ), ᶜρa⁰ * ᶜq_lcl⁰)
-    for j in 1:n
-        @. ᶜwₗʲs.:($$j) = getindex(
+    DataLayouts.foreach_column(
+        Y.c,
+        ᶜq_lcl⁰,
+        ᶜρ⁰,
+        ᶜn_lcl⁰,
+        ᶜwₗ,
+        ᶜρa⁰,
+        ᶜwₗʲs,
+        ᶜρʲs,
+        ᶜρwₕhₜ,
+        ᶜT⁰,
+        ᶜΦ,
+        ᶜu⁰,
+    ) do Yc, ᶜq_lcl⁰, ᶜρ⁰, ᶜn_lcl⁰, ᶜwₗ, ᶜρa⁰, ᶜwₗʲs, ᶜρʲs, ᶜρwₕhₜ, ᶜT⁰, ᶜΦ, ᶜu⁰
+        ᶜw⁰ = @. getindex(
             CM2.cloud_terminal_velocity(
                 cm2p.warm_rain.seifert_beheng.pdf_c,
                 cmc.stokes,
-                max(zero(Y.c.ρ), Y.c.sgsʲs.:($$j).q_lcl),
-                ᶜρʲs.:($$j),
-                max(zero(Y.c.ρ), ᶜρʲs.:($$j) * Y.c.sgsʲs.:($$j).n_lcl),
+                max(zero(Yc.ρ), ᶜq_lcl⁰),
+                ᶜρ⁰,
+                max(zero(Yc.ρ), ᶜρ⁰ * ᶜn_lcl⁰),
             ),
             2,
         )
-        @. ᶜwₗ += Y.c.sgsʲs.:($$j).ρa * Y.c.sgsʲs.:($$j).q_lcl * ᶜwₗʲs.:($$j)
-        @. ᶜρχ += max(zero(Y.c.ρ), Y.c.sgsʲs.:($$j).ρa * Y.c.sgsʲs.:($$j).q_lcl)
+        @. ᶜwₗ = ᶜρa⁰ * ᶜq_lcl⁰ * ᶜw⁰
+        ᶜρχ = @. max(zero(Yc.ρ), ᶜρa⁰ * ᶜq_lcl⁰)
+        for j in 1:n_mass_flux_subdomains(turbconv_model)
+            @. ᶜwₗʲs.:($$j) = getindex(
+                CM2.cloud_terminal_velocity(
+                    cm2p.warm_rain.seifert_beheng.pdf_c,
+                    cmc.stokes,
+                    max(zero(Yc.ρ), Yc.sgsʲs.:($$j).q_lcl),
+                    ᶜρʲs.:($$j),
+                    max(zero(Yc.ρ), ᶜρʲs.:($$j) * Yc.sgsʲs.:($$j).n_lcl),
+                ),
+                2,
+            )
+            @. ᶜwₗ += Yc.sgsʲs.:($$j).ρa * Yc.sgsʲs.:($$j).q_lcl * ᶜwₗʲs.:($$j)
+            @. ᶜρχ += max(zero(Yc.ρ), Yc.sgsʲs.:($$j).ρa * Yc.sgsʲs.:($$j).q_lcl)
+        end
+        @. ᶜwₗ = ifelse(ᶜρχ > zero_FT, ᶜwₗ / ᶜρχ, zero_FT)
+        # contribution of env cloud liquid advection to htot advection
+        @. ᶜρwₕhₜ =
+            (
+                Yc.ρq_lcl * ᶜwₗ -
+                Yc.sgsʲs.:(1).ρa * Yc.sgsʲs.:(1).q_lcl * ᶜwₗʲs.:(1)
+            ) * (Iₗ(thp, ᶜT⁰) + ᶜΦ + $(Kin(ᶜwₗ, ᶜu⁰)))
     end
-    @. ᶜwₗ = ifelse(ᶜρχ > FT(0), ᶜwₗ / ᶜρχ, FT(0))
-    # contribution of env cloud liquid advection to htot advection
-    @. ᶜρwₕhₜ =
-        (
-            Y.c.ρq_lcl * ᶜwₗ -
-            Y.c.sgsʲs.:(1).ρa * Y.c.sgsʲs.:(1).q_lcl * ᶜwₗʲs.:(1)
-        ) * (Iₗ(thp, ᶜT⁰) + ᶜΦ + $(Kin(ᶜwₗ, ᶜu⁰)))
 
     ###
     ### Cloud ice
     ###
     ᶜq_icl⁰ = ᶜspecific_env_value(@name(q_icl), Y, p)
     # TODO sedimentation of ice is based on the 1M scheme
-    @. ᶜw⁰ = CMNe.terminal_velocity(
-        cmc.ice,
-        cmc.Ch2022.small_ice,
+    DataLayouts.foreach_column(
+        Y.c,
         ᶜρ⁰,
-        max(zero(Y.c.ρ), ᶜq_icl⁰),
-    )
-    @. ᶜwᵢ = ᶜρa⁰ * ᶜq_icl⁰ * ᶜw⁰
-    @. ᶜρχ = max(zero(Y.c.ρ), ᶜρa⁰ * ᶜq_icl⁰)
-    for j in 1:n
-        @. ᶜwᵢʲs.:($$j) = CMNe.terminal_velocity(
+        ᶜq_icl⁰,
+        ᶜwᵢ,
+        ᶜρa⁰,
+        ᶜwᵢʲs,
+        ᶜρʲs,
+        ᶜρwₕhₜ,
+        ᶜT⁰,
+        ᶜΦ,
+        ᶜu⁰,
+    ) do Yc, ᶜρ⁰, ᶜq_icl⁰, ᶜwᵢ, ᶜρa⁰, ᶜwᵢʲs, ᶜρʲs, ᶜρwₕhₜ, ᶜT⁰, ᶜΦ, ᶜu⁰
+        ᶜw⁰ = @. CMNe.terminal_velocity(
             cmc.ice,
             cmc.Ch2022.small_ice,
-            ᶜρʲs.:($$j),
-            max(zero(Y.c.ρ), Y.c.sgsʲs.:($$j).q_icl),
+            ᶜρ⁰,
+            max(zero(Yc.ρ), ᶜq_icl⁰),
         )
-        @. ᶜwᵢ += Y.c.sgsʲs.:($$j).ρa * Y.c.sgsʲs.:($$j).q_icl * ᶜwᵢʲs.:($$j)
-        @. ᶜρχ += max(zero(Y.c.ρ), Y.c.sgsʲs.:($$j).ρa * Y.c.sgsʲs.:($$j).q_icl)
+        @. ᶜwᵢ = ᶜρa⁰ * ᶜq_icl⁰ * ᶜw⁰
+        ᶜρχ = @. max(zero(Yc.ρ), ᶜρa⁰ * ᶜq_icl⁰)
+        for j in 1:n_mass_flux_subdomains(turbconv_model)
+            @. ᶜwᵢʲs.:($$j) = CMNe.terminal_velocity(
+                cmc.ice,
+                cmc.Ch2022.small_ice,
+                ᶜρʲs.:($$j),
+                max(zero(Yc.ρ), Yc.sgsʲs.:($$j).q_icl),
+            )
+            @. ᶜwᵢ += Yc.sgsʲs.:($$j).ρa * Yc.sgsʲs.:($$j).q_icl * ᶜwᵢʲs.:($$j)
+            @. ᶜρχ += max(zero(Yc.ρ), Yc.sgsʲs.:($$j).ρa * Yc.sgsʲs.:($$j).q_icl)
+        end
+        @. ᶜwᵢ = ifelse(ᶜρχ > zero_FT, ᶜwᵢ / ᶜρχ, zero_FT)
+        # contribution of env cloud ice advection to htot advection
+        @. ᶜρwₕhₜ +=
+            (
+                Yc.ρq_icl * ᶜwᵢ -
+                Yc.sgsʲs.:(1).ρa * Yc.sgsʲs.:(1).q_icl * ᶜwᵢʲs.:(1)
+            ) * (Iᵢ(thp, ᶜT⁰) + ᶜΦ + $(Kin(ᶜwᵢ, ᶜu⁰)))
     end
-    @. ᶜwᵢ = ifelse(ᶜρχ > FT(0), ᶜwᵢ / ᶜρχ, FT(0))
-    # contribution of env cloud ice advection to htot advection
-    @. ᶜρwₕhₜ +=
-        (
-            Y.c.ρq_icl * ᶜwᵢ -
-            Y.c.sgsʲs.:(1).ρa * Y.c.sgsʲs.:(1).q_icl * ᶜwᵢʲs.:(1)
-        ) * (Iᵢ(thp, ᶜT⁰) + ᶜΦ + $(Kin(ᶜwᵢ, ᶜu⁰)))
 
     ###
     ### Rain (number)
     ###
     ᶜq_rai⁰ = ᶜspecific_env_value(@name(q_rai), Y, p)
     ᶜn_rai⁰ = ᶜspecific_env_value(@name(n_rai), Y, p)
-    @. ᶜw⁰ = getindex(
-        CM2.rain_terminal_velocity(
-            cm2p.warm_rain.seifert_beheng,
-            cmc.Ch2022.rain,
-            max(zero(Y.c.ρ), ᶜq_rai⁰),
-            ᶜρ⁰,
-            max(zero(Y.c.ρ), ᶜρ⁰ * ᶜn_rai⁰),
-        ),
-        1,
-    )
-    @. ᶜwₙᵣ = ᶜρa⁰ * ᶜn_rai⁰ * ᶜw⁰
-    @. ᶜρχ = max(zero(Y.c.ρ), ᶜρa⁰ * ᶜn_rai⁰)
-    for j in 1:n
-        @. ᶜwₙᵣʲs.:($$j) = getindex(
+    DataLayouts.foreach_column(
+        Y.c,
+        ᶜq_rai⁰,
+        ᶜρ⁰,
+        ᶜn_rai⁰,
+        ᶜwₙᵣ,
+        ᶜρa⁰,
+        ᶜwₙᵣʲs,
+        ᶜρʲs,
+    ) do Yc, ᶜq_rai⁰, ᶜρ⁰, ᶜn_rai⁰, ᶜwₙᵣ, ᶜρa⁰, ᶜwₙᵣʲs, ᶜρʲs
+        ᶜw⁰ = @. getindex(
             CM2.rain_terminal_velocity(
                 cm2p.warm_rain.seifert_beheng,
                 cmc.Ch2022.rain,
-                max(zero(Y.c.ρ), Y.c.sgsʲs.:($$j).q_rai),
-                ᶜρʲs.:($$j),
-                max(zero(Y.c.ρ), ᶜρʲs.:($$j) * Y.c.sgsʲs.:($$j).n_rai),
+                max(zero(Yc.ρ), ᶜq_rai⁰),
+                ᶜρ⁰,
+                max(zero(Yc.ρ), ᶜρ⁰ * ᶜn_rai⁰),
             ),
             1,
         )
-        @. ᶜwₙᵣ += Y.c.sgsʲs.:($$j).ρa * Y.c.sgsʲs.:($$j).n_rai * ᶜwₙᵣʲs.:($$j)
-        @. ᶜρχ += max(zero(Y.c.ρ), Y.c.sgsʲs.:($$j).ρa * Y.c.sgsʲs.:($$j).n_rai)
+        @. ᶜwₙᵣ = ᶜρa⁰ * ᶜn_rai⁰ * ᶜw⁰
+        ᶜρχ = @. max(zero(Yc.ρ), ᶜρa⁰ * ᶜn_rai⁰)
+        for j in 1:n_mass_flux_subdomains(turbconv_model)
+            @. ᶜwₙᵣʲs.:($$j) = getindex(
+                CM2.rain_terminal_velocity(
+                    cm2p.warm_rain.seifert_beheng,
+                    cmc.Ch2022.rain,
+                    max(zero(Yc.ρ), Yc.sgsʲs.:($$j).q_rai),
+                    ᶜρʲs.:($$j),
+                    max(zero(Yc.ρ), ᶜρʲs.:($$j) * Yc.sgsʲs.:($$j).n_rai),
+                ),
+                1,
+            )
+            @. ᶜwₙᵣ += Yc.sgsʲs.:($$j).ρa * Yc.sgsʲs.:($$j).n_rai * ᶜwₙᵣʲs.:($$j)
+            @. ᶜρχ += max(zero(Yc.ρ), Yc.sgsʲs.:($$j).ρa * Yc.sgsʲs.:($$j).n_rai)
+        end
+        @. ᶜwₙᵣ = ifelse(ᶜρχ > zero_FT, ᶜwₙᵣ / ᶜρχ, zero_FT)
     end
-    @. ᶜwₙᵣ = ifelse(ᶜρχ > FT(0), ᶜwₙᵣ / ᶜρχ, FT(0))
 
     ###
     ### Rain (mass)
     ###
-    @. ᶜw⁰ = getindex(
-        CM2.rain_terminal_velocity(
-            cm2p.warm_rain.seifert_beheng,
-            cmc.Ch2022.rain,
-            max(zero(Y.c.ρ), ᶜq_rai⁰),
-            ᶜρ⁰,
-            max(zero(Y.c.ρ), ᶜρ⁰ * ᶜn_rai⁰),
-        ),
-        2,
-    )
-    @. ᶜwᵣ = ᶜρa⁰ * ᶜq_rai⁰ * ᶜw⁰
-    @. ᶜρχ = max(zero(Y.c.ρ), ᶜρa⁰ * ᶜq_rai⁰)
-    for j in 1:n
-        @. ᶜwᵣʲs.:($$j) = getindex(
+    DataLayouts.foreach_column(
+        Y.c,
+        ᶜq_rai⁰,
+        ᶜρ⁰,
+        ᶜn_rai⁰,
+        ᶜwᵣ,
+        ᶜρa⁰,
+        ᶜwᵣʲs,
+        ᶜρʲs,
+        ᶜρwₕhₜ,
+        ᶜT⁰,
+        ᶜΦ,
+        ᶜu⁰,
+    ) do Yc, ᶜq_rai⁰, ᶜρ⁰, ᶜn_rai⁰, ᶜwᵣ, ᶜρa⁰, ᶜwᵣʲs, ᶜρʲs, ᶜρwₕhₜ, ᶜT⁰, ᶜΦ, ᶜu⁰
+        ᶜw⁰ = @. getindex(
             CM2.rain_terminal_velocity(
                 cm2p.warm_rain.seifert_beheng,
                 cmc.Ch2022.rain,
-                max(zero(Y.c.ρ), Y.c.sgsʲs.:($$j).q_rai),
-                ᶜρʲs.:($$j),
-                max(zero(Y.c.ρ), ᶜρʲs.:($$j) * Y.c.sgsʲs.:($$j).n_rai),
+                max(zero(Yc.ρ), ᶜq_rai⁰),
+                ᶜρ⁰,
+                max(zero(Yc.ρ), ᶜρ⁰ * ᶜn_rai⁰),
             ),
             2,
         )
-        @. ᶜwᵣ += Y.c.sgsʲs.:($$j).ρa * Y.c.sgsʲs.:($$j).q_rai * ᶜwᵣʲs.:($$j)
-        @. ᶜρχ += max(zero(Y.c.ρ), Y.c.sgsʲs.:($$j).ρa * Y.c.sgsʲs.:($$j).q_rai)
+        @. ᶜwᵣ = ᶜρa⁰ * ᶜq_rai⁰ * ᶜw⁰
+        ᶜρχ = @. max(zero(Yc.ρ), ᶜρa⁰ * ᶜq_rai⁰)
+        for j in 1:n_mass_flux_subdomains(turbconv_model)
+            @. ᶜwᵣʲs.:($$j) = getindex(
+                CM2.rain_terminal_velocity(
+                    cm2p.warm_rain.seifert_beheng,
+                    cmc.Ch2022.rain,
+                    max(zero(Yc.ρ), Yc.sgsʲs.:($$j).q_rai),
+                    ᶜρʲs.:($$j),
+                    max(zero(Yc.ρ), ᶜρʲs.:($$j) * Yc.sgsʲs.:($$j).n_rai),
+                ),
+                2,
+            )
+            @. ᶜwᵣ += Yc.sgsʲs.:($$j).ρa * Yc.sgsʲs.:($$j).q_rai * ᶜwᵣʲs.:($$j)
+            @. ᶜρχ += max(zero(Yc.ρ), Yc.sgsʲs.:($$j).ρa * Yc.sgsʲs.:($$j).q_rai)
+        end
+        @. ᶜwᵣ = ifelse(ᶜρχ > zero_FT, ᶜwᵣ / ᶜρχ, zero_FT)
+        # contribution of env rain advection to qtot advection
+        @. ᶜρwₕhₜ +=
+            (
+                Yc.ρq_rai * ᶜwᵣ -
+                Yc.sgsʲs.:(1).ρa * Yc.sgsʲs.:(1).q_rai * ᶜwᵣʲs.:(1)
+            ) * (Iₗ(thp, ᶜT⁰) + ᶜΦ + $(Kin(ᶜwᵣ, ᶜu⁰)))
     end
-    @. ᶜwᵣ = ifelse(ᶜρχ > FT(0), ᶜwᵣ / ᶜρχ, FT(0))
-    # contribution of env rain advection to qtot advection
-    @. ᶜρwₕhₜ +=
-        (
-            Y.c.ρq_rai * ᶜwᵣ -
-            Y.c.sgsʲs.:(1).ρa * Y.c.sgsʲs.:(1).q_rai * ᶜwᵣʲs.:(1)
-        ) * (Iₗ(thp, ᶜT⁰) + ᶜΦ + $(Kin(ᶜwᵣ, ᶜu⁰)))
 
     ###
     ### Snow
     ####
     ᶜq_sno⁰ = ᶜspecific_env_value(@name(q_sno), Y, p)
     # TODO sedimentation of snow is based on the 1M scheme
-    @. ᶜw⁰ = CM1.terminal_velocity(
-        cm1p.precip.snow,
-        cm1p.terminal_velocity.snow,
+    DataLayouts.foreach_column(
+        Y.c,
         ᶜρ⁰,
-        max(zero(Y.c.ρ), ᶜq_sno⁰),
-    )
-    @. ᶜwₛ = ᶜρa⁰ * ᶜq_sno⁰ * ᶜw⁰
-    @. ᶜρχ = max(zero(Y.c.ρ), ᶜρa⁰ * ᶜq_sno⁰)
-    for j in 1:n
-        @. ᶜwₛʲs.:($$j) = CM1.terminal_velocity(
+        ᶜq_sno⁰,
+        ᶜwₛ,
+        ᶜρa⁰,
+        ᶜwₛʲs,
+        ᶜρʲs,
+        ᶜρwₕhₜ,
+        ᶜT⁰,
+        ᶜΦ,
+        ᶜu⁰,
+    ) do Yc, ᶜρ⁰, ᶜq_sno⁰, ᶜwₛ, ᶜρa⁰, ᶜwₛʲs, ᶜρʲs, ᶜρwₕhₜ, ᶜT⁰, ᶜΦ, ᶜu⁰
+        ᶜw⁰ = @. CM1.terminal_velocity(
             cm1p.precip.snow,
             cm1p.terminal_velocity.snow,
-            ᶜρʲs.:($$j),
-            max(zero(Y.c.ρ), Y.c.sgsʲs.:($$j).q_sno),
+            ᶜρ⁰,
+            max(zero(Yc.ρ), ᶜq_sno⁰),
         )
-        @. ᶜwₛ += Y.c.sgsʲs.:($$j).ρa * Y.c.sgsʲs.:($$j).q_sno * ᶜwₛʲs.:($$j)
-        @. ᶜρχ += max(zero(Y.c.ρ), Y.c.sgsʲs.:($$j).ρa * Y.c.sgsʲs.:($$j).q_sno)
+        @. ᶜwₛ = ᶜρa⁰ * ᶜq_sno⁰ * ᶜw⁰
+        ᶜρχ = @. max(zero(Yc.ρ), ᶜρa⁰ * ᶜq_sno⁰)
+        for j in 1:n_mass_flux_subdomains(turbconv_model)
+            @. ᶜwₛʲs.:($$j) = CM1.terminal_velocity(
+                cm1p.precip.snow,
+                cm1p.terminal_velocity.snow,
+                ᶜρʲs.:($$j),
+                max(zero(Yc.ρ), Yc.sgsʲs.:($$j).q_sno),
+            )
+            @. ᶜwₛ += Yc.sgsʲs.:($$j).ρa * Yc.sgsʲs.:($$j).q_sno * ᶜwₛʲs.:($$j)
+            @. ᶜρχ += max(zero(Yc.ρ), Yc.sgsʲs.:($$j).ρa * Yc.sgsʲs.:($$j).q_sno)
+        end
+        @. ᶜwₛ = ifelse(ᶜρχ > zero_FT, ᶜwₛ / ᶜρχ, zero_FT)
+        # contribution of env snow advection to htot advection
+        @. ᶜρwₕhₜ +=
+            (
+                Yc.ρq_sno * ᶜwₛ -
+                Yc.sgsʲs.:(1).ρa * Yc.sgsʲs.:(1).q_sno * ᶜwₛʲs.:(1)
+            ) * (Iᵢ(thp, ᶜT⁰) + ᶜΦ + $(Kin(ᶜwₛ, ᶜu⁰)))
     end
-    @. ᶜwₛ = ifelse(ᶜρχ > FT(0), ᶜwₛ / ᶜρχ, FT(0))
-    # contribution of env snow advection to htot advection
-    @. ᶜρwₕhₜ +=
-        (
-            Y.c.ρq_sno * ᶜwₛ -
-            Y.c.sgsʲs.:(1).ρa * Y.c.sgsʲs.:(1).q_sno * ᶜwₛʲs.:(1)
-        ) * (Iᵢ(thp, ᶜT⁰) + ᶜΦ + $(Kin(ᶜwₛ, ᶜu⁰)))
 
     # Add contributions to energy and total water advection
-    for j in 1:n
-        @. ᶜρwₕhₜ +=
-            Y.c.sgsʲs.:($$j).ρa * (
-                ᶜwₗʲs.:($$j) *
-                Y.c.sgsʲs.:($$j).q_lcl *
-                (Iₗ(thp, ᶜTʲs.:($$j)) + ᶜΦ + $(Kin(ᶜwₗʲs.:($j), ᶜuʲs.:($j)))) +
-                ᶜwᵢʲs.:($$j) *
-                Y.c.sgsʲs.:($$j).q_icl *
-                (Iᵢ(thp, ᶜTʲs.:($$j)) + ᶜΦ + $(Kin(ᶜwᵢʲs.:($j), ᶜuʲs.:($j)))) +
-                ᶜwᵣʲs.:($$j) *
-                Y.c.sgsʲs.:($$j).q_rai *
-                (Iₗ(thp, ᶜTʲs.:($$j)) + ᶜΦ + $(Kin(ᶜwᵣʲs.:($j), ᶜuʲs.:($j)))) +
-                ᶜwₛʲs.:($$j) *
-                Y.c.sgsʲs.:($$j).q_sno *
-                (Iᵢ(thp, ᶜTʲs.:($$j)) + ᶜΦ + $(Kin(ᶜwₛʲs.:($j), ᶜuʲs.:($j))))
-            )
+    DataLayouts.foreach_point(
+        Y.c,
+        ᶜρwₕhₜ,
+        ᶜwₗʲs,
+        ᶜTʲs,
+        ᶜΦ,
+        ᶜuʲs,
+        ᶜwᵢʲs,
+        ᶜwᵣʲs,
+        ᶜwₛʲs,
+    ) do Yc, ᶜρwₕhₜ, ᶜwₗʲs, ᶜTʲs, ᶜΦ, ᶜuʲs, ᶜwᵢʲs, ᶜwᵣʲs, ᶜwₛʲs
+        for j in 1:n_mass_flux_subdomains(turbconv_model)
+            @. ᶜρwₕhₜ +=
+                Yc.sgsʲs.:($$j).ρa * (
+                    ᶜwₗʲs.:($$j) *
+                    Yc.sgsʲs.:($$j).q_lcl *
+                    (Iₗ(thp, ᶜTʲs.:($$j)) + ᶜΦ + $(Kin(ᶜwₗʲs.:($j), ᶜuʲs.:($j)))) +
+                    ᶜwᵢʲs.:($$j) *
+                    Yc.sgsʲs.:($$j).q_icl *
+                    (Iᵢ(thp, ᶜTʲs.:($$j)) + ᶜΦ + $(Kin(ᶜwᵢʲs.:($j), ᶜuʲs.:($j)))) +
+                    ᶜwᵣʲs.:($$j) *
+                    Yc.sgsʲs.:($$j).q_rai *
+                    (Iₗ(thp, ᶜTʲs.:($$j)) + ᶜΦ + $(Kin(ᶜwᵣʲs.:($j), ᶜuʲs.:($j)))) +
+                    ᶜwₛʲs.:($$j) *
+                    Yc.sgsʲs.:($$j).q_sno *
+                    (Iᵢ(thp, ᶜTʲs.:($$j)) + ᶜΦ + $(Kin(ᶜwₛʲs.:($j), ᶜuʲs.:($j))))
+                )
+        end
     end
     @. ᶜwₕhₜ = WVec(ᶜρwₕhₜ) / Y.c.ρ
 
@@ -712,12 +948,16 @@ Dispatch on `microphysics_model` and `turbconv_model`:
   - `EquilibriumMicrophysics0M`: rewrites `ᶜρ_dq_tot_dt = ρ * ᶜmp_tendency.dq_tot_dt`
     and `ᶜρ_de_tot_dt = ᶜρ_dq_tot_dt * ᶜmp_tendency.e_tot_hlpr`, then updates the
     surface fluxes.
+    The below-cloud evaporation `ᶜprecip_evap` is not refreshed; the surface
+    fluxes include its frozen value, rescaled per column (see
+    `set_precipitation_surface_fluxes!`).
   - `EquilibriumMicrophysics0M` with `PrognosticEDMFX`: re-aggregates the frozen
     per-subdomain specific tendencies `ᶜmp_tendency⁰` and `ᶜmp_tendencyʲs` with the
     current `ρa⁰` and `Y.c.sgsʲs.:(j).ρa`, then updates the surface fluxes.
   - `NonEquilibriumMicrophysics` (1M, 2M, 2M+P3): refreshes the sedimentation
-    velocities with `set_precipitation_velocities!` (for 1M, when any mode is
-    state-dependent) and calls `set_precipitation_surface_fluxes!`. Density
+    velocities with `set_precipitation_velocities!` (when they depend on the state;
+    see `state_dependent_precipitation_velocities`) and calls
+    `set_precipitation_surface_fluxes!`. Density
     weighting of the specific tendencies is applied at tendency-evaluation time
     in `tendency.jl`.
   - Default: no-op (microphysics not active).
@@ -740,14 +980,18 @@ function update_implicit_microphysics_cache!(
 )
     (; ᶜmp_tendencyʲs, ᶜmp_tendency⁰) = p.precomputed
     (; ᶜρ_dq_tot_dt, ᶜρ_de_tot_dt) = p.precomputed
-    n = n_mass_flux_subdomains(tm)
 
-    @. ᶜρ_dq_tot_dt = ᶜmp_tendency⁰.dq_tot_dt * ρa⁰(Y.c.ρ, Y.c.sgsʲs, tm)
-    @. ᶜρ_de_tot_dt = ᶜρ_dq_tot_dt * ᶜmp_tendency⁰.e_tot_hlpr
-    for j in 1:n
-        ρdq_tot_dtʲ = @. lazy(Y.c.sgsʲs.:($$j).ρa * ᶜmp_tendencyʲs.:($$j).dq_tot_dt)
-        @. ᶜρ_dq_tot_dt += ρdq_tot_dtʲ
-        @. ᶜρ_de_tot_dt += ρdq_tot_dtʲ * ᶜmp_tendencyʲs.:($$j).e_tot_hlpr
+    DataLayouts.foreach_point(
+        Y.c, ᶜmp_tendency⁰, ᶜmp_tendencyʲs, ᶜρ_dq_tot_dt, ᶜρ_de_tot_dt,
+    ) do Yc, ᶜmp_tendency⁰, ᶜmp_tendencyʲs, ᶜρ_dq_tot_dt, ᶜρ_de_tot_dt
+        @. ᶜρ_dq_tot_dt = ᶜmp_tendency⁰.dq_tot_dt * ρa⁰(Yc.ρ, Yc.sgsʲs, tm)
+        @. ᶜρ_de_tot_dt = ᶜρ_dq_tot_dt * ᶜmp_tendency⁰.e_tot_hlpr
+        for j in 1:n_mass_flux_subdomains(tm)
+            ρdq_tot_dtʲ =
+                @inline @. lazy(Yc.sgsʲs.:($$j).ρa * ᶜmp_tendencyʲs.:($$j).dq_tot_dt)
+            @. ᶜρ_dq_tot_dt += ρdq_tot_dtʲ
+            @. ᶜρ_de_tot_dt += ρdq_tot_dtʲ * ᶜmp_tendencyʲs.:($$j).e_tot_hlpr
+        end
     end
     set_precipitation_surface_fluxes!(Y, p, mm)
     return nothing
@@ -764,37 +1008,55 @@ function update_implicit_microphysics_cache!(
     # Leaving updraft velocities at their explicit-stage values treats the
     # nonlinear part of the sedimentation flux explicitly.
     # No number of Newton iterations can correct a field that nothing updates.
-    # Every mode other than `FixedTerminalVelocity` depends on the state.
-    if mm isa NonEquilibriumMicrophysics1M
-        modes = (
-            p.atmos.terminal_velocity_liquid,
-            p.atmos.terminal_velocity_ice,
-            p.atmos.terminal_velocity_rain,
-            p.atmos.terminal_velocity_snow,
-        )
-        if !all(mode -> mode isa FixedTerminalVelocity, modes)
-            set_precipitation_velocities!(Y, p, mm, tm)
-        end
-    else
+    state_dependent_precipitation_velocities(p.atmos) &&
         set_precipitation_velocities!(Y, p, mm, tm)
-    end
     set_precipitation_surface_fluxes!(Y, p, mm)
     return nothing
 end
 
 """
+    state_dependent_precipitation_velocities(atmos)
+
+Whether the sedimentation velocities of the microphysics model depend on the state,
+so that `update_implicit_microphysics_cache!` refreshes them at every Newton iterate
+and `set_explicit_precomputed_quantities!`, which follows it at the same state, does
+not set them again unless they read the cloud fraction or the precipitation
+fraction it updates (`sedimentation_reads_cloud_fraction`,
+`sedimentation_reads_precip_fraction`). This holds for the non-equilibrium schemes,
+except for the 1M scheme with a `FixedTerminalVelocity` for every species.
+"""
+state_dependent_precipitation_velocities(atmos) =
+    state_dependent_precipitation_velocities(atmos.microphysics_model, atmos)
+
+state_dependent_precipitation_velocities(_, atmos) = false
+state_dependent_precipitation_velocities(::NonEquilibriumMicrophysics, atmos) = true
+state_dependent_precipitation_velocities(::NonEquilibriumMicrophysics1M, atmos) =
+    !all(
+        mode -> mode isa FixedTerminalVelocity,
+        (
+            atmos.terminal_velocity_liquid,
+            atmos.terminal_velocity_ice,
+            atmos.terminal_velocity_rain,
+            atmos.terminal_velocity_snow,
+        ),
+    )
+
+"""
     has_implicit_1m_microphysics(p)
 
-Whether the implicit 1M condensation / sublimation tendency is active: 1M
-microphysics with `cloud_liquid_formation` or `cloud_ice_formation` assigned to
-`microphysics_1m_implicit_params` (`implicit_microphysics: true`). When it is
-not, `ᶜmp_tendency_implicit*` keep their zero initialization.
+Whether the implicit 1M tendency is active: 1M microphysics with at least one
+of `cloud_liquid_formation`, `cloud_ice_formation`, `rain_condensation_evaporation`,
+or `snow_deposition_sublimation` assigned to `microphysics_1m_implicit_params`
+(`implicit_microphysics: true`). When it is not, `ᶜmp_tendency_implicit*` keep
+their zero initialization.
 """
 function has_implicit_1m_microphysics(p)
     p.atmos.microphysics_model isa NonEquilibriumMicrophysics1M || return false
     procs = CAP.microphysics_1m_implicit_params(p.params).processes
     return !isnothing(procs.cloud_liquid_formation) ||
-           !isnothing(procs.cloud_ice_formation)
+           !isnothing(procs.cloud_ice_formation) ||
+           !isnothing(procs.rain_condensation_evaporation) ||
+           !isnothing(procs.snow_deposition_sublimation)
 end
 
 """
@@ -861,59 +1123,260 @@ function update_implicit_1m_tendency!(
     # not match that linearization.
     dt = p.dtγ
     (; ᶜρʲs, ᶜTʲs, ᶜuʲs, ᶜq_tot_nonnegʲs) = p.precomputed
-    (; ᶜu⁰, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = p.precomputed
     (; ᶜmp_tendency_implicit⁰, ᶜmp_tendency_implicitʲs) = p.precomputed
 
     thp = CAP.thermodynamics_params(p.params)
     cmp_i = CAP.microphysics_1m_implicit_params(p.params)
     dev = ClimaComms.device(Y.c)
     vcmp_i, vthp = _fold(dev, cmp_i), _fold(dev, thp)
-
-    n = n_mass_flux_subdomains(tm)
     nsubs = mp1m.n_substeps
     nsubs_quad = mp1m.n_substeps_quad
     mode = BMT.Instantaneous()
 
-    for j in 1:n
-        ᶜwʲ_air = @. lazy(w_component(WVec(ᶜuʲs.:($$j))))
-        @. ᶜmp_tendency_implicitʲs.:($$j) = microphysics_tendencies_1m(
-            ᶜρʲs.:($$j), ᶜq_tot_nonnegʲs.:($$j),
-            Y.c.sgsʲs.:($$j).q_lcl, Y.c.sgsʲs.:($$j).q_icl,
-            Y.c.sgsʲs.:($$j).q_rai, Y.c.sgsʲs.:($$j).q_sno,
-            ᶜTʲs.:($$j), ᶜwʲ_air, vcmp_i, vthp, dt, nsubs, mode,
-        )
+    DataLayouts.foreach_point(
+        Y.c,
+        ᶜuʲs,
+        ᶜmp_tendency_implicitʲs,
+        ᶜρʲs,
+        ᶜq_tot_nonnegʲs,
+        ᶜTʲs,
+    ) do Yc, ᶜuʲs, ᶜmp_tendency_implicitʲs, ᶜρʲs, ᶜq_tot_nonnegʲs, ᶜTʲs
+        for j in 1:n_mass_flux_subdomains(tm)
+            ᶜwʲ_air = @inline @. lazy(w_component(WVec(ᶜuʲs.:($$j))))
+            @. ᶜmp_tendency_implicitʲs.:($$j) = microphysics_tendencies_1m(
+                ᶜρʲs.:($$j), ᶜq_tot_nonnegʲs.:($$j),
+                Yc.sgsʲs.:($$j).q_lcl, Yc.sgsʲs.:($$j).q_icl,
+                Yc.sgsʲs.:($$j).q_rai, Yc.sgsʲs.:($$j).q_sno,
+                ᶜTʲs.:($$j), ᶜwʲ_air, vcmp_i, vthp, dt, nsubs, mode,
+            )
+        end
     end
 
+    set_environment_1m_tendency!(
+        ᶜmp_tendency_implicit⁰, Y, p, tm, cmp_i, thp, dt, nsubs, nsubs_quad, (mode,),
+    )
+    return nothing
+end
+
+"""
+    env_detrained_condensate_fraction(q_lcl, q_icl, sigma_S, λ_eq)
+
+Fraction `f_neq ∈ [0, 1]` of the environment cloud condensate
+`q_c = q_lcl + q_icl` in excess of its equilibrium value,
+
+    f_neq = clamp((q_c − q_c_eq) / q_c, 0, 1),
+
+and `0` where `q_c = 0`. The equilibrium condensate
+`q_c_eq = E[max(0, λ_eq + S′)]`, `S′ ~ N(0, σ_S²)`, is that of the SGS moments
+`sigma_S` and `λ_eq` (`_compute_sgs_moments`); it vanishes for `λ_eq = −Inf`.
+
+The excess `q_c − q_c_eq` is the vapor deficit of the environment: for a narrow
+distribution with a saturated mean, it equals `q_sat − q_vap`. Cloud liquid
+removes the deficit within its condensation timescale, so an excess persists
+where detrainment from updrafts supplies condensate, and `f_neq` marks
+environment condensate of convective origin. Cloud ice, which relaxes more
+slowly, enters `f_neq` through the total `q_c`: the excess is independent of
+the phase partition, and where it is positive, the vapor is subsaturated with
+respect to liquid, so that cloud liquid there evaporates within its
+condensation timescale unless detrainment supplies it.
+"""
+@inline function env_detrained_condensate_fraction(q_lcl, q_icl, sigma_S, λ_eq)
+    q_c = max(zero(q_lcl), q_lcl) + max(zero(q_icl), q_icl)
+    # `ifelse` discards the NaN of `truncated_gaussian_condensate` at
+    # `λ_eq = −Inf`.
+    q_c_eq = ifelse(
+        isfinite(λ_eq),
+        truncated_gaussian_condensate(λ_eq, sigma_S),
+        zero(λ_eq),
+    )
+    # The floor on the denominator gives `f_neq = 0` at `q_c = 0` without a
+    # comparison of `q_c` to zero, which `ForwardDiff` decides on the partials
+    # where the values tie.
+    q_c_floor = floatmin(typeof(q_c))
+    return clamp((q_c - q_c_eq) / max(q_c, q_c_floor), zero(q_c), one(q_c))
+end
+
+"""
+    draft_mean_updraft_velocity(sgsʲs, ρʲs, uʲs, lg, a_min)
+
+Area-weighted mean upward velocity of the drafts [m/s],
+
+    w_up = Σⱼ aʲ max(wʲ, 0) / max(Σⱼ aʲ, a_min),
+
+with the draft areas `aʲ = max(0, draft_area(ρaʲ, ρʲ))` and the vertical
+velocities `wʲ` of the draft velocities `uʲs` at the local geometry `lg`. The
+floor `a_min` on the total draft area takes `w_up` to zero as the drafts
+vanish.
+"""
+@inline function draft_mean_updraft_velocity(sgsʲs, ρʲs, uʲs, lg, a_min)
+    aʲs = unrolled_map(sgsʲs, ρʲs) do sgsʲ, ρʲ
+        max(zero(ρʲ), draft_area(sgsʲ.ρa, ρʲ))
+    end
+    w⁺ʲs = unrolled_map(uʲs) do uʲ
+        wʲ = get_physical_w(uʲ, lg)
+        max(zero(wʲ), wʲ)
+    end
+    return unrolled_dotproduct(aʲs, w⁺ʲs) / max(unrolled_sum(aʲs), a_min)
+end
+
+"""
+    env_autoconversion_velocity(w⁰, w_up, f_neq, c_w, w_d)
+
+Vertical velocity [m/s] at which the `Kessler1M` rain autoconversion of the
+`PrognosticEDMFX` environment is evaluated,
+
+    w_mp⁰ = max(w⁰, f_neq (c_w w_up + w_d)).
+
+`Kessler1M` blends its threshold and timescale between quiescent (stratiform)
+and convective values with `max(w, 0)`. The environment descends where
+updrafts rise, so at its own velocity `w⁰`, condensate that updrafts detrained
+into it converts at the quiescent values. That condensate, the fraction `f_neq`
+of the environment condensate (`env_detrained_condensate_fraction`), takes the
+velocity of the drafts that formed it: the mean updraft velocity `w_up` of the
+cell (`draft_mean_updraft_velocity`) with the weight `c_w`
+(`sgs_env_autoconversion_updraft_velocity_weight`), plus the velocity `w_d`
+(`sgs_env_autoconversion_detrained_velocity`) for condensate that has outlived
+its drafts. The velocity scales with `f_neq`: a stratocumulus deck in
+equilibrium (`f_neq ≈ 0`) converts at the quiescent values, and condensate
+detrained into a subsaturated cumulus layer (`f_neq ≈ 1`) at the convective
+ones.
+
+With the velocity scale `w_0` of `Kessler1M`
+(`rain_autoconversion_velocity_scale`), the blending factor in a descending
+environment is `x² / (1 + x²)`, `x = f_neq (c_w w_up + w_d) / w_0`: quadratic
+in `f_neq` for `x ≪ 1`, and one half at `f_neq = w_0 / (c_w w_up + w_d)`. The
+parameters `c_w` and `w_d` hence act relative to `w_0`; values that take
+`c_w w_up + w_d` far above `w_0` turn the blending into a switch at small
+`f_neq`.
+"""
+@inline env_autoconversion_velocity(w⁰, w_up, f_neq, c_w, w_d) =
+    max(w⁰, f_neq * (c_w * w_up + w_d))
+
+"""
+    uses_env_autoconversion_velocity(cmp, params)
+
+Whether the environment rain autoconversion of the 1M parameters `cmp` is
+evaluated at `env_autoconversion_velocity`: the autoconversion variant is
+`Kessler1M`, the one that reads the vertical velocity, and one of
+`sgs_env_autoconversion_updraft_velocity_weight` and
+`sgs_env_autoconversion_detrained_velocity` is positive.
+"""
+uses_env_autoconversion_velocity(cmp, params) =
+    cmp.processes.rain_autoconversion isa CMP.Kessler1M && (
+        CAP.sgs_env_autoconversion_updraft_velocity_weight(params) > 0 ||
+        CAP.sgs_env_autoconversion_detrained_velocity(params) > 0
+    )
+
+"""
+    ᶜenv_autoconversion_velocity(Y, p, ᶜq_lcl⁰, ᶜq_icl⁰)
+
+Lazy field of `env_autoconversion_velocity` for the environment cloud liquid
+`ᶜq_lcl⁰` and cloud ice `ᶜq_icl⁰`, with the SGS moments `ᶜsgs_moments` and the
+draft states of `Y` and `p.precomputed`.
+"""
+function ᶜenv_autoconversion_velocity(Y, p, ᶜq_lcl⁰, ᶜq_icl⁰)
+    (; ᶜu⁰, ᶜρʲs, ᶜuʲs, ᶜsgs_moments) = p.precomputed
+    FT = eltype(p.params)
+    c_w = FT(CAP.sgs_env_autoconversion_updraft_velocity_weight(p.params))
+    w_d = FT(CAP.sgs_env_autoconversion_detrained_velocity(p.params))
+    a_min = FT(CAP.min_area(CAP.turbconv_params(p.params)))
+    ᶜsgsʲs = Y.c.sgsʲs
+    ᶜlg = Fields.local_geometry_field(Y.c)
+    ᶜσ_S = ᶜsgs_moments.sigma_S
+    ᶜλ_eq = ᶜsgs_moments.λ_eq
+    return @. lazy(
+        env_autoconversion_velocity(
+            w_component(WVec(ᶜu⁰)),
+            draft_mean_updraft_velocity(ᶜsgsʲs, ᶜρʲs, ᶜuʲs, ᶜlg, a_min),
+            env_detrained_condensate_fraction(ᶜq_lcl⁰, ᶜq_icl⁰, ᶜσ_S, ᶜλ_eq),
+            c_w,
+            w_d,
+        ),
+    )
+end
+
+"""
+    set_environment_1m_tendency!(
+        ᶜmp_tendency⁰, Y, p, tm, cmp, thp, dt, nsubs, nsubs_quad, mode_args,
+    )
+
+Write the 1M microphysics tendency of the `PrognosticEDMFX` environment, with the
+microphysics parameters `cmp`, the thermodynamics parameters `thp`, and the SGS
+quadrature `p.atmos.sgs_quadrature`, into `ᶜmp_tendency⁰`. The environment
+density and specific humidities, the liquid fraction `λ`, and the linearized SGS
+saturation-excess mean `mu_S` are first materialized in scratch fields by one
+column loop. `mode_args` (`()` or a 1-tuple of a `BMT` mode) is appended to the
+arguments of `microphysics_tendencies_1m`. The vertical velocity is that of the
+environment or, where `uses_env_autoconversion_velocity` holds,
+`env_autoconversion_velocity`, materialized in `ᶜtemp_scalar_7`.
+"""
+function set_environment_1m_tendency!(
+    ᶜmp_tendency⁰, Y, p, tm, cmp, thp, dt, nsubs, nsubs_quad, mode_args,
+)
+    (; ᶜu⁰, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = p.precomputed
+    # The column loop calls Thermodynamics with `thp`; the microphysics
+    # broadcasts take the parameters folded for the device (see `_fold`).
+    dev = ClimaComms.device(Y.c)
+    vcmp, vthp = _fold(dev, cmp), _fold(dev, thp)
+    # Materialize the environment inputs, the liquid fraction `λ`, and the
+    # linearized SGS saturation-excess mean `mu_S` in one column loop so the
+    # SGS-quadrature microphysics kernel reads them without recomputing them at
+    # every quadrature node.
     ᶜρ⁰ = p.scratch.ᶜtemp_scalar
     ᶜq_lcl⁰ = p.scratch.ᶜtemp_scalar_2
     ᶜq_icl⁰ = p.scratch.ᶜtemp_scalar_3
     ᶜq_rai⁰ = p.scratch.ᶜtemp_scalar_4
     ᶜq_sno⁰ = p.scratch.ᶜtemp_scalar_5
-    @. ᶜρ⁰ = TD.air_density(thp, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰)
-    ᶜq_lcl⁰ .= ᶜspecific_env_value(@name(q_lcl), Y, p)
-    ᶜq_icl⁰ .= ᶜspecific_env_value(@name(q_icl), Y, p)
-    ᶜq_rai⁰ .= ᶜspecific_env_value(@name(q_rai), Y, p)
-    ᶜq_sno⁰ .= ᶜspecific_env_value(@name(q_sno), Y, p)
+    ᶜλ⁰ = p.scratch.ᶜtemp_scalar_6
+    ᶜmu_S⁰ = Fields.Field(p.scratch.temp_data, axes(Y.c))
     sgs_quad = p.atmos.sgs_quadrature
-    ᶜw⁰_air = @. lazy(w_component(WVec(ᶜu⁰)))
+    eps_FT = eps(eltype(thp))
+
+    DataLayouts.foreach_column(
+        ᶜρ⁰, ᶜq_lcl⁰, ᶜq_icl⁰, ᶜq_rai⁰, ᶜq_sno⁰, ᶜλ⁰, ᶜmu_S⁰,
+        Y.c, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰,
+    ) do ᶜρ⁰, ᶜq_lcl⁰, ᶜq_icl⁰, ᶜq_rai⁰, ᶜq_sno⁰, ᶜλ⁰, ᶜmu_S⁰,
+    Yc, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰
+        @. ᶜρ⁰ = max(
+            eps_FT,
+            TD.air_density(thp, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰),
+        )
+        ᶜρa⁰ = @. ρa⁰(Yc.ρ, Yc.sgsʲs, tm)
+        # The weight of `specific`, shared by the four species.
+        ᶜw⁰ = @. sgs_weight_function(ᶜρa⁰ / Yc.ρ, tm.a_half)
+        @. ᶜq_lcl⁰ = specific_env_value(@name(q_lcl), Yc.ρq_lcl, Yc.ρ, Yc.sgsʲs, ᶜρa⁰, ᶜw⁰)
+        @. ᶜq_icl⁰ = specific_env_value(@name(q_icl), Yc.ρq_icl, Yc.ρ, Yc.sgsʲs, ᶜρa⁰, ᶜw⁰)
+        @. ᶜq_rai⁰ = specific_env_value(@name(q_rai), Yc.ρq_rai, Yc.ρ, Yc.sgsʲs, ᶜρa⁰, ᶜw⁰)
+        @. ᶜq_sno⁰ = specific_env_value(@name(q_sno), Yc.ρq_sno, Yc.ρ, Yc.sgsʲs, ᶜρa⁰, ᶜw⁰)
+        if !not_quadrature(sgs_quad)
+            @. ᶜλ⁰ = TD.liquid_fraction(thp, ᶜT⁰, max(0, ᶜq_lcl⁰), max(0, ᶜq_icl⁰))
+            @. ᶜmu_S⁰ = ᶜq_tot_nonneg⁰ - TD.q_vap_saturation(thp, ᶜT⁰, ᶜρ⁰)
+        end
+    end
+
+    # The velocity of the `Kessler1M` autoconversion (see
+    # `env_autoconversion_velocity`) is materialized, so that the microphysics
+    # kernel takes one field for it, as for the other environment inputs.
+    ᶜw⁰_air = if uses_env_autoconversion_velocity(cmp, p.params)
+        ᶜw⁰_mp = p.scratch.ᶜtemp_scalar_7
+        ᶜw⁰_mp .= ᶜenv_autoconversion_velocity(Y, p, ᶜq_lcl⁰, ᶜq_icl⁰)
+        ᶜw⁰_mp
+    else
+        @. lazy(w_component(WVec(ᶜu⁰)))
+    end
     if not_quadrature(sgs_quad)
-        @. ᶜmp_tendency_implicit⁰ = microphysics_tendencies_1m(
+        @. ᶜmp_tendency⁰ = microphysics_tendencies_1m(
             ᶜρ⁰, ᶜq_tot_nonneg⁰, ᶜq_lcl⁰, ᶜq_icl⁰, ᶜq_rai⁰, ᶜq_sno⁰,
-            ᶜT⁰, ᶜw⁰_air, vcmp_i, vthp, dt, nsubs, mode,
+            ᶜT⁰, ᶜw⁰_air, vcmp, vthp, dt, nsubs, mode_args...,
         )
     else
-        (; ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα, ᶜsgs_moments, ᶜprecip_frac) =
-            p.precomputed
+        (; ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα, ᶜsgs_moments, ᶜprecip_frac) = p.precomputed
         opts = sgs_microphysics_options(p.params)
-        ᶜλ⁰ = p.scratch.ᶜtemp_scalar_6
-        ᶜmu_S⁰ = p.scratch.ᶜtemp_scalar_7
-        @. ᶜλ⁰ = TD.liquid_fraction(thp, ᶜT⁰, max(0, ᶜq_lcl⁰), max(0, ᶜq_icl⁰))
-        @. ᶜmu_S⁰ = ᶜq_tot_nonneg⁰ - TD.q_vap_saturation(thp, ᶜT⁰, ᶜρ⁰)
-        @. ᶜmp_tendency_implicit⁰ = microphysics_tendencies_1m(
-            BMT.Microphysics1Moment(), sgs_quad, vcmp_i, vthp, ᶜρ⁰, ᶜT⁰, ᶜw⁰_air,
+        @. ᶜmp_tendency⁰ = microphysics_tendencies_1m(
+            BMT.Microphysics1Moment(), sgs_quad, vcmp, vthp, ᶜρ⁰, ᶜT⁰, ᶜw⁰_air,
             ᶜq_tot_nonneg⁰, ᶜq_lcl⁰, ᶜq_icl⁰, ᶜq_rai⁰, ᶜq_sno⁰,
             ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜsgs_moments, ᶜα, dt, nsubs_quad,
-            ᶜλ⁰, ᶜmu_S⁰, ᶜprecip_frac, opts, mode,
+            ᶜλ⁰, ᶜmu_S⁰, ᶜprecip_frac, opts, mode_args...,
         )
     end
     return nothing
@@ -936,11 +1399,10 @@ For 1M, this is the **stage-initial** cache update (runs once per IMEX stage,
 before the Newton solve starts): it writes only the bulk CM BMT tendency
 (`microphysics_1m_params`). The implicit tendency (`ᶜmp_tendency_implicit*`,
 driven by `microphysics_1m_implicit_params`) is refreshed by
-`set_implicit_precomputed_quantities!` at every Newton iterate, by
+`ensure_1m_tendencies!` at every Newton iterate and by
 `set_precomputed_quantities!` once per step (after the covariance pass), and
-by `update_updraft_microphysics_tendency_cache!` at every Picard round; it
-stays zero when `implicit_microphysics: false` (`has_implicit_1m_microphysics`
-is `false`, so none of those three refreshes fires).
+it stays zero when `implicit_microphysics: false` (`has_implicit_1m_microphysics`
+is `false`, so neither of those two refreshes fires).
 
 **Dispatch table** (`microphysics_model` × `turbconv_model`):
 
@@ -968,7 +1430,10 @@ the environment dominates the grid-mean variance. The quadrature captures subgri
 fluctuations in temperature and moisture, which is important for threshold processes like
 condensation/evaporation at cloud edges.
 
-For `EquilibriumMicrophysics0M` under EDMF, the grid-mean source is the
+For `EquilibriumMicrophysics0M` under EDMF, the updraft sink uses the
+`precip_updraft` parameters of `CAP.microphysics_0m_params` (convective
+precipitation timescale) and the environment its `precip` parameters. The
+grid-mean source is the
 area-weighted sum
 `ᶜρ_dq_tot_dt = ᶜmp_tendency⁰.dq_tot_dt * ρa⁰ + Σⱼ ᶜmp_tendencyʲs.:(j).dq_tot_dt * ρaʲ`.
 
@@ -981,102 +1446,114 @@ See also `set_precipitation_velocities!` and `set_precipitation_surface_fluxes!`
 set_microphysics_tendency_cache!(Y, p, _, _) = nothing
 
 """
-    update_updraft_microphysics_tendency_cache!(
-        Y, p, microphysics_model, turbconv_model, dtγ,
-    )
+    set_updraft_microphysics_tendency_cache!(Y, p, microphysics_model, turbconv_model)
 
-Refresh the per-updraft microphysics tendency `ᶜmp_tendencyʲs` against the
-current `Y`, using `dtγ` as the integration window. For 1M, also refreshes
-`ᶜmp_tendency_implicitʲs` so the Picard predictor sees the implicit cond/subl
-rates at the transported updraft state. The expensive SGS-quadrature
-environment tendency `ᶜmp_tendency⁰` is left at its last `cache!` value.
-
-Called from the implicit-stage tracer predictor
-(`solve_sgs_updraft_tracers_implicit_stage_analytic!`) for the
-non-equilibrium schemes, after its transport sweep, and from the Picard loop
-of `initialize_implicit_stage_problem!` for the 0-moment scheme. The bulk
-`ᶜmp_tendencyʲs` is frozen through the Newton solve, matching the Jacobian
-(no derivative of `ᶜmp_tendencyʲs`); `ᶜmp_tendency_implicitʲs` is overwritten
-on each Newton iterate by `set_implicit_precomputed_quantities!`. A no-op for
-any combination not covered by a specialization.
+Write the 1M updraft tendency `ᶜmp_tendencyʲs` of `PrognosticEDMFX` for the
+current state `Y`, with the averaging window of
+`set_microphysics_tendency_cache!`. A no-op for the other models. Called from
+`set_microphysics_tendency_cache!`.
 """
-update_updraft_microphysics_tendency_cache!(Y, p, _, _, dtγ) = nothing
-
-function update_updraft_microphysics_tendency_cache!(
-    Y, p, ::EquilibriumMicrophysics0M, tm::PrognosticEDMFX, dtγ,
-)
-    (; ᶜΦ) = p.core
-    (; ᶜmp_tendencyʲs, ᶜρʲs, ᶜTʲs,
-        ᶜq_tot_nonnegʲs, ᶜq_liqʲs, ᶜq_iceʲs) = p.precomputed
-    thp = CAP.thermodynamics_params(p.params)
-    cm0 = CAP.microphysics_0m_params(p.params)
-    for j in 1:n_mass_flux_subdomains(tm)
-        @. ᶜmp_tendencyʲs.:($$j) = microphysics_tendencies_0m(
-            cm0, thp, ᶜρʲs.:($$j), ᶜTʲs.:($$j), ᶜq_tot_nonnegʲs.:($$j),
-            ᶜq_liqʲs.:($$j), ᶜq_iceʲs.:($$j), ᶜΦ, dtγ,
-        )
-    end
-    return nothing
-end
-
-function update_updraft_microphysics_tendency_cache!(
-    Y, p, mp1m::NonEquilibriumMicrophysics1M, tm::PrognosticEDMFX, dtγ,
-)
-    # Refresh both bulk and implicit updraft tendencies at the Picard-
-    # transported state. The Picard predictor applies the sum; Newton later
-    # overwrites the implicit entries via `set_implicit_precomputed_quantities!`.
-    # Skip the implicit BMT call entirely when the split is off: the implicit
-    # entries stay zero from their allocation-time initialization.
-    #
-    # Mode choice: `ᶜmp_tendency_implicitʲs` is deliberately overwritten with
-    # different BMT modes at different solver phases. Here the default
-    # `microphysics_tendencies_1m` call uses `BMT.LinearizedAverage()`, which
-    # is the stage-averaged rate the Picard predictor wants (so the predictor
-    # move matches the time-averaged implicit response). The subsequent
-    # `update_implicit_1m_tendency!` in Newton reads `BMT.Instantaneous()` into
-    # the same field, matching the Jacobian's `-dtγ/τ` linearization of the
-    # un-averaged rate. Immediately after the Picard loop and before Newton,
-    # the field therefore holds a `LinearizedAverage` tendency; after any
-    # Newton iterate it holds an `Instantaneous` tendency.
-    (;
-        ᶜmp_tendencyʲs,
-        ᶜmp_tendency_implicitʲs,
-        ᶜρʲs,
-        ᶜTʲs,
-        ᶜuʲs,
-        ᶜq_tot_nonnegʲs,
-    ) = p.precomputed
-    thp = CAP.thermodynamics_params(p.params)
-    cmp = CAP.microphysics_1m_params(p.params)
-    cmp_i = CAP.microphysics_1m_implicit_params(p.params)
-    dev = ClimaComms.device(Y.c)
-    vcmp, vthp = _fold(dev, cmp), _fold(dev, thp)
-    vcmp_i = _fold(dev, cmp_i)
-    nsubs = mp1m.n_substeps
-    refresh_implicit = has_implicit_1m_microphysics(p)
-    for j in 1:n_mass_flux_subdomains(tm)
-        ᶜwʲ_air = @. lazy(w_component(WVec(ᶜuʲs.:($$j))))
-        @. ᶜmp_tendencyʲs.:($$j) = microphysics_tendencies_1m(
-            ᶜρʲs.:($$j), ᶜq_tot_nonnegʲs.:($$j),
-            Y.c.sgsʲs.:($$j).q_lcl, Y.c.sgsʲs.:($$j).q_icl,
-            Y.c.sgsʲs.:($$j).q_rai, Y.c.sgsʲs.:($$j).q_sno,
-            ᶜTʲs.:($$j), ᶜwʲ_air, vcmp, vthp, dtγ, nsubs,
-        )
-        if refresh_implicit
-            @. ᶜmp_tendency_implicitʲs.:($$j) = microphysics_tendencies_1m(
-                ᶜρʲs.:($$j), ᶜq_tot_nonnegʲs.:($$j),
-                Y.c.sgsʲs.:($$j).q_lcl, Y.c.sgsʲs.:($$j).q_icl,
-                Y.c.sgsʲs.:($$j).q_rai, Y.c.sgsʲs.:($$j).q_sno,
-                ᶜTʲs.:($$j), ᶜwʲ_air, vcmp_i, vthp, dtγ, nsubs,
-            )
-        end
-    end
-    return nothing
-end
+set_updraft_microphysics_tendency_cache!(Y, p, _, _) = nothing
 
 ###
 ### 0 Moment Microphysics
 ###
+
+"""
+    set_precipitation_evaporation_cache!(Y, p, ᶜρ_env, ᶜρa_env, ᶜT_env, ᶜq_vap)
+
+Below-cloud evaporation and sublimation of the 0-moment precipitation flux into
+the air with density `ᶜρ_env`, mass per unit volume of the grid box `ᶜρa_env`,
+temperature `ᶜT_env` and vapor specific humidity `ᶜq_vap`: the grid mean, or
+the environment with `PrognosticEDMFX`. Writes `p.precomputed.ᶜprecip_evap`
+(`ρ_evap_rai`, `ρ_evap_sno` [kg m⁻³ s⁻¹] and their energies `ρe_evap_rai`,
+`ρe_evap_sno` [W m⁻³]). Returns `nothing` without computing anything when
+evaporation is off (the `evaporation` parameters of
+`CAP.microphysics_0m_params` are `nothing`), leaving `ᶜprecip_evap` zero.
+
+Must run after `ᶜρ_dq_tot_dt` and `ᶜρ_de_tot_dt` are set. The column is scanned
+top-down (`precipitation_evaporation_step`): the rain and snow fluxes gain the
+0M sink `-ᶜρ_dq_tot_dt` of each cell, partitioned by the grid-mean `T` at the
+freezing temperature as in `set_precipitation_surface_fluxes!`, and lose what
+evaporates. Their energy fluxes gain the energy `-ᶜρ_de_tot_dt` removed from
+the air with that sink and lose what returns with the evaporated water, which
+carries the flux-mean specific energy of its phase. The layer depth is the one
+`Operators.column_integral_definite!` uses, so the water and energy fluxes at
+the surface are the column integrals of sink minus evaporation, and a phase
+that evaporates entirely reaches the surface with neither. Also writes the
+column integrals of the rain and snow evaporation,
+`p.precomputed.col_integrated_precip_evap_rai` and `_sno` [kg m⁻² s⁻¹].
+
+Overwrites `p.scratch.ᶜtemp_scalar` to `ᶜtemp_scalar_5`.
+"""
+function set_precipitation_evaporation_cache!(
+    Y, p, ᶜρ_env, ᶜρa_env, ᶜT_env, ᶜq_vap,
+)
+    (; evaporation) = CAP.microphysics_0m_params(p.params)
+    isnothing(evaporation) && return nothing
+
+    (; dt) = p
+    (; ᶜT, ᶜp, ᶜρ_dq_tot_dt, ᶜρ_de_tot_dt, ᶜprecip_evap) = p.precomputed
+    FT = eltype(p.params)
+    thp = CAP.thermodynamics_params(p.params)
+    T_freeze = TD.Parameters.T_freeze(thp)
+
+    # Layer depth weighted as in `column_integral_definite!` (J / ΔA_bot), so
+    # the scanned flux at the surface equals the column integral.
+    ᶜΔz = p.scratch.ᶜtemp_scalar
+    ᶜJ = Fields.local_geometry_field(axes(Y.c)).J
+    ᶠJ_bot = Fields.level(Fields.local_geometry_field(axes(Y.f)).J, half)
+    ᶠΔz_bot = Fields.level(Fields.Δz_field(axes(Y.f)), half)
+    @. ᶜΔz = ᶜJ * ᶠΔz_bot / ᶠJ_bot
+    ᶜp_over_ps = p.scratch.ᶜtemp_scalar_2
+    ᶜp_sfc = Fields.level(ᶜp, 1)
+    @. ᶜp_over_ps = ᶜp / ᶜp_sfc
+    # Materialize the (possibly lazy) air properties with parallel broadcasts,
+    # so the serial column scan reads plain fields.
+    ᶜq_vap_scan = p.scratch.ᶜtemp_scalar_3
+    ᶜρ_scan = p.scratch.ᶜtemp_scalar_4
+    ᶜρa_scan = p.scratch.ᶜtemp_scalar_5
+    @. ᶜq_vap_scan = ᶜq_vap
+    @. ᶜρ_scan = ᶜρ_env
+    @. ᶜρa_scan = ᶜρa_env
+    # 0M precipitation produced in each cell and the energy removed from the
+    # air with it, by phase.
+    ᶜS_r = @. lazy(ifelse(ᶜT >= T_freeze, -(ᶜρ_dq_tot_dt), FT(0)))
+    ᶜS_s = @. lazy(ifelse(ᶜT < T_freeze, -(ᶜρ_dq_tot_dt), FT(0)))
+    ᶜSe_r = @. lazy(ifelse(ᶜT >= T_freeze, -(ᶜρ_de_tot_dt), FT(0)))
+    ᶜSe_s = @. lazy(ifelse(ᶜT < T_freeze, -(ᶜρ_de_tot_dt), FT(0)))
+
+    input = @. lazy(
+        tuple(
+            ᶜS_r, ᶜS_s, ᶜSe_r, ᶜSe_s, ᶜΔz, ᶜρ_scan, ᶜρa_scan, ᶜT_env,
+            ᶜp_over_ps, ᶜq_vap_scan,
+        ),
+    )
+    Operators.column_accumulate!(
+        ᶜprecip_evap,
+        input;
+        init = ntuple(_ -> FT(0), Val(8)),
+        transform = precipitation_evaporation_output,
+        reverse = true,
+    ) do state, level_input
+        precipitation_evaporation_step(evaporation, thp, dt, state, level_input)
+    end
+    (; col_integrated_precip_evap_rai, col_integrated_precip_evap_sno) =
+        p.precomputed
+    Operators.column_integral_definite!(
+        col_integrated_precip_evap_rai,
+        ᶜprecip_evap.ρ_evap_rai,
+    )
+    Operators.column_integral_definite!(
+        col_integrated_precip_evap_sno,
+        ᶜprecip_evap.ρ_evap_sno,
+    )
+    return nothing
+end
+
+precipitation_evaporation_output((_, _, _, _, ρE_r, ρE_s, ρe_r, ρe_s)) = (;
+    ρ_evap_rai = ρE_r, ρ_evap_sno = ρE_s, ρe_evap_rai = ρe_r, ρe_evap_sno = ρe_s,
+)
 
 function set_microphysics_tendency_cache!(Y, p, ::EquilibriumMicrophysics0M, _)
     (; dt) = p
@@ -1110,6 +1587,9 @@ function set_microphysics_tendency_cache!(Y, p, ::EquilibriumMicrophysics0M, _)
 
     @. ᶜρ_dq_tot_dt = Y.c.ρ * ᶜmp_tendency.dq_tot_dt
     @. ᶜρ_de_tot_dt = ᶜρ_dq_tot_dt * ᶜmp_tendency.e_tot_hlpr
+    (; ᶜq_liq, ᶜq_ice) = p.precomputed
+    ᶜq_vap = @. lazy(max(ᶜq_tot_nonneg - ᶜq_liq - ᶜq_ice, 0))
+    set_precipitation_evaporation_cache!(Y, p, Y.c.ρ, Y.c.ρ, ᶜT, ᶜq_vap)
     return nothing
 end
 
@@ -1126,20 +1606,34 @@ function set_microphysics_tendency_cache!(
 
     thp = CAP.thermodynamics_params(p.params)
     cm0 = CAP.microphysics_0m_params(p.params)
+    # Updraft (convective) condensate precipitates with its own timescale.
+    cm0_up = CMP.Microphysics0MParams(; precip = cm0.precip_updraft)
 
-    n = n_mass_flux_subdomains(tm)
-
-    for j in 1:n
-        # Point-wise evaluation of microphysics tendencies in the updraft
-        @. ᶜmp_tendencyʲs.:($$j) = microphysics_tendencies_0m(
-            cm0, thp, ᶜρʲs.:($$j), ᶜTʲs.:($$j), ᶜq_tot_nonnegʲs.:($$j),
-            ᶜq_liqʲs.:($$j), ᶜq_iceʲs.:($$j), ᶜΦ, dt,
-        )
+    DataLayouts.foreach_point(
+        ᶜmp_tendencyʲs,
+        ᶜρʲs,
+        ᶜTʲs,
+        ᶜq_tot_nonnegʲs,
+        ᶜq_liqʲs,
+        ᶜq_iceʲs,
+        ᶜΦ,
+    ) do ᶜmp_tendencyʲs, ᶜρʲs, ᶜTʲs, ᶜq_tot_nonnegʲs, ᶜq_liqʲs, ᶜq_iceʲs, ᶜΦ
+        for j in 1:n_mass_flux_subdomains(tm)
+            # Point-wise evaluation of microphysics tendencies in the updraft
+            @. ᶜmp_tendencyʲs.:($$j) = microphysics_tendencies_0m(
+                cm0_up, thp, ᶜρʲs.:($$j), ᶜTʲs.:($$j), ᶜq_tot_nonnegʲs.:($$j),
+                ᶜq_liqʲs.:($$j), ᶜq_iceʲs.:($$j), ᶜΦ, dt,
+            )
+        end
     end
 
     ### Environment contribution with/without quadrature sampling.
+    eps_FT = eps(eltype(thp))
     ᶜρ⁰ = @. lazy(
-        TD.air_density(thp, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰),
+        max(
+            eps_FT,
+            TD.air_density(thp, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰),
+        ),
     )
     sgs_quad = p.atmos.sgs_quadrature
     if not_quadrature(sgs_quad)
@@ -1159,14 +1653,22 @@ function set_microphysics_tendency_cache!(
     # TODO - duplicated with tendency and implicit cache update
     (; ᶜρ_dq_tot_dt, ᶜρ_de_tot_dt) = p.precomputed
 
-    @. ᶜρ_dq_tot_dt = ᶜmp_tendency⁰.dq_tot_dt * ρa⁰(Y.c.ρ, Y.c.sgsʲs, tm)
-    @. ᶜρ_de_tot_dt = ᶜρ_dq_tot_dt * ᶜmp_tendency⁰.e_tot_hlpr
-    for j in 1:n
-        @. ᶜρ_dq_tot_dt += ᶜmp_tendencyʲs.:($$j).dq_tot_dt * Y.c.sgsʲs.:($$j).ρa
-        @. ᶜρ_de_tot_dt +=
-            ᶜmp_tendencyʲs.:($$j).dq_tot_dt * Y.c.sgsʲs.:($$j).ρa *
-            ᶜmp_tendencyʲs.:($$j).e_tot_hlpr
+    DataLayouts.foreach_point(
+        Y.c, ᶜmp_tendency⁰, ᶜmp_tendencyʲs, ᶜρ_dq_tot_dt, ᶜρ_de_tot_dt,
+    ) do Yc, ᶜmp_tendency⁰, ᶜmp_tendencyʲs, ᶜρ_dq_tot_dt, ᶜρ_de_tot_dt
+        @. ᶜρ_dq_tot_dt = ᶜmp_tendency⁰.dq_tot_dt * ρa⁰(Yc.ρ, Yc.sgsʲs, tm)
+        @. ᶜρ_de_tot_dt = ᶜρ_dq_tot_dt * ᶜmp_tendency⁰.e_tot_hlpr
+        for j in 1:n_mass_flux_subdomains(tm)
+            @. ᶜρ_dq_tot_dt += ᶜmp_tendencyʲs.:($$j).dq_tot_dt * Yc.sgsʲs.:($$j).ρa
+            @. ᶜρ_de_tot_dt +=
+                ᶜmp_tendencyʲs.:($$j).dq_tot_dt * Yc.sgsʲs.:($$j).ρa *
+                ᶜmp_tendencyʲs.:($$j).e_tot_hlpr
+        end
     end
+    # Below-cloud evaporation into the environment.
+    ᶜρa⁰ = @. lazy(ρa⁰(Y.c.ρ, Y.c.sgsʲs, tm))
+    ᶜq_vap⁰ = @. lazy(max(ᶜq_tot_nonneg⁰ - ᶜq_liq⁰ - ᶜq_ice⁰, 0))
+    set_precipitation_evaporation_cache!(Y, p, ᶜρ⁰, ᶜρa⁰, ᶜT⁰, ᶜq_vap⁰)
 
     return nothing
 end
@@ -1181,7 +1683,7 @@ function set_microphysics_tendency_cache!(
     # Window for the BMT substep averager: `p.dt` under step-fired `cache!`,
     # `p.dtγ` under stage-fired `cache!` (resolved at `AtmosCache` build time).
     # Bulk CM BMT only; the implicit cache is refreshed per Newton iterate
-    # by `set_implicit_precomputed_quantities!`.
+    # by `ensure_1m_tendencies!`.
     dt = mp_averaging_dt(p, p.mp_averaging)
     (; ᶜT, ᶜu, ᶜq_tot_nonneg, ᶜmp_tendency) = p.precomputed
 
@@ -1222,86 +1724,59 @@ end
 function set_microphysics_tendency_cache!(
     Y, p, mp1m::NonEquilibriumMicrophysics1M, tm::PrognosticEDMFX,
 )
+    set_updraft_microphysics_tendency_cache!(Y, p, mp1m, tm)
+    set_environment_microphysics_tendency_cache!(Y, p, mp1m, tm)
+    return nothing
+end
+
+function set_updraft_microphysics_tendency_cache!(
+    Y, p, mp1m::NonEquilibriumMicrophysics1M, tm::PrognosticEDMFX,
+)
     # Window for the BMT substep averager: `p.dt` under step-fired `cache!`,
     # `p.dtγ` under stage-fired `cache!`. Bulk CM BMT only; the implicit cache
-    # is refreshed per Newton iterate by `set_implicit_precomputed_quantities!`
-    # and per Picard round by `update_updraft_microphysics_tendency_cache!`.
+    # is refreshed per Newton iterate by `ensure_1m_tendencies!`.
     dt = mp_averaging_dt(p, p.mp_averaging)
-    (; ᶜρʲs, ᶜTʲs, ᶜuʲs, ᶜq_tot_nonnegʲs) = p.precomputed
-    (; ᶜu⁰, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = p.precomputed
-    (; ᶜmp_tendency⁰, ᶜmp_tendencyʲs) = p.precomputed
+    (; ᶜρʲs, ᶜTʲs, ᶜuʲs, ᶜq_tot_nonnegʲs, ᶜmp_tendencyʲs) = p.precomputed
 
     thp = CAP.thermodynamics_params(p.params)
     cmp = CAP.microphysics_1m_params(p.params)
     dev = ClimaComms.device(Y.c)
     vcmp, vthp = _fold(dev, cmp), _fold(dev, thp)
-
-    n = n_mass_flux_subdomains(tm)
     nsubs = mp1m.n_substeps
-    nsubs_quad = mp1m.n_substeps_quad
 
-    ### Updraft contribution
-    for j in 1:n
-        ᶜwʲ_air = @. lazy(w_component(WVec(ᶜuʲs.:($$j))))
-        @. ᶜmp_tendencyʲs.:($$j) = microphysics_tendencies_1m(
-            ᶜρʲs.:($$j), ᶜq_tot_nonnegʲs.:($$j),
-            Y.c.sgsʲs.:($$j).q_lcl, Y.c.sgsʲs.:($$j).q_icl,
-            Y.c.sgsʲs.:($$j).q_rai, Y.c.sgsʲs.:($$j).q_sno,
-            ᶜTʲs.:($$j), ᶜwʲ_air, vcmp, vthp, dt, nsubs,
-        )
-    end
-
-    ### Environment contribution
-    # Materialize the environment inputs, the liquid fraction `λ`, and the
-    # linearized SGS saturation-excess mean `mu_S` in one column loop so the
-    # SGS-quadrature microphysics kernel reads them without recomputing them at
-    # every quadrature node.
-    ᶜρ⁰ = p.scratch.ᶜtemp_scalar
-    ᶜq_lcl⁰ = p.scratch.ᶜtemp_scalar_2
-    ᶜq_icl⁰ = p.scratch.ᶜtemp_scalar_3
-    ᶜq_rai⁰ = p.scratch.ᶜtemp_scalar_4
-    ᶜq_sno⁰ = p.scratch.ᶜtemp_scalar_5
-    ᶜλ⁰ = p.scratch.ᶜtemp_scalar_6
-    ᶜmu_S⁰ = p.scratch.ᶜtemp_scalar_7
-    sgs_quad = p.atmos.sgs_quadrature
-
-    DataLayouts.foreach_column(
-        ᶜρ⁰, ᶜq_lcl⁰, ᶜq_icl⁰, ᶜq_rai⁰, ᶜq_sno⁰, ᶜλ⁰, ᶜmu_S⁰,
-        Y.c, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰,
-    ) do ᶜρ⁰, ᶜq_lcl⁰, ᶜq_icl⁰, ᶜq_rai⁰, ᶜq_sno⁰, ᶜλ⁰, ᶜmu_S⁰,
-    Yc, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰
-        @. ᶜρ⁰ = TD.air_density(thp, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰)
-        ᶜρa⁰ = @. ρa⁰(Yc.ρ, Yc.sgsʲs, tm)
-        # The weight of `specific`, shared by the four species.
-        ᶜw⁰ = @. sgs_weight_function(ᶜρa⁰ / Yc.ρ, tm.a_half)
-        @. ᶜq_lcl⁰ = specific_env_value(@name(q_lcl), Yc.ρq_lcl, Yc.ρ, Yc.sgsʲs, ᶜρa⁰, ᶜw⁰)
-        @. ᶜq_icl⁰ = specific_env_value(@name(q_icl), Yc.ρq_icl, Yc.ρ, Yc.sgsʲs, ᶜρa⁰, ᶜw⁰)
-        @. ᶜq_rai⁰ = specific_env_value(@name(q_rai), Yc.ρq_rai, Yc.ρ, Yc.sgsʲs, ᶜρa⁰, ᶜw⁰)
-        @. ᶜq_sno⁰ = specific_env_value(@name(q_sno), Yc.ρq_sno, Yc.ρ, Yc.sgsʲs, ᶜρa⁰, ᶜw⁰)
-        if !not_quadrature(sgs_quad)
-            @. ᶜλ⁰ = TD.liquid_fraction(thp, ᶜT⁰, max(0, ᶜq_lcl⁰), max(0, ᶜq_icl⁰))
-            @. ᶜmu_S⁰ = ᶜq_tot_nonneg⁰ - TD.q_vap_saturation(thp, ᶜT⁰, ᶜρ⁰)
+    DataLayouts.foreach_point(
+        Y.c,
+        ᶜuʲs,
+        ᶜmp_tendencyʲs,
+        ᶜρʲs,
+        ᶜq_tot_nonnegʲs,
+        ᶜTʲs,
+    ) do Yc, ᶜuʲs, ᶜmp_tendencyʲs, ᶜρʲs, ᶜq_tot_nonnegʲs, ᶜTʲs
+        for j in 1:n_mass_flux_subdomains(tm)
+            ᶜwʲ_air = @inline @. lazy(w_component(WVec(ᶜuʲs.:($$j))))
+            @. ᶜmp_tendencyʲs.:($$j) = microphysics_tendencies_1m(
+                ᶜρʲs.:($$j), ᶜq_tot_nonnegʲs.:($$j),
+                Yc.sgsʲs.:($$j).q_lcl, Yc.sgsʲs.:($$j).q_icl,
+                Yc.sgsʲs.:($$j).q_rai, Yc.sgsʲs.:($$j).q_sno,
+                ᶜTʲs.:($$j), ᶜwʲ_air, vcmp, vthp, dt, nsubs,
+            )
         end
-        return nothing
     end
+    return nothing
+end
 
-    ᶜw⁰_air = @. lazy(w_component(WVec(ᶜu⁰)))
-    if not_quadrature(sgs_quad)
-        @. ᶜmp_tendency⁰ = microphysics_tendencies_1m(
-            ᶜρ⁰, ᶜq_tot_nonneg⁰, ᶜq_lcl⁰, ᶜq_icl⁰, ᶜq_rai⁰, ᶜq_sno⁰,
-            ᶜT⁰, ᶜw⁰_air, vcmp, vthp, dt, nsubs,
-        )
-    else
-        (; ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα, ᶜsgs_moments, ᶜprecip_frac) = p.precomputed
-        opts = sgs_microphysics_options(p.params)
-        @. ᶜmp_tendency⁰ = microphysics_tendencies_1m(
-            BMT.Microphysics1Moment(), sgs_quad, vcmp, vthp, ᶜρ⁰, ᶜT⁰, ᶜw⁰_air,
-            ᶜq_tot_nonneg⁰, ᶜq_lcl⁰, ᶜq_icl⁰, ᶜq_rai⁰, ᶜq_sno⁰,
-            ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜsgs_moments, ᶜα, dt, nsubs_quad,
-            ᶜλ⁰, ᶜmu_S⁰, ᶜprecip_frac, opts,
-        )
-    end
-
+# Write the 1M tendency `ᶜmp_tendency⁰` of the `PrognosticEDMFX` environment,
+# with the averaging window of `set_microphysics_tendency_cache!`.
+function set_environment_microphysics_tendency_cache!(
+    Y, p, mp1m::NonEquilibriumMicrophysics1M, tm::PrognosticEDMFX,
+)
+    dt = mp_averaging_dt(p, p.mp_averaging)
+    thp = CAP.thermodynamics_params(p.params)
+    cmp = CAP.microphysics_1m_params(p.params)
+    set_environment_1m_tendency!(
+        p.precomputed.ᶜmp_tendency⁰, Y, p, tm, cmp, thp, dt,
+        mp1m.n_substeps, mp1m.n_substeps_quad, (),
+    )
     return nothing
 end
 
@@ -1385,7 +1860,6 @@ function set_microphysics_tendency_cache!(
     acp = CAP.microphysics_cloud_params(p.params).activation
     pap = p.params.prescribed_aerosol_params
 
-    n = n_mass_flux_subdomains(tm)
 
     (; ᶜρʲs, ᶜTʲs, ᶜuʲs, ᶜq_tot_nonnegʲs) = p.precomputed
     (; ᶜu⁰, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = p.precomputed
@@ -1408,28 +1882,40 @@ function set_microphysics_tendency_cache!(
     end
 
     ### Updraft contribution
-    for j in 1:n
-        # Microphysics
-        compute_2m_precipitation_tendencies!(
-            ᶜmp_tendencyʲs.:($j), ᶜρʲs.:($j), ᶜq_tot_nonnegʲs.:($j),
-            Y.c.sgsʲs.:($j).q_lcl, Y.c.sgsʲs.:($j).n_lcl,
-            Y.c.sgsʲs.:($j).q_rai, Y.c.sgsʲs.:($j).n_rai,
-            ᶜTʲs.:($j), dt, cm2p, thp,
-            p.atmos.microphysics_tendency_timestepping,
-        )
-        #ᶜmp_tendencyʲs.:($j).dq_ice_dt = 0
-        #ᶜmp_tendencyʲs.:($j).dq_rim_dt = 0
-        #ᶜmp_tendencyʲs.:($j).db_rim_dt = 0
-        # Aerosol activation
-        ᶜwʲ = @. lazy(max(0, w_component(WVec(ᶜuʲs.:($$j)))))
-        @. ᶜmp_tendencyʲs.:($$j).dn_lcl_dt += aerosol_activation_sources(
-            acp, seasalt_num, seasalt_mean_radius, sulfate_num,
-            ᶜq_tot_nonnegʲs.:($$j),
-            Y.c.sgsʲs.:($$j).q_lcl + Y.c.sgsʲs.:($$j).q_rai,
-            Y.c.sgsʲs.:($$j).q_icl,
-            Y.c.sgsʲs.:($$j).n_lcl + Y.c.sgsʲs.:($$j).n_rai,
-            ᶜρʲs.:($$j), ᶜwʲ, cm2p, thp, ᶜTʲs.:($$j), ᶜp, dt, (pap,),
-        )
+    (; microphysics_tendency_timestepping) = p.atmos
+    DataLayouts.foreach_point(
+        ᶜmp_tendencyʲs, Y.c, ᶜρʲs, ᶜq_tot_nonnegʲs, ᶜTʲs,
+    ) do ᶜmp_tendencyʲs, Yc, ᶜρʲs, ᶜq_tot_nonnegʲs, ᶜTʲs
+        for j in 1:n_mass_flux_subdomains(tm)
+            # Microphysics
+            compute_2m_precipitation_tendencies!(
+                ᶜmp_tendencyʲs.:($j), ᶜρʲs.:($j), ᶜq_tot_nonnegʲs.:($j),
+                Yc.sgsʲs.:($j).q_lcl, Yc.sgsʲs.:($j).n_lcl,
+                Yc.sgsʲs.:($j).q_rai, Yc.sgsʲs.:($j).n_rai,
+                ᶜTʲs.:($j), dt, cm2p, thp, microphysics_tendency_timestepping,
+            )
+            #ᶜmp_tendencyʲs.:($j).dq_ice_dt = 0
+            #ᶜmp_tendencyʲs.:($j).dq_rim_dt = 0
+            #ᶜmp_tendencyʲs.:($j).db_rim_dt = 0
+        end
+    end
+    # Aerosol activation
+    DataLayouts.foreach_point(
+        ᶜmp_tendencyʲs, Y.c, ᶜρʲs, ᶜq_tot_nonnegʲs, ᶜTʲs, ᶜuʲs, ᶜp, seasalt_num,
+        seasalt_mean_radius, sulfate_num,
+    ) do ᶜmp_tendencyʲs, Yc, ᶜρʲs, ᶜq_tot_nonnegʲs, ᶜTʲs, ᶜuʲs, ᶜp, seasalt_num,
+    seasalt_mean_radius, sulfate_num
+        for j in 1:n_mass_flux_subdomains(tm)
+            ᶜwʲ = @inline @. lazy(max(0, w_component(WVec(ᶜuʲs.:($$j)))))
+            @. ᶜmp_tendencyʲs.:($$j).dn_lcl_dt += aerosol_activation_sources(
+                acp, seasalt_num, seasalt_mean_radius, sulfate_num,
+                ᶜq_tot_nonnegʲs.:($$j),
+                Yc.sgsʲs.:($$j).q_lcl + Yc.sgsʲs.:($$j).q_rai,
+                Yc.sgsʲs.:($$j).q_icl,
+                Yc.sgsʲs.:($$j).n_lcl + Yc.sgsʲs.:($$j).n_rai,
+                ᶜρʲs.:($$j), ᶜwʲ, cm2p, thp, ᶜTʲs.:($$j), ᶜp, dt, (pap,),
+            )
+        end
     end
 
     ### Environment contribution
@@ -1439,8 +1925,12 @@ function set_microphysics_tendency_cache!(
     ᶜq_rai⁰ = ᶜspecific_env_value(@name(q_rai), Y, p)
     ᶜq_icl⁰ = ᶜspecific_env_value(@name(q_icl), Y, p)
     ᶜq_sno⁰ = ᶜspecific_env_value(@name(q_sno), Y, p)
+    eps_FT = eps(eltype(thp))
     ᶜρ⁰ = @. lazy(
-        TD.air_density(thp, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰),
+        max(
+            eps_FT,
+            TD.air_density(thp, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰),
+        ),
     )
 
     # Environment mean or quadrature sum over the SGS fluctuations
@@ -1533,12 +2023,38 @@ reaches the surface.
 Dispatch on `microphysics_model`:
 
   - `EquilibriumMicrophysics0M`: the fluxes are column integrals of the
-    density-weighted `q_tot` sink `ᶜρ_dq_tot_dt`, partitioned into rain and snow by
-    the freezing temperature.
-  - `NonEquilibriumMicrophysics1M` and `NonEquilibriumMicrophysics2M`: the fluxes
-    are evaluated at the bottom cell face from the level-1 specific humidities and
-    terminal velocities (`ᶜwᵣ`, `ᶜwₛ`, `ᶜwₗ`, `ᶜwᵢ`), with a Jacobian-weighted
-    extrapolation of density to the surface. Uses `p.scratch` scalars.
+    density-weighted `q_tot` sink `ᶜρ_dq_tot_dt` plus the below-cloud
+    evaporation `ᶜprecip_evap`, partitioned into rain and snow by the freezing
+    temperature; the energy tendency is the column integral of
+    `ᶜρ_de_tot_dt` plus the evaporation energy `ᶜprecip_evap.ρe_evap_rai` and
+    `ᶜprecip_evap.ρe_evap_sno`. The evaporated water returns the energy it was
+    removed from the air with, so the energy tendency is that of the water
+    reaching the surface and is zero (to roundoff) when all precipitation
+    evaporates. Per column, the evaporation of rain (snow), its water and
+    energy alike, is rescaled by `precip_evap_scale_rai` (`_sno`), the factor
+    that limits it to the rain (snow) produced in the column, so the surface
+    fluxes are never upward (non-positive); the microphysics tendency applies
+    the same factors (they fall below 1 mainly when the production is
+    refreshed in Newton iterations while the evaporation stays frozen).
+  - `NonEquilibriumMicrophysics1M` and `NonEquilibriumMicrophysics2M`: when all
+    implicit stages of the current step have been accumulated
+    (`precip_stage_idx[] == n_imp_stages` and `!reproducible_restart`;
+    `reproducible_restart` skips the copy because the scratch accumulators are
+    not persisted in restart files), copies the stage-weighted bottom-face
+    sedimentation fluxes from `p.scratch`. Otherwise, the fluxes are evaluated
+    at the bottom cell face from the level-1 specific humidities and terminal
+    velocities (`ᶜwᵣ`, `ᶜwₛ`, `ᶜwₗ`, `ᶜwᵢ`), with a Jacobian-weighted
+    extrapolation of density to the surface. Because
+    `reset_precip_stage_accumulator!` (called from `initialize_imp!`, which
+    runs only for implicit stages) resets `precip_stage_idx` to `0` at the
+    first implicit stage's entry and marks the stage pending;
+    `accumulate_stage_precipitation_surface_fluxes!` samples the first `cache!`
+    call of a pending stage and advances the counter, and skips every other
+    `cache!` call (build_cache, init, explicit-diagonal stages, end of step,
+    callbacks). Only after all implicit stages have been accumulated does the
+    guard check pass and the weighted sum is used; before the first step,
+    `seed_precip_stage_accumulator!` sets the counter and the accumulators to
+    the pointwise fluxes of the initial state, so the check passes with those.
   - `NonEquilibriumMicrophysics2MP3`: delegates to the 2M method; `ρn_ice`,
     `ρq_rim`, and `ρb_rim` are not yet accounted for.
   - Default: no-op.
@@ -1558,21 +2074,252 @@ function set_precipitation_surface_fluxes!(
     (; surface_rain_flux, surface_snow_flux) = p.precomputed
     (; col_integrated_precip_energy_tendency) = p.precomputed
 
-    # update total column energy source for surface energy balance
-    Operators.column_integral_definite!(
-        col_integrated_precip_energy_tendency,
-        ᶜρ_de_tot_dt,
-    )
-    # update surface precipitation fluxes in cache for coupler's use
+    (; ᶜprecip_evap, precip_evap_scale_rai, precip_evap_scale_sno) =
+        p.precomputed
+    (; col_integrated_precip_evap_rai, col_integrated_precip_evap_sno) =
+        p.precomputed
+
     thermo_params = CAP.thermodynamics_params(p.params)
     T_freeze = TD.Parameters.T_freeze(thermo_params)
     FT = eltype(p.params)
     ᶜ3d_rain = @. lazy(ifelse(ᶜT >= T_freeze, ᶜρ_dq_tot_dt, FT(0)))
     ᶜ3d_snow = @. lazy(ifelse(ᶜT < T_freeze, ᶜρ_dq_tot_dt, FT(0)))
+    # surface precipitation fluxes in cache for coupler's use
     Operators.column_integral_definite!(surface_rain_flux, ᶜ3d_rain)
     Operators.column_integral_definite!(surface_snow_flux, ᶜ3d_snow)
+    @. precip_evap_scale_rai = precipitation_evaporation_scale(
+        surface_rain_flux, col_integrated_precip_evap_rai,
+    )
+    @. precip_evap_scale_sno = precipitation_evaporation_scale(
+        surface_snow_flux, col_integrated_precip_evap_sno,
+    )
+    @. surface_rain_flux += min(
+        col_integrated_precip_evap_rai,
+        max(-surface_rain_flux, 0),
+    )
+    @. surface_snow_flux += min(
+        col_integrated_precip_evap_sno,
+        max(-surface_snow_flux, 0),
+    )
+    # total column energy source for surface energy balance
+    ᶜ3d_energy = @. lazy(
+        ᶜρ_de_tot_dt +
+        (
+            precip_evap_scale_rai * ᶜprecip_evap.ρe_evap_rai +
+            precip_evap_scale_sno * ᶜprecip_evap.ρe_evap_sno
+        ),
+    )
+    Operators.column_integral_definite!(
+        col_integrated_precip_energy_tendency,
+        ᶜ3d_energy,
+    )
     return nothing
 end
+
+"""
+    precipitation_evaporation_scale(sfc_flux, col_evap)
+
+Factor in `[0, 1]` that limits the column-integrated evaporation `col_evap` of
+one precipitation phase to the column-integrated production of that phase,
+`-sfc_flux` (`sfc_flux` is the upward-positive surface flux without
+evaporation).
+"""
+function precipitation_evaporation_scale(sfc_flux, col_evap)
+    production = max(-sfc_flux, zero(sfc_flux))
+    return ifelse(col_evap > production, production / col_evap, one(sfc_flux))
+end
+
+"""
+    seed_precip_stage_accumulator!(p)
+
+Make a freshly built cache look like the cache at a step boundary: copy the
+surface precipitation fluxes of the initial state (`p.precomputed`, evaluated
+pointwise by the initial `set_precomputed_quantities!` call) into the
+stage-weighted accumulators and set `p.scratch.precip_stage_idx[]` to
+`n_imp_stages`, the value it holds at the end of every step. The accumulators
+then hold the fluxes of the last completed step, which at the initial time are
+the fluxes of the initial state, so every `cache!` call before the first
+implicit stage gives the same surface fluxes as the pointwise evaluation, and
+the first implicit stage resets the counter as usual. A checkpoint, which is
+taken at a step boundary, then holds the same counter as a freshly built cache,
+so a restart that checks the counter for consistency (as ClimaCoupler does)
+accepts it, and the restored accumulators give the surface fluxes of the
+checkpointed step. Called once by `build_cache`; a no-op when the accumulator is
+not active.
+"""
+function seed_precip_stage_accumulator!(p)
+    has_precip_stage_accumulator(p) || return nothing
+    (; surface_rain_flux, surface_snow_flux, col_integrated_precip_energy_tendency) =
+        p.precomputed
+    (;
+        surface_rain_flux_accum,
+        surface_snow_flux_accum,
+        col_integrated_precip_energy_tendency_accum,
+    ) = p.scratch
+    @. surface_rain_flux_accum = surface_rain_flux
+    @. surface_snow_flux_accum = surface_snow_flux
+    @. col_integrated_precip_energy_tendency_accum =
+        col_integrated_precip_energy_tendency
+    p.scratch.precip_stage_idx[] = p.scratch.n_imp_stages
+    return nothing
+end
+
+@inline _condensate_nt(ρq_lcl, ρq_icl, ρq_rai, ρq_sno) =
+    (; ρq_lcl, ρq_icl, ρq_rai, ρq_sno)
+
+function _copy_level1_condensate!(dest, Y)
+    sfc_lev(x) =
+        Fields.Field(Fields.field_values(Fields.level(x, 1)), axes(dest))
+    @. dest = _condensate_nt(
+        $(sfc_lev(Y.c.ρq_lcl)),
+        $(sfc_lev(Y.c.ρq_icl)),
+        $(sfc_lev(Y.c.ρq_rai)),
+        $(sfc_lev(Y.c.ρq_sno)),
+    )
+    return nothing
+end
+
+"""
+    record_solved_precipitation_condensate!(Y, p)
+    solved_precipitation_condensate(Y, p)
+
+The level-1 condensate masses `ρq_lcl`, `ρq_icl`, `ρq_rai`, and `ρq_sno` of the
+Newton-solved stage value `U*`, at which the stage surface precipitation is
+evaluated (`accumulate_stage_precipitation_surface_fluxes!` and
+`add_stage_slab_precipitation_increment!`).
+
+`ClimaTimeSteppers` calls `constrain_state!` between the Newton solve and the
+`cache!` call that samples the stage, and
+`enforce_grid_mean_microphysics_constraints!` there clips the condensate to
+non-negative values without changing `ρq_tot`. The atmosphere's stage water and
+energy loss is that of the unclipped condensate, so the constraint records it
+first with `record_solved_precipitation_condensate!`, which acts only while an
+implicit stage is open (`precip_stage_pending`). Every residual evaluation
+(`record_stage_precipitation_linearization!`) marks the record stale, so a value
+recorded by the constraint at the start of the stage is never used.
+`solved_precipitation_condensate` returns the record, first filling it from the
+current state when no constraint has recorded it since the last residual
+evaluation.
+"""
+function record_solved_precipitation_condensate!(Y, p)
+    (
+        eltype(Y) === eltype(p.params) &&
+        has_precip_stage_accumulator(p) &&
+        p.scratch.precip_stage_pending[] &&
+        MatrixFields.has_field(Y.c, @name(ρq_lcl)) &&
+        MatrixFields.has_field(Y.c, @name(ρq_icl)) &&
+        MatrixFields.has_field(Y.c, @name(ρq_rai)) &&
+        MatrixFields.has_field(Y.c, @name(ρq_sno))
+    ) || return nothing
+    _copy_level1_condensate!(p.scratch.sfc_precip_solved_condensate, Y)
+    p.scratch.precip_solved_condensate_recorded[] = true
+    return nothing
+end
+function solved_precipitation_condensate(Y, p)
+    (; sfc_precip_solved_condensate, precip_solved_condensate_recorded) =
+        p.scratch
+    if !precip_solved_condensate_recorded[]
+        _copy_level1_condensate!(sfc_precip_solved_condensate, Y)
+        precip_solved_condensate_recorded[] = true
+    end
+    return sfc_precip_solved_condensate
+end
+
+"""
+    accumulate_stage_precipitation_surface_fluxes!(Y, p, microphysics_model)
+
+Accumulate the stage-weighted bottom-face sedimentation fluxes of rain, snow,
+and precipitation energy for the current IMEX implicit stage at the
+Newton-solved state `Y = U*`. Called from `set_precomputed_quantities!`; only
+the first call after `initialize_implicit_stage_problem!` sets
+`p.scratch.precip_stage_pending[]` samples the stage, and it clears the flag and
+advances `p.scratch.precip_stage_idx[]`. Evaluates the flux the atmosphere's
+bottom cell loses in the stage, `F(U^g) + w_jac (ρq* − ρq^g)` linearized at the
+last Newton iterate `U^g` (`record_stage_precipitation_linearization!`), rather
+than `F(U*)`, so the accumulated surface fluxes close the column water and
+energy budgets. For a `SlabOceanTemperature` surface, also adds the slab's share
+of the stage that the Newton solve leaves out
+(`add_stage_slab_precipitation_increment!`).
+
+The accumulator covers the four mass species `ρq_lcl`, `ρq_icl`, `ρq_rai`, and
+`ρq_sno`, which the 1M, 2M, and 2MP3 states all include; a state missing any of
+them falls back to the pointwise surface flux of
+`set_precipitation_surface_fluxes!`. The P3 rime variables `ρq_rim` and
+`ρb_rim` and the number concentrations have no mass or energy flux here.
+"""
+accumulate_stage_precipitation_surface_fluxes!(Y, p, _) = nothing
+function accumulate_stage_precipitation_surface_fluxes!(
+    Y,
+    p,
+    ::Union{
+        NonEquilibriumMicrophysics1M,
+        NonEquilibriumMicrophysics2M,
+        NonEquilibriumMicrophysics2MP3,
+    },
+)
+    (
+        eltype(Y) === eltype(p.params) &&
+        has_precip_stage_accumulator(p) &&
+        MatrixFields.has_field(Y.c, @name(ρq_lcl)) &&
+        MatrixFields.has_field(Y.c, @name(ρq_icl)) &&
+        MatrixFields.has_field(Y.c, @name(ρq_rai)) &&
+        MatrixFields.has_field(Y.c, @name(ρq_sno))
+    ) || return nothing
+    # Sample only the first cache! call after `initialize_implicit_stage_problem!`
+    # opened an implicit stage, which is the call at the Newton-solved stage
+    # value (or, at the last stage of an FSAL tableau, the end-of-step call at
+    # the same state). Calls from build_cache, CTS.init, explicit-diagonal
+    # stages, the end of a non-FSAL step, and callbacks find no open stage.
+    (; precip_stage_pending) = p.scratch
+    precip_stage_pending[] || return nothing
+    precip_stage_pending[] = false
+
+    (;
+        b_imp_stages,
+        n_imp_stages,
+        precip_stage_idx,
+        surface_rain_flux_accum,
+        surface_snow_flux_accum,
+        col_integrated_precip_energy_tendency_accum,
+    ) = p.scratch
+    idx = precip_stage_idx[]
+    idx >= n_imp_stages && return nothing
+    k = idx + 1
+    precip_stage_idx[] = k
+    b_k = b_imp_stages[k]
+
+    lin = p.scratch.sfc_precip_lin_state
+    # The condensate of the solved stage, before the post-Newton clip.
+    solved = solved_precipitation_condensate(Y, p)
+    int_ρq_lcl = solved.ρq_lcl
+    int_ρq_icl = solved.ρq_icl
+    int_ρq_rai = solved.ρq_rai
+    int_ρq_sno = solved.ρq_sno
+
+    f_lcl = @. lazy(lin.f_guess_lcl + lin.w_lcl_jac * (int_ρq_lcl - lin.ρq_lcl_guess))
+    f_icl = @. lazy(lin.f_guess_icl + lin.w_icl_jac * (int_ρq_icl - lin.ρq_icl_guess))
+    f_rai = @. lazy(lin.f_guess_rai + lin.w_rai_jac * (int_ρq_rai - lin.ρq_rai_guess))
+    f_sno = @. lazy(lin.f_guess_sno + lin.w_sno_jac * (int_ρq_sno - lin.ρq_sno_guess))
+    f_rain = @. lazy(f_rai + f_lcl)
+    f_snow = @. lazy(f_sno + f_icl)
+    f_energy = @. lazy(
+        lin.f_e_sgs + f_rai * lin.e_rai + f_lcl * lin.e_lcl + f_sno * lin.e_sno +
+        f_icl * lin.e_icl,
+    )
+
+    if k == 1
+        @. surface_rain_flux_accum = b_k * f_rain
+        @. surface_snow_flux_accum = b_k * f_snow
+        @. col_integrated_precip_energy_tendency_accum = b_k * f_energy
+    else
+        @. surface_rain_flux_accum += b_k * f_rain
+        @. surface_snow_flux_accum += b_k * f_snow
+        @. col_integrated_precip_energy_tendency_accum += b_k * f_energy
+    end
+    add_stage_slab_precipitation_increment!(Y, p, p.atmos.surface.temperature)
+    return nothing
+end
+
 function set_precipitation_surface_fluxes!(
     Y,
     p,
@@ -1580,6 +2327,16 @@ function set_precipitation_surface_fluxes!(
 )
     (; surface_rain_flux, surface_snow_flux) = p.precomputed
     (; col_integrated_precip_energy_tendency) = p.precomputed
+    if eltype(Y) === eltype(p.params) &&
+       has_precip_stage_accumulator(p) &&
+       !p.atmos.numerics.reproducible_restart &&
+       p.scratch.precip_stage_idx[] == p.scratch.n_imp_stages
+        @. surface_rain_flux = p.scratch.surface_rain_flux_accum
+        @. surface_snow_flux = p.scratch.surface_snow_flux_accum
+        @. col_integrated_precip_energy_tendency =
+            p.scratch.col_integrated_precip_energy_tendency_accum
+        return nothing
+    end
     (; ᶜwᵣ, ᶜwₛ, ᶜwₗ, ᶜwᵢ, ᶜwₕhₜ) = p.precomputed
     ᶜJ = Fields.local_geometry_field(Y.c).J
     ᶠJ = Fields.local_geometry_field(Y.f).J
@@ -1605,13 +2362,13 @@ function set_precipitation_surface_fluxes!(
 
     @. surface_rain_flux =
         sfc_ρ * (
-            specific(int_ρq_rai, int_ρ) * (-sfc_wᵣ) +
-            specific(int_ρq_lcl, int_ρ) * (-sfc_wₗ)
+            max(specific(int_ρq_rai, int_ρ), zero(int_ρ)) * (-sfc_wᵣ) +
+            max(specific(int_ρq_lcl, int_ρ), zero(int_ρ)) * (-sfc_wₗ)
         )
     @. surface_snow_flux =
         sfc_ρ * (
-            specific(int_ρq_sno, int_ρ) * (-sfc_wₛ) +
-            specific(int_ρq_icl, int_ρ) * (-sfc_wᵢ)
+            max(specific(int_ρq_sno, int_ρ), zero(int_ρ)) * (-sfc_wₛ) +
+            max(specific(int_ρq_icl, int_ρ), zero(int_ρ)) * (-sfc_wᵢ)
         )
     @. col_integrated_precip_energy_tendency = sfc_ρ * (-sfc_wₕhₜ)
 

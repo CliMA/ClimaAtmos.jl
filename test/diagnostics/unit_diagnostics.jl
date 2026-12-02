@@ -54,6 +54,7 @@ The `states` dict maps symbol keys to (Y, p) tuples. Available keys:
 
   :dry            — DryModel + SlabOceanSST, column
   :multicolumn    — DryModel + SlabOceanSST, multicolumn (three columns)
+  :dry_mo         — DryModel + SlabOceanSST + MoninObukhov, column (tas)
   :sphere         — DryModel + SlabOceanSST, sphere (also used for rv, orog, energyo)
   :sphere_dg      — DryModel + SlabOceanSST, DG sphere (rv without DSS)
   :ssv            — DryModel + steady-state velocity, plane grid
@@ -172,6 +173,16 @@ model_dry = (;
 
 ## The column fixture on independent columns
 (Y_multicolumn, p_multicolumn) = build_state_cache(FT, model_dry; grid = multicolumn);
+
+## Dry model with a Monin-Obukhov surface flux scheme, for the screen-level
+## temperature (`tas`) reconstructed from the flux solve; `model_dry` uses
+## `ExchangeCoefficients`, for which `tas` is the bottom cell center temperature
+model_dry_mo = (;
+    microphysics_model = CA.DryModel(),
+    temperature = CA.SurfaceConditions.SlabOceanTemperature{FT}(),
+    flux_scheme = CA.SurfaceConditions.MoninObukhov(; z0 = FT(0.05)),
+)
+(Y_dry_mo, p_dry_mo) = build_state_cache(FT, model_dry_mo; grid = column);
 
 ## Sphere with dry model
 (Y_sphere, p_sphere) = build_state_cache(FT, model_dry; grid = sphere);
@@ -365,6 +376,7 @@ model_dwh = (;
 states = Dict(
     :dry            => (Y_dry,            p_dry),
     :multicolumn    => (Y_multicolumn,    p_multicolumn),
+    :dry_mo         => (Y_dry_mo,         p_dry_mo),
     :sphere         => (Y_sphere,         p_sphere),
     :sphere_dg      => (Y_sphere_dg,      p_sphere_dg),
     :ssv            => (Y_ssv,            p_ssv),
@@ -425,6 +437,8 @@ VALID_CASES = [
         "hfes", "dsevi", "env_q_tot_variance", "env_temperature_variance",
         "env_q_tot_temperature_covariance", "env_q_tot_temperature_correlation",
     ), (:dry, :multicolumn))...,
+    # tas from the Monin-Obukhov flux solve (`:dry` uses ExchangeCoefficients)
+    case("tas", :dry_mo),
     # sphere-only (DSS / hypsography)
     cases(("rv", "orog"), :sphere)...,
     # MoistMicrophysics, single path
@@ -486,6 +500,10 @@ VALID_CASES = [
     cases(("arup", "aren"), :m0_pedmfx)...,
     # 0M+PrognosticEDMFX, NonEq+PrognosticEDMFX
     cases(("clwup", "cliup"), (:m0_pedmfx, :m1_pedmfx))...,
+    # 0M+PrognosticEDMFX
+    case("prup", :m0_pedmfx),
+    # 0M (grid mean), 0M+PrognosticEDMFX: below-cloud evaporation cache
+    cases(("prevap", "tnhusevp"), (:m0, :m0_pedmfx))...,
     # Union{1M,2M}+PrognosticEDMFX
     cases(("husraup", "hussnup"), :m1_pedmfx)...,
     # 0M+PrognosticEDMFX, NonEq+PrognosticEDMFX
@@ -660,4 +678,53 @@ end
     @test gs(R, R) ≈ FT(4)   # (2R/R)² = 4
     @test gs(FT(10_000), R) > FT(1)
     @test isfinite(gs(FT(30_000), R))
+end
+
+@testset "tas: screen-level temperature of the surface flux solve" begin
+    SC = CA.SurfaceConditions
+    params = p_dry_mo.params
+    thermo_params = CAP.thermodynamics_params(params)
+    sf_params = CAP.surface_fluxes_params(params)
+    surface_temp_params = CAP.surface_temp_params(params)
+    grav = SC.SFP.grav(sf_params)
+    cp_d = SC.TD.Parameters.cp_d(thermo_params)
+    z_screen = FT(SC.SCREEN_HEIGHT)
+
+    # The dry static energy s = cp_d T + g z (relative to the surface) at the
+    # screen level, z0 + z_screen above the surface, lies between its surface
+    # and first interior level values, at the fraction
+    # r = (s_2m - s_sfc) / (s_int - s_sfc) ∈ [0, 1] of the heat profile.
+    r(T_2m, T_sfc, T_int, z_int, z0) =
+        (cp_d * (T_2m - T_sfc) + grav * (z0 + z_screen)) /
+        (cp_d * (T_int - T_sfc) + grav * z_int)
+
+    # On the full state, `tas` is the stored screen-level temperature
+    (; sfc_conditions, ᶜT) = p_dry_mo.precomputed
+    tas = vec(field_data(compute_diag(getdiag("tas"), Y_dry_mo, p_dry_mo)))
+    @test tas == vec(parent(sfc_conditions.T_2m))
+    T_sfc = vec(parent(sfc_conditions.T_sfc))
+    T_int = vec(parent(Fields.level(ᶜT, 1)))
+    z_int = vec(parent(Fields.level(Fields.coordinate_field(Y_dry_mo.c).z, 1)))
+    @test all(0 .<= r.(tas, T_sfc, T_int, z_int, FT(0.05)) .<= 1)
+
+    # Single surface points: which closures define a profile (its shape is
+    # tested in SurfaceFluxes)
+    sfc_local_geometry = Fields.field_values(
+        Fields.local_geometry_field(Fields.level(Y_dry_mo.f, Fields.half)),
+    )[]
+    T_2m(scheme) =
+        SC.surface_state_to_conditions(
+            SC.SurfaceBoundaryOverrides(), scheme, FT(290), sfc_local_geometry,
+            FT(285), FT(1.2), FT(0), FT(0), FT(0), FT(5), FT(0), FT(20),
+            thermo_params, sf_params, surface_temp_params, CA.DryModel(), FT(0),
+        ).T_2m
+    T_2m_mo = T_2m(SC.MoninObukhov(; z0 = FT(0.05)))
+    @test 0 < r(T_2m_mo, FT(290), FT(285), FT(20), FT(0.05)) < 1
+    # Exchange coefficients and prescribed fluxes define no profile: the first
+    # interior level temperature
+    @test T_2m(SC.ExchangeCoefficients(; Cd = FT(1e-3), Ch = FT(1e-3))) == FT(285)
+    @test T_2m(SC.MoninObukhov(; z0 = FT(0.05), shf = FT(10), ustar = FT(0.28))) ==
+          FT(285)
+    @test T_2m(SC.MoninObukhov(; z0 = FT(0.05), θ_flux = FT(8e-3), ustar = FT(0.28))) ==
+          FT(285)
 end

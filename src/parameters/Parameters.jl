@@ -34,6 +34,19 @@ import CloudMicrophysics as CM
 import SurfaceFluxes as SF
 
 """
+    DEFAULT_PARAMS_FILEPATH
+
+Path to `toml/default_parameters.toml`, the ClimaAtmos defaults for
+atmosphere-only parameters.
+
+`AtmosConfig` layers this file over the ClimaParams defaults and under the
+files listed under the `toml` config key. Shared constants (thermodynamics,
+surface fluxes, radiation, planet) stay in ClimaParams.
+"""
+const DEFAULT_PARAMS_FILEPATH =
+    joinpath(pkgdir(Parameters), "toml", "default_parameters.toml")
+
+"""
     AbstractClimaAtmosParameters
 
 Supertype of the top-level ClimaAtmos parameter sets, aliased `ACAP`.
@@ -169,13 +182,10 @@ parameters are in `SGSQuadratureParameters`. `FT` is the float type; `VFT1`, `VF
     `(1 - a)^c` [-].
   - `detr_massflux_vertdiv_coeff`: Coefficient of the mass-flux
     vertical-divergence term in the detrainment closure [-].
-  - `min_area_limiter_scale`: Rate coefficient of the minimum-area limiter in
-    entrainment [1/s].
   - `min_area_limiter_power`: Exponent of the minimum-area limiter [-].
-  - `max_area_limiter_scale`: Rate coefficient of the maximum-area limiter in
-    detrainment [1/s].
   - `max_area_limiter_power`: Exponent of the maximum-area limiter [-].
-  - `cloud_fraction_param_vec`: Data-driven cloud-fraction parameter vector [-].
+  - `cloud_fraction_param_vec`: Data-driven cloud-fraction parameter vector,
+    held as a `Val` type parameter and read through its accessor [-].
   - `sfc_mass_flux_ustar_coeff`: Coefficient `c_u` weighting the
     friction-velocity contribution in the surface mass-flux blend [-].
   - `convective_zi`: Prescribed convective boundary-layer depth `z_i` used in the
@@ -185,6 +195,32 @@ parameters are in `SGSQuadratureParameters`. `FT` is the float type; `VFT1`, `VF
   - `edmfx_updraft_kh_diffusion_factor`: Multiplier `f_j` on the environmental
     eddy diffusivity `K_h` (and `K_h_h`) applied to updraft vertical and
     horizontal scalar diffusion (`1` by default) [-].
+  - `edmf_tail_entr_fraction`: Fraction `f` in `(0, 1]` of the environment's
+    subgrid `(T, q_tot)` distribution, ranked by moist static energy, whose
+    mean the dynamical EDMF entrainment draws (`tail_entrainment_increments`):
+    `1/2` (default) is the upper half, and `1` entrains the environment mean [-].
+  - `edmf_buoyancy_clear_env_weight`: Weight `f_ev ∈ [0, 1]` of the clear part
+    of the environment in the density the updraft buoyancy is referenced to,
+    under 1M microphysics (`set_updraft_reference_density_excess!`): the
+    reference removes the fraction `f_ev (1 − cf⁰)` of the environment cloud
+    condensate and its latent heat, with `cf⁰` the environment cloud fraction
+    of the SGS closure. `1` (default) gives the clear-fraction blend; `0`
+    references the grid-mean density [-].
+  - `entr_subsat_coeff`: Coefficient `c_subsat ≥ 0` of the subsaturation term
+    `(c_subsat / ref_H) max(0, RHʲ - RH⁰ʲ)^p` of the `InvZEntrainment`
+    velocity-scaling prefactor (`subsaturation_entrainment_inv_length`), with
+    `ref_H` the pressure scale height; `0` (default) turns the term off [-].
+  - `entr_subsat_power`: Exponent `p ≥ 1` on the draft–environment
+    relative-humidity contrast `max(0, RHʲ - RH⁰ʲ)` (`2` by default) [-].
+  - `turb_entr_height_scale`: Gaussian height scale `H_t` of the taper
+    `exp(-((z - z_sfc) / H_t)²)` of `turbulent_entrainment`; `0` (default) is
+    no taper [m].
+  - `turb_entr_tke_coeff`: Coefficient `c_e` of the TKE-driven turbulent
+    entrainment `2 c_e √tke / R`, with `R` from `plume_radius`; `0` (default)
+    is off [-].
+  - `pressure_drag_plume_radius_slope`, `pressure_drag_plume_radius_max`: Slope
+    `c_R` [-] and cap `R_max` [m] of the minimum updraft radius
+    `min(c_R (z − z_sfc), R_max)` in `plume_radius`; `0` (default) is off.
 """
 Base.@kwdef struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     max_surface_area::FT
@@ -220,9 +256,7 @@ Base.@kwdef struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     turb_entr_param_vec::VFT2
     entr_mult_limiter_coeff::FT
     detr_massflux_vertdiv_coeff::FT
-    min_area_limiter_scale::FT
     min_area_limiter_power::FT
-    max_area_limiter_scale::FT
     max_area_limiter_power::FT
     cloud_fraction_param_vec::VTF3
     # Surface mass flux closure (`set_edmfx_surface_conditions!`).
@@ -230,6 +264,14 @@ Base.@kwdef struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     convective_zi::FT
     sfc_mass_flux_cap_fraction::FT
     edmfx_updraft_kh_diffusion_factor::FT
+    edmf_tail_entr_fraction::FT
+    edmf_buoyancy_clear_env_weight::FT
+    entr_subsat_coeff::FT
+    entr_subsat_power::FT
+    turb_entr_height_scale::FT
+    turb_entr_tke_coeff::FT
+    pressure_drag_plume_radius_slope::FT
+    pressure_drag_plume_radius_max::FT
 end
 
 """
@@ -304,8 +346,10 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     is the excess reconstruction; `1` treats the species uniform at every node [-].
   - `sgs_precip_incloud_fraction`: Fraction `β_p` of the cell-mean rain and snow
     that is confined to the precipitation shaft of the SGS PDF
-    (`sgs_precip_shaft_threshold`) instead of being
-    spread over all nodes, in `[0, 1]`; default `1`; `0` is the uniform placement [-].
+    (`sgs_precip_shaft_threshold`) instead of being spread over all nodes, in
+    `[0, 1]`; default `1`; `0` is the uniform placement. The placement sets the
+    microphysics rates on the nodes and the terminal velocities of rain and snow
+    (`shaft_weighted_terminal_velocity`) [-].
   - `sgs_precip_overlap_decay`: Per-level shrink factor `f_decay` of the
     maximum-random overlap recursion that diagnoses the precipitation fraction
     `a_p` from the cloud cover above (`set_precip_fraction!`), in `[0, 1]`; `1`
@@ -313,6 +357,13 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
   - `sgs_precip_fraction_floor`: Smallest precipitation fraction `a_p` the
     placement uses, in `(0, 1]`; the default `0.1` keeps the shaft at least
     a tenth of the cell. It must be positive when `sgs_precip_incloud_fraction > 0` [-].
+  - `sgs_cloud_sedimentation_cf_floor`: Lower bound `c_min` on the cloud
+    fraction `c_eff = clamp(CF, c_min, 1)` that concentrates the mean cloud
+    liquid and cloud ice `q` into the in-cloud value `q / c_eff` at which
+    their 1-moment terminal velocities are evaluated
+    (`set_precipitation_velocities!`), in `(0, 1]`. `CF` and `q` are those of
+    the cell or, for `PrognosticEDMFX`, of the environment. The default `1`
+    evaluates the terminal velocities at the mean `q` [-].
   - `Tq_correlation_coefficient`: Correlation between `T'` and `q_tot'` in the
     SGS quadrature, in `[-1, 1]`. Used verbatim by `tq_correlation_model: constant`; the fallback where the variances vanish for
     `tq_correlation_model: diagnosed` [-].
@@ -339,6 +390,11 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
   - `cloud_fraction_sigma_abs`: Absolute floor `σ_abs` on the cloud-fraction
     width (`_sgs_augmented_sigma`) and on the updraft cover width
     (`_updraft_cloud_fraction`) [kg/kg].
+  - `cloud_fraction_eps_rel`: Floor `ε_rel ≥ 0` on the cloud-fraction width as
+    a fraction of the subsaturation deficit `δ_sub = max(0, −μ_S)`,
+    `σ_aug = √((α σ_S)² + (ε_rel δ_sub)² + σ_abs²)` (`_sgs_augmented_sigma`):
+    cloud cover of order one in subsaturated air takes condensate of order
+    `ε_rel δ_sub`. The default is `0.05`; `0` leaves the absolute floor alone [-].
   - `sgs_cloud_species_constant_timescales`: Switch for the 1M scheme. A
     positive value makes the Damköhler factor of the variance fidelity
     (`sgs_microphysics_relaxation_time`) and the cloud-species flux blend
@@ -346,6 +402,18 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     `condensation_evaporation_timescale` and
     `sublimation_deposition_timescale`; `0` (default) uses the per-cell
     relaxation times of the 1M processes (`cloud_species_relaxation_time`) [-].
+  - `sgs_env_autoconversion_updraft_velocity_weight`: Weight `c_w` of the
+    area-weighted mean updraft velocity in the vertical velocity at which the
+    `Kessler1M` rain autoconversion of the `PrognosticEDMFX` environment is
+    evaluated for condensate detrained from updrafts
+    (`env_autoconversion_velocity`). With this weight and
+    `sgs_env_autoconversion_detrained_velocity` both `0` (default), the
+    autoconversion is evaluated at the environment vertical velocity [-].
+  - `sgs_env_autoconversion_detrained_velocity`: Velocity `w_d` added to the
+    weighted updraft velocity in `env_autoconversion_velocity`, for detrained
+    condensate that has outlived its drafts; `0` by default [m/s]. This
+    velocity and `c_w` act relative to the `Kessler1M` velocity scale
+    `rain_autoconversion_velocity_scale`.
   - `cloud_condensate_relative_variance_floor`: Relative variance of an
     unresolved, unit-mean in-cloud condensate inhomogeneity that multiplies the
     truncated-Gaussian in-cloud distribution in the radiative
@@ -372,6 +440,7 @@ Base.@kwdef struct SGSQuadratureParameters{FT} <: ASQP
     sgs_precip_incloud_fraction::FT
     sgs_precip_overlap_decay::FT
     sgs_precip_fraction_floor::FT
+    sgs_cloud_sedimentation_cf_floor::FT
     Tq_correlation_coefficient::FT
     cloud_fraction_steepness_scale::FT
     condensation_evaporation_timescale::FT
@@ -380,7 +449,10 @@ Base.@kwdef struct SGSQuadratureParameters{FT} <: ASQP
     sgs_fidelity_updraft_coeff::FT
     sgs_fidelity_updraft_min::FT
     cloud_fraction_sigma_abs::FT
+    cloud_fraction_eps_rel::FT
     sgs_cloud_species_constant_timescales::FT
+    sgs_env_autoconversion_updraft_velocity_weight::FT
+    sgs_env_autoconversion_detrained_velocity::FT
     cloud_condensate_relative_variance_floor::FT
 end
 
@@ -496,6 +568,8 @@ nonlinear drag. Loaded only when the scheme is enabled.
   - `α_smoothing`: Preprocessing smoothing scale as a fraction of the model grid
     spacing, `L = α · Δx`, used by `compute_OGW_info` (both `raw_topo_online` and
     offline artifact generation) [-].
+  - `a_tofd`: Amplitude of the Beljaars (2004) turbulent orographic form drag
+    (TOFD) relative to the IFS; `1` reproduces the IFS and `0` disables TOFD [-].
 """
 Base.@kwdef struct OrographicGravityWaveParameters{FT} <: AGWP
     γ::FT                    # mountain_height_width_exponent: L ∝ h^γ (equation 14, paper suggests γ ≈ 0.4)
@@ -508,6 +582,7 @@ Base.@kwdef struct OrographicGravityWaveParameters{FT} <: AGWP
     a1::FT                   # nonlinear_drag_coefficient: a_1 = 3.0, coefficient for nonpropagating (blocked) drag
     Fr_crit::FT              # critical_froude_number: Fr_crit = 0.7, critical Froude number h̃_c = Fr_crit
     α_smoothing::FT          # smoothing_scale_fraction: preprocessing smoothing scale L = α·Δx (used by compute_OGW_info)
+    a_tofd::FT               # tofd_coefficient: amplitude of Beljaars (2004) turbulent orographic form drag relative to the IFS (1 = IFS, 0 disables)
 end
 
 # Physical/tuning parameters for the Beres (2004) convective gravity-wave source.
@@ -588,10 +663,11 @@ accessors generated at the bottom of this module, e.g.
     `cloud_liquid_formation` and `cloud_ice_formation` are nulled when
     `implicit_microphysics: true`. `nothing` outside 1M configurations.
   - `microphysics_1m_implicit_params`: 1-moment parameters with only
-    `cloud_liquid_formation` and `cloud_ice_formation` enabled (everything
-    else `nothing`), consumed by a second CM BMT call to isolate the
-    implicit condensation / sublimation tendency. `nothing` outside 1M
-    configurations.
+    `cloud_liquid_formation`, `cloud_ice_formation`,
+    `rain_condensation_evaporation`, and `snow_deposition_sublimation`
+    enabled (everything else `nothing`), consumed by a second CM BMT call
+    to isolate the implicit condensation / sublimation tendency. `nothing`
+    outside 1M configurations.
   - `microphysics_2m_params`: `CloudMicrophysics` 2-moment warm-rain parameters,
     or `nothing`.
   - `microphysics_2mp3_params`: `CloudMicrophysics` 2-moment plus P3-ice
@@ -760,8 +836,11 @@ for var in fieldnames(TCPS)
     @eval $var(ps::ACAP) = $var(turbconv_params(ps))
 end
 for fn in fieldnames(TCPS)
+    fn == :cloud_fraction_param_vec && continue
     @eval $(fn)(ps::ATCP) = ps.$(fn)
 end
+cloud_fraction_param_vec(ps::ATCP) = val_parameter(ps.cloud_fraction_param_vec)
+val_parameter(::Val{x}) where {x} = x
 
 # Forward SGS quadrature parameters in the same way.
 const SQPS = SGSQuadratureParameters

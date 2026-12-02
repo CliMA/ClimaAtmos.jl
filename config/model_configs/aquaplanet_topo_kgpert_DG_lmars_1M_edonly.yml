@@ -28,7 +28,6 @@ implicit_diffusion: true
 edmfx_sgs_diffusive_flux: true
 edmfx_sgs_horizontal_diffusive_flux: true
 edmfx_horizontal_diffusion: true
-toml: ["toml/prognostic_edmfx.toml"]
 microphysics_model: "1M"
 use_sgs_quadrature: true
 initial_condition: "WeatherModel"

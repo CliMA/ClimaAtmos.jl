@@ -60,8 +60,10 @@ its flux:
 
 Only the diffusive (intra-subdomain) piece of the Favre-averaged buoyancy
 flux enters this budget. The coherent (mass-flux) piece
-`Σ_m ρa^m (w^m - w) b^m` powers the inter-subdomain (coherent) kinetic energy
-through the buoyancy term of the subdomain momentum equations, which the
+`Σ_m ρa^m (w^m - w) b^m`, together with the work of the updraft–environment
+force pair of `set_updraft_reference_density_excess!` where that is active,
+powers the inter-subdomain (coherent) kinetic energy through the buoyancy
+term of the subdomain momentum equations, which the
 prognostic subdomain velocities already carry; adding it here would
 double-count buoyancy production and spuriously inflate K near cloud tops
 with active drafts.
@@ -79,18 +81,21 @@ function edmfx_tke_sources!(Yₜ, Y, p)
         α_d = CAP.pressure_normalmode_drag_coeff(turbconv_params)
         a_min = CAP.min_area(turbconv_params)
         a_max = CAP.max_area(turbconv_params)
+        c_R = CAP.pressure_drag_plume_radius_slope(turbconv_params)
+        R_max = CAP.pressure_drag_plume_radius_max(turbconv_params)
         scale_height = CAP.R_d(p.params) * CAP.T_surf_ref(p.params) / CAP.grav(p.params)
         entr_detr_buoy_inv_tau_max = CAP.entr_detr_buoy_inv_tau_max(turbconv_params)
         detr_model = edmfx_model.detr_model
         (;
             ᶜρʲs,
             ᶜρ_diffʲs,
-            ᶜarea_bounding_entr_detrʲs,
             ᶜuʲs,
             ᶠu³ʲs,
             ᶜu⁰,
         ) = p.precomputed
         (; ᶠgradᵥ_ᶜΦ) = p.core
+        ᶜz = Fields.coordinate_field(Y.c).z
+        z_sfc = Fields.level(Fields.coordinate_field(Y.f).z, Fields.half)
         ᶜlg = Fields.local_geometry_field(Y.c)
         ᶠlg = Fields.local_geometry_field(Y.f)
         FT = Spaces.undertype(axes(Y.c))
@@ -100,36 +105,34 @@ function edmfx_tke_sources!(Yₜ, Y, p)
 
         DataLayouts.foreach_column(
             Yₜ.c, Y.c, ᶜu, ᶠbuoygrad, ᶠK_h, ᶠK_u,
-            ᶜρʲs, ᶜρ_diffʲs, ᶜarea_bounding_entr_detrʲs, ᶜuʲs, ᶠu³ʲs, ᶜu⁰,
-            ᶠgradᵥ_ᶜΦ, ᶜlg, ᶠlg,
+            ᶜρʲs, ᶜρ_diffʲs, ᶜuʲs, ᶠu³ʲs, ᶜu⁰,
+            ᶠgradᵥ_ᶜΦ, ᶜz, z_sfc, ᶜlg, ᶠlg,
         ) do Yₜc, Yc, ᶜu, ᶠbuoygrad, ᶠK_h, ᶠK_u,
-        ᶜρʲs, ᶜρ_diffʲs, ᶜarea_bounding_entr_detrʲs, ᶜuʲs, ᶠu³ʲs, ᶜu⁰,
-        ᶠgradᵥ_ᶜΦ, ᶜlg, ᶠlg
+        ᶜρʲs, ᶜρ_diffʲs, ᶜuʲs, ᶠu³ʲs, ᶜu⁰,
+        ᶠgradᵥ_ᶜΦ, ᶜz, z_sfc, ᶜlg, ᶠlg
             add_shear_buoyancy_tke_sources!(Yₜc, Yc, ᶜu, ᶠbuoygrad, ᶠK_h, ᶠK_u)
             # Pressure-drag return-to-isotropy for every updraft, then the
             # entrainment/detrainment shear-mixing source for every updraft
             ᶜa⁰_col = @. a⁰(Yc.sgsʲs, ᶜρʲs, turbconv_model)
-            edmfx_model.nh_pressure && unrolled_foreach(draft_indices) do j
-                @inline
+            edmfx_model.nh_pressure && for j in draft_indices
                 ᶜρa_dragʲ = Yc.sgsʲs.:($j).ρa
                 ᶜa_dragʲ = @. draft_area(ᶜρa_dragʲ, ᶜρʲs.:($$j))
                 ᶜΔw_dragʲ = @. get_physical_w(ᶜuʲs.:($$j) - ᶜu⁰, ᶜlg)
-                ᶜdrag_coeff = @. lazy(
+                ᶜdrag_coeff = @inline @. lazy(
                     pressure_drag_coefficient(
                         α_d, scale_height, ᶜa_dragʲ, ᶜa⁰_col, a_min, a_max,
+                        ᶜz, z_sfc, c_R, R_max,
                     ),
                 )
                 @. Yₜc.ρtke +=
                     ᶜρa_dragʲ * ᶜa⁰_col * ᶜdrag_coeff * abs(ᶜΔw_dragʲ)^3
-                return nothing
             end
-            unrolled_foreach(draft_indices) do j
-                @inline
+            for j in draft_indices
                 ᶜρaʲ = Yc.sgsʲs.:($j).ρa
                 ᶜρʲ = ᶜρʲs.:($j)
                 ᶜaʲ = @. draft_area(ᶜρaʲ, ᶜρʲ)
                 ᶜΔw = @. get_physical_w(ᶜuʲs.:($$j) - ᶜu⁰, ᶜlg)
-                ᶜbuoy_inv_time_scale = @. lazy(
+                ᶜbuoy_inv_time_scale = @inline @. lazy(
                     ᶜinterp(
                         detr_buoy_inv_time_scale(
                             get_physical_w(ᶠu³ʲs.:($$j), ᶠlg),
@@ -151,14 +154,11 @@ function edmfx_tke_sources!(Yₜ, Y, p)
                         ᶜρaʲ,
                         ᶜbuoy_inv_time_scale,
                         ᶜdivᵥ(ᶠbottom_bias_zero_bot(ᶜρaʲ) * ᶠu³ʲs.:($$j)),
-                        ᶜarea_bounding_entr_detrʲs.:($$j),
                         detr_model,
                     ),
                 )
                 @. Yₜc.ρtke += half_FT * ᶜdetr * ᶜρaʲ * ᶜΔw^2
-                return nothing
             end
-            return nothing
         end
     else
         DataLayouts.foreach_column(

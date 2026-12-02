@@ -109,9 +109,9 @@ use_dynamic_krylov_rtol:
   value: false
 max_newton_iters_ode:
   help: "Maximum number of Newton's method iterations (only for ODE algorithms that use Newton's method)."
-  value: 1
+  value: 2
 ode_algo:
-  help: "ODE algorithm [`ARS343` (default), `SSP333`, `IMKG343a`, etc.]"
+  help: "ODE algorithm [`ARS343` (default), `ARS222`, `SSP333`, `IMKG343a`, etc.]. The explicit tableau of `ARS222` amplifies undamped oscillatory modes (`|R(iy)| > 1`), so it suits 1D column setups (which have no horizontal modes) and 3D configurations whose horizontal damping per step is strong, such as `amip_target.yml` and the aquaplanet setups that select it."
   value: "ARS343"
 krylov_rtol:
   help: "Relative tolerance of the Krylov method (only for ClimaTimeSteppers.jl; only used if `use_krylov_method` is `true`)"
@@ -138,8 +138,8 @@ update_cache_every:
   help: "Frequency at which `set_precomputed_quantities!` is called by ClimaTimeSteppers [`stage` (default), `step`]"
   value: "stage"
 update_constrain_state_every:
-  help: "Frequency at which `constrain_state!` is called by ClimaTimeSteppers [`step` (default), `stage`, `dss`]"
-  value: "step"
+  help: "Frequency at which `constrain_state!` is called by ClimaTimeSteppers [`stage` (default), `step`, `dss`]."
+  value: "stage"
 debug_jacobian:
   help: "Whether to print summary information about the Jacobian matrix, including comparisons of different algorithms evaluated on the first column of the final state against the exact Jacobian [`true`, `false` (default)]"
   value: false
@@ -182,6 +182,9 @@ add_isothermal_boundary_layer:
   value: true
 aerosol_radiation:
   help: "Use aerosols in radiation [`false` (default)]"
+  value: false
+aerosol_radiation_nd:
+  help: "Diagnose liquid cloud droplet number concentration from prescribed submicron aerosols in radiation [`false` (default), `true`]"
   value: false
 config:
   help: "Spatial configuration [`sphere` (default), `column`, `box`, `plane`]"
@@ -279,6 +282,9 @@ dt_save_state_to_disk:
 microphysics_model:
   help: "Microphysics model [`dry` (default), `0M`, `1M`, `2M`, `2MP3`]"
   value: "dry"
+precipitation_evaporation_0m:
+  help: "Below-cloud evaporation of the precipitation flux for 0M microphysics [`Kessler`, ~ (default)]. Reads the `precipitation_evaporation_*` parameters (ClimaParams defaults unless set in the parameter TOML); `precipitation_evaporation_coefficient` must be positive."
+  value: ~
 divergence_damping_factor:
   help: "Divergence damping factor"
   value: 5.0
@@ -292,7 +298,7 @@ surface_setup:
   help: "Surface flux scheme [`DefaultExchangeCoefficients` (default), `DefaultMoninObukhov`, `PrescribedSurface`]"
   value: "DefaultExchangeCoefficients"
 initial_condition:
-  help: "Selects the simulation case/setup. Global/idealized options: `DryBaroclinicWave`, `MoistBaroclinicWave`, `ConstantBuoyancyFrequencyProfile`, `DecayingProfile` (default), `IsothermalProfile`, `Bomex`, `DryDensityCurrentProfile`, `RisingThermalBubbleProfile`, `ISDAC`, or a NetCDF file path (see docs). Externally-driven single-column cases: `GCM`, `ARMVARANAL`, `ForcingFromFile`, `ReanalysisTimeVarying`."
+  help: "Selects the simulation case/setup. Global/idealized options: `DryBaroclinicWave`, `MoistBaroclinicWave`, `ConstantBuoyancyFrequencyProfile`, `DecayingProfile` (default), `IsothermalProfile`, `Bomex`, `DryDensityCurrentProfile`, `RisingThermalBubbleProfile`, `ISDAC`, `MPACE`, or a NetCDF file path (see docs). Externally-driven single-column cases: `GCM`, `ARMVARANAL`, `ForcingFromFile`, `ReanalysisTimeVarying`."
   value: "DecayingProfile"
 perturb_initstate:
   help: "Add a perturbation to the initial condition [`false`, `true` (default)]"
@@ -313,7 +319,7 @@ vertical_water_borrowing_species:
   help: "Tracers to which the vertical water borrowing limiter is applied when using `tracer_nonnegativity_method: vertical_water_borrowing`. A single threshold (0.0) applies uniformly to all selected tracers. Omitted or `~` (null): apply to all tracers (ρq_tot, ρq_lcl, ρq_rai, etc., as present). Empty list `[]`: apply to no tracers. Specific names: use a string (e.g. `ρq_tot`) or list of strings (e.g. `[\"ρq_tot\"]`, `[\"ρq_tot\", \"ρq_lcl\"]`) — only those tracers get the limiter; names must match the state (e.g. ρq_tot, ρq_lcl, ρq_rai, ρq_icl, ρq_sno)."
   value: ~
 cloud_model:
-  help: "Cloud model [`grid_scale`, `quadrature` (default), `MLCloud`]"
+  help: "Cloud model [`grid_scale`, `quadrature` (default), `MLCloud`]. `MLCloud` needs Flux to be loaded (`import Flux`)."
   value: "quadrature"
 cloud_nn_architecture:
   help: "Cloud neural network architecture to use when `cloud_model` is set to `MLCloud` [`arch_2layers_8nodes.jld2` (default), etc.]"
@@ -346,11 +352,11 @@ microphysics_n_substeps_quadrature:
   help: "Number of susbteps for time averaging bulk microphysics tendencies with subgrid-scale quadrature. Default: 2"
   value: 2
 cloud_liquid_terminal_velocity:
-  help: "Cloud liquid sedimentation velocity for 1M microphysics [`Fixed` (default), `Stokes`]"
-  value: "Fixed"
+  help: "Cloud liquid sedimentation velocity for 1M microphysics [`Fixed`, `Stokes` (default)]"
+  value: "Stokes"
 cloud_ice_terminal_velocity:
-  help: "Cloud ice sedimentation velocity for 1M microphysics [`Fixed` (default), `Chen2022` (Chen et al. 2022 small ice)]"
-  value: "Fixed"
+  help: "Cloud ice sedimentation velocity for 1M microphysics [`Fixed`, `Chen2022` (default, Chen et al. 2022 small ice)]"
+  value: "Chen2022"
 rain_terminal_velocity:
   help: "Rain sedimentation velocity for 1M microphysics [`Fixed`, `Blk1M` (1-moment power law), `Chen2022` (default, Chen et al. 2022 rain)]"
   value: "Chen2022"
@@ -379,7 +385,7 @@ rain_condensation_evaporation:
   help: "Rain condensation/evaporation option for 1M microphysics [`RainEvaporation` (default), ~]"
   value: "RainEvaporation"
 snow_deposition_sublimation:
-  help: "Snow sublimation/deposition option for 1M microphysics [`DepositionAndSublimation` (default), `SublimationOnly`, ~]"
+  help: "Snow sublimation/deposition option for 1M microphysics [`DepositionAndSublimation` (default), `DepositionWithoutCloudCondensate` (no deposition where cloud liquid or cloud ice is present), `SublimationOnly`, ~]"
   value: "DepositionAndSublimation"
 snow_melt:
   help: "Snow melting option for 1M microphysics [`SnowMelt` (default), ~]"
@@ -407,13 +413,13 @@ viscous_sponge:
   help: "Viscous sponge [`true`, `false` (default)]"
   value: false
 tracer_upwinding:
-  help: "Tracer upwinding mode [`none`, `first_order` , `third_order`, `vanleer_limiter` (default)]"
+  help: "Upwinding mode for passive tracers; prognostic `ρtke` uses implicit `first_order` upwind, and the sedimenting microphysics species follow `energy_humidity_upwinding` [`none`, `first_order`, `third_order`, `vanleer_limiter` (default)]"
   value: vanleer_limiter
-energy_q_tot_upwinding:
-  help: "Energy upwinding mode [`none`, `first_order` , `third_order`, `vanleer_limiter` (default)]"
+energy_humidity_upwinding:
+  help: "Upwinding mode for energy, total water, and (with non-equilibrium microphysics) the sedimenting microphysics species [`none`, `first_order`, `third_order`, `vanleer_limiter` (default)], applied in the Newton residual. The Jacobian keeps these transports central, so `n` Newton iterations give a truncated backward-Euler series: with `first_order` and the default 2 iterations, the stage is stable and positive for grid-mean Courant numbers `dtγ·|w|/Δz ≤ 1/2`, and positivity degrades roughly as `1/n` with more iterations. `third_order` is linear and unlimited (not positive or monotone on sharp fronts); `none` is central (neither positive nor monotone)."
   value: vanleer_limiter
 orographic_gravity_wave:
-  help: "Orographic drag on horizontal mean flow [`nothing` (default), `gfdl_restart`, `raw_topo` (load preprocessed artifact), `raw_topo_online` (run preprocessing at initialization), `linear` (test path)]"
+  help: "Orographic drag on horizontal mean flow [`nothing` (default), `gfdl_restart`, `raw_topo` (load preprocessed artifact), `raw_topo_online` (run preprocessing at initialization)]"
   value: ~
 non_orographic_gravity_wave:
   help: "Apply parameterization for convective gravity wave forcing on horizontal mean flow [`false` (default), `true`]"
@@ -469,7 +475,7 @@ toml:
   value: []
 strict_params:
   help: "Raise an error if any overridden parameters are unused."
-  value: true
+  value: false
 strict_config:
   help: "If true, raise an error (instead of a warning) when the configuration contains keys that are not part of the default configuration. [`true`, `false` (default)]"
   value: false
@@ -486,8 +492,8 @@ implicit_diffusion:
   help: "Whether to treat the vertical diffusion tendency implicitly [`false` (default), `true`]"
   value: false
 approximate_linear_solve_iters:
-  help: "Number of iterations for the approximate linear solve (used when `implicit_diffusion` is true)"
-  value: 1
+  help: "Number of iterations for the approximate linear solve (used when `implicit_diffusion` is true, the configuration is moist, or prognostic `ρtke` is active)"
+  value: 2
 output_default_diagnostics:
   help: "Output the default diagnostics associated to the selected atmospheric model"
   value: true
@@ -562,11 +568,11 @@ edmfx_entr_model:
 edmfx_detr_model:
   help: "Eddy-diffusivity mass-flux detrainment closure. Only consulted by `prognostic_edmfx`. This is a placeholder for new detrainment models. For now only supports `Generalized`. [`Generalized` (default)]"
   value: "Generalized"
-edmfx_mse_q_tot_upwinding:
-  help: "Eddy-diffusivity mass-flux upwinding mode [`none`, `first_order` (default), `third_order`]"
+edmfx_mse_humidity_upwinding:
+  help: "Eddy-diffusivity mass-flux upwinding mode for updraft moist static energy, total water, and condensate masses and numbers [`none`, `first_order` (default)]. Only `first_order` keeps the updraft condensates and number concentrations nonnegative."
   value: first_order
 edmfx_tracer_upwinding:
-  help: "Eddy-diffusivity mass-flux tracer upwinding mode [`none`, `first_order` (default)]"
+  help: "Eddy-diffusivity mass-flux upwinding mode for passive updraft tracers; updraft water species follow `edmfx_mse_humidity_upwinding` [`none`, `first_order` (default)]"
   value: first_order
 edmfx_sgsflux_upwinding:
   help: "Eddy-diffusivity mass-flux subgrid-scale mass flux upwinding mode [`none` (default), `first_order`, `third_order`]"
@@ -580,9 +586,6 @@ edmfx_sgs_diffusive_flux:
 edmfx_sgs_horizontal_diffusive_flux:
   help: "If set to true, it switches on the horizontal component of the EDMFX SGS diffusive flux. Intended for high-resolution runs.  [`true`, `false` (default)]"
   value: false
-edmfx_updraft_picard_rounds:
-  help: "Number of velocity ↔ buoyancy-affecting-tracers Picard rounds inside `initialize_implicit_stage_problem!` before the final u₃/ρa analytic solves. `0` reproduces the single-pass behavior.  [non-negative integer; default `2`]"
-  value: 2
 updraft_number:
   help: "Sets the number of updrafts for the eddy-diffusivity mass-flux scheme"
   value: 1

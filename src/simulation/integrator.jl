@@ -1,6 +1,7 @@
 import ClimaTimeSteppers as CTS
 import ClimaUtilities.TimeManager: ITime
 import LinearAlgebra
+import StaticArrays: SVector
 
 #####
 ##### ODE integrator construction. Takes typed inputs only, the YAML-shaped
@@ -50,9 +51,10 @@ Return the dt the 1M bulk-tendency averager should use at `cache!` time. The
 """
     imex_gamma(ode_algo)
 
-Return the single-γ DIRK diagonal of `ode_algo`'s implicit Butcher tableau, or
-`nothing` when the scheme isn't a single-γ IMEX ARK (fully explicit, or
-variable-γ ESDIRK). The explicit first-stage zero on the `a_imp` diagonal is
+Return the single-`γ` DIRK diagonal of `ode_algo`'s implicit Butcher tableau, or
+`nothing` when `ode_algo` is not a single-`γ` `IMEXAlgorithm` with at least one
+implicit stage (`build_cache` rejects an `IMEXAlgorithm` that has a non-zero
+implicit diagonal with non-uniform `γ`). Explicit zero-diagonal stages are
 skipped. Used by `build_cache` to resolve `dtγ` and the microphysics averaging
 window.
 """
@@ -63,6 +65,47 @@ function imex_gamma(alg::CTS.IMEXAlgorithm)
     isempty(nonzero_diags) && return nothing
     γ = first(nonzero_diags)
     all(x -> x ≈ γ, nonzero_diags) ? γ : nothing
+end
+
+"""
+    imex_b_imp_stages(ode_algo, ::Type{FT}) where {FT}
+
+Return `(b_imp_stages, n_imp_stages)`: a fixed-size `SVector{8, FT}` containing
+the implicit Butcher tableau stage weights `FT(b_imp[i])` for every implicit stage
+`i` (`a_imp[i, i] ≠ 0`) of `ode_algo` padded with zeros, and the count `n_imp_stages::Int`
+of implicit stages. Returns `(zero(SVector{8, FT}), 0)` when `ode_algo` is not
+an `IMEXAlgorithm` or has no Newton method. Used by `build_cache` to accumulate stage-weighted surface
+precipitation fluxes across implicit stages with a solver-invariant scratch layout.
+
+A stage with `a_imp[i, i] == 0` and `b_imp[i] ≠ 0` (the first stage of the
+`SSP` tableaus) evaluates its implicit tendency explicitly, so it is not
+sampled by `accumulate_stage_precipitation_surface_fluxes!`. Its weight is
+redistributed over the sampled stages in proportion to their own weights, so the
+diagnosed flux keeps the step's total weight, and a warning names the
+approximation.
+"""
+imex_b_imp_stages(_, ::Type{FT}) where {FT} = (zero(SVector{8, FT}), 0)
+function imex_b_imp_stages(alg::CTS.IMEXAlgorithm, ::Type{FT}) where {FT}
+    # The accumulator evaluates F(U*) directly at each Newton-solved stage
+    # value, so it does not depend on how the Jacobian is updated or how the
+    # linear system is solved; it only needs implicit stages.
+    isnothing(alg.newtons_method) && return (zero(SVector{8, FT}), 0)
+    a = alg.tableau.a_imp.coeffs
+    b = alg.tableau.b_imp.coeffs
+    s = size(a, 1)
+    sampled = [i for i in 1:s if !iszero(a[i, i])]
+    unsampled_weight = sum(FT(b[i]) for i in 1:s if iszero(a[i, i]); init = zero(FT))
+    sampled_weight = sum(FT(b[i]) for i in sampled; init = zero(FT))
+    if !iszero(unsampled_weight) && !iszero(sampled_weight)
+        @warn "$(nameof(typeof(alg.name))) weights an explicit-diagonal stage \
+               with b_imp = $unsampled_weight; the surface precipitation \
+               diagnostic redistributes this weight over the implicit stages."
+    end
+    scale =
+        iszero(sampled_weight) ? one(FT) :
+        (sampled_weight + unsampled_weight) / sampled_weight
+    b_imp = [scale * FT(b[i]) for i in sampled]
+    return (pad_b_imp_stages(b_imp, FT), length(b_imp))
 end
 
 """
@@ -203,7 +246,8 @@ end
 Map a YAML frequency string (`"stage"`, `"step"`, `"dss"`) to the matching
 ClimaTimeSteppers `UpdateSignalHandler` for `ClimaODEFunction`'s
 `update_constrain_state` field. `"dss"` fires `constrain_state!` at every
-`dss!` site (including pre-implicit and post-`initialize_imp!` DSSes).
+`dss!` site (including the pre-implicit DSS and, when `initialize_imp!` is
+registered, the DSS after it; see `initialize_implicit_stage_hook`).
 """
 function update_constrain_state_signal_handler(freq_str)
     if freq_str == "stage"
@@ -226,13 +270,14 @@ end
 
 Assemble the positional arguments and keyword arguments for `ClimaTimeSteppers.init`.
 
-Wires the tendency functions into a `ClimaODEFunction`: the explicit and limited
-tendencies, the implicit tendency with its Jacobian (both replaced by a single fully
-explicit tendency when `prescribed_flow` is set, so that sound waves are not treated
-implicitly), the post-implicit upwinding correction (skipped when energy and total water
-are not upwinded), the cache and implicit-cache updates, the limiter, the DSS, and the
-state constraints. The cache and constraint update frequencies come from
-`update_cache_signal_handler` and `update_constrain_state_signal_handler`.
+Passes the tendency and stage hooks to a `ClimaODEFunction`: the explicit and
+limited tendencies, the implicit tendency with its Jacobian (both replaced by
+`fully_explicit_tendency!` when `prescribed_flow` is set, so sound waves are not
+treated implicitly), the implicit-stage initializer
+(`initialize_implicit_stage_hook`), the cache and implicit-cache updates,
+the limiter, DSS, and the state constraints. The cache and constraint update
+frequencies come from `update_cache_signal_handler` and
+`update_constrain_state_signal_handler`.
 
 # Returns
 
@@ -245,6 +290,29 @@ function args_integrator(Y, p, tspan, ode_algo, callback,
     verbose = false,
 )
     (; atmos) = p
+    if !(atmos.microphysics_model isa DryModel)
+        (; energy_humidity_upwinding, tracer_upwinding) = atmos.numerics
+        if !isempty(sedimenting_tracer_names(Y)) &&
+           energy_humidity_upwinding != tracer_upwinding
+            @info(
+                "Sedimenting microphysics species follow \
+                 `energy_humidity_upwinding` ($(energy_humidity_upwinding)); \
+                 `tracer_upwinding` ($(tracer_upwinding)) applies to the \
+                 passive tracers."
+            )
+        end
+        (; edmfx_mse_humidity_upwinding, edmfx_tracer_upwinding) = atmos.numerics
+        if atmos.turbconv_model isa PrognosticEDMFX &&
+           !isempty(sedimenting_sgs_tracer_names(Y)) &&
+           edmfx_mse_humidity_upwinding != edmfx_tracer_upwinding
+            @info(
+                "Updraft microphysics species follow \
+                 `edmfx_mse_humidity_upwinding` ($(edmfx_mse_humidity_upwinding)); \
+                 `edmfx_tracer_upwinding` ($(edmfx_tracer_upwinding)) applies \
+                 to the passive updraft tracers."
+            )
+        end
+    end
     @timed_log verbose "Built tendency function" begin
         if isnothing(prescribed_flow)
 
@@ -257,7 +325,7 @@ function args_integrator(Y, p, tspan, ode_algo, callback,
                 ),
                 Wfact = update_jacobian!,
             )
-            cache_imp! = set_implicit_precomputed_quantities!
+            cache_imp! = set_implicit_precomputed_quantities_deferred!
         else
             # `prescribed_flow` is an experimental case where the flow is prescribed,
             # so implicit tendencies are treated explicitly to avoid treatment of sound waves
@@ -265,22 +333,16 @@ function args_integrator(Y, p, tspan, ode_algo, callback,
             T_imp! = nothing
             cache_imp! = nothing
         end
-        # Only wire `T_post_imp!` when the upwind correction is nontrivial;
-        # otherwise `nothing` so CTS skips the post-Newton path (including
-        # its `cache_imp!` refresh) at every implicit stage.
-        T_post_imp! =
-            (isnothing(T_imp!) || atmos.numerics.energy_q_tot_upwinding == Val(:none)) ?
-            nothing : correct_implicit_advection_tendency!
         tendency_function = CTS.ClimaODEFunction(;
-            T_exp_T_lim!, T_imp!, T_post_imp!,
-            cache! = set_precomputed_quantities!, cache_imp!,
+            T_exp_T_lim!, T_imp!,
+            cache! = set_precomputed_quantities_deferred!, cache_imp!,
             lim! = limiters_func!,
             dss!, constrain_state!,
             update_cache = update_cache_signal_handler(update_cache_every),
             update_constrain_state = update_constrain_state_signal_handler(
                 update_constrain_state_every,
             ),
-            initialize_imp! = initialize_implicit_stage_problem!,
+            initialize_imp! = initialize_implicit_stage_hook(p),
         )
     end
     problem = CTS.ODEProblem(tendency_function, Y, tspan, p)

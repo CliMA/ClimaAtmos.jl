@@ -1,8 +1,6 @@
 import ClimaCore: InputOutput, Fields
 import ClimaComms
 import OrderedCollections
-# Bare name for `parse_file`, which evaluates printed `OrderedDict`s in `Main`.
-import OrderedCollections: OrderedDict
 import PrettyTables
 import Test: @testset, @test, @test_broken
 
@@ -392,7 +390,7 @@ function reproducibility_results(
     data_file_computed::String,
     n::Int = 10,
     name::String,
-    save_dir::String = "/resnick/scratch/esm/slurm-buildkite/climaatmos-main",
+    save_dir::String = "/resnick/scratch/esm/slurm-buildkite-teja/climaatmos-main",  # TEMPORARY: using slurm-buildkite-teja while there are cluster issues
     ref_counter_PR::Int = read_ref_counter(
         joinpath(@__DIR__, "ref_counter.jl"),
     ),
@@ -473,7 +471,7 @@ function export_reproducibility_results(
     comms_ctx::ClimaComms.AbstractCommsContext;
     job_id::String,
     computed_dir::String,
-    save_dir::String = "/resnick/scratch/esm/slurm-buildkite/climaatmos-main",
+    save_dir::String = "/resnick/scratch/esm/slurm-buildkite-teja/climaatmos-main",  # TEMPORARY: using slurm-buildkite-teja while there are cluster issues
     name::String = "Y",
     reference_filename = "prog_state.hdf5",
     computed_filename = "prog_state.hdf5",

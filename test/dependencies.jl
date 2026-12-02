@@ -29,12 +29,14 @@ atmos_uuid = Pkg.project().dependencies["ClimaAtmos"]
 direct_dependencies =
     keys(Pkg.dependencies(identity, atmos_uuid).dependencies) |> Set
 
-# julia-downgrade-compat (v2.7.0+) promotes the test-only [extras] into [deps] so
-# that Pkg.test cannot re-resolve away the minimized versions, which makes them
-# show up as direct dependencies of ClimaAtmos. This test cannot say anything
-# useful about such a rewritten Project.toml, so skip it in the downgrade job.
+# Some CI jobs rewrite Project.toml before testing, which adds direct
+# dependencies that ClimaAtmos does not declare: julia-downgrade-compat (v2.7.0+)
+# promotes the test-only [extras] into [deps] so that Pkg.test cannot re-resolve
+# away the minimized versions, and the downstream jobs of test-groups.yml
+# `Pkg.develop` the calling package. This test cannot say anything useful about
+# such a rewritten Project.toml, so those jobs set CLIMAATMOS_SKIP_DEPS_TESTS.
 # Regular CI still runs it against an unmodified Project.toml.
-skip_test = get(ENV, "CLIMAATMOS_DOWNGRADE_CI", "false") == "true"
+skip_test = get(ENV, "CLIMAATMOS_SKIP_DEPS_TESTS", "false") == "true"
 
 known_dependencies = Set([
     # Adapt is used to move the AtmosCache to CPU for checkpointing
@@ -52,11 +54,10 @@ known_dependencies = Set([
     "ClimaUtilities",
     "CloudMicrophysics",
     "Dates",
-    "Flux", # for machine learning based parameterizations
     "ForwardDiff", # for automatic differentiation in the implicit solver
     "Insolation",
     "Interpolations",
-    "JLD2", # for loading Flux models
+    "JLD2", # for loading Flux models in the ClimaAtmosFlux extension
     "LazyBroadcast", # for https://github.com/CliMA/ClimaAtmos.jl/issues/3594
     "LazyArtifacts",
     "LinearAlgebra",

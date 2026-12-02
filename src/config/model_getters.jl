@@ -1,5 +1,3 @@
-using Flux
-import JLD2
 import CloudMicrophysics as CM
 
 """
@@ -39,6 +37,26 @@ function get_microphysics_model(parsed_args, params = nothing)
 end
 
 """
+    get_precipitation_evaporation_0m(parsed_args)
+
+Return whether the below-cloud evaporation of the 0-moment precipitation flux is
+on, from the `precipitation_evaporation_0m` config key: `"Kessler"` (the
+Kessler-type evaporation of CloudMicrophysics `Evaporation0M`) → `true`, `~`
+(null, the default) → `false`. Parsed with `parse_option`, so an unknown string
+raises an error. The option is only valid with `microphysics_model: "0M"`, and
+needs a positive `precipitation_evaporation_coefficient` (the ClimaParams
+default is positive); both are checked in `microphysics_0m_parameters`.
+"""
+get_precipitation_evaporation_0m(parsed_args) =
+    !isnothing(
+        parse_option(
+            get(parsed_args, "precipitation_evaporation_0m", nothing),
+            Dict("Kessler" => :Kessler),
+            "precipitation_evaporation_0m",
+        ),
+    )
+
+"""
     get_microphysics_1m_options(parsed_args)
 
 Parse the config keys for 1-moment microphysics into a `NamedTuple` of keyword
@@ -69,8 +87,11 @@ the valid choices. Each option string names the `CM.Parameters` type it maps to:
     the ClimaParams `prescribed_cloud_droplet_number_concentration`, the value also used by the
     radiation effective radius.
   - `snow_autoconversion`: `"NoSupersaturation"`, `"WithSupersaturation"`.
-  - `rain_condensation_evaporation`: `"RainEvaporation"`.
-  - `snow_deposition_sublimation`: `"SublimationOnly"`, `"DepositionAndSublimation"`.
+  - `rain_condensation_evaporation`: `"RainEvaporation"`. Routed by `implicit_microphysics`
+    the same way as `cloud_liquid_formation`.
+  - `snow_deposition_sublimation`: `"SublimationOnly"`, `"DepositionAndSublimation"`,
+    `"DepositionWithoutCloudCondensate"` (no snow deposition where cloud liquid or cloud ice is
+    present). Routed by `implicit_microphysics` the same way as `cloud_liquid_formation`.
   - `snow_melt`: `"SnowMelt"`.
   - `cloud_liquid_rain_accretion`: `"CloudLiquidRainAccretion"` (Marshall-Palmer kernel) or
     `"KK2000"` (Khairoutdinov and Kogan 2000 rate, `KK2000Accretion`).
@@ -153,6 +174,8 @@ function get_microphysics_1m_options(parsed_args)
             "SublimationOnly" => CMP.SublimationOnly(),
             "DepositionAndSublimation" =>
                 CMP.DepositionAndSublimation(),
+            "DepositionWithoutCloudCondensate" =>
+                CMP.DepositionWithoutCloudCondensate(),
         ),
         "snow_deposition_sublimation",
     )
@@ -557,7 +580,6 @@ key.
     `params.orographic_gravity_wave_params`. `"raw_topo"` loads a preprocessed
     HDF5 artifact, `"raw_topo_online"` runs the preprocessing pipeline at
     initialization, and `"gfdl_restart"` regrids the GFDL restart file.
-  - `"linear"`: `LinearOrographicGravityWave`.
 
 Any other value raises an error.
 """
@@ -567,7 +589,7 @@ function get_orographic_gravity_wave_model(parsed_args, params, ::Type{FT}) wher
     return if ogw_name == "raw_topo" ||
               ogw_name == "raw_topo_online" ||
               ogw_name == "gfdl_restart"
-        (; γ, ϵ, β, h_frac, ρscale, L0, a0, a1, Fr_crit, α_smoothing) =
+        (; γ, ϵ, β, h_frac, ρscale, L0, a0, a1, Fr_crit, α_smoothing, a_tofd) =
             params.orographic_gravity_wave_params
         topo_info = Val(Symbol(parsed_args["orographic_gravity_wave"]))
         topography = Val(Symbol(parsed_args["topography"]))
@@ -582,12 +604,13 @@ function get_orographic_gravity_wave_model(parsed_args, params, ::Type{FT}) wher
             a1,
             Fr_crit,
             α_smoothing,
+            a_tofd,
             topo_info,
             topography,
         )
     else
         error(
-            """Unknown orographic_gravity_wave `$ogw_name`. Expected: ~, "gfdl_restart", "raw_topo", "raw_topo_online", or "linear".""",
+            """Unknown orographic_gravity_wave `$ogw_name`. Expected: ~, "gfdl_restart", "raw_topo", or "raw_topo_online".""",
         )
     end
 end
@@ -637,11 +660,15 @@ function get_radiation_mode(parsed_args, ::Type{FT}; setup_components) where {FT
     end
     add_isothermal_boundary_layer = parsed_args["add_isothermal_boundary_layer"]
     aerosol_radiation = parsed_args["aerosol_radiation"]
+    aerosol_radiation_nd = get(parsed_args, "aerosol_radiation_nd", false)
     reset_rng_seed = parsed_args["radiation_reset_rng_seed"]
     deep_atmosphere = parsed_args["deep_atmosphere"]
     include_snow = parsed_args["radiation_include_snow"]
     if !(radiation_name in ("allsky", "allskywithclear")) && reset_rng_seed
         @warn "reset_rng_seed does not have any effect with $radiation_name radiation option"
+    end
+    if !(radiation_name in ("allsky", "allskywithclear")) && aerosol_radiation_nd
+        @warn "aerosol_radiation_nd does not have any effect with $radiation_name radiation option"
     end
     if !(radiation_name in ("allsky", "allskywithclear")) && include_snow
         @warn "radiation_include_snow does not have any effect with $radiation_name radiation option"
@@ -673,6 +700,7 @@ function get_radiation_mode(parsed_args, ::Type{FT}; setup_components) where {FT
             sw_cloud_inhomogeneity,
             add_isothermal_boundary_layer,
             aerosol_radiation,
+            aerosol_radiation_nd,
             include_snow,
             reset_rng_seed,
             deep_atmosphere,
@@ -682,7 +710,7 @@ function get_radiation_mode(parsed_args, ::Type{FT}; setup_components) where {FT
     elseif radiation_name == "DYCOMS"
         RadiationDYCOMS{FT}()
     elseif radiation_name == "TRMM_LBA"
-        RadiationTRMM_LBA(FT)
+        RadiationTRMM_LBA()
     elseif radiation_name == "ISDAC"
         RadiationISDAC{FT}()
     elseif isnothing(radiation_name)
@@ -782,13 +810,9 @@ function get_cloud_model(parsed_args, params)
             @clima_artifact("cloud_fraction_nn"),
             parsed_args["cloud_nn_architecture"],
         )
-        nn_model_data = JLD2.load(nn_filepath)
-        nn_architecture = nn_model_data["re"]
-
         nn_param_vec = FT.(CAP.cloud_fraction_param_vec(params))
         # build the model
-        cf_nn_model = nn_architecture(nn_param_vec)
-        MLCloud_constructor(cf_nn_model)
+        build_mlcloud(nn_filepath, nn_param_vec)
     else
         error("Invalid cloud_model $(cloud_model)")
     end
@@ -1253,9 +1277,10 @@ function AtmosWater(config::AtmosConfig, params, ::Type{FT}) where {FT}
     terminal_velocity_snow =
         parse_option(pa["snow_terminal_velocity"], precip_modes, "snow_terminal_velocity")
 
-    # `implicit_microphysics` only controls whether 1M condensation /
-    # sublimation flow through the implicit cache with a Jacobian; the
-    # microphysics tendency itself is always applied in the implicit stage.
+    # `implicit_microphysics` controls which 1M processes (cloud
+    # liquid/ice formation, rain evaporation, snow sublimation) flow
+    # through the implicit cache with a Jacobian; the microphysics
+    # tendency itself is always applied in the implicit stage.
     return AtmosWater(;
         microphysics_model,
         cloud_model,
@@ -1340,7 +1365,6 @@ function AtmosTurbconv(config::AtmosConfig, params, ::Type{FT}) where {FT}
         horizontal_diffusion = pa["edmfx_horizontal_diffusion"],
         filter = pa["edmfx_filter"],
         scale_blending_method,
-        updraft_picard_rounds = pa["edmfx_updraft_picard_rounds"],
     )
 
     n = pa["smagorinsky_lilly"]

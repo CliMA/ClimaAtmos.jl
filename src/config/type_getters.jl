@@ -7,9 +7,10 @@ import Logging, NVTX
 
 Translate a configuration into a typed `ClimaAtmosParameters`.
 
-The microphysics model, the 1-moment process options, and the gravity-wave toggles are
-resolved from the config first, so the underlying constructor only loads the parameter
-sets that the run will actually use.
+The microphysics model, the 1-moment process options, the 0-moment precipitation
+evaporation option, and the gravity-wave toggles are resolved from the config
+first, so the underlying constructor only loads the parameter sets that the run
+will actually use.
 """
 function ClimaAtmosParameters(config::AtmosConfig)
     pa = config.parsed_args
@@ -17,6 +18,7 @@ function ClimaAtmosParameters(config::AtmosConfig)
         config.toml_dict;
         microphysics_model = get_microphysics_model(pa),
         implicit_microphysics = get(pa, "implicit_microphysics", true),
+        precipitation_evaporation_0m = get_precipitation_evaporation_0m(pa),
         has_non_orographic_gw = get(pa, "non_orographic_gravity_wave", false) != false,
         has_orographic_gw =
         !isnothing(get(pa, "orographic_gravity_wave", nothing)),
@@ -91,8 +93,8 @@ end
 
 Build the `AtmosNumerics` group from the numerics config keys.
 
-Reads the upwinding schemes (`energy_q_tot_upwinding`, `tracer_upwinding`,
-`edmfx_mse_q_tot_upwinding`, `edmfx_sgsflux_upwinding`, `edmfx_tracer_upwinding`, each
+Reads the upwinding schemes (`energy_humidity_upwinding`, `tracer_upwinding`,
+`edmfx_mse_humidity_upwinding`, `edmfx_sgsflux_upwinding`, `edmfx_tracer_upwinding`, each
 converted to a `Symbol`), the limiter (`apply_zhang_shu_limiter` or
 `apply_sem_quasimonotone_limiter`), the `test_dycore_consistency` and
 `reproducible_restart` switches, `implicit_diffusion`
@@ -106,10 +108,10 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
     test_dycore_consistency = parsed_args["test_dycore_consistency"]::Bool
     reproducible_restart = parsed_args["reproducible_restart"]::Bool
 
-    energy_q_tot_upwinding = Symbol(parsed_args["energy_q_tot_upwinding"])
+    energy_humidity_upwinding = Symbol(parsed_args["energy_humidity_upwinding"])
     tracer_upwinding = Symbol(parsed_args["tracer_upwinding"])
 
-    edmfx_mse_q_tot_upwinding = Symbol(parsed_args["edmfx_mse_q_tot_upwinding"])
+    edmfx_mse_humidity_upwinding = Symbol(parsed_args["edmfx_mse_humidity_upwinding"])
     edmfx_sgsflux_upwinding = Symbol(parsed_args["edmfx_sgsflux_upwinding"])
     edmfx_tracer_upwinding = Symbol(parsed_args["edmfx_tracer_upwinding"])
 
@@ -188,9 +190,9 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
     )
 
     numerics = AtmosNumerics(;
-        energy_q_tot_upwinding,
+        energy_humidity_upwinding,
         tracer_upwinding,
-        edmfx_mse_q_tot_upwinding,
+        edmfx_mse_humidity_upwinding,
         edmfx_sgsflux_upwinding,
         edmfx_tracer_upwinding,
         limiter,
@@ -231,9 +233,9 @@ values map to same-named types in `Setups`:
   - Baroclinic waves: `"DryBaroclinicWave"`, `"MoistBaroclinicWave"`,
     `"MoistBaroclinicWaveWithEDMF"`, which read `perturb_initstate` and `deep_atmosphere`.
   - LES/SCM cases: `"Bomex"`, `"Rico"`, `"Soares"`, `"GATE_III"`, `"DYCOMS_RF01"`,
-    `"DYCOMS_RF02"`, `"TRMM_LBA"`, `"GABLS"`, `"ISDAC"`, which read `prognostic_tke`
-    (and, for ISDAC, `perturb_initstate`), and `"Larcform1"`, which starts from zero
-    TKE and reads neither.
+    `"DYCOMS_RF02"`, `"TRMM_LBA"`, `"GABLS"`, `"ISDAC"`, `"MPACE"`, which read
+    `prognostic_tke` (and, for ISDAC, `perturb_initstate`), and `"Larcform1"`, which
+    starts from zero TKE and reads neither.
   - RCEMIP I: `"RCEMIPIProfile_295"`, `"RCEMIPIProfile_300"`, `"RCEMIPIProfile_305"`.
   - RCEMIP II: `"RCEMIPIIProfile_295"`, `"RCEMIPIIProfile_300"`, `"RCEMIPIIProfile_305"`.
   - File and reanalysis-driven: `"GCM"` (`external_forcing_file` plus `cfsite_number`),
@@ -257,11 +259,12 @@ function get_setup_type(parsed_args, thermo_params)
         # Monin-Obukhov surface with the file's `ts` and the constant insolation
         # carried in the data (matching the former GCMDrivenInsolation). Lists
         # of files or cfsites give one group per column.
-        data = ColumnDatasets.GCMColumnData.read_cfsite.(
-            parsed_args["external_forcing_file"],
-            parsed_args["cfsite_number"];
-            thermo_params,
-        )
+        data =
+            ColumnDatasets.GCMColumnData.read_cfsite.(
+                parsed_args["external_forcing_file"],
+                parsed_args["cfsite_number"];
+                thermo_params,
+            )
         return Setups.ForcingFromFile(data, parsed_args["start_date"])
     elseif ic_name == "ARMVARANAL"
         varanal_file = parsed_args["external_forcing_file"]
@@ -352,7 +355,8 @@ function get_setup_type(parsed_args, thermo_params)
             perturb = parsed_args["perturb_initstate"],
             deep_atmosphere = parsed_args["deep_atmosphere"],
         )
-    elseif ic_name in ("Soares", "GATE_III", "DYCOMS_RF01", "DYCOMS_RF02", "TRMM_LBA")
+    elseif ic_name in
+           ("Soares", "GATE_III", "DYCOMS_RF01", "DYCOMS_RF02", "TRMM_LBA", "MPACE")
         return getproperty(Setups, Symbol(ic_name))(;
             prognostic_tke = parsed_args["prognostic_tke"],
             thermo_params,

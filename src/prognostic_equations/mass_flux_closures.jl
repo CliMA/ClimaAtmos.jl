@@ -67,6 +67,58 @@ function vertical_buoyancy_acceleration(ρ_diff, gradᵥ_Φ, local_geometry)
     return projected_vector_data(C3, buoy_vector, local_geometry)
 end
 
+"""
+    draft_buoyancy_per_mse(thermo_params, T, ρ, q_lcl, q_icl)
+
+Buoyancy change per unit change of a draft's moist static energy [m s⁻² / (J/kg)],
+`g / (c_p T Γ)`. In a cloudy draft, the moist factor
+`Γ = 1 + (L/c_p) ∂q_sat/∂T`, with the phase ramp of `liquid_fraction_ramp`,
+accounts for the share of an mse change that goes into condensation. A draft
+without cloud condensate (`TD.has_condensate` on `q_lcl + q_icl`, as for
+`_updraft_cloud_fraction`) responds as dry air, `Γ = 1`: a moist factor there
+would underestimate the stratification, and an underestimate leaves the
+alternating iterates that `stable_draft_mse_response` damps, whereas an
+overestimate only slows their convergence.
+"""
+@inline function draft_buoyancy_per_mse(thermo_params, T, ρ, q_lcl, q_icl)
+    cp_d = TD.Parameters.cp_d(thermo_params)
+    λ = TD.liquid_fraction_ramp(thermo_params, T)
+    L = TD.latent_heat_mixed(thermo_params, T, λ)
+    q_c = max(zero(T), q_lcl + q_icl)
+    # Both arms evaluate, so the kernel has no branch on the condensate test.
+    Γ =
+        1 + ifelse(
+            TD.has_condensate(thermo_params, q_c),
+            L / cp_d * TD.∂q_vap_sat_∂T(thermo_params, T, ρ),
+            zero(T),
+        )
+    return TD.Parameters.grav(thermo_params) / (cp_d * T * Γ)
+end
+
+"""
+    stable_draft_mse_response(β, Δmse, C, J, dtγ)
+
+Buoyancy change of a stably stratified draft cell [m/s²] per unit face flux
+`J u³` at its bottom face within one Newton step, for the Jacobian's `u₃` block:
+`dtγ β max(Δmse, 0) / (J (1 + C))`. `β` is `draft_buoyancy_per_mse`, `Δmse` the
+mse step from the cell below (`mse_c − mse_{c−1}`), `J` the cell's Jacobian, and
+`C = dtγ (J u³_jac)_{c−½} / J` the damping of the cell's upwinded mse at the
+Jacobian updraft velocity.
+
+The `u₃` rows omit the buoyancy derivatives, so Newton sees the buoyancy of the
+previous iterate: a velocity error moves the draft's mse, whose buoyancy change
+the next iterate responds to. In a stable draft (`N² > 0`) the error alternates
+in sign and grows once the gain of this loop, `dtγ² N²` reduced by the damping
+of the `u₃` and mse diagonals, exceeds one, as for a draft at rest under
+positive buoyancy, which then swings between rest and launch. With this
+response, the `u₃` block carries the Schur complement of the omitted
+`u₃`–mse–buoyancy coupling where `Δmse > 0`, with the mse block replaced by its
+diagonal. Where `Δmse < 0` the same term would shrink the diagonal, which is why
+the buoyancy derivatives are left out of convecting drafts.
+"""
+@inline stable_draft_mse_response(β, Δmse, C, J, dtγ) =
+    dtγ * β * max(Δmse, zero(Δmse)) / (J * (1 + C))
+
 
 """
     draft_area(ρa, ρ)
@@ -111,31 +163,68 @@ function ᶠupdraft_nh_pressure_buoyancy(params, ᶠbuoyʲ)
 end
 
 """
-    pressure_drag_coefficient(α_d, scale_height, aʲ, a⁰, a_min, a_max)
+    pressure_drag_coefficient(
+        α_d, scale_height, aʲ, a⁰, a_min, a_max,
+        z = 0, z_sfc = 0, c_R = 0, R_max = 0,
+    )
 
 Return the coefficient `d_c` [1/m] of the pairwise form drag between an updraft
 of area fraction `aʲ` and the environment of area fraction `a⁰`,
 
-    d_c = α_d / (2 H) (1 / √clamp(aʲ, a_min, a_max) + 1 / √clamp(a⁰, 1 - a_max, 1)),
+    d_c = α_d / 2 * (1 / Rʲ + 1 / R⁰),
+    Rʲ = plume_radius(H, aʲ, a_min, a_max, z, z_sfc, c_R, R_max),
+    R⁰ = H √clamp(a⁰, 1 - a_max, 1),
 
 so that the drag acceleration on the updraft is `a⁰ d_c (wʲ - w⁰) |wʲ - w⁰|`,
-with `a⁰ = ρ̂⁰/ρ` the environment weight of the pairwise form. The
-length scale of each subdomain is `H √a` with `H = scale_height`, and the
-harmonic mean of the two gives the sum of inverse square roots. The updraft
-radius may shrink to `a_min`; the environment is clamped from below at
-`1 - a_max`, which keeps the coefficient finite when the implicit velocity
-solve is handed an extrapolated `a⁰` outside `[0, 1]`.
+with `a⁰ = ρ̂⁰/ρ` the environment weight of the pairwise form drag. The length scale
+of each subdomain is `H √a` with `H = scale_height`, and the harmonic mean of the
+two gives the sum of inverse radii. The updraft radius `Rʲ`, with its
+height-growing floor, is shared with the TKE-driven turbulent entrainment. The
+environment is clamped from
+below at `1 - a_max`, which keeps the coefficient finite when the implicit
+velocity solve is handed an extrapolated `a⁰` outside `[0, 1]`.
 
-Shared by the implicit updraft momentum solve
-(`solve_sgs_u₃_implicit_stage_analytic!`) and the TKE return-to-isotropy source
+Shared by the implicit updraft momentum tendency (`sgs_u₃_implicit_tendency!`)
+and the TKE return-to-isotropy source
 (the pressure-drag term of `edmfx_tke_sources!`), so the kinetic energy the drag
 removes from the updraft is the energy the TKE budget receives.
 """
-pressure_drag_coefficient(α_d, scale_height, aʲ, a⁰, a_min, a_max) =
-    α_d / (2 * scale_height) * (
-        1 / sqrt(clamp(aʲ, a_min, a_max)) +
-        1 / sqrt(clamp(a⁰, 1 - a_max, one(a⁰)))
-    )
+@inline function pressure_drag_coefficient(
+    α_d,
+    scale_height,
+    aʲ,
+    a⁰,
+    a_min,
+    a_max,
+    z = zero(aʲ),
+    z_sfc = zero(aʲ),
+    c_R = zero(aʲ),
+    R_max = zero(aʲ),
+)
+    Rʲ = plume_radius(scale_height, aʲ, a_min, a_max, z, z_sfc, c_R, R_max)
+    R⁰ = scale_height * sqrt(clamp(a⁰, 1 - a_max, one(a⁰)))
+    return α_d / 2 * (1 / Rʲ + 1 / R⁰)
+end
+
+"""
+    plume_radius(scale_height, aʲ, a_min, a_max, z, z_sfc, c_R, R_max)
+
+Radius [m] of an updraft of area fraction `aʲ`, the updraft length scale of the
+form drag (`pressure_drag_coefficient`) and of the TKE-driven turbulent
+entrainment (`turbulent_entrainment`),
+
+    R = H √clamp(aʲ, a_lb, a_max),   a_lb = min(max(a_min, (R_min / H)²), a_max),
+    R_min(z) = min(c_R max(0, z − z_sfc), R_max),
+
+with `H = scale_height`: the radius grows at least linearly with height above
+the surface at slope `c_R` up to `R_max` (`pressure_drag_plume_radius_slope`,
+`pressure_drag_plume_radius_max`), and `a_lb = a_min` when either is `0`.
+"""
+@inline function plume_radius(scale_height, aʲ, a_min, a_max, z, z_sfc, c_R, R_max)
+    R_min = min(c_R * max(zero(z), z - z_sfc), R_max)
+    a_lb = min(max(a_min, (R_min / scale_height)^2), a_max)
+    return scale_height * sqrt(clamp(aʲ, a_lb, a_max))
+end
 
 """
     ᶠupdraft_nh_pressure_drag(params, ᶠlg, ᶠu3ʲ, ᶠu3⁰)
@@ -221,52 +310,65 @@ layers (`⟨w'b'⟩_s ≤ 0`).
 end
 
 """
+    condensate_rescale_ratio(q_cond, q_tot, ϵ)
+
+Return the factor `min(1, q_tot / q_cond)` by which condensates that sum to `q_cond`
+are multiplied so that they cannot exceed the total water `q_tot`, or zero where
+`q_cond` or `q_tot` is not above `ϵ`. Applies alike to specific humidities and to
+densities.
+"""
+@inline condensate_rescale_ratio(q_cond, q_tot, ϵ) =
+    ifelse((q_cond > ϵ) & (q_tot > ϵ), min(one(ϵ), q_tot / q_cond), zero(ϵ))
+
+"""
     enforce_grid_mean_microphysics_constraints!(Y, p, t)
 
 Clip the grid-mean condensate tracers to non-negative values and rescale them
 so their sum cannot exceed the available total moisture.
 
-`ρq_lcl`, `ρq_icl`, `ρq_rai`, and `ρq_sno` are first floored at zero, then all
-four are multiplied by `ratio = min(1, ρq_tot / Σ ρq_cond)`; `ratio` is zero
-where either the condensate sum or `ρq_tot` is below `ϵ_numerics`, which
-removes condensate in cells with no (or negative) total water.
+`ρq_lcl`, `ρq_icl`, `ρq_rai`, and `ρq_sno` are first floored at zero, then
+rescaled by `condensate_rescale_ratio`, which removes condensate in cells with
+no (or negative) total water.
 
-Mutates `Y.c` and uses `p.scratch`; returns `nothing`. Called from
+Mutates `Y.c`; returns `nothing`. Called from
 `enforce_physical_constraints!` for the 1M and 2M non-equilibrium
 microphysics models.
 """
 function enforce_grid_mean_microphysics_constraints!(Y, p, t)
     FT = eltype(p.params)
-    ρq_cond = p.scratch.ᶜtemp_scalar
-    ratio = p.scratch.ᶜtemp_scalar_2
-    @. Y.c.ρq_lcl = max(FT(0), Y.c.ρq_lcl)
-    @. Y.c.ρq_icl = max(FT(0), Y.c.ρq_icl)
-    @. Y.c.ρq_rai = max(FT(0), Y.c.ρq_rai)
-    @. Y.c.ρq_sno = max(FT(0), Y.c.ρq_sno)
-
-    @. ρq_cond = Y.c.ρq_lcl + Y.c.ρq_icl + Y.c.ρq_rai + Y.c.ρq_sno
-    @. ratio = ifelse(
-        (ρq_cond > ϵ_numerics(FT)) & (Y.c.ρq_tot > ϵ_numerics(FT)),
-        min(FT(1), Y.c.ρq_tot / ρq_cond),
-        FT(0),
-    )
-    @. Y.c.ρq_lcl *= ratio
-    @. Y.c.ρq_icl *= ratio
-    @. Y.c.ρq_rai *= ratio
-    @. Y.c.ρq_sno *= ratio
+    # The clip below changes the condensate but not `ρq_tot`, so the surface
+    # precipitation of the stage is linearized at the condensate before it.
+    record_solved_precipitation_condensate!(Y, p)
+    (zero_FT, ϵ) = (zero(FT), ϵ_numerics(FT))
+    DataLayouts.foreach_column(Y.c) do Yc
+        ρq_lcl = @. max(zero_FT, Yc.ρq_lcl)
+        ρq_icl = @. max(zero_FT, Yc.ρq_icl)
+        ρq_rai = @. max(zero_FT, Yc.ρq_rai)
+        ρq_sno = @. max(zero_FT, Yc.ρq_sno)
+        ρq_cond = @. ρq_lcl + ρq_icl + ρq_rai + ρq_sno
+        ratio = @. condensate_rescale_ratio(ρq_cond, Yc.ρq_tot, ϵ)
+        @. Yc.ρq_lcl = ρq_lcl * ratio
+        @. Yc.ρq_icl = ρq_icl * ratio
+        @. Yc.ρq_rai = ρq_rai * ratio
+        @. Yc.ρq_sno = ρq_sno * ratio
+    end
     return nothing
 end
 
 """
     enforce_edmf_updraft_constraints!(Y, p, t, turbconv_model)
 
-Clip the prognostic PROPHET (`EDMFX` in code) updraft state to a physically
-admissible range and relax degenerate updrafts toward the grid mean.
+Clip the prognostic EDMFX updraft state to a physically admissible range and
+relax degenerate updrafts toward the grid mean.  Called from
+`enforce_physical_constraints!` at stage boundaries when the `filter` flag is
+enabled.
 
 For each of the `n_prognostic_mass_flux_subdomains(turbconv_model)` updrafts:
 
-  - `Y.c.sgsʲs.:(j).ρa` is clamped to `[0, ᶜρʲ]`, i.e. the area fraction to
-    `[0, 1]`.
+  - `Y.c.sgsʲs.:(j).ρa` is clamped to `[0, ρʲ·a_max]`, i.e. the area fraction
+    `ρa / ρʲ` to `[0, a_max]`, using the updraft density `ρʲ` and `a_max` from
+    turbconv params (the same bound as the `ρa` bounds-restoring term of
+    `sgs_ρa_implicit_tendency!` and `initialize_implicit_stage_problem!`).
   - The covariant³ component of `Y.f.sgsʲs.:(j).u₃` is clamped to be
     non-negative (updrafts do not descend), and is set to zero where the
     face-interpolated `ρa` is below `ϵ_numerics`.
@@ -283,79 +385,71 @@ For each of the `n_prognostic_mass_flux_subdomains(turbconv_model)` updrafts:
     the grid-mean `enforce_grid_mean_microphysics_constraints!`.
 
 No-op when `n_prognostic_mass_flux_subdomains(turbconv_model) == 0` (e.g.
-`EDOnlyEDMFX`). Mutates `Y.c.sgsʲs` and `Y.f.sgsʲs`; returns `nothing`. Called
-from `enforce_physical_constraints!`.
+`EDOnlyEDMFX`). Mutates `Y.c.sgsʲs` and `Y.f.sgsʲs`; returns `nothing`.
 """
 function enforce_edmf_updraft_constraints!(Y, p, t, turbconv_model)
     FT = eltype(p.params)
     n = n_prognostic_mass_flux_subdomains(turbconv_model)
     n == 0 && return nothing
     (; ᶜh_tot, ᶜK, ᶜρʲs) = p.precomputed
-    for j in 1:n
-        # clip updraft area fraction and vertical velocity to non-negative values
-        @. Y.c.sgsʲs.:($$j).ρa = max(0, min(Y.c.sgsʲs.:($$j).ρa, ᶜρʲs.:($$j)))
-        @. Y.f.sgsʲs.:($$j).u₃ =
-            C3(max(Y.f.sgsʲs.:($$j).u₃.components.data.:1, 0))
-
-        # clip updraft velocity to zero when face-averaged area fraction is negligible
-        @. Y.f.sgsʲs.:($$j).u₃ = ifelse(
-            ᶠinterp(Y.c.sgsʲs.:($$j).ρa) < ϵ_numerics(FT),
-            C3(0),
-            Y.f.sgsʲs.:($$j).u₃,
-        )
-
-        # relax updraft mse and q_tot toward the grid mean when ρa is negligible
-        @. Y.c.sgsʲs.:($$j).mse = ifelse(
-            Y.c.sgsʲs.:($$j).ρa < ϵ_numerics(FT),
-            ᶜh_tot - ᶜK,
-            Y.c.sgsʲs.:($$j).mse,
-        )
-        @. Y.c.sgsʲs.:($$j).q_tot = ifelse(
-            Y.c.sgsʲs.:($$j).ρa < ϵ_numerics(FT),
-            specific(Y.c.ρq_tot, Y.c.ρ),
-            # ensure mass conservation: ρaχʲ < ρχ
-            min(
-                max(0, Y.c.sgsʲs.:($$j).q_tot),
-                max(0, Y.c.ρq_tot) / Y.c.sgsʲs.:($$j).ρa,
-            ),
-        )
-
-        # Auto-discovered SGS tracers: relax toward grid mean when ρa is
-        # negligible; enforce mass conservation bound ρaχʲ < ρχ.
-        for χ_name in sgs_tracer_names(Y)
-            ρχ_name = get_ρχ_name(χ_name)
-            MatrixFields.has_field(Y.c, ρχ_name) || continue
-            ᶜχʲ = MatrixFields.get_field(Y.c.sgsʲs.:($j), χ_name)
-            ᶜρχ = MatrixFields.get_field(Y.c, ρχ_name)
-            @. ᶜχʲ = ifelse(
-                Y.c.sgsʲs.:($$j).ρa < ϵ_numerics(FT),
-                specific(ᶜρχ, Y.c.ρ),
-                # ensure mass conservation: ρaχʲ < ρχ
-                min(max(0, ᶜχʲ), max(0, ᶜρχ) / Y.c.sgsʲs.:($$j).ρa),
+    (zero_FT, ϵ) = (zero(FT), ϵ_numerics(FT))
+    a_max = CAP.max_area(CAP.turbconv_params(p.params))
+    # The SGS tracers whose grid-mean densities are prognostic
+    χ_names = unrolled_filter(
+        χ_name -> MatrixFields.has_field(Y.c, get_ρχ_name(χ_name)),
+        sgs_tracer_names(Y),
+    )
+    (; microphysics_model) = p.atmos
+    drafts = unrolled_map(StaticOneTo(n)) do j
+        @inline
+        (Y.c.sgsʲs.:($j), Y.f.sgsʲs.:($j).u₃, ᶜρʲs.:($j))
+    end
+    DataLayouts.foreach_column(Y.c, drafts, ᶜh_tot, ᶜK) do Yc, drafts, ᶜh_tot, ᶜK
+        for (ᶜsgsʲ, ᶠu₃ʲ, ᶜρʲ) in drafts
+            # Clip the area fraction ρa/ρʲ to [0, a_max] using the updraft
+            # density ρʲ, and the vertical velocity to non-negative values, with zero velocity
+            # where the face-averaged ρa is below ϵ_numerics.
+            ᶜρa = @. clamp(ᶜsgsʲ.ρa, zero_FT, ᶜρʲ * a_max)
+            @. ᶜsgsʲ.ρa = ᶜρa
+            @. ᶠu₃ʲ = ifelse(
+                ᶠinterp(ᶜρa) < ϵ,
+                C3(zero_FT),
+                C3(max(ᶠu₃ʲ.components.data.:1, zero_FT)),
             )
-        end
-
-        # Within-subdomain condensate rescaling: ensure
-        # q_lclʲ+q_iclʲ+q_raiʲ+q_snoʲ ≤ q_totʲ. The GM ↔ SGS bound above
-        # already clipped each χʲ ≥ 0, so we only need the ratio rescale.
-        # Multiplying by ratio ≤ 1 preserves the ρaχʲ ≤ ρχ bound.
-        if p.atmos.microphysics_model isa Union{NonEquilibriumMicrophysics1M,
-            NonEquilibriumMicrophysics2M}
-            q_cond = p.scratch.ᶜtemp_scalar
-            ratio = p.scratch.ᶜtemp_scalar_2
-            @. q_cond =
-                Y.c.sgsʲs.:($$j).q_lcl + Y.c.sgsʲs.:($$j).q_icl +
-                Y.c.sgsʲs.:($$j).q_rai + Y.c.sgsʲs.:($$j).q_sno
-            @. ratio = ifelse(
-                (q_cond > ϵ_numerics(FT)) &
-                (Y.c.sgsʲs.:($$j).q_tot > ϵ_numerics(FT)),
-                min(FT(1), Y.c.sgsʲs.:($$j).q_tot / q_cond),
-                FT(0),
+            # Relax mse, q_tot, and the SGS tracers toward the grid mean where
+            # ρa is negligible; elsewhere, floor them at zero and ensure mass
+            # conservation, ρaχʲ ≤ ρχ.
+            ᶜnegligible = @. ᶜρa < ϵ
+            @. ᶜsgsʲ.mse = ifelse(ᶜnegligible, ᶜh_tot - ᶜK, ᶜsgsʲ.mse)
+            ᶜq_totʲ = @. ifelse(
+                ᶜnegligible,
+                specific(Yc.ρq_tot, Yc.ρ),
+                min(max(zero_FT, ᶜsgsʲ.q_tot), max(zero_FT, Yc.ρq_tot) / ᶜρa),
             )
-            @. Y.c.sgsʲs.:($$j).q_lcl *= ratio
-            @. Y.c.sgsʲs.:($$j).q_icl *= ratio
-            @. Y.c.sgsʲs.:($$j).q_rai *= ratio
-            @. Y.c.sgsʲs.:($$j).q_sno *= ratio
+            @. ᶜsgsʲ.q_tot = ᶜq_totʲ
+            MatrixFields.unrolled_foreach(χ_names) do χ_name
+                @inline
+                ᶜχʲ = MatrixFields.get_field(ᶜsgsʲ, χ_name)
+                ᶜρχ = MatrixFields.get_field(Yc, get_ρχ_name(χ_name))
+                @. ᶜχʲ = ifelse(
+                    ᶜnegligible,
+                    specific(ᶜρχ, Yc.ρ),
+                    min(max(zero_FT, ᶜχʲ), max(zero_FT, ᶜρχ) / ᶜρa),
+                )
+            end
+            # Within-subdomain condensate rescaling: ensure
+            # q_lclʲ+q_iclʲ+q_raiʲ+q_snoʲ ≤ q_totʲ. The bound above already
+            # clipped each χʲ ≥ 0, and multiplying by a ratio ≤ 1 preserves
+            # ρaχʲ ≤ ρχ.
+            microphysics_model isa
+            Union{NonEquilibriumMicrophysics1M, NonEquilibriumMicrophysics2M} ||
+                continue
+            ᶜq_cond = @. ᶜsgsʲ.q_lcl + ᶜsgsʲ.q_icl + ᶜsgsʲ.q_rai + ᶜsgsʲ.q_sno
+            ᶜratio = @. condensate_rescale_ratio(ᶜq_cond, ᶜq_totʲ, ϵ)
+            @. ᶜsgsʲ.q_lcl *= ᶜratio
+            @. ᶜsgsʲ.q_icl *= ᶜratio
+            @. ᶜsgsʲ.q_rai *= ᶜratio
+            @. ᶜsgsʲ.q_sno *= ᶜratio
         end
     end
     return nothing

@@ -63,8 +63,8 @@ mass-flux contribution, and as a lighter boundary-layer scheme.
 | `edmfx_entr_model`                    | `"Generalized"`   | Entrainment closure: `Generalized` ([`InvZEntrainment`](@ref ClimaAtmos.InvZEntrainment)) or `PiGroups` ([`PiGroupsEntrainment`](@ref ClimaAtmos.PiGroupsEntrainment)).        |
 | `edmfx_detr_model`                    | `"Generalized"`   | Detrainment closure. Only `Generalized` is implemented.                                                                                                                        |
 | `edmfx_scale_blending`                | `"SmoothMinimum"` | How the mixing-length scales are blended; `HardMinimum` is the non-smooth alternative.                                                                                         |
-| `edmfx_mse_q_tot_upwinding`           | `"first_order"`   | Vertical reconstruction for the draft ``h_s`` and ``q_t``. `none` is central, `third_order` also available.                                                                    |
-| `edmfx_tracer_upwinding`              | `"first_order"`   | Vertical reconstruction for the remaining draft tracers.                                                                                                                       |
+| `edmfx_mse_humidity_upwinding`        | `"first_order"`   | Vertical reconstruction for the draft ``h_s``, ``q_t``, and condensate masses and numbers. `none` is central.                                                                  |
+| `edmfx_tracer_upwinding`              | `"first_order"`   | Vertical reconstruction for the remaining (passive) draft tracers.                                                                                                             |
 | `edmfx_sgsflux_upwinding`             | `"none"`          | Reconstruction of the SGS mass flux applied to the grid mean.                                                                                                                  |
 | `edmfx_sgs_horizontal_diffusive_flux` | `false`           | Add the horizontal component of the diffusive SGS flux. See [Horizontal Diffusion](prophet_horizontal_diffusion.md).                                                           |
 | `edmfx_horizontal_diffusion`          | `false`           | Diffuse each draft scalar down its own horizontal gradient, and include the draft horizontal diffusive fluxes in the grid-mean flux. Requires the flag above.                  |
@@ -115,17 +115,18 @@ practical consequences:
 
 ## Parameters
 
-Closure parameters live in ClimaParams and are overridden through the `toml:`
-key:
+Closure parameters live in ClimaParams. `toml/default_parameters.toml` (shared
+by the 0M and 1M jobs) is applied to every run, and the `toml:` key overrides
+it:
 
 ```yaml
-toml: [toml/prognostic_edmfx_1M.toml]
+toml: [my_closures.toml]
 ```
 
 The tuned sets in `toml/` are the starting point:
-`prognostic_edmfx.toml` (0M), `prognostic_edmfx_1M.toml`,
-`prognostic_edmfx_calibrated.toml`, and case-specific variants such as
-`prognostic_edmfx_bomex_pigroup.toml` and `prognostic_edmfx_gcmdriven.toml`.
+`default_parameters.toml`, `prognostic_edmfx_calibrated.toml`, and
+case-specific files such as `prognostic_edmfx_gcmdriven.toml`, which hold only
+a case's differences from `default_parameters.toml`.
 [Closures](prophet_closures.md#Parameters) maps each symbol in the formulation
 onto its ClimaParams name.
 
@@ -221,7 +222,8 @@ Later `--config_file` arguments win on conflicting keys; see
 **The draft never develops.** Check the surface buoyancy flux. The surface mass
 source vanishes with the positive part of ``z_i \overline{w'b'}_s``, so it is
 identically zero in a stable boundary layer, by construction, and `arup` should
-then stay near `EDMF_min_area`, held there by the area-bounding rate. If the
+then decay to about `EDMF_min_area`, where the lower area limiter switches
+detrainment off. If the
 surface buoyancy flux is positive and `arup` still does not grow, look at `entr`
 and `detr` in the lowest cells.
 

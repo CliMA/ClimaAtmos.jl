@@ -38,7 +38,6 @@ edmfx_horizontal_diffusion: true
 #edmfx_sgs_mass_flux: true
 #toml: ["toml/longrun_aquaplanet.toml"]
 #toml: ["toml/prognostic_edmfx_1M.toml"]
-toml: ["toml/prognostic_edmfx.toml"]
 microphysics_model: "0M"
 use_sgs_quadrature: true
 initial_condition: "WeatherModel"
