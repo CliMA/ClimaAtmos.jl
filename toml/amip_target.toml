@@ -164,3 +164,7 @@ type = "float"
 [cloud_ice_number_max]
 value = 240000.0
 type = "float"
+
+[cloud_fraction_eps_rel]
+value = 0.0
+type = "float"
