@@ -189,29 +189,36 @@ NVTX.@annotate function prep_hyperdiffusion_tendency!(Y, p)
         ᶜ∇²u = ᶜ∇².u
         ᶜ∇²T = ᶜ∇².T
         ᶜ∇²Φ = ᶜ∇².Φ
+        # The pressure, the density, and the reference profiles that the
+        # grid-mean and updraft statements share are loaded or evaluated once
+        # per slab and held in registers.
+        ᶜp = register_copy(ᶜp)
+        ᶜρ = register_copy(Yc.ρ)
+        has_q_tot = MatrixFields.has_field(Yc, @name(ρq_tot))
+        ᶜT_r = @. air_temperature_reference(thermo_params, ᶜp)
+        ᶜq_tot_r =
+            has_q_tot || ᶜdraft_inputs !== () ?
+            (@. q_tot_r(thermo_params, ᶜp)) : nothing
         @. ᶜ∇²u = C123(wgradₕ(divₕ(ᶜu))) - C123(wcurlₕ(C123(curlₕ(ᶜu))))
-        @. ᶜ∇²T = wdivₕ(gradₕ(ᶜT - air_temperature_reference(thermo_params, ᶜp)))
+        @. ᶜ∇²T = wdivₕ(gradₕ(ᶜT - ᶜT_r))
         @. ᶜ∇²Φ = wdivₕ(gradₕ(ᶜΦ - phi_r(thermo_params, ᶜp)))
-        if MatrixFields.has_field(Yc, @name(ρq_tot))
+        if has_q_tot
             ᶜ∇²q_tot_eff = ᶜ∇².q_tot_eff
             if nonequilibrium_val isa Val{true}
                 @. ᶜ∇²q_tot_eff = wdivₕ(
                     gradₕ(
-                        specific(Yc.ρq_tot - Yc.ρq_rai - Yc.ρq_sno, Yc.ρ) -
-                        q_tot_r(thermo_params, ᶜp),
+                        specific(Yc.ρq_tot - Yc.ρq_rai - Yc.ρq_sno, ᶜρ) - ᶜq_tot_r,
                     ),
                 )
             else
-                @. ᶜ∇²q_tot_eff = wdivₕ(
-                    gradₕ(specific(Yc.ρq_tot, Yc.ρ) - q_tot_r(thermo_params, ᶜp)),
-                )
+                @. ᶜ∇²q_tot_eff = wdivₕ(gradₕ(specific(Yc.ρq_tot, ᶜρ) - ᶜq_tot_r))
             end
         end
         # Branch on the keys of `ᶜ∇²`, which are known at compile time, so the
         # GPU kernel never compiles an access to a missing field.
         if haskey(ᶜ∇², :tke)
             ᶜ∇²tke = ᶜ∇².tke
-            @. ᶜ∇²tke = wdivₕ(gradₕ(specific(Yc.ρtke, Yc.ρ)))
+            @. ᶜ∇²tke = wdivₕ(gradₕ(specific(Yc.ρtke, ᶜρ)))
         end
         MatrixFields.unrolled_foreach(gs_names) do ρχ_name
             @inline
@@ -220,7 +227,7 @@ NVTX.@annotate function prep_hyperdiffusion_tendency!(Y, p)
                 ᶜ∇².specific_tracers,
                 specific_tracer_name(ρχ_name),
             )
-            @. ᶜ∇²χ = wdivₕ(gradₕ(specific(ᶜρχ, Yc.ρ)))
+            @. ᶜ∇²χ = wdivₕ(gradₕ(specific(ᶜρχ, ᶜρ)))
         end
         if ᶜdraft_inputs !== ()
             (ᶜuʲs, ᶜTʲs) = ᶜdraft_inputs
@@ -238,19 +245,13 @@ NVTX.@annotate function prep_hyperdiffusion_tendency!(Y, p)
                 # the outer `wcurlₕ(C123(curlₕ(⋅)))` via g_{13}, g_{23}.
                 @. ᶜ∇²uʲ =
                     C123(wgradₕ(divₕ(ᶜuʲ))) - C123(wcurlₕ(C123(curlₕ(ᶜuʲ))))
-                @. ᶜ∇²Tʲ = wdivₕ(
-                    gradₕ(ᶜTʲ - air_temperature_reference(thermo_params, ᶜp)),
-                )
+                @. ᶜ∇²Tʲ = wdivₕ(gradₕ(ᶜTʲ - ᶜT_r))
                 if nonequilibrium_val isa Val{true}
                     @. ᶜ∇²q_tot_effʲ = wdivₕ(
-                        gradₕ(
-                            ᶜsgsʲ.q_tot - ᶜsgsʲ.q_rai - ᶜsgsʲ.q_sno -
-                            q_tot_r(thermo_params, ᶜp),
-                        ),
+                        gradₕ(ᶜsgsʲ.q_tot - ᶜsgsʲ.q_rai - ᶜsgsʲ.q_sno - ᶜq_tot_r),
                     )
                 else
-                    @. ᶜ∇²q_tot_effʲ =
-                        wdivₕ(gradₕ(ᶜsgsʲ.q_tot - q_tot_r(thermo_params, ᶜp)))
+                    @. ᶜ∇²q_tot_effʲ = wdivₕ(gradₕ(ᶜsgsʲ.q_tot - ᶜq_tot_r))
                 end
                 MatrixFields.unrolled_foreach(sgs_names) do χ_name
                     @inline

@@ -209,13 +209,9 @@ function temporary_quantities(
         # set the flags and the readers reset them (`ensure_1m_tendencies!`).
         sgs_moments_are_stale = Base.RefValue(false),
         implicit_1m_tendency_is_stale = Base.RefValue(false),
-        # DSS buffers for the horizontal-gradient invariants of the geometric
-        # SGS variance: one for a single invariant (`hgrad_invariant!`) and one
-        # for the three invariants of `set_covariance_cache_and_cloud_fraction!`,
+        # DSS buffer for the three horizontal-gradient invariants of the
+        # geometric SGS variance (`set_covariance_cache_and_cloud_fraction!`),
         # which share one halo exchange; `nothing` on spaces that need no DSS.
-        ᶜscalar_dss_buffer = (uses_covariances(atmos) && do_dss(center_space)) ?
-                             Spaces.create_dss_buffer(Fields.Field(FT, center_space)) :
-                             nothing,
         ᶜinvariants_dss_buffer = (uses_covariances(atmos) && do_dss(center_space)) ?
                                  Spaces.create_dss_buffer(
             ntuple(_ -> Fields.Field(FT, center_space), 3)...,

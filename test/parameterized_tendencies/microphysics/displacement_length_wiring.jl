@@ -67,7 +67,7 @@ bomex_column_config(job_id, tomls) = CA.AtmosConfig(
     Δx_h = FT(Spaces.node_horizontal_length_scale(Spaces.horizontal_space(axes(Y.c))))
     ℓ_h_q² = c_g * (c_Δx * Δx_h)^2
     inv_q = zeros(axes(Y.c))
-    iszero(c_Δx) || CA.hgrad_invariant!(inv_q, ᶜq_tot_nonneg, p)
+    iszero(c_Δx) || CA.hgrad_invariant!(inv_q, ᶜq_tot_nonneg, nothing)
     ᶜz = Fields.coordinate_field(Y.c).z
     z_sfc = Fields.level(Fields.coordinate_field(Y.f).z, Fields.half)
     ᶜΔz = Fields.Δz_field(axes(Y.c))
@@ -163,7 +163,6 @@ end
         )
         (; Y, p, simulation) = generate_test_simulation(config)
         @test CA.do_dss(axes(Y.c))
-        @test !isnothing(p.scratch.ᶜscalar_dss_buffer)
         @test p.scratch.ᶜinvariants_dss_buffer isa Topologies.MultiDSSBuffer
 
         ᶜcoord = Fields.coordinate_field(Y.c)
@@ -187,9 +186,12 @@ end
         ref_q = similar(ᶜθ_li)
         ref_θ = similar(ᶜθ_li)
         ref_θq = similar(ᶜθ_li)
-        CA.hgrad_invariant!(ref_q, p.precomputed.ᶜq_tot_nonneg, p)
-        CA.hgrad_invariant!(ref_θ, ᶜθ_li, p)
-        CA.hgrad_cross_invariant!(ref_θq, ᶜθ_li, p.precomputed.ᶜq_tot_nonneg, p)
+        ref_buffer = Spaces.create_dss_buffer(ref_q)
+        CA.hgrad_invariant!(ref_q, p.precomputed.ᶜq_tot_nonneg, ref_buffer)
+        CA.hgrad_invariant!(ref_θ, ᶜθ_li, ref_buffer)
+        CA.hgrad_cross_invariant!(
+            ref_θq, ᶜθ_li, p.precomputed.ᶜq_tot_nonneg, ref_buffer,
+        )
 
         # `set_covariance_cache_and_cloud_fraction!` writes the three DSSed
         # horizontal invariants into `ᶜtemp_scalar_5`, `temp_data`, and

@@ -132,7 +132,8 @@ configuration file:
     [Running on GPUs and MPI](gpu_and_mpi.md).
 
   - **`CLIMAATMOS_GRACEFUL_EXIT_NSTEPS`**: the number of steps between checks
-    of `graceful_exit.dat` in distributed runs (default `100`); see
+    of `graceful_exit.dat` in distributed runs, a positive integer (default
+    `100`) read in the environment of the root process; see
     `graceful_exit_callback`. Single-process runs check after every step.
 
 ## Common configurations

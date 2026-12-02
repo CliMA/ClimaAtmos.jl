@@ -401,7 +401,7 @@ quadratic term is centred so that the mean of `S` is `μ_S`; its variance
 end
 
 """
-    hgrad_invariant!(ᶜinv, ᶜψ, p)
+    hgrad_invariant!(ᶜinv, ᶜψ, dss_buffer)
 
 Write the element-scale horizontal-gradient invariant `|∇_h ψ|²` of the center field `ᶜψ`
 into `ᶜinv`: the invariant of the nodal spectral-element gradient, replaced within each
@@ -409,28 +409,27 @@ element by its lumped GLL{2} restriction (`lumpedₕ`, ClimaCore's `LumpedRestri
 one fused broadcast. The nodal invariant is systematically too large at the element-boundary
 nodes and too small inside once `ψ` has structure near the element scale; the restriction removes
 that node-position bias while conserving each element's WJ-weighted integral of the invariant.
-One weighted DSS then makes the result continuous across elements. On a space that
-needs no DSS (single column) the restriction is a no-op and the nodal invariant is used.
+One weighted DSS with `dss_buffer`, a buffer of `Spaces.create_dss_buffer(ᶜinv)`, then
+makes the result continuous across elements. On a space that needs no DSS (single column),
+pass `nothing` for `dss_buffer`; the restriction is a no-op and the nodal invariant is used.
 """
-function hgrad_invariant!(ᶜinv, ᶜψ, p)
+function hgrad_invariant!(ᶜinv, ᶜψ, dss_buffer)
     @. ᶜinv = lumpedₕ(norm_sqr(gradₕ(ᶜψ)))
-    buf = p.scratch.ᶜscalar_dss_buffer
-    buf === nothing || Spaces.weighted_dss!(ᶜinv, buf)
+    isnothing(dss_buffer) || Spaces.weighted_dss!(ᶜinv, dss_buffer)
     return nothing
 end
 
 """
-    hgrad_cross_invariant!(ᶜinv, ᶜψ1, ᶜψ2, p)
+    hgrad_cross_invariant!(ᶜinv, ᶜψ1, ᶜψ2, dss_buffer)
 
 Write the horizontal-gradient cross invariant `∇_h ψ1 · ∇_h ψ2` into `ᶜinv`, with the
 same gradient estimate and element filter as `hgrad_invariant!`: the nodal
 cross invariant, replaced within each element by its lumped GLL{2} restriction, then one
-weighted DSS (skipped on a space that needs no DSS).
+weighted DSS with `dss_buffer` (skipped when `dss_buffer` is `nothing`).
 """
-function hgrad_cross_invariant!(ᶜinv, ᶜψ1, ᶜψ2, p)
+function hgrad_cross_invariant!(ᶜinv, ᶜψ1, ᶜψ2, dss_buffer)
     @. ᶜinv = lumpedₕ(dot(Geometry.Contravariant12Vector(gradₕ(ᶜψ1)), gradₕ(ᶜψ2)))
-    buf = p.scratch.ᶜscalar_dss_buffer
-    buf === nothing || Spaces.weighted_dss!(ᶜinv, buf)
+    isnothing(dss_buffer) || Spaces.weighted_dss!(ᶜinv, dss_buffer)
     return nothing
 end
 

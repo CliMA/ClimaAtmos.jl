@@ -337,9 +337,11 @@ Build the callback that lets a user stop a running simulation from the filesyste
 
 Calls `maybe_graceful_exit` after every step on a non-distributed context, and
 when the step count of the integrator is a multiple of
-`CLIMAATMOS_GRACEFUL_EXIT_NSTEPS`, default `100`, on a distributed context. It
-calls `terminate!` when a stop has been requested, so the run ends through the
-integrator with its output intact.
+`CLIMAATMOS_GRACEFUL_EXIT_NSTEPS`, a positive integer with default `100`, on a
+distributed context. The root process reads the variable and broadcasts it, so
+every rank checks on the same steps. The callback calls `terminate!` when a stop
+has been requested, so the run ends through the integrator with its output
+intact.
 
 On a distributed context, each check is a read of a file on the shared
 filesystem by the root process and a broadcast that every rank waits for. The
@@ -357,13 +359,33 @@ CLIMAATMOS_GRACEFUL_EXIT_NSTEPS=10 mpiexec julia --project=.buildkite .buildkite
 A one-element tuple holding a `DiscreteCallback`.
 """
 function graceful_exit_callback(output_dir, comms_ctx)
-    n =
-        is_distributed(comms_ctx) ?
-        parse(Int, get(ENV, "CLIMAATMOS_GRACEFUL_EXIT_NSTEPS", "100")) : 1
+    n = graceful_exit_check_interval(comms_ctx)
     condition =
         (u, t, integrator) ->
             integrator.step % n == 0 && maybe_graceful_exit(output_dir, integrator)
     return (call_every_n_steps(terminate!, n; skip_first = true, condition),)
+end
+
+"""
+    graceful_exit_check_interval(comms_ctx)
+
+Return the number of steps between checks for a stop request: `1` on a
+non-distributed context, and the value of `CLIMAATMOS_GRACEFUL_EXIT_NSTEPS` in
+the environment of the root process, default `100`, on a distributed context.
+Throws an `ArgumentError` when the value is less than `1`.
+"""
+function graceful_exit_check_interval(comms_ctx)
+    is_distributed(comms_ctx) || return 1
+    n_root =
+        ClimaComms.iamroot(comms_ctx) ?
+        parse(Int, get(ENV, "CLIMAATMOS_GRACEFUL_EXIT_NSTEPS", "100")) : 0
+    n = ClimaComms.bcast(comms_ctx, n_root)
+    n >= 1 || throw(
+        ArgumentError(
+            "CLIMAATMOS_GRACEFUL_EXIT_NSTEPS must be a positive integer, got $n",
+        ),
+    )
+    return n
 end
 
 """
