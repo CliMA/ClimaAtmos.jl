@@ -612,12 +612,12 @@ the nonzero blocks: sedimenting SGS tracers, then the updraft `q_tot` and
 `mse`, then the updraft `ρa`, then the grid-scale condensate masses, then `ρ`
 and `sfc`, then `ρq_tot`, and finally the remaining scalars including `ρe_tot`.
 With `NonEquilibriumMicrophysics1M`, the coupled `(q_μʲ, q_totʲ)` and
-`(ρq_μ, ρ, ρq_tot)` water blocks are each solved by `_WaterCoupledSolve` so
+`(ρq_μ, ρq_tot)` water blocks are each solved by `_WaterCoupledSolve` so
 vapor-saturation coupling between condensates and total water is eliminated
-together while preserving sedimentation vapor invariance. The condensate-mass,
-`ρq_tot`, and `ρe_tot` rows have no `(·, ρ)` blocks while the `ρ` row holds the
-condensates' sedimentation derivatives, making this ordering block lower
-triangular.
+together while preserving sedimentation vapor invariance, and `ρ` and `sfc`
+follow the grid-scale water block. The condensate-mass, `ρq_tot`, and `ρe_tot`
+rows have no `(·, ρ)` blocks while the `ρ` row holds the condensates'
+sedimentation derivatives, making both orderings block lower triangular.
 
 When diffusion is implicit, the configuration is moist, or prognostic `ρtke` is
 active, the two groups are combined with an
@@ -681,13 +681,10 @@ function jacobian_solver_algorithm(
                is_in_Y(@name(c.ρq_tot))
                 MatrixFields.BlockLowerTriangularSolve(
                     mass_names...,
-                    @name(c.ρ),
                     @name(c.ρq_tot);
-                    alg₁ = _WaterCoupledSolve(
-                        mass_names,
-                        @name(c.ρq_tot),
-                        @name(c.ρ),
-                        2,
+                    alg₁ = _WaterCoupledSolve(mass_names, @name(c.ρq_tot), 2),
+                    alg₂ = MatrixFields.BlockLowerTriangularSolve(
+                        mass_and_surface_names...,
                     ),
                 )
             else
@@ -722,7 +719,6 @@ function jacobian_solver_algorithm(
                         alg₁ = _WaterCoupledSolve(
                             sgs_sedimenting_names,
                             @name(c.sgsʲs.:(1).q_tot),
-                            nothing,
                             2,
                         ),
                         alg₂ = MatrixFields.BlockLowerTriangularSolve(

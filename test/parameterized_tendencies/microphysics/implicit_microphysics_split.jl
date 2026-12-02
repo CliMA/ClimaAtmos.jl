@@ -183,7 +183,7 @@ end
             with_implied_blocks(A) =
                 MatrixFields.FieldMatrix(pairs(A)..., implied_blocks...)
 
-            # 1) Updraft 5x5 block (ρ_name = nothing)
+            # 1) Updraft 5x5 water block
             A_up = MatrixFields.FieldMatrix(
                 (snames[1], snames[1]) => @.(A_adv - γ_l),
                 (snames[2], snames[2]) => @.(A_adv - γ_i),
@@ -209,7 +209,7 @@ end
                     q_tot = @.(FT(-2.5e-4) * (o1 + ᶜz / FT(10_000))),
                 ),
             )
-            alg_up = CA._WaterCoupledSolve(snames, qt, nothing, 2)
+            alg_up = CA._WaterCoupledSolve(snames, qt, 2)
             solver_up = MatrixFields.FieldMatrixWithSolver(A_up, b_sed, alg_up)
             x_sed = similar(b_sed)
             ldiv!(x_sed, solver_up, b_sed)
@@ -247,12 +247,8 @@ end
             @test norm(parent(Ax.c.q_tot) .- parent(b_gen.c.q_tot)) /
                   norm(parent(b_gen.c.q_tot)) < tol_sed
 
-            # 2) Grid-mean 6x6 block (ρ_name = @name(c.ρ)) with (q_tot, ρ)
-            M_qt_ρ = @. TridiagonalMatrixRow(
-                FT(0.01) + ᶜz0,
-                FT(-0.02) + ᶜz0,
-                FT(0.01) + ᶜz0,
-            )
+            # 2) Grid-mean water block followed by the ρ row, which reads the
+            # condensate columns through its sedimentation derivatives
             A_gs = MatrixFields.FieldMatrix(
                 (snames[1], snames[1]) => @.(A_adv - γ_l),
                 (snames[2], snames[2]) => @.(A_adv - γ_i),
@@ -264,7 +260,6 @@ end
                 (ρn, snames[3]) => copy(M_zero),
                 (ρn, snames[4]) => copy(M_sno),
                 (qt, qt) => copy(A_adv),
-                (qt, ρn) => copy(M_qt_ρ),
                 (qt, snames[1]) => copy(M_zero),
                 (qt, snames[2]) => copy(M_zero),
                 (qt, snames[3]) => copy(M_zero),
@@ -284,7 +279,11 @@ end
                     q_tot = @.(FT(-1e-4) * (o1 + ᶜz / FT(10_000))),
                 ),
             )
-            alg_gs = CA._WaterCoupledSolve(snames, qt, ρn, 2)
+            alg_gs = MatrixFields.BlockLowerTriangularSolve(
+                snames...,
+                qt;
+                alg₁ = CA._WaterCoupledSolve(snames, qt, 2),
+            )
             solver_gs = MatrixFields.FieldMatrixWithSolver(A_gs, b_gs, alg_gs)
             x_gs = similar(b_gs)
             ldiv!(x_gs, solver_gs, b_gs)
