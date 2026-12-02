@@ -57,6 +57,7 @@ The `states` dict maps symbol keys to (Y, p) tuples. Available keys:
   :dry_mo         — DryModel + SlabOceanSST + MoninObukhov, column (tas)
   :sphere         — DryModel + SlabOceanSST, sphere (also used for rv, orog, energyo)
   :ssv            — DryModel + steady-state velocity, plane grid
+  :plane_topo     — DryModel, plane grid with a 2 km mountain (mslp)
   :m0             — EquilibriumMicrophysics0M, column
   :m1             — NonEquilibriumMicrophysics1M, column
   :m1_cosp        — NonEquilibriumMicrophysics1M + COSP, column
@@ -195,6 +196,13 @@ plane = CA.PlaneGrid(FT; x_elem = 4, z_elem = 5, z_stretch = false)
     ic = CA.Setups.ConstantBuoyancyFrequencyProfile(),
     set_steady_state_velocity = true,
 );
+
+## Plane with a mountain, for diagnostics that depend on the surface altitude
+plane_topo = CA.PlaneGrid(FT; x_elem = 4, z_elem = 20, z_stretch = true,
+    dz_bottom = 30.0, dz_top = 6000.0,
+    topography = CA.AgnesiTopography{FT}(; h_max = 2000, x_center = 150e3, a = 30e3),
+)
+(Y_plane_topo, p_plane_topo) = build_state_cache(FT, model_dry; grid = plane_topo);
 
 ## Microphysics-specific models
 model_0m = (; microphysics_model = CA.EquilibriumMicrophysics0M())
@@ -371,6 +379,7 @@ states = Dict(
     :dry_mo         => (Y_dry_mo,         p_dry_mo),
     :sphere         => (Y_sphere,         p_sphere),
     :ssv            => (Y_ssv,            p_ssv),
+    :plane_topo     => (Y_plane_topo,     p_plane_topo),
     :m0             => (Y_0m,             p_0m),
     :m1             => (Y_1m,             p_1m),
     :m1_cosp        => (Y_1m_cosp,        p_1m_cosp),
@@ -432,10 +441,12 @@ VALID_CASES = [
     case("tas", :dry_mo),
     # sphere-only (DSS / hypsography)
     cases(("rv", "orog"), :sphere)...,
+    # no dispatch; :plane_topo reduces from terrain above sea level
+    case("mslp", (:dry, :multicolumn, :plane_topo)),
     # MoistMicrophysics, single path
     cases((
         "hus", "hur", "husv", "hussfc", "evspsbl", "hfls",
-        "clivi", "clwvi", "clvi", "prw", "hurvi", "cape", "mslp"
+        "clivi", "clwvi", "clvi", "prw", "hurvi", "cape"
     ), :m0)...,
     # Union{DryModel, MoistMicrophysics}: single method
     cases(("pr", "prra", "prsn"), (:dry, :multicolumn))...,
@@ -655,6 +666,44 @@ end
           p_1m_cosp.precomputed.cloudsat_tcc
     @test compute_diag(getdiag("cloudsat_tcc2"), Y_1m_cosp, p_1m_cosp) ===
           p_1m_cosp.precomputed.cloudsat_tcc2
+end
+
+@testset "mslp: reduction to mean sea level" begin
+    mslp = CA.Diagnostics.mean_sea_level_pressure
+    grav = CAP.grav(params)
+    R_d = CAP.R_d(params)
+    Γ = FT(6.5e-3)
+    # p_L = p_sfc, so that T_sfc = T_L; the IFS series matches the closed-form
+    # hypsometric equation for each lapse rate to within rtol = 1e-4
+    p_sfc = FT(80_000)
+    hypsometric(T_sfc, z_sfc, Γ) = p_sfc * (1 + Γ * z_sfc / T_sfc)^(grav / (R_d * Γ))
+    @test mslp(p_sfc, p_sfc, FT(280), FT(0), grav, R_d) === p_sfc
+    # standard lapse rate
+    @test mslp(p_sfc, p_sfc, FT(270), FT(1500), grav, R_d) ≈
+          hypsometric(FT(270), FT(1500), Γ) rtol = 1e-4
+    # cold: T_sfc = 235 K is raised to 245 K
+    @test mslp(p_sfc, p_sfc, FT(235), FT(3000), grav, R_d) ≈
+          hypsometric(FT(245), FT(3000), Γ) rtol = 1e-4
+    # warm: T_msl is capped at 290.5 K
+    @test mslp(p_sfc, p_sfc, FT(285), FT(4500), grav, R_d) ≈
+          hypsometric(FT(285), FT(4500), FT(5.5) / 4500) rtol = 1e-4
+    # warm: T_sfc = 310 K is lowered to 300.25 K, and the column is isothermal
+    @test mslp(p_sfc, p_sfc, FT(310), FT(500), grav, R_d) ≈
+          p_sfc * exp(grav * 500 / (R_d * FT(300.25))) rtol = 1e-4
+
+    # The :plane_topo atmosphere is horizontally uniform in altitude, so every
+    # column, with surfaces between 80 m and 2 km, reduces to about the pressure
+    # of the profile at z = 0. The profile's lapse rate below 2 km is not 6.5 K/km,
+    # which allows a few hPa.
+    (Y, p) = states[:plane_topo]
+    result = Base.materialize(compute_diag(getdiag("mslp"), Y, p))
+    z_sfc = Fields.level(Fields.coordinate_field(Y.f).z, Fields.half)
+    @test maximum(parent(z_sfc)) > 1900
+    profile = CA.Setups.DecayingTemperatureProfile{FT}(
+        CAP.thermodynamics_params(params), FT(290), FT(220), FT(8e3),
+    )
+    p_sea_level = profile(CAP.thermodynamics_params(params), FT(0))[2]
+    @test all(x -> isapprox(x, p_sea_level; rtol = 5e-3), parent(result))
 end
 
 # ---------------------------------------------------------------------------
