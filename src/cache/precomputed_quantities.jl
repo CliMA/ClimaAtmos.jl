@@ -259,6 +259,11 @@ function precomputed_quantities(Y, atmos)
     gs_quantities = (;
         # precipitation energy flux per unit mass in the bottom cell
         sfc_wₕhₜ = similar(Fields.level(Y.c, 1), FT),
+        # Moist buoyancy gradient N² at centers; same physical quantity as the
+        # face-native `ᶠK`-pipeline `ᶠbuoygrad`, built from the centered
+        # (cloud-fraction-blended) vertical gradient instead of the two-point
+        # face gradient.
+        ᶜbuoygrad = similar(Y.c, FT),
         # Pointwise chain-rule coefficients of the moist buoyancy gradient
         # and exact two-point face gradients of (θ_li, q_tot); filled once
         # per update by `set_buoyancy_gradient_inputs!` and shared by the

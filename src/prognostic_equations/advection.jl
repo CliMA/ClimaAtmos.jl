@@ -30,7 +30,8 @@ Increments (all with a minus sign, i.e., flux divergences and gradients are sink
     `p.atmos.turbconv_model isa PrognosticEDMFX` (advective form for `mse`).
 
 Reads `Y.c` and, from the cache `p`, the precomputed fields `ᶜu`, `ᶜK`, `ᶜp`, `ᶜT`,
-`ᶜq_liq`, `ᶜq_ice`, `ᶜq_tot_nonneg`, `ᶜh_tot` (and `ᶜuʲs` for `PrognosticEDMFX`) and
+`ᶜq_liq`, `ᶜq_ice`, `ᶜq_tot_nonneg`, `ᶜh_tot` (and, for `PrognosticEDMFX`, the draft
+velocities, evaluated into `p.scratch.ᶜtemp_C123s` by `set_draft_velocities!`) and
 the geopotential `ᶜΦ` and Coriolis parameter `ᶜf³` from `p.core`, in the slab loop of
 `horizontal_advection_tendency!`. Called from `remaining_tendency!` (through
 `horizontal_advection_tendency!`), i.e., placed in the explicit part of the IMEX

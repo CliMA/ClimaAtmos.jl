@@ -1460,9 +1460,10 @@ grid-mean source is the
 area-weighted sum
 `ᶜρ_dq_tot_dt = ᶜmp_tendency⁰.dq_tot_dt * ρa⁰ + Σⱼ ᶜmp_tendencyʲs.:(j).dq_tot_dt * ρaʲ`.
 
-Reads the draft thermodynamic state (`ᶜρʲs`, `ᶜTʲs`, `ᶜq_tot_nonnegʲs`, ...),
-the environment state (`ᶜenv_thermo_fields`) and, when quadrature is active, the SGS (co)variances `ᶜT′T′`,
-`ᶜq′q′`, and `ᶜsgs_moments`. Uses `p.scratch` fields for the environment inputs.
+Reads the draft densities and temperatures (`ᶜρʲs`, `ᶜTʲs`), evaluates the draft
+specific humidities from `Y` (`draft_thermo_state`), and reads the environment
+state (`ᶜenv_thermo_fields`) and, when quadrature is active, the SGS (co)variances
+`ᶜT′T′`, `ᶜq′q′`, and `ᶜsgs_moments`. Uses `p.scratch` fields for the environment inputs.
 
 See also `set_precipitation_velocities!` and `set_precipitation_surface_fluxes!`.
 """

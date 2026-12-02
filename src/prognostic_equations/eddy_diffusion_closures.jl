@@ -757,8 +757,7 @@ function ᶜmixing_length(
     # Centered buoyancy gradient feeds both `l_N` and Pr_t(Ri), and the TKE
     # production-dissipation balance for `l_TKE` (consistent with the actual
     # TKE budget).
-    (; ᶜstrain_rate_norm) = p.precomputed
-    ᶜbuoygrad = ᶜbuoyancy_gradient(p)
+    (; ᶜbuoygrad, ᶜstrain_rate_norm) = p.precomputed
     ᶜz = Fields.coordinate_field(Y.c).z
     z_sfc = Fields.level(Fields.coordinate_field(Y.f).z, Fields.half)
     ᶜΔ_f = grid_scale
@@ -807,8 +806,7 @@ horizontal node spacing, `l_h = min(l_phys, Δx_h)`.
 """
 function set_horizontal_diffusivities!(Y, p)
     (; params) = p
-    (; ᶜK_u_h, ᶜK_h_h, ᶜstrain_rate_norm) = p.precomputed
-    ᶜbuoygrad = ᶜbuoyancy_gradient(p)
+    (; ᶜK_u_h, ᶜK_h_h, ᶜbuoygrad, ᶜstrain_rate_norm) = p.precomputed
     turbconv_params = CAP.turbconv_params(params)
     Δx_h = horizontal_filter_scale(axes(Y.c))
     ᶜl_h = ᶜmixing_length(Y, p; grid_scale = Δx_h)

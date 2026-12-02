@@ -223,8 +223,7 @@ function compute_lmix(state, cache, _)
         return cache.precomputed.ᶜl_mix
     end
     (; params) = cache
-    (; ᶜstrain_rate_norm) = cache.precomputed
-    ᶜbuoygrad = ᶜbuoyancy_gradient(cache)
+    (; ᶜbuoygrad, ᶜstrain_rate_norm) = cache.precomputed
     ᶜdz = Fields.Δz_field(axes(state.c))
     ᶜprandtl_nvec = @. lazy(turbulent_prandtl_number(
         params, ᶜbuoygrad, ᶜstrain_rate_norm,
@@ -253,7 +252,7 @@ add_diagnostic_variable!(short_name = "lmix", units = "m",
 ###
 add_diagnostic_variable!(short_name = "bgrad", units = "s^-2",
     long_name = "Vertical Moist Buoyancy Gradient",
-    compute = (_, cache, _) -> ᶜbuoyancy_gradient(cache),
+    compute = (_, cache, _) -> cache.precomputed.ᶜbuoygrad,
 )
 
 ###

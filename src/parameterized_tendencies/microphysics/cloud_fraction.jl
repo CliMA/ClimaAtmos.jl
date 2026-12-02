@@ -33,7 +33,7 @@ environment, but this is a current approximation.
 function set_covariance_cache_and_cloud_fraction!(Y, p)
     (; cloud_model, microphysics_model, turbconv_model) = p.atmos
     (; ᶜcloud_fraction) = p.precomputed
-    (; ᶜq_tot_nonneg) = p.precomputed
+    (; ᶜbuoygrad, ᶜq_tot_nonneg) = p.precomputed
     thermo_params = CAP.thermodynamics_params(p.params)
 
     # Materialize the pointwise buoyancy-gradient chain-rule coefficients,
@@ -106,6 +106,10 @@ function set_covariance_cache_and_cloud_fraction!(Y, p)
     end
     picard_step!(Val(false))
     picard_step!(Val(true))
+
+    if !uses_covariances(p.atmos)
+        @. ᶜbuoygrad = $(ᶜbuoyancy_gradient(p))
+    end
 
     # Final post-Aitken covariance, then, for the 1M and 2M schemes, the SGS
     # moments, the cloud fraction consistent with them, and the precipitation
@@ -493,7 +497,7 @@ enforces.
 Each column is evaluated in one fused loop (`_set_covariance_cache_loop!`):
 
  1. The mixing length: under `AbstractEDMF`, `ᶜl_mix` is refreshed in the loop
-    (from the moist buoyancy gradient, a loop temporary); otherwise the grid-mean mixing length is passed
+    (with `ᶜbuoygrad` first); otherwise the grid-mean mixing length is passed
     in.
  2. The displacement length `l_d` (`displacement_length`) of the buoyancy-bounded
     mixing length (`buoyancy_bounded_mixing_length`; `l_mix` without TKE) and the
@@ -573,6 +577,7 @@ function set_covariance_cache!(
         ᶜcorr_Tq,
         ᶠ∂θli∂z,
         ᶠ∂qt∂z,
+        ᶜbuoygrad,
         ᶜbg_coeffs,
         ᶜcloud_fraction,
     ) = p.precomputed
@@ -607,6 +612,7 @@ function set_covariance_cache!(
     turbconv_model = p.atmos.turbconv_model
     is_edmf = turbconv_model isa AbstractEDMF
     if !is_edmf
+        # Refreshes `ᶜbuoygrad` (`blended_N²`) from the current cloud fraction.
         ᶜl_mix = compute_gm_mixing_length(Y, p)
     else
         ᶜl_mix = p.precomputed.ᶜl_mix
@@ -677,7 +683,7 @@ function set_covariance_cache!(
 
     _set_covariance_cache_loop!(
         Y, thermo_params,
-        ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜT′q′, ᶜcorr_Tq, ᶜα, ᶜdisp_S,
+        ᶜbuoygrad, ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜT′q′, ᶜcorr_Tq, ᶜα, ᶜdisp_S,
         ᶜbg_coeffs, ᶜcloud_fraction, ᶠ∂θli∂z, ᶠ∂qt∂z,
         ᶜenv_pack, ᶜinv_pack,
         ᶜlg, ᶜΔz, z_sfc, ᶜΔ_f,
@@ -758,7 +764,7 @@ that each point evaluates the states once.
 
 function _set_covariance_cache_loop!(
     Y, thermo_params,
-    ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜT′q′, ᶜcorr_Tq, ᶜα, ᶜdisp_S,
+    ᶜbuoygrad, ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜT′q′, ᶜcorr_Tq, ᶜα, ᶜdisp_S,
     ᶜbg_coeffs, ᶜcloud_fraction, ᶠ∂θli∂z, ᶠ∂qt∂z,
     ᶜenv_pack, ᶜinv_pack,
     ᶜlg, ᶜΔz, z_sfc, ᶜΔ_f,
@@ -785,12 +791,12 @@ function _set_covariance_cache_loop!(
     val_master = Val{:master}()
     # (outputs in one container: a loop over more than 31 arguments would not infer)
     DataLayouts.foreach_column(
-        (; ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜT′q′, ᶜcorr_Tq, ᶜα, ᶜdisp_S),
+        (; ᶜbuoygrad, ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜT′q′, ᶜcorr_Tq, ᶜα, ᶜdisp_S),
         Y.c, ᶜbg_coeffs, ᶜcloud_fraction, ᶠ∂θli∂z, ᶠ∂qt∂z,
         ᶜenv_pack, ᶜinv_pack,
         ᶜlg, ᶜΔz, z_sfc, ᶜΔ_f,
         sfc_conditions, ᶜstrain_rate_norm,
-    ) do (; ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜT′q′, ᶜcorr_Tq, ᶜα, ᶜdisp_S),
+    ) do (; ᶜbuoygrad, ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜT′q′, ᶜcorr_Tq, ᶜα, ᶜdisp_S),
     Yc, ᶜbg_coeffs, ᶜcloud_fraction, ᶠ∂θli∂z, ᶠ∂qt∂z,
     ᶜenv_pack, ᶜinv_pack,
     ᶜlg, ᶜΔz, z_sfc, ᶜΔ_f,
@@ -820,7 +826,7 @@ function _set_covariance_cache_loop!(
         ᶜ∂θ∂z = @. harmonic_mean(ᶜθ_below(ᶠ∂θli∂z), ᶜθ_above(ᶠ∂θli∂z))
         ᶜ∂q∂z = @. harmonic_mean(ᶜq_below(ᶠ∂qt∂z), ᶜq_above(ᶠ∂qt∂z))
         if is_edmf
-            ᶜbuoygrad = @. blended_N²(ᶜbg_coeffs, ᶜcloud_fraction, ᶜ∂θ∂z, ᶜ∂q∂z)
+            @. ᶜbuoygrad = blended_N²(ᶜbg_coeffs, ᶜcloud_fraction, ᶜ∂θ∂z, ᶜ∂q∂z)
             ᶜprandtl_nvec = @inline @. lazy(
                 turbulent_prandtl_number(turbconv_params, ᶜbuoygrad, ᶜstrain_rate_norm),
             )

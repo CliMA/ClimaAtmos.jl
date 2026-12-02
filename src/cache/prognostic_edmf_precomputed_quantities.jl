@@ -48,9 +48,9 @@ are the grid mean minus the drafts (`specific_env_value`, `specific_env_mse`).
   - `NonEquilibriumMicrophysics1M`/`2M`: the condensate is the environment cloud
     plus precipitating species, `q_tot` is clamped to at least the condensate, and
     `T` follows from the environment enthalpy, floored at `T_min_sgs`; `p` is unused.
-  - `EquilibriumMicrophysics0M`: `q_tot` is clamped to be non-negative, and `T` and
-    the phase partition come from a pressure-enthalpy saturation adjustment at the
-    grid-mean pressure `p`.
+  - Other models, such as `EquilibriumMicrophysics0M`: `q_tot` is clamped to be
+    non-negative, and `T` and the phase partition come from a pressure-enthalpy
+    saturation adjustment at the grid-mean pressure `p`.
 """
 @inline function env_thermo_state(
     ::Union{NonEquilibriumMicrophysics1M, NonEquilibriumMicrophysics2M},
@@ -73,8 +73,7 @@ are the grid mean minus the drafts (`specific_env_value`, `specific_env_mse`).
     return (; T, q_tot_nonneg, q_liq, q_ice)
 end
 @inline function env_thermo_state(
-    ::EquilibriumMicrophysics0M,
-    c, h_tot, K, Φ, p, turbconv_model, thermo_params, T_min_sgs,
+    _, c, h_tot, K, Φ, p, turbconv_model, thermo_params, T_min_sgs,
 )
     ρa⁰_val = ρa⁰(c.ρ, c.sgsʲs, turbconv_model)
     q_tot = specific_env_value(
@@ -183,8 +182,9 @@ at which the draft density is diagnosed.
   - `NonEquilibriumMicrophysics1M`/`2M`: the condensate is the draft cloud plus
     precipitating species, `q_tot` is clamped to at least the condensate, and `T`
     follows from the enthalpy `mse - Φ`, floored at `T_min_sgs`.
-  - `EquilibriumMicrophysics0M`: `q_tot` is clamped to be non-negative, and `T` and
-    the phase partition come from a pressure-enthalpy saturation adjustment.
+  - Other models, such as `EquilibriumMicrophysics0M`: `q_tot` is clamped to be
+    non-negative, and `T` and the phase partition come from a pressure-enthalpy
+    saturation adjustment.
 """
 @inline function draft_thermo_state(
     ::Union{NonEquilibriumMicrophysics1M, NonEquilibriumMicrophysics2M},
@@ -203,9 +203,7 @@ at which the draft density is diagnosed.
     ρ = TD.air_density(thermo_params, T, p, q_tot_nonneg, q_liq, q_ice)
     return (; T, q_tot_nonneg, q_liq, q_ice, ρ)
 end
-@inline function draft_thermo_state(
-    ::EquilibriumMicrophysics0M, sgsʲ, Φ, p, thermo_params, T_min_sgs,
-)
+@inline function draft_thermo_state(_, sgsʲ, Φ, p, thermo_params, T_min_sgs)
     q_tot_nonneg = max(0, sgsʲ.q_tot)
     (; T, q_liq, q_ice) = saturation_adjustment_tuple(
         thermo_params, TD.ph(), p, sgsʲ.mse - Φ, q_tot_nonneg,
@@ -373,9 +371,9 @@ Requires `PrognosticEDMFX`.
     set_prognostic_edmf_nonequilibrium_quantities!(Y, p, ᶠuₕ³)
 
 Update, for `PrognosticEDMFX` with `NonEquilibriumMicrophysics1M`/`2M`, the
-grid-mean velocity and thermodynamic quantities, the draft densities `ᶜρʲs`, and
-the environment quantities in one column loop. Writes the same `p.precomputed`
-fields, with the same values, as the grid-mean loop of
+grid-mean velocity and thermodynamic quantities, the draft temperatures `ᶜTʲs` and
+densities `ᶜρʲs`, and the environment quantities in one column loop. Writes the
+same `p.precomputed` fields, with the same values, as the grid-mean loop of
 `set_implicit_precomputed_quantities_core!`,
 `set_prognostic_edmf_precomputed_quantities_draft!`, and
 `set_prognostic_edmf_precomputed_quantities_environment!`. Returns `nothing`.
