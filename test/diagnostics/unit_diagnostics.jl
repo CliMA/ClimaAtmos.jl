@@ -84,6 +84,7 @@ ClimaComms.@import_required_backends
 import ClimaAtmos as CA
 import ClimaAtmos.Parameters as CAP
 import ClimaCore: Fields, Spaces
+import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -569,6 +570,16 @@ SKIP_CASES = Set([
     unexpected_ = setdiff(covered, all_names)
     @test isempty(missing_)    # new diagnostic added without a test entry
     @test isempty(unexpected_) # stale entry (diagnostic was removed)
+end
+
+@testset "MP1M_SOURCE_TERMS lists every 1M process rate" begin
+    rates = BMT.bulk_microphysics_tendencies(
+        BMT.InstantaneousVerbose(), BMT.Microphysics1Moment(),
+        CAP.microphysics_1m_params(params), CAP.thermodynamics_params(params),
+        FT(1), FT(250), FT(0), FT(0.01), FT(1e-3), FT(1e-4), FT(1e-4), FT(1e-4),
+    )
+    rate_names = filter(name -> startswith(string(name), "S_"), collect(keys(rates)))
+    @test sort(first.(CA.Diagnostics.MP1M_SOURCE_TERMS)) == sort(rate_names)
 end
 
 # ---------------------------------------------------------------------------

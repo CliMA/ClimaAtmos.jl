@@ -3,6 +3,10 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] Add `S_freeze_lcl_icl`, the freezing of cloud
+  liquid to cloud ice, to the 1-moment process diagnostics (`mp1m_`, `mp1mup_`,
+  `mp1men_`), so that they cover every process rate of the CloudMicrophysics
+  1-moment scheme.
 - ![][badge-🚀performance] Models without `PrognosticEDMFX` or the
   stage-weighted precipitation accumulator (dry and 0-moment microphysics)
   register no `initialize_imp!` stage hook

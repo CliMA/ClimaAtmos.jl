@@ -87,14 +87,14 @@ non-quadrature `microphysics_tendencies_1m`.
 end
 
 # ---------------------------------------------------------------------------
-# The 18 source terms produced by _microphysics_source_terms.
+# The 1-moment source terms
 # Each entry: (field_symbol, human-readable description)
 # ---------------------------------------------------------------------------
 """
     MP1M_SOURCE_TERMS
 
-The eighteen 1-moment source terms exposed as diagnostics, as
-`(field_symbol, description)` pairs.
+The 1-moment source terms exposed as diagnostics, one for each process rate of the
+CloudMicrophysics 1-moment scheme, as `(field_symbol, description)` pairs.
 
 Each entry is registered three times — for the grid mean, the first updraft, and the
 environment — under the `mp1m_`, `mp1mup_`, and `mp1men_` prefixes.
@@ -118,6 +118,7 @@ const MP1M_SOURCE_TERMS = [
     (:S_phase_change_vap_sno, "Snow deposition/sublimation"),
     (:S_melt_icl_lcl, "Cloud ice melt → cloud liquid"),
     (:S_melt_sno_rai, "Snow melt → rain"),
+    (:S_freeze_lcl_icl, "Cloud liquid freezing → cloud ice"),
 ]
 
 # ---------------------------------------------------------------------------
