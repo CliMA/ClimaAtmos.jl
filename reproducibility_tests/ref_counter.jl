@@ -1,4 +1,4 @@
-487
+488
 
 # **README**
 #
@@ -32,6 +32,11 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+488
+- Add the 1M implicit microphysics vapor-coupling Jacobian blocks and solve the
+  coupled water blocks with `_WaterCoupledSolve`. Changes the output of jobs
+  with 1M microphysics and `implicit_microphysics`.
+
 487
 - Models without `PrognosticEDMFX` or the stage-weighted precipitation
   accumulator register no `initialize_imp!` hook, which removes one state DSS

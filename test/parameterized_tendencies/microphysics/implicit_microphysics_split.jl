@@ -12,11 +12,13 @@ Covers:
   `vapor_relaxation` is forwarded into `microphysics_1m_implicit_params`.
 - `_WaterCoupledSolve` preserves sedimentation vapor invariance (`Δq_v = 0`)
   and solves coupled updraft and grid-mean water blocks accurately in
-  `Float32` and `Float64`.
-- Active 1M Jacobian vapor-coupling blocks (`(q_μʲ, q_totʲ)`, `(q_μʲ, q_νʲ)`,
-  `(ρq_μ, q_totʲ)`, `(ρq_μ, q_νʲ)`, `(ρq_μ, ρq_tot)`, `(ρq_μ, ρq_ν)`) match
-  centred finite differences, respect `not_quadrature` gating, and allocate
-  `0 B` on CPU after warmup alongside `invert_jacobian!`.
+  `Float32` and `Float64`, reading only the `(μ, q_tot)` blocks and applying
+  the `(μ, ν)` couplings `A[μ, ν] = -A[μ, q_tot]` of its matrix convention.
+- Active 1M Jacobian vapor-coupling blocks (`(q_μʲ, q_totʲ)`,
+  `(ρq_μ, q_totʲ)`, `(ρq_μ, q_νʲ)`, `(ρq_μ, ρq_tot)`) match centred finite
+  differences, respect `not_quadrature` gating, and allocate `0 B` on CPU
+  after warmup alongside `invert_jacobian!`; the matrix stores no `(μ, ν)`
+  blocks within a water block.
 =#
 
 using Test
@@ -169,6 +171,17 @@ end
             γ_r = @. DiagonalMatrixRow(FT(0.05) + ᶜz0)
             γ_s = @. DiagonalMatrixRow(FT(2.50) + ᶜz0)
             δ_r = @. DiagonalMatrixRow(FT(0.30) + ᶜz0)
+            # The solver reads the `(μ, q_tot)` blocks and applies the `(μ, ν)`
+            # couplings `A[μ, ν] = -A[μ, q_tot]` (`ν ≠ μ`) of its matrix
+            # convention, so the solved matrices hold no `(μ, ν)` blocks. The
+            # residuals are evaluated with the matrices that include them.
+            γs = (γ_l, γ_i, γ_r, γ_s)
+            implied_blocks = [
+                (snames[i], snames[j]) => @.(-γs[i]) for i in 1:4 for
+                j in 1:4 if i != j
+            ]
+            with_implied_blocks(A) =
+                MatrixFields.FieldMatrix(pairs(A)..., implied_blocks...)
 
             # 1) Updraft 5x5 block (ρ_name = nothing)
             A_up = MatrixFields.FieldMatrix(
@@ -185,18 +198,6 @@ end
                 (snames[2], qt) => copy(γ_i),
                 (snames[3], qt) => copy(γ_r),
                 (snames[4], qt) => copy(γ_s),
-                (snames[1], snames[2]) => @.(-γ_l),
-                (snames[1], snames[3]) => @.(-γ_l),
-                (snames[1], snames[4]) => @.(-γ_l),
-                (snames[2], snames[1]) => @.(-γ_i),
-                (snames[2], snames[3]) => @.(-γ_i),
-                (snames[2], snames[4]) => @.(-γ_i),
-                (snames[3], snames[1]) => @.(-γ_r),
-                (snames[3], snames[2]) => @.(-γ_r),
-                (snames[3], snames[4]) => @.(-γ_r),
-                (snames[4], snames[1]) => @.(-γ_s),
-                (snames[4], snames[2]) => @.(-γ_s),
-                (snames[4], snames[3]) => @.(-γ_s),
             )
             # Pure snow sedimentation residual: b_sno == b_tot, others 0
             b_sed = Fields.FieldVector(
@@ -237,7 +238,8 @@ end
             x_gen = similar(b_gen)
             ldiv!(x_gen, solver_up, b_gen)
             Ax = similar(b_gen)
-            @. Ax = A_up * x_gen
+            A_up_full = with_implied_blocks(A_up)
+            @. Ax = A_up_full * x_gen
             @test norm(parent(Ax.c.q_icl) .- parent(b_gen.c.q_icl)) /
                   norm(parent(b_gen.c.q_icl)) < tol_2iter
             @test norm(parent(Ax.c.q_sno) .- parent(b_gen.c.q_sno)) /
@@ -271,18 +273,6 @@ end
                 (snames[2], qt) => copy(γ_i),
                 (snames[3], qt) => copy(γ_r),
                 (snames[4], qt) => copy(γ_s),
-                (snames[1], snames[2]) => @.(-γ_l),
-                (snames[1], snames[3]) => @.(-γ_l),
-                (snames[1], snames[4]) => @.(-γ_l),
-                (snames[2], snames[1]) => @.(-γ_i),
-                (snames[2], snames[3]) => @.(-γ_i),
-                (snames[2], snames[4]) => @.(-γ_i),
-                (snames[3], snames[1]) => @.(-γ_r),
-                (snames[3], snames[2]) => @.(-γ_r),
-                (snames[3], snames[4]) => @.(-γ_r),
-                (snames[4], snames[1]) => @.(-γ_s),
-                (snames[4], snames[2]) => @.(-γ_s),
-                (snames[4], snames[3]) => @.(-γ_s),
             )
             b_gs = Fields.FieldVector(
                 c = (;
@@ -299,7 +289,8 @@ end
             x_gs = similar(b_gs)
             ldiv!(x_gs, solver_gs, b_gs)
             Ax_gs = similar(b_gs)
-            @. Ax_gs = A_gs * x_gs
+            A_gs_full = with_implied_blocks(A_gs)
+            @. Ax_gs = A_gs_full * x_gs
             @test norm(parent(Ax_gs.c.q_sno) .- parent(b_gs.c.q_sno)) /
                   norm(parent(b_gs.c.q_sno)) < tol_2iter
             @test norm(parent(Ax_gs.c.ρ) .- parent(b_gs.c.ρ)) /
@@ -486,8 +477,10 @@ end
         @name(c.sgsʲs.:(1).q_sno),
     )
 
-    # Updraft `(q_μʲ, q_totʲ)` and `(q_μʲ, q_νʲ)` match centred FD of the
-    # implicit 1M tendency (holding `mseʲ` fixed matches CM's isobaric `Γ`).
+    # Updraft `(q_μʲ, q_totʲ)` matches centred FD of the implicit 1M tendency
+    # (holding `mseʲ` fixed matches CM's isobaric `Γ`). The `(q_μʲ, q_νʲ)`
+    # couplings follow from the `_WaterCoupledSolve` matrix convention and
+    # have no blocks.
     for (i, s_row) in enumerate(up_species)
         jac_qt = diag_entries(matrix[s_row, qt_up])
         fd_qt = fd_mp_diag(Y, p, t, dtγ, s_row, qt_up)
@@ -497,13 +490,13 @@ end
         @test maximum(abs, jac_qt .- fd_qt) <= 0.15 * maximum(abs, fd_qt)
         for (j, s_col) in enumerate(up_species)
             i == j && continue
-            @test diag_entries(matrix[s_row, s_col]) ≈ -jac_qt atol = 1e-14
+            @test !((s_row, s_col) in keys(matrix))
         end
     end
 
-    # Grid-mean `(ρq_μ, ρq_tot)` and `(ρq_μ, ρq_ν)` active when
-    # `not_quadrature == true`, and lower-triangular A21 `(ρq_μ, q_totʲ)` /
-    # `(ρq_μ, q_νʲ)` equal `ρaʲ (c_μʲ - c_μ⁰)`.
+    # Grid-mean `(ρq_μ, ρq_tot)` active when `not_quadrature == true` (with
+    # no `(ρq_μ, ρq_ν)` blocks), and lower-triangular A21 `(ρq_μ, q_totʲ)` /
+    # `(ρq_μ, q_νʲ)` equal `±ρaʲ (c_μʲ - c_μ⁰)`.
     ρa_j = vec(Array(parent(Y.c.sgsʲs.:(1).ρa)))
     for (i, (gs_row, up_row)) in enumerate(zip(gs_species, up_species))
         jac_gs_qt = diag_entries(matrix[gs_row, qt_gs])
@@ -513,7 +506,7 @@ end
         @test maximum(abs, jac_gs_qt .- fd_gs_qt) <= 0.30 * maximum(abs, fd_gs_qt)
         for (j, gs_col) in enumerate(gs_species)
             i == j && continue
-            @test diag_entries(matrix[gs_row, gs_col]) ≈ -jac_gs_qt atol = 1e-14
+            @test !((gs_row, gs_col) in keys(matrix))
         end
         jac_up_qt = diag_entries(matrix[up_row, qt_up])
         jac_a21_qt = diag_entries(matrix[gs_row, qt_up])
@@ -555,10 +548,6 @@ end
     mat_q = cache_q.matrix.matrix
     for gs_row in (@name(c.ρq_lcl), @name(c.ρq_icl), @name(c.ρq_rai))
         @test all(iszero, diag_entries(mat_q[gs_row, qt_gs]))
-        for gs_col in gs_species
-            gs_col === gs_row && continue
-            @test all(iszero, diag_entries(mat_q[gs_row, gs_col]))
-        end
     end
     @test maximum(abs, diag_entries(mat_q[@name(c.ρq_sno), qt_gs])) > 0
     for up_row in up_species

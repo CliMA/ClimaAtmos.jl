@@ -303,14 +303,17 @@ the SGS-integrated residual of `update_implicit_1m_tendency!`):
     `PrognosticEDMFX`, `(c.ρq_μ, c.sgsʲs.:(1).q_μ)` accumulates
     `Δtγ · ρa¹ (r¹ − r⁰)` so stiff updraft phase changes map
     `Δρq_μ = ρa¹ Δq_μ¹` without perturbing an inactive environment condensate
-    `q_μ⁰`. Vapor-saturation coupling blocks `(q_μ¹, q_tot¹)` and `(q_μ¹, q_ν¹)`
-    (`μ ≠ ν`), lower-triangular updraft-to-grid-mean blocks `(ρq_μ, q_tot¹)` and
-    `(ρq_μ, q_ν¹)` with coefficient `±Δtγ · ρa¹ (c_μ¹ − c_μ⁰)`, and grid-mean
-    vapor-coupling blocks `(ρq_μ, ρq_tot)` and `(ρq_μ, ρq_ν)` (with `ρq_lcl`,
-    `ρq_icl`, and `ρq_rai` gated on `not_quadrature(p.atmos.sgs_quadrature)`
-    while `ρq_sno` stays active) are solved jointly by `_WaterCoupledSolve`
-    using vapor elimination and defect correction so sedimentation preserves
-    `Δq_v = 0`.
+    `q_μ⁰`. Vapor-saturation coupling blocks `(q_μ¹, q_tot¹)`,
+    lower-triangular updraft-to-grid-mean blocks `(ρq_μ, q_tot¹)` and
+    `(ρq_μ, q_ν¹)` (`ν ≠ μ`) with coefficient `±Δtγ · ρa¹ (c_μ¹ − c_μ⁰)`, and
+    grid-mean vapor-coupling blocks `(ρq_μ, ρq_tot)` (with `ρq_lcl`, `ρq_icl`,
+    and `ρq_rai` gated on `not_quadrature(p.atmos.sgs_quadrature)` while
+    `ρq_sno` stays active) are solved jointly by `_WaterCoupledSolve` using
+    vapor elimination and defect correction so sedimentation preserves
+    `Δq_v = 0`. Vapor exchange depends on the other water species through
+    `q_v = q_tot − Σ_ν q_ν`, so the couplings between the condensates of one
+    water block are `A[μ, ν] = −A[μ, q_tot]` (`ν ≠ μ`); the solver applies them
+    through this identity, and the matrix stores no `(μ, ν)` blocks.
 
 ### Enforcing physical constraints
 

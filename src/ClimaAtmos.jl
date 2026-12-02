@@ -103,6 +103,14 @@ include(joinpath("prognostic_equations", "implicit", "jacobian.jl"))
 include(
     joinpath("prognostic_equations", "implicit", "manual_sparse_jacobian.jl"),
 )
+include(joinpath("prognostic_equations", "implicit", "water_coupled_solve.jl"))
+include(
+    joinpath(
+        "prognostic_equations",
+        "implicit",
+        "implicit_microphysics_jacobian.jl",
+    ),
+)
 include(joinpath("prognostic_equations", "implicit", "initialize_implicit_problem.jl"))
 include(joinpath("prognostic_equations", "implicit", "auto_dense_jacobian.jl"))
 include(joinpath("prognostic_equations", "implicit", "auto_sparse_jacobian.jl"))
