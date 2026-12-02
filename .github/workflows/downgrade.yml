@@ -21,7 +21,7 @@ jobs:
     # julia-downgrade-compat rewrites Project.toml (test extras are promoted to
     # deps), which makes Aqua's stale-dependency check meaningless here.
     env:
-      CLIMAATMOS_DOWNGRADE_CI: 'true'
+      CLIMAATMOS_SKIP_DEPS_TESTS: 'true'
     strategy:
       matrix:
         version: ['1.10']

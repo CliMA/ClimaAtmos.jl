@@ -24,17 +24,19 @@ using Aqua
 end
 
 @testset "Aqua tests (all)" begin
-    # julia-downgrade-compat (v2.7.0+) promotes the test-only [extras] into [deps] so
-    # that Pkg.test cannot re-resolve away the minimized versions. ClimaAtmos
-    # itself does not load those packages, so the stale-dependency check reports
-    # all of them as stale in the downgrade job. Skip it there; the regular CI
-    # jobs still run it against an unmodified Project.toml.
-    in_downgrade_ci = get(ENV, "CLIMAATMOS_DOWNGRADE_CI", "false") == "true"
+    # Some CI jobs add packages that ClimaAtmos itself does not load to [deps]
+    # before testing (see test/dependencies.jl). The stale-dependency check
+    # reports all of them as stale, and a package that `Pkg.develop` adds has
+    # no [compat] entry, which the compat check reports. Those jobs set
+    # CLIMAATMOS_SKIP_DEPS_TESTS to skip both checks; the regular CI jobs still
+    # run them against an unmodified Project.toml.
+    skip_deps_tests = get(ENV, "CLIMAATMOS_SKIP_DEPS_TESTS", "false") == "true"
     Aqua.test_all(
         ClimaAtmos;
         persistent_tasks = true,
         # JLD2 is loaded by the ClimaAtmosFlux extension, not by ClimaAtmos itself
-        stale_deps = in_downgrade_ci ? false : (; ignore = [:JLD2]),
+        stale_deps = skip_deps_tests ? false : (; ignore = [:JLD2]),
+        deps_compat = !skip_deps_tests,
     )
 end
 
