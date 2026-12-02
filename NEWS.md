@@ -3,6 +3,12 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] Add the air and water mass of the first
+  `PrognosticEDMFX` updraft with 1-moment microphysics as diagnostics, per unit
+  volume of the grid cell (`budup_<v>_dens`: `ρaʲ` and `ρaʲ qʲ`) and per unit
+  area of the column (`budupvi_<v>_path`: their column integrals), with `<v>`
+  one of `m` (air), `qt`, `ql`, `qi`, `qr` and `qs` (total water, cloud liquid,
+  cloud ice, rain and snow).
 - ![][badge-🔥behavioralΔ] Restrict the updraft rule of the variance fidelity
   (`sgs_variance_fidelity_model: updraft`) to environment cloud supplied by the
   updrafts: its blend weight is multiplied by `λ_env f_neq`, with
