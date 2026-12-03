@@ -190,7 +190,6 @@ const MP1M_SOURCE_TERMS = [
     (:S_phase_change_vap_rai, "Rain condensation/evaporation"),
     (:S_phase_change_vap_sno, "Snow deposition/sublimation"),
     (:S_melt_icl_lcl, "Cloud ice melt → cloud liquid"),
-    (:S_freeze_lcl_icl, "Cloud liquid freezing → cloud ice"),
     (:S_melt_sno_rai, "Snow melt → rain"),
     (:S_freeze_lcl_icl, "Cloud liquid freezing → cloud ice"),
 ]

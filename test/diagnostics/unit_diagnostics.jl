@@ -518,7 +518,11 @@ VALID_CASES = [
     # S2 gate diagnostics: mass-flux-weighted EDMF accumulations
     # (PrognosticEDMFX; default-off, 0 ULP perturbation when disabled)
     cases(
-        ("rhoaaup", "mfaup", "mfaentr", "mfadetr", "mfataup"),
+        (
+            "rhoaaup", "mfaup", "mfaentr", "mfadetr", "mfataup",
+            "mfadetrbuoy", "mfadetrbuoy0", "mfadetrmix", "mfadetrdiv",
+            "mfaturbentr", "mfanegb", "mfabuoyup",
+        ),
         :m0_pedmfx,
     )...,
     cases(("mfahusup", "mfahuslup", "mfahusiup"), (:m0_pedmfx, :m1_pedmfx))...,
