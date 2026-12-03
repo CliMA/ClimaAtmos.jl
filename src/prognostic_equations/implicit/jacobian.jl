@@ -117,8 +117,10 @@ returned as-is. This defines a standardized format for comparing different
 types of Jacobians in tests and debugging plots.
 """
 function first_column_block_arrays(alg::SparseJacobian, Y, p, dtγ, t)
-    # The Jacobian reads the 1M tendencies that the stage hooks deferred.
+    # Evaluate the deferred 1M tendencies and the updraft sedimentation rate on
+    # all columns, which the single-column update reads.
     ensure_1m_tendencies!(Y, p)
+    set_updraft_sedimentation_rate!(Y, p)
     scalar_names = scalar_field_names(Y)
     column_Y = first_column_view(Y)
     column_p = first_column_view(p)
@@ -146,9 +148,10 @@ implicit tendency in the first column of `Y`. Used to rescale the block arrays
 from `first_column_block_arrays` into comparable relative units.
 """
 function first_column_rescaling_arrays(Y, p, t)
-    # Evaluate the deferred 1M tendencies in all columns before the
-    # single-column `implicit_tendency!` resets their flags.
+    # Evaluate the deferred 1M tendencies and the updraft sedimentation rate on
+    # all columns, which the single-column `implicit_tendency!` reads.
     ensure_1m_tendencies!(Y, p)
+    set_updraft_sedimentation_rate!(Y, p)
     scalar_names = scalar_field_names(Y)
     column_Y = first_column_view(Y)
     column_p = first_column_view(p)

@@ -786,6 +786,21 @@ function updraft_sedimentation_rate!(ᶜr, Y, p, j, dtγ)
     return nothing
 end
 
+"""
+    set_updraft_sedimentation_rate!(Y, p)
+
+Set `p.precomputed.ᶜupdraft_sedimentation_rate`, when the cache has it, to the
+sedimentation mass source rate of the updraft over the implicit stage length
+`p.dtγ` (`updraft_sedimentation_rate!`). The implicit cache sets it at each
+Newton iterate, where the residual (`sgs_ρa_implicit_tendency!`) and the
+Jacobian (`update_sgs_u₃_and_ρa_jacobian!`) read it. Supports a single updraft.
+"""
+function set_updraft_sedimentation_rate!(Y, p)
+    hasproperty(p.precomputed, :ᶜupdraft_sedimentation_rate) || return nothing
+    updraft_sedimentation_rate!(p.precomputed.ᶜupdraft_sedimentation_rate, Y, p, 1, p.dtγ)
+    return nothing
+end
+
 species_pairs(::Tuple{}) = ()
 species_pairs(species::Tuple{Any}) = (species,)
 species_pairs(species::Tuple) =
