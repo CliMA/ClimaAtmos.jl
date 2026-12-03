@@ -1,7 +1,7 @@
 # Temporary variant pipeline (not for merging), on one A100: perf/variant_steps.jl times the
 # flagship AMIP benchmark under VARIANTS in each ClimaAtmos tree of TREES (`name=commit` or
 # `name=commit@cloudmicrophysics_commit`, separated by `;`), running the trees in the order of
-# RUNS (tree names separated by spaces) in one job. Trees named *i divide Float32 numbers on the device by multiplying with the reciprocal, trees named *c only when the divisor is a constant.
+# RUNS (tree names separated by spaces) in one job. Trees named *i divide Float32 numbers on the device by multiplying with the reciprocal, trees named *c only when the divisor is a constant. AUTO_RUNS gives each run its CLIMA_CUDA_AUTO_MAXREGS, the number of automatic register caps that ClimaCore may try per kernel (0, off, when it is missing).
 agents:
   queue: clima
   slurm_time: 8:00:00
@@ -18,10 +18,11 @@ env:
   # ClimaCoupler main, whose AMIP environment resolves CUDA 6 and GPUCompiler 2 (the coupler commit
   # that the end-to-end performance pipeline pins resolves CUDA 5.11 and GPUCompiler 1.17)
   COUPLER_COMMIT: "ff8318886e257c33b864b09c540f74f718ebcd58"
-  TREES: "r=9b5e636dc26b198422c0167c233b37f31b0fdb38@@06f447fd5eaafcde9d3d5c4f344d10d7fc0c884a;c=9b5e636dc26b198422c0167c233b37f31b0fdb38@@06f447fd5eaafcde9d3d5c4f344d10d7fc0c884a"
+  TREES: "r=99b880ed093c2bdbc8652548d48cae57dc65b423@@6b1e76489bb5a164c469f24550a4831822d12620"
   # RRTMGP of every tree
-  RRTMGP_REV: "7884b0d081beb16b46e73a06c6548c807bb747c5"
-  RUNS: "r c r c"
+  RRTMGP_REV: "2d0bdeb570d7b48514c47a85865cc601850d6ef1"
+  RUNS: "r r r r"
+  AUTO_RUNS: "0 1 99 0"
   VARIANTS: "base"
   ROUNDS: "3"
   STEPS: "20"
@@ -89,7 +90,7 @@ steps:
         for name in $$RUNS; do
           i=$$((i + 1))
           echo "--- run $$i: tree $$name"
-          INV_DIV=$$(case $$name in *i) echo 1;; *) echo 0;; esac) CONST_DIV=$$(case $$name in *c) echo 1;; *) echo 0;; esac) SUBBLOCK_THREADS=$$(case $$name in *64) echo 64;; *w) echo 32;; *) echo 0;; esac) FAST_DIV=$$(case $$name in *d) echo 1;; *) echo 0;; esac) COLUMN96=$$(case $$name in *96) echo 1;; *) echo 0;; esac) VARIANT_OUT=variants_$${i}_$${name}.tsv COMPILE_OUT=compile_$${i}_$${name}.tsv SHAPE_OUT=shapes_$${i}_$${name}.tsv COUPLER_DIR=$$PROFILE_DIR/coupler_$$name timeout 7200 julia --threads=3 --color=yes --project=$$PROFILE_DIR/coupler_$$name/experiments/AMIP $$PROFILE_DIR/variant_steps.jl --config_file $$PROFILE_DIR/coupler_$$name/$$AMIP_CONFIG --job_id variants_$$i
+          CLIMA_CUDA_AUTO_MAXREGS=$$(echo $$AUTO_RUNS | cut -d' ' -f$$i) INV_DIV=$$(case $$name in *i) echo 1;; *) echo 0;; esac) CONST_DIV=$$(case $$name in *c) echo 1;; *) echo 0;; esac) SUBBLOCK_THREADS=$$(case $$name in *64) echo 64;; *w) echo 32;; *) echo 0;; esac) FAST_DIV=$$(case $$name in *d) echo 1;; *) echo 0;; esac) COLUMN96=$$(case $$name in *96) echo 1;; *) echo 0;; esac) VARIANT_OUT=variants_$${i}_$${name}.tsv COMPILE_OUT=compile_$${i}_$${name}.tsv SHAPE_OUT=shapes_$${i}_$${name}.tsv COUPLER_DIR=$$PROFILE_DIR/coupler_$$name timeout 7200 julia --threads=3 --color=yes --project=$$PROFILE_DIR/coupler_$$name/experiments/AMIP $$PROFILE_DIR/variant_steps.jl --config_file $$PROFILE_DIR/coupler_$$name/$$AMIP_CONFIG --job_id variants_$$i
         done
     artifact_paths: "variants_*.tsv;compile_*.tsv;shapes_*.tsv;counts_*.tsv"
     agents:
