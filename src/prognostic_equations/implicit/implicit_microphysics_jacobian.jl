@@ -155,7 +155,7 @@ Preconditioner caveats, intentional:
     of `ρq_sno` relative to that of `ρq_tot`, by a factor that grows with
     `dtγ c_sno`, and the difference appears as a vapor change.
 """
-function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
+@approx_ops function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
     MatrixFields.has_field(Y, @name(c.ρq_lcl)) || return nothing
     microphysics_model = p.atmos.microphysics_model
     microphysics_model isa NonEquilibriumMicrophysics1M || return nothing
@@ -497,7 +497,7 @@ end
     return nothing
 end
 
-@inline function _set_edmf_gs_vapor_coupling_blocks!(
+@approx_ops @inline function _set_edmf_gs_vapor_coupling_blocks!(
     matrix, gs_n, sgs_n, sgs_mass_names, ᶜρaʲ, ᶜcʲ, ᶜc⁰, dtγ,
 )
     qt_name = @name(c.sgsʲs.:(1).q_tot)
@@ -529,7 +529,17 @@ during net deposition (`tend_icl > 0`), falls back to the unblocked relaxation
 timescale `CMNe.τ_relax` (and conversely caps `TemperatureDependent` at
 `τ_relax` during net sublimation `tend_icl < 0`).
 """
-@inline function _implicit_mp_τ_lcl(mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno)
+@approx_ops @inline function _implicit_mp_τ_lcl(
+    mp,
+    thp,
+    ρ,
+    T,
+    q_tot,
+    q_lcl,
+    q_icl,
+    q_rai,
+    q_sno,
+)
     FT = typeof(ρ)
     micro = (;
         q_tot,
@@ -543,7 +553,7 @@ timescale `CMNe.τ_relax` (and conversely caps `TemperatureDependent` at
         mp.processes.cloud_liquid_formation, mp, thp, micro, thermo,
     )
 end
-@inline function _implicit_mp_τ_icl(
+@approx_ops @inline function _implicit_mp_τ_icl(
     mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno, tend_icl = zero(ρ),
 )
     FT = typeof(ρ)
@@ -583,7 +593,7 @@ end
 
 # Ventilation-integral prefactor `C` for 1M rain evaporation (`rate = C · S_rel`
 # when `S_rel < 0`), mirroring `CM1._snow_subl_dep_coeff`.
-@inline function _rain_evap_coeff(mp, thp, q_rai, ρ, T)
+@approx_ops @inline function _rain_evap_coeff(mp, thp, q_rai, ρ, T)
     FT = typeof(ρ)
     q_rai > CMU.ϵ_numerics(FT) || return zero(FT)
     ρ_safe = max(ρ, CMU.ϵ_numerics(FT))
@@ -614,14 +624,14 @@ end
 # on the grid-mean block (keeping isobaric `Γ` on the `mse`-based updraft
 # block), and weight `-Γ · C / q_sat` by the subsaturated SGS quadrature
 # fraction so single-iteration evaporation is unattenuated under partial cloud.
-@inline function _psychrometric_gamma_liq(thp, T, q_sat_liq)
+@approx_ops @inline function _psychrometric_gamma_liq(thp, T, q_sat_liq)
     R_v = TD.Parameters.R_v(thp)
     cp_d = TD.Parameters.cp_d(thp)
     L_v = TD.latent_heat_vapor(thp, T)
     return CMNe.gamma_helper(L_v, cp_d, CMNe.dqcld_dT(q_sat_liq, L_v, R_v, T))
 end
 
-@inline function _psychrometric_gamma_ice(thp, T, q_sat_ice)
+@approx_ops @inline function _psychrometric_gamma_ice(thp, T, q_sat_ice)
     R_v = TD.Parameters.R_v(thp)
     cp_d = TD.Parameters.cp_d(thp)
     L_s = TD.latent_heat_sublim(thp, T)
@@ -634,7 +644,7 @@ end
 # latent-heating derivative `−Γ · C / q_sat`.
 
 # Rain: CM models evaporation (`tend < 0`) with no condensation branch.
-@inline function _implicit_mp_evap_cond_rai(mp, tend, q_rai, thp, ρ, T)
+@approx_ops @inline function _implicit_mp_evap_cond_rai(mp, tend, q_rai, thp, ρ, T)
     FT = typeof(tend)
     tend < zero(FT) || return zero(FT)
     ρ_safe = max(ρ, CMU.ϵ_numerics(FT))
@@ -647,7 +657,7 @@ end
 
 # Snow: sublimation (`tend < 0`) combines depletion `tend / q_sno` with
 # `−Γ_ice · C / q_sat_ice`; deposition (`tend > 0`) uses the saturation term.
-@inline function _implicit_mp_subl_dep_sno(mp, tend, q_sno, thp, ρ, T)
+@approx_ops @inline function _implicit_mp_subl_dep_sno(mp, tend, q_sno, thp, ρ, T)
     FT = typeof(tend)
     iszero(tend) && return zero(FT)
     ρ_safe = max(ρ, CMU.ϵ_numerics(FT))
@@ -665,7 +675,7 @@ end
 # at fixed energy, with `∂S_μ/∂q_tot = c_μ` and `∂S_μ/∂q_ν = -c_μ` for `ν ≠ μ`)
 # used to assemble the coupled water Jacobian blocks solved by
 # `_WaterCoupledSolve`.
-@inline function _implicit_mp_icl_vapor_coupling(
+@approx_ops @inline function _implicit_mp_icl_vapor_coupling(
     mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno, tend_icl = zero(ρ),
 )
     FT = typeof(ρ)
@@ -687,7 +697,7 @@ end
     return vapor_limited ? -inv(τ) : zero(FT)
 end
 
-@inline function _implicit_mp_sno_vapor_coupling(mp, tend, q_sno, thp, ρ, T)
+@approx_ops @inline function _implicit_mp_sno_vapor_coupling(mp, tend, q_sno, thp, ρ, T)
     FT = typeof(tend)
     iszero(tend) && return zero(FT)
     q_sno > CMU.ϵ_numerics(FT) || return zero(FT)
@@ -698,7 +708,7 @@ end
     return -Γ_ice * C / max(q_sat_ice, sqrt(floatmin(FT)))
 end
 
-@inline function _implicit_mp_lcl_vapor_coupling(
+@approx_ops @inline function _implicit_mp_lcl_vapor_coupling(
     mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno,
 )
     FT = typeof(ρ)
@@ -726,7 +736,7 @@ end
     return vapor_limited ? -inv(τ) : zero(FT)
 end
 
-@inline function _implicit_mp_rai_vapor_coupling(mp, tend, q_rai, thp, ρ, T)
+@approx_ops @inline function _implicit_mp_rai_vapor_coupling(mp, tend, q_rai, thp, ρ, T)
     FT = typeof(tend)
     tend < zero(FT) || return zero(FT)
     q_rai > CMU.ϵ_numerics(FT) || return zero(FT)

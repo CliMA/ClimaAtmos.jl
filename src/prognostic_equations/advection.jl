@@ -593,7 +593,7 @@ Called from `foreach_updraft_sedimentation`; the column loop of
 `edmfx_sgs_vertical_advection_tendency!` uses its column form,
 `updraft_sedimentation`. Returns `nothing`.
 """
-function updraft_sedimentation!(
+@approx_ops function updraft_sedimentation!(
     vtt,
     ᶜρ,
     ᶜw,
@@ -632,7 +632,7 @@ tracer and are computed once per column, and `p.core.ᶠ∂ξ³∂x³`. Called f
 fused column loops of `edmfx_sgs_vertical_advection_tendency!` and
 `updraft_sedimentation_rate!`.
 """
-@inline function updraft_sedimentation(ᶠ∂ξ³∂x³, ᶠρ, ∂a∂z, ᶜw, ᶜa, ᶜχ, ᶜρ⁰w⁰χ⁰)
+@approx_ops @inline function updraft_sedimentation(ᶠ∂ξ³∂x³, ᶠρ, ∂a∂z, ᶜw, ᶜa, ᶜχ, ᶜρ⁰w⁰χ⁰)
     ᶠwχ = @. ᶠtop_bias(-(ᶜw) * ᶜχ)
     ᶠwaχ = @. ᶠtop_bias(-(ᶜw) * ᶜa * ᶜχ)
     return @. ifelse(
@@ -661,7 +661,7 @@ overwritten for each species. Supports a single updraft. Returns `nothing`. The
 field-wise form of the sedimentation in the column loops of
 `edmfx_sgs_vertical_advection_tendency!` and `updraft_sedimentation_rate!`.
 """
-function foreach_updraft_sedimentation(f, Y, p, j)
+@approx_ops function foreach_updraft_sedimentation(f, Y, p, j)
     j == 1 || error("Updraft sedimentation supports a single updraft")
     FT = eltype(p.params)
     # A closure stores a captured type as a `DataType`, so `eps(FT)` inside it

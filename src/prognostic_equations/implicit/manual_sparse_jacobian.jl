@@ -1184,7 +1184,7 @@ minus `I`, and in moist configurations initializes the `ρe_tot` and `ρq_tot`
 diagonal blocks to `-I` and the `(ρe_tot, ρq_tot)` block to zero (diffusion
 and SGS mass flux accumulate into these). Mutates `matrix` and returns `nothing`.
 """
-function update_sedimentation_jacobian!(matrix, Y, p, dtγ)
+@approx_ops function update_sedimentation_jacobian!(matrix, Y, p, dtγ)
     ᶜρ = Y.c.ρ
     ᶜJ = Fields.local_geometry_field(Y.c).J
     ᶠJ = Fields.local_geometry_field(Y.f).J

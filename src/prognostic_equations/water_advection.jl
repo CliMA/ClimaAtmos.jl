@@ -41,7 +41,7 @@ unused. Called from `implicit_tendency!`, so these terms are part of the
 implicitly treated vertical transport. See the "Microphysics" page of
 the docs (`docs/src/microphysics.md`). Returns `nothing`.
 """
-function vertical_advection_of_water_tendency!(Yₜ, Y, p, t)
+@approx_ops function vertical_advection_of_water_tendency!(Yₜ, Y, p, t)
 
     (; params) = p
     (; ᶜΦ, ᶠ∂ξ³∂x³) = p.core
@@ -182,7 +182,7 @@ Return the specific kinetic energy `|uvw - w ẑ|² / 2` [J/kg] of a species tha
 falls at terminal velocity `w` [m/s] through air moving with the `UVWVector`
 `uvw` [m/s]. The scalar counterpart of the lazy broadcast `Kin`.
 """
-@inline sedimentation_kinetic_energy(w, uvw) =
+@approx_ops @inline sedimentation_kinetic_energy(w, uvw) =
     norm_sqr(Geometry.UVWVector(0, 0, -w) + uvw) / 2
 
 """
@@ -201,7 +201,7 @@ of the species. Multiplying by the updraft density and applying `ᶠtop_bias`
 gives the face flux; multiplying by `ᶜρʲ ᶜJ / ᶠJ` at level 1 gives its value
 through the surface face.
 """
-@inline function updraft_precip_energy_flux(
+@approx_ops @inline function updraft_precip_energy_flux(
     qʲ, wʲ, Tʲ, uvwʲ, w, T, uvw, ρaʲ, ρʲ, e_int_func, thp,
 )
     zero_FT = zero(w)
@@ -229,7 +229,7 @@ environment velocity is stored. The clamp keeps the environment flux downward
 where the updraft flux exceeds the grid-mean flux; there, the subdomain fluxes
 sum to more than the grid-mean flux.
 """
-@inline function environment_precip_energy_flux(
+@approx_ops @inline function environment_precip_energy_flux(
     qʲ, wʲ, ρq, w, T, uvw, T⁰, uvw⁰, ρ⁰, ρaʲ, e_int_func, thp,
 )
     zero_FT = zero(w)
@@ -388,7 +388,7 @@ function set_sfc_sgs_precip_energy_flux!(dest, Y, p, ::PrognosticEDMFX, gm)
     return nothing
 end
 
-@inline function _precip_lin_nt(
+@approx_ops @inline function _precip_lin_nt(
     thp,
     int_J,
     sfc_J,
@@ -474,7 +474,7 @@ The SGS
 correction comes from `set_sfc_sgs_precip_energy_flux!`, which dispatches on the
 turbulence-convection model. A no-op when the accumulator is not active.
 """
-function record_stage_precipitation_linearization!(Y, p)
+@approx_ops function record_stage_precipitation_linearization!(Y, p)
     (
         eltype(Y) === eltype(p.params) &&
         has_precip_stage_accumulator(p) &&
