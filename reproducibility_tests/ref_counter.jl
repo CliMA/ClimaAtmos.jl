@@ -1,4 +1,4 @@
-494
+495
 
 # **README**
 #
@@ -32,6 +32,11 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+495
+- The SGS quadrature evaluates each normal density and exponential once, and
+  unit `C3` vectors read `g³³` from the stored metric. These changes alter the
+  output at roundoff.
+
 494
 - Fusing the implicit tendency, Jacobian, and microphysics loops of the AMIP
   configuration, and solving the coupled water blocks in one loop over columns,

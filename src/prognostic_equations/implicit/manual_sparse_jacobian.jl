@@ -2903,7 +2903,6 @@ function update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
         p.atmos.microphysics_model isa
         Union{NonEquilibriumMicrophysics1M, NonEquilibriumMicrophysics2M}
     implicit_0m_mp = p.atmos.microphysics_model isa EquilibriumMicrophysics0M
-    ᶜmass_source_rate = p.scratch.ᶜtemp_scalar_5
 
     (sponge, ᶠz) =
         isnothing(rayleigh_sponge) ? ((), ()) :
@@ -2929,10 +2928,8 @@ function update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
         ᶜentr_vel_scaleʲs.:(1),
         ᶜentr_nonvel_rateʲs.:(1), ᶜturb_entrʲs.:(1),
     )
-    nonequilibrium_mp &&
-        updraft_sedimentation_rate!(ᶜmass_source_rate, Y, p, 1, dtγ)
     ᶜr_mass =
-        nonequilibrium_mp ? ᶜmass_source_rate :
+        nonequilibrium_mp ? p.precomputed.ᶜupdraft_sedimentation_rate :
         implicit_0m_mp ? p.precomputed.ᶜmp_tendencyʲs.:(1).dq_tot_dt : ()
     ∂ᶠu₃ʲ_diag =
         matrix[@name(f.sgsʲs.:(1).u₃), @name(f.sgsʲs.:(1).u₃)]

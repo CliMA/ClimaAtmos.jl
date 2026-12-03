@@ -33,7 +33,7 @@ function implicit_temporary_quantities(Y, atmos)
         ᶜtemp_scalar_2 = Fields.Field(FT, center_space), # ᶜKᵥʲ
         ᶜtemp_scalar_3 = Fields.Field(FT, center_space), # ᶜK_h_scaled
         ᶜtemp_scalar_4 = Fields.Field(FT, center_space), # ᶜq_icl (in surface conditions)
-        ᶜtemp_scalar_5 = Fields.Field(FT, center_space), # updraft sedimentation mass rate in sgs_ρa_implicit_tendency!
+        ᶜtemp_scalar_5 = Fields.Field(FT, center_space), # ᶜq_sno⁰ of the SGS-quadrature microphysics inputs
         ᶜtemp_scalar_6 = Fields.Field(FT, center_space), # ᶜλ⁰ of the SGS-quadrature microphysics inputs
         temp_data = Fields.field_values(Fields.Field(FT, center_space)), # ᶜmu_S⁰ of the SGS-quadrature microphysics inputs
         ᶠtemp_CT3 = Fields.Field(CT3{FT}, face_space), # ᶠuₕ³

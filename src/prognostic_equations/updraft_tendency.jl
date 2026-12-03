@@ -319,9 +319,9 @@ The fields that `set_sgs_ρa_tendency!` reads and writes in a column loop, and i
 The fields are a named tuple of whole fields, which the loop indexes by draft.
 
 The mass source rate `r_mass` of a draft depends on the microphysics. With non-equilibrium
-microphysics, it is the sedimentation mass source rate (`updraft_sedimentation_rate!`,
-written to `p.scratch.ᶜtemp_scalar_5`). With 0-moment microphysics, it is the cached
-precipitation removal rate `dq_tot_dt`. Otherwise, it is an empty tuple (no source).
+microphysics, it is the sedimentation mass source rate (`set_updraft_sedimentation_rate!`).
+With 0-moment microphysics, it is the cached precipitation removal rate `dq_tot_dt`.
+Otherwise, it is an empty tuple (no source).
 """
 function sgs_ρa_inputs(Yₜ, Y, p, turbconv_model)
     (; ᶜρ_diffʲs, ᶜρʲs, sfc_mass_flux_sourceʲs) = p.precomputed
@@ -341,9 +341,7 @@ function sgs_ρa_inputs(Yₜ, Y, p, turbconv_model)
            Union{NonEquilibriumMicrophysics1M, NonEquilibriumMicrophysics2M}
             n_mass_flux_subdomains(turbconv_model) == 1 ||
                 error("Updraft sedimentation supports a single updraft")
-            ᶜmass_source_rate = p.scratch.ᶜtemp_scalar_5
-            updraft_sedimentation_rate!(ᶜmass_source_rate, Y, p, 1, p.dtγ)
-            (ᶜmass_source_rate,)
+            (p.precomputed.ᶜupdraft_sedimentation_rate,)
         elseif p.atmos.microphysics_model isa EquilibriumMicrophysics0M
             unrolled_map(j -> p.precomputed.ᶜmp_tendencyʲs.:($j).dq_tot_dt, draft_indices)
         else

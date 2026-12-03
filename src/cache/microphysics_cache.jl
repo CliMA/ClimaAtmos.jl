@@ -73,7 +73,7 @@ Return a generic numerical-zero threshold. Used for variance floors, σ guards,
 and density-weighted mass checks, anywhere the exact value does not matter as
 long as it is small but safely above underflow.
 """
-ϵ_numerics(FT) = cbrt(floatmin(FT))
+Base.@assume_effects :foldable ϵ_numerics(FT) = cbrt(floatmin(FT))
 
 """
     running_column_max(ᶜw)
@@ -320,6 +320,12 @@ function set_precipitation_velocities!(
     # The column loop needs a field in the slot of `ᶜprecip_frac` even when
     # the shaft placement is off; `ᶜp` has the same type and is unread then.
     ᶜa_p = shaft_placement ? p.precomputed.ᶜprecip_frac : ᶜp
+    # The sedimentation fluxes `ρχ w` of the environment. Their velocities are evaluated
+    # only where the environment holds the species.
+    env_flux(name, ρχ, ρ, q) =
+        ρχ <= 0 ? zero(ρχ) : ρχ * terminal_velocity_function(name, ρ, q)
+    env_shaft_flux(name, ρχ, ρ, q, a_p) =
+        ρχ <= 0 ? zero(ρχ) : ρχ * shaft_terminal_velocity_function(name, ρ, q, a_p)
 
     # Fuse the column loop across all 4 species and the final WVec outputs so
     # `ᶜρ⁰`, `ᶜρa⁰`, and `ᶜρwₕhₜ` stay in registers across species.
@@ -336,6 +342,7 @@ function set_precipitation_velocities!(
         ((ᶜwₗ, ᶜwₗʲs), (ᶜwᵢ, ᶜwᵢʲs), (ᶜwᵣ, ᶜwᵣʲs), (ᶜwₛ, ᶜwₛʲs)), sfc_wₕhₜ,
         Y.c, Y.f, ᶜΦ, ᶜTʲs, ᶜρʲs, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜu⁰,
         ᶜcloud_fraction⁰, ᶜa_p,
+        ; maxregs = Val(48),
     ) do ᶜw_pairs, sfc_wₕhₜ,
     Yc, Yf, ᶜΦ, ᶜTʲs, ᶜρʲs, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜu⁰,
     ᶜcloud_fraction⁰, ᶜa_p
@@ -346,6 +353,8 @@ function set_precipitation_velocities!(
             TD.air_density(thp, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰),
         )
         ᶜρa⁰ = @. ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model)
+        # The SGS weight of the environment
+        ᶜweight⁰ = @. sgs_weight_function(ᶜρa⁰ / Yc.ρ, turbconv_model.a_half)
         ᶜρa⁰_pos = @. max(zero(Yc.ρ), ᶜρa⁰)
         ᶜρwₕhₜ = @. zero(Yc.ρ)
         # Velocities in UVW components, converted once for all species
@@ -363,26 +372,22 @@ function set_precipitation_velocities!(
             e_int_func = internal_energy_func(χ_name)
             ᶜρχ_gs = MatrixFields.get_field(Yc, ρχ_name)
             ᶜχ⁰ = @. specific_env_value(
-                χ_name, ᶜρχ_gs, Yc.ρ, Yc.sgsʲs, ᶜρa⁰, turbconv_model,
+                χ_name, ᶜρχ_gs, Yc.ρ, Yc.sgsʲs, ᶜρa⁰, ᶜweight⁰,
             )
 
             ᶜρa⁰χ⁰ = @. ᶜρa⁰_pos * max(zero(Yc.ρ), ᶜχ⁰)
             ᶜρχ = @. ᶜρa⁰χ⁰
             if use_incloud && is_cloud_condensate(χ_name)
-                @. ᶜw =
-                    ᶜρa⁰χ⁰ * terminal_velocity_function(
-                        χ_name,
-                        ᶜρ⁰,
-                        incloud_specific_humidity(ᶜχ⁰, ᶜcloud_fraction⁰, cf_floor),
-                    )
+                @. ᶜw = env_flux(
+                    χ_name,
+                    ᶜρa⁰χ⁰,
+                    ᶜρ⁰,
+                    incloud_specific_humidity(ᶜχ⁰, ᶜcloud_fraction⁰, cf_floor),
+                )
             elseif shaft_placement && on_precip_shaft(χ_name)
-                @. ᶜw =
-                    ᶜρa⁰χ⁰ *
-                    shaft_terminal_velocity_function(χ_name, ᶜρ⁰, ᶜχ⁰, ᶜa_p)
+                @. ᶜw = env_shaft_flux(χ_name, ᶜρa⁰χ⁰, ᶜρ⁰, ᶜχ⁰, ᶜa_p)
             else
-                @. ᶜw =
-                    ᶜρa⁰χ⁰ *
-                    terminal_velocity_function(χ_name, ᶜρ⁰, max(zero(Yc.ρ), ᶜχ⁰))
+                @. ᶜw = env_flux(χ_name, ᶜρa⁰χ⁰, ᶜρ⁰, max(zero(Yc.ρ), ᶜχ⁰))
             end
             ᶜimplied_env_mass_flux = @. zero(Yc.ρ)
 
@@ -1047,6 +1052,21 @@ state_dependent_precipitation_velocities(::NonEquilibriumMicrophysics1M, atmos) 
     )
 
 """
+    explicit_cache_sets_precipitation_velocities(atmos, params)
+
+Whether `set_explicit_precomputed_quantities!` sets the sedimentation velocities and surface
+precipitation fluxes of a non-equilibrium scheme. It sets them when the velocities are
+state-independent or read the cloud or precipitation fraction. These values then overwrite
+those of `update_implicit_microphysics_cache!` before anything reads them.
+"""
+explicit_cache_sets_precipitation_velocities(atmos, params) =
+    atmos.microphysics_model isa NonEquilibriumMicrophysics && (
+        !state_dependent_precipitation_velocities(atmos) ||
+        sedimentation_reads_cloud_fraction(atmos, params) ||
+        sedimentation_reads_precip_fraction(atmos, params)
+    )
+
+"""
     has_implicit_1m_microphysics(p)
 
 Whether the implicit 1M tendency is active: 1M microphysics with at least one
@@ -1394,10 +1414,14 @@ function set_environment_1m_tendency!(
     else
         (; ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα, ᶜsgs_moments, ᶜprecip_frac) = p.precomputed
         opts = sgs_microphysics_options(p.params)
-        DataLayouts.foreach_point(
+        # A slab loop instead of a point loop gives each warp the points of one element at
+        # two levels. These points take the same branches of the quadrature more often than
+        # the levels of a column do.
+        DataLayouts.foreach_slab(
             ᶜmp_tendency⁰, ᶜρ⁰, ᶜT⁰, ᶜw⁰_src, ᶜq_tot_nonneg⁰,
             ᶜq_lcl⁰, ᶜq_icl⁰, ᶜq_rai⁰, ᶜq_sno⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq,
             ᶜsgs_moments, ᶜα, ᶜλ⁰, ᶜmu_S⁰, ᶜprecip_frac,
+            ; maxregs = Val(72),
         ) do ᶜmp_tendency⁰, ᶜρ⁰, ᶜT⁰, ᶜw⁰_src, ᶜq_tot_nonneg⁰,
         ᶜq_lcl⁰, ᶜq_icl⁰, ᶜq_rai⁰, ᶜq_sno⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq,
         ᶜsgs_moments, ᶜα, ᶜλ⁰, ᶜmu_S⁰, ᶜprecip_frac
@@ -1777,6 +1801,7 @@ function set_updraft_microphysics_tendency_cache!(
     # (a column loop: the draft velocities interpolate `u₃` to centers)
     DataLayouts.foreach_column(
         Y.c, Y.f, ᶜmp_tendencyʲs, ᶜρʲs, ᶜTʲs, p.core.ᶜΦ, ᶜp,
+        ; maxregs = Val(64),
     ) do Yc, Yf, ᶜmp_tendencyʲs, ᶜρʲs, ᶜTʲs, ᶜΦ, ᶜp
         for j in 1:n_mass_flux_subdomains(tm)
             ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, Yf.sgsʲs.:($j).u₃)
