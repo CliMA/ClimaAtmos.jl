@@ -18,12 +18,12 @@ env:
   # ClimaCoupler main, whose AMIP environment resolves CUDA 6 and GPUCompiler 2 (the coupler commit
   # that the end-to-end performance pipeline pins resolves CUDA 5.11 and GPUCompiler 1.17)
   COUPLER_COMMIT: "ff8318886e257c33b864b09c540f74f718ebcd58"
-  TREES: "r=99b880ed093c2bdbc8652548d48cae57dc65b423@@6b1e76489bb5a164c469f24550a4831822d12620"
+  TREES: "p=369d3fea00f26e54ce688d64998cf9b03bd3d581@@6b1e76489bb5a164c469f24550a4831822d12620;d=46a50bd3e060c80ff505881e3a751c3ac4475f38@@6b1e76489bb5a164c469f24550a4831822d12620"
   # RRTMGP of every tree
-  RRTMGP_REV: "2d0bdeb570d7b48514c47a85865cc601850d6ef1"
-  RUNS: "r r r r"
-  AUTO_RUNS: "0 1 99 0"
-  VARIANTS: "base"
+  RRTMGP_REV: "97c9415bdf8994c148247a162072cf7805be20ac"
+  RUNS: "p d"
+  AUTO_RUNS: "0 0"
+  VARIANTS: 'base;cap:\beddy_diffusion_closures\.jl:673\b=38,cap:\bcloud_fraction\.jl:2018\b=47,cap:\badvection\.jl:273\b=40,cap:\beddy_diffusion_closures\.jl:604\b=40,cap:\bedmfx_sgs_flux\.jl:507\b=64,cap:\badvection\.jl:819\b=64,cap:\bprecomputed_quantities\.jl:863\b=48,cap:\binitialize_implicit_problem\.jl:378\b=40;cap:\beddy_diffusion_closures\.jl:673\b=32,cap:\bcloud_fraction\.jl:2018\b=40,cap:\badvection\.jl:273\b=32,cap:\beddy_diffusion_closures\.jl:604\b=32,cap:\bedmfx_sgs_flux\.jl:507\b=56,cap:\badvection\.jl:819\b=56,cap:\bprecomputed_quantities\.jl:863\b=40,cap:\binitialize_implicit_problem\.jl:378\b=32;cap:\bmanual_sparse_jacobian\.jl:2388\b=56,cap:\bimplicit_microphysics_jacobian\.jl:242\b=64,cap:\badvection\.jl:103\b=64,cap:\binitialize_implicit_problem\.jl:492\b=56,cap:\bmanual_sparse_jacobian\.jl:1755\b=48,cap:\bwater_advection\.jl:97\b=64,cap:\bmanual_sparse_jacobian\.jl:1396\b=56,cap:\bhyperdiffusion\.jl:362\b=64,cap:\bviscous_sponge\.jl:107\b=56,cap:\bviscous_sponge\.jl:120\b=64;cap:\bmanual_sparse_jacobian\.jl:2388\b=48,cap:\bimplicit_microphysics_jacobian\.jl:242\b=56,cap:\badvection\.jl:103\b=56,cap:\binitialize_implicit_problem\.jl:492\b=48,cap:\bmanual_sparse_jacobian\.jl:1755\b=40,cap:\bwater_advection\.jl:97\b=56,cap:\bmanual_sparse_jacobian\.jl:1396\b=48,cap:\bhyperdiffusion\.jl:362\b=56,cap:\bviscous_sponge\.jl:107\b=48,cap:\bviscous_sponge\.jl:120\b=56'
   ROUNDS: "3"
   STEPS: "20"
   AMIP_CONFIG: "config/benchmark_configs/amip_progedmf_1m_land_he16.yml"
