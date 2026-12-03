@@ -76,6 +76,9 @@ import ..SurfaceConditions: SlabOceanTemperature
 
 # functions used to calculate diagnostics
 import ..draft_area
+import ..lower_area_limiter_factor
+import ..upper_area_limiter_factor
+import ..ρa_mass_flux_detr_prefactor
 import ..compute_entrainment
 import ..compute_detrainment
 import ..detr_buoy_inv_time_scale

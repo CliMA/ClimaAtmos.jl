@@ -52,6 +52,7 @@ end
 # ============================================================================
 if TEST_GROUP in ("diagnostics", "all")
     @safetestset "Diagnostics unit tests" begin @time include("diagnostics/unit_diagnostics.jl") end
+    @safetestset "EDMFX plume mass-budget diagnostics" begin @time include("diagnostics/edmfx_plume_budget_diagnostics_tests.jl") end
     @safetestset "DiagnosticsConfig" begin @time include("diagnostics/diagnostics_config.jl") end
     @safetestset "COSP subcolumn tests" begin @time include("cosp/subcol_test.jl") end
     @safetestset "COSP CloudSat optics tests" begin @time include("cosp/cloudsat_optics_test.jl") end

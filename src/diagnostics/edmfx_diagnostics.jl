@@ -1412,6 +1412,306 @@ add_diagnostic_variable!(
 )
 
 ###
+# Plume mass-budget decomposition diagnostics (default-off, zero cache fields).
+# Matches the `sgs_ρa_implicit_tendency!` decomposition on the current state:
+#   ∂(ρa)/∂t = -D + mfaentr - mfadetrbuoy - mfadetrmix - mfadetrdiv + ...
+###
+function _updraft_buoyancy_face(state, cache, ::Val{j} = Val(1)) where {j}
+    (; ᶜρ_diffʲs) = cache.precomputed
+    (; ᶠgradᵥ_ᶜΦ) = cache.core
+    ᶠlg = Fields.local_geometry_field(state.f)
+    ᶜρ_diffʲ = getproperty(ᶜρ_diffʲs, j)
+    return @. lazy(
+        vertical_buoyancy_acceleration(ᶠinterp(ᶜρ_diffʲ), ᶠgradᵥ_ᶜΦ, ᶠlg),
+    )
+end
+
+function _updraft_buoy_inv_time_scale(state, cache, ::Val{j} = Val(1)) where {j}
+    turbconv_params = CAP.turbconv_params(cache.params)
+    entr_detr_buoy_inv_tau_max = CAP.entr_detr_buoy_inv_tau_max(turbconv_params)
+    ᶠlg = Fields.local_geometry_field(state.f)
+    ᶠu₃ʲ = getproperty(state.f.sgsʲs, j).u₃
+    ᶠb = _updraft_buoyancy_face(state, cache, Val(j))
+    return @. lazy(
+        ᶜinterp(
+            detr_buoy_inv_time_scale(
+                get_physical_w(ᶠu₃ʲ, ᶠlg),
+                ᶠb,
+                entr_detr_buoy_inv_tau_max,
+            ),
+        ),
+    )
+end
+
+function _updraft_ρa_flux_div(state, cache, ::Val{j} = Val(1)) where {j}
+    ᶜρaʲ = getproperty(state.c.sgsʲs, j).ρa
+    ᶠu³ʲ = getproperty(cache.precomputed.ᶠu³ʲs, j)
+    # Two-layer lazy stencil using precomputed ᶠu³ʲ (= CT3(ᶠu₃ʲ) + ᶠuₕ³),
+    # matching manual_sparse_jacobian.jl without nesting ᶠwinterp inside
+    # ᶜadvdivᵥ(ᶠupwind1(...)) (which stalls broadcast type inference).
+    return @. lazy(ᶜadvdivᵥ(ᶠupwind1(ᶠu³ʲ, ᶜρaʲ)))
+end
+
+###
+# ρ a_up L c_δ s_b τ_b⁻¹ — buoyancy-driven updraft detrainment [kg m^-3 s^-1]
+###
+compute_mfadetrbuoy(state, cache, time) =
+    compute_mfadetrbuoy(state, cache, time, cache.atmos.turbconv_model)
+compute_mfadetrbuoy(_, _, _, turbconv_model) =
+    error_diagnostic_variable("mfadetrbuoy", turbconv_model)
+
+function compute_mfadetrbuoy(
+    state,
+    cache,
+    _,
+    ::PrognosticEDMFX,
+    ::Val{j} = Val(1),
+) where {j}
+    (; ᶜρʲs, ᶜdetr_buoy_scaleʲs) = cache.precomputed
+    turbconv_params = CAP.turbconv_params(cache.params)
+    c_δ = CAP.detr_buoy_coeff(turbconv_params)
+    ᶜρaʲ = getproperty(state.c.sgsʲs, j).ρa
+    ᶜρʲ = getproperty(ᶜρʲs, j)
+    ᶜs_b = getproperty(ᶜdetr_buoy_scaleʲs, j)
+    ᶜτ_b_inv = _updraft_buoy_inv_time_scale(state, cache, Val(j))
+    return @. lazy(
+        ᶜρaʲ *
+        lower_area_limiter_factor(draft_area(ᶜρaʲ, ᶜρʲ), turbconv_params) *
+        c_δ *
+        ᶜs_b *
+        ᶜτ_b_inv,
+    )
+end
+
+add_diagnostic_variable!(
+    short_name = "mfadetrbuoy",
+    units = "kg m^-3 s^-1",
+    long_name = "Mass-Flux-Weighted Buoyancy Updraft Detrainment Rate",
+    comments = "Buoyancy detrainment term ρ aʲ L c_δ s_b τ_b⁻¹ of the first " *
+               "updraft, matching sgs_ρa_implicit_tendency!.",
+    compute = compute_mfadetrbuoy,
+)
+
+###
+# ρ a_up L c_δ τ_b⁻¹ — unscaled (s_b = 1) buoyancy detrainment [kg m^-3 s^-1]
+###
+compute_mfadetrbuoy0(state, cache, time) =
+    compute_mfadetrbuoy0(state, cache, time, cache.atmos.turbconv_model)
+compute_mfadetrbuoy0(_, _, _, turbconv_model) =
+    error_diagnostic_variable("mfadetrbuoy0", turbconv_model)
+
+function compute_mfadetrbuoy0(
+    state,
+    cache,
+    _,
+    ::PrognosticEDMFX,
+    ::Val{j} = Val(1),
+) where {j}
+    (; ᶜρʲs) = cache.precomputed
+    turbconv_params = CAP.turbconv_params(cache.params)
+    c_δ = CAP.detr_buoy_coeff(turbconv_params)
+    ᶜρaʲ = getproperty(state.c.sgsʲs, j).ρa
+    ᶜρʲ = getproperty(ᶜρʲs, j)
+    ᶜτ_b_inv = _updraft_buoy_inv_time_scale(state, cache, Val(j))
+    return @. lazy(
+        ᶜρaʲ *
+        lower_area_limiter_factor(draft_area(ᶜρaʲ, ᶜρʲ), turbconv_params) *
+        c_δ *
+        ᶜτ_b_inv,
+    )
+end
+
+add_diagnostic_variable!(
+    short_name = "mfadetrbuoy0",
+    units = "kg m^-3 s^-1",
+    long_name = "Mass-Flux-Weighted Unscaled Buoyancy Updraft Detrainment Rate",
+    comments = "Buoyancy detrainment term ρ aʲ L c_δ τ_b⁻¹ of the first " *
+               "updraft with GP buoyancy scale s_b = 1.",
+    compute = compute_mfadetrbuoy0,
+)
+
+###
+# ρ a_up L δ_m — mixing (non-buoyant) updraft detrainment [kg m^-3 s^-1]
+###
+compute_mfadetrmix(state, cache, time) =
+    compute_mfadetrmix(state, cache, time, cache.atmos.turbconv_model)
+compute_mfadetrmix(_, _, _, turbconv_model) =
+    error_diagnostic_variable("mfadetrmix", turbconv_model)
+
+function compute_mfadetrmix(
+    state,
+    cache,
+    _,
+    ::PrognosticEDMFX,
+    ::Val{j} = Val(1),
+) where {j}
+    (; ᶜρʲs, ᶜdetr_nonbuoy_rateʲs) = cache.precomputed
+    turbconv_params = CAP.turbconv_params(cache.params)
+    ᶜρaʲ = getproperty(state.c.sgsʲs, j).ρa
+    ᶜρʲ = getproperty(ᶜρʲs, j)
+    ᶜδ_m = getproperty(ᶜdetr_nonbuoy_rateʲs, j)
+    return @. lazy(
+        ᶜρaʲ *
+        lower_area_limiter_factor(draft_area(ᶜρaʲ, ᶜρʲ), turbconv_params) *
+        ᶜδ_m,
+    )
+end
+
+add_diagnostic_variable!(
+    short_name = "mfadetrmix",
+    units = "kg m^-3 s^-1",
+    long_name = "Mass-Flux-Weighted Mixing Updraft Detrainment Rate",
+    comments = "Non-buoyant mixing detrainment term ρ aʲ L δ_m of the first " *
+               "updraft, matching sgs_ρa_implicit_tendency!.",
+    compute = compute_mfadetrmix,
+)
+
+###
+# (1 − P) max(−D, 0) — converging mass-flux updraft detrainment [kg m^-3 s^-1]
+###
+compute_mfadetrdiv(state, cache, time) =
+    compute_mfadetrdiv(state, cache, time, cache.atmos.turbconv_model)
+compute_mfadetrdiv(_, _, _, turbconv_model) =
+    error_diagnostic_variable("mfadetrdiv", turbconv_model)
+
+@inline function _massflux_detr_div_term(
+    div_ρa_flux,
+    aʲ,
+    turbconv_params,
+    detr_massflux_vertdiv_coeff,
+)
+    FT = typeof(div_ρa_flux)
+    U = upper_area_limiter_factor(aʲ, turbconv_params)
+    L = lower_area_limiter_factor(aʲ, turbconv_params)
+    P = ρa_mass_flux_detr_prefactor(
+        div_ρa_flux,
+        U,
+        L,
+        detr_massflux_vertdiv_coeff,
+    )
+    return (one(FT) - P) * max(-div_ρa_flux, zero(FT))
+end
+
+function compute_mfadetrdiv(
+    state,
+    cache,
+    _,
+    ::PrognosticEDMFX,
+    ::Val{j} = Val(1),
+) where {j}
+    (; ᶜρʲs) = cache.precomputed
+    turbconv_params = CAP.turbconv_params(cache.params)
+    c_div = CAP.detr_massflux_vertdiv_coeff(turbconv_params)
+    ᶜρaʲ = getproperty(state.c.sgsʲs, j).ρa
+    ᶜρʲ = getproperty(ᶜρʲs, j)
+    ᶜD = _updraft_ρa_flux_div(state, cache, Val(j))
+    return @. lazy(
+        _massflux_detr_div_term(
+            ᶜD,
+            draft_area(ᶜρaʲ, ᶜρʲ),
+            turbconv_params,
+            c_div,
+        ),
+    )
+end
+
+add_diagnostic_variable!(
+    short_name = "mfadetrdiv",
+    units = "kg m^-3 s^-1",
+    long_name = "Mass-Flux-Convergence Updraft Detrainment Rate",
+    comments = "Converging mass-flux detrainment (1 − P) max(−D, 0) of the " *
+               "first updraft using the solver upwind flux D and prefactor P.",
+    compute = compute_mfadetrdiv,
+)
+
+###
+# ρ a_up ε_turb — mass-flux-weighted turbulent entrainment [kg m^-3 s^-1]
+###
+compute_mfaturbentr(state, cache, time) =
+    compute_mfaturbentr(state, cache, time, cache.atmos.turbconv_model)
+compute_mfaturbentr(_, _, _, turbconv_model) =
+    error_diagnostic_variable("mfaturbentr", turbconv_model)
+
+function compute_mfaturbentr(
+    state,
+    cache,
+    _,
+    ::PrognosticEDMFX,
+    ::Val{j} = Val(1),
+) where {j}
+    ᶜρaʲ = getproperty(state.c.sgsʲs, j).ρa
+    ᶜε_turb = getproperty(cache.precomputed.ᶜturb_entrʲs, j)
+    return @. lazy(ᶜρaʲ * ᶜε_turb)
+end
+
+add_diagnostic_variable!(
+    short_name = "mfaturbentr",
+    units = "kg m^-3 s^-1",
+    long_name = "Mass-Flux-Weighted Turbulent Entrainment Rate",
+    comments = "Product ρ aʲ ε_turb of the first updraft (mass-neutral " *
+               "turbulent lateral mixing rate weighted by ρ aʲ).",
+    compute = compute_mfaturbentr,
+)
+
+###
+# ρ a_up where τ_b⁻¹ > 0 — negatively buoyant updraft mass density [kg m^-3]
+###
+compute_mfanegb(state, cache, time) =
+    compute_mfanegb(state, cache, time, cache.atmos.turbconv_model)
+compute_mfanegb(_, _, _, turbconv_model) =
+    error_diagnostic_variable("mfanegb", turbconv_model)
+
+function compute_mfanegb(
+    state,
+    cache,
+    _,
+    ::PrognosticEDMFX,
+    ::Val{j} = Val(1),
+) where {j}
+    ᶜρaʲ = getproperty(state.c.sgsʲs, j).ρa
+    ᶜτ_b_inv = _updraft_buoy_inv_time_scale(state, cache, Val(j))
+    return @. lazy(ifelse(ᶜτ_b_inv > zero(ᶜτ_b_inv), ᶜρaʲ, zero(ᶜρaʲ)))
+end
+
+add_diagnostic_variable!(
+    short_name = "mfanegb",
+    units = "kg m^-3",
+    long_name = "Negatively Buoyant Updraft Density-Area Product",
+    comments = "Updraft density-area product ρ aʲ where the negative-buoyancy " *
+               "detrainment rate τ_b⁻¹ > 0, and zero elsewhere.",
+    compute = compute_mfanegb,
+)
+
+###
+# ρ a_up ᶜinterp(b_f) — mass-weighted signed updraft buoyancy [kg m^-2 s^-2]
+###
+compute_mfabuoyup(state, cache, time) =
+    compute_mfabuoyup(state, cache, time, cache.atmos.turbconv_model)
+compute_mfabuoyup(_, _, _, turbconv_model) =
+    error_diagnostic_variable("mfabuoyup", turbconv_model)
+
+function compute_mfabuoyup(
+    state,
+    cache,
+    _,
+    ::PrognosticEDMFX,
+    ::Val{j} = Val(1),
+) where {j}
+    ᶜρaʲ = getproperty(state.c.sgsʲs, j).ρa
+    ᶠb = _updraft_buoyancy_face(state, cache, Val(j))
+    return @. lazy(ᶜρaʲ * ᶜinterp(ᶠb))
+end
+
+add_diagnostic_variable!(
+    short_name = "mfabuoyup",
+    units = "kg m^-2 s^-2",
+    long_name = "Mass-Flux-Weighted Updraft Buoyancy Acceleration",
+    comments = "Product ρ aʲ ᶜinterp(b_f) of the first updraft, positive " *
+               "upward, using the plume momentum equation face buoyancy b_f.",
+    compute = compute_mfabuoyup,
+)
+
+###
 # ρ a_up-weighted updraft temperature [kg K m^-3] (3d)
 ###
 compute_mfataup(state, cache, time) =
