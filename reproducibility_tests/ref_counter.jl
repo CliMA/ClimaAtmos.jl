@@ -1,4 +1,4 @@
-490
+491
 
 # **README**
 #
@@ -32,6 +32,14 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+491
+- Fusing the implicit tendency, Jacobian, and microphysics loops of the AMIP
+  configuration, and solving the coupled water blocks in one loop over columns,
+  change the order of floating-point operations.
+- More fused loops (the implicit-stage precomputed quantities, water advection,
+  hyperdiffusion, explicit vertical advection, the microphysics Jacobian, surface
+  and boundary statements) change the order of floating-point operations.
+
 490
 - Remove 12 precomputed fields.
 

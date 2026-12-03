@@ -85,7 +85,7 @@ Add Jacobian contributions for implicit 1M condensation, sublimation, rain
 evaporation, and snow sublimation/deposition.
 
 For cloud liquid/ice, adds `−dtγ / τ` to the `(ρq_lcl, ρq_lcl)` and
-`(ρq_icl, ρq_icl)` diagonals (and the matching `sgsʲs.:(j).q_lcl` / `q_icl`
+`(ρq_icl, ρq_icl)` diagonals (and the matching `sgsʲs.:(1).q_lcl` / `q_icl`
 diagonals), using `τ` from CM's `τ_vap_to_q_lcl` / `τ_vap_to_q_icl` (unblocking
 cell-mean `INP_limiter` / deposition timescales to `CMNe.τ_relax` when SGS
 quadrature produces a nonzero ice tendency `tend_icl ≠ 0`).
@@ -157,356 +157,212 @@ Preconditioner caveats, intentional:
 """
 function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
     MatrixFields.has_field(Y, @name(c.ρq_lcl)) || return nothing
-    microphysics_model = p.atmos.microphysics_model
-    microphysics_model isa NonEquilibriumMicrophysics1M || return nothing
+    p.atmos.microphysics_model isa NonEquilibriumMicrophysics1M || return nothing
     mp_i = CAP.microphysics_1m_implicit_params(p.params)
+    thp = CAP.thermodynamics_params(p.params)
     procs = mp_i.processes
-    has_cond = !isnothing(procs.cloud_liquid_formation)
-    has_subl = !isnothing(procs.cloud_ice_formation)
-    has_evap =
-        !isnothing(procs.rain_condensation_evaporation) &&
-        MatrixFields.has_field(Y, @name(c.ρq_rai))
-    has_subl_sno =
-        !isnothing(procs.snow_deposition_sublimation) &&
-        MatrixFields.has_field(Y, @name(c.ρq_sno))
-    FT = Spaces.undertype(axes(Y.c))
-    z_FT = zero(FT)
-    is_edmf = p.atmos.turbconv_model isa PrognosticEDMFX
+    tm = p.atmos.turbconv_model
+    is_edmf = tm isa PrognosticEDMFX
     has_sgs_mf = is_edmf && p.atmos.edmfx_model.sgs_mass_flux
-    if is_edmf && !has_sgs_mf
-        MatrixFields.unrolled_foreach((
-            (has_cond, @name(c.ρq_lcl), @name(c.sgsʲs.:(1).q_lcl)),
-            (has_subl, @name(c.ρq_icl), @name(c.sgsʲs.:(1).q_icl)),
-            (has_evap, @name(c.ρq_rai), @name(c.sgsʲs.:(1).q_rai)),
-            (has_subl_sno, @name(c.ρq_sno), @name(c.sgsʲs.:(1).q_sno)),
-        )) do (active, gs_n, sgs_n)
-            if !active &&
-               MatrixFields.has_field(Y, gs_n) &&
-               MatrixFields.has_field(Y, sgs_n)
-                off_b = matrix[gs_n, sgs_n]
-                @. off_b = TridiagonalMatrixRow(z_FT, z_FT, z_FT)
-            end
-            return nothing
-        end
-    end
-    gs_qt_name = @name(c.ρq_tot)
-    has_gs_qt = MatrixFields.has_field(Y, gs_qt_name)
-    use_gs_cloud_vapor_coupling = not_quadrature(p.atmos.sgs_quadrature)
-    if has_gs_qt
-        MatrixFields.unrolled_foreach((
-            (has_cond && use_gs_cloud_vapor_coupling, @name(c.ρq_lcl)),
-            (has_subl && use_gs_cloud_vapor_coupling, @name(c.ρq_icl)),
-            (has_evap && use_gs_cloud_vapor_coupling, @name(c.ρq_rai)),
-            (has_subl_sno, @name(c.ρq_sno)),
-        )) do (active, gs_n)
-            if !active && MatrixFields.has_field(Y, gs_n)
-                @. matrix[gs_n, gs_qt_name] = DiagonalMatrixRow(z_FT)
-            end
-            return nothing
-        end
-    end
+    q_names = (@name(q_lcl), @name(q_icl), @name(q_rai), @name(q_sno))
+    (gs_qt_name, sgs_qt_name) = (@name(c.ρq_tot), @name(c.sgsʲs.:(1).q_tot))
     sgs_mass_names =
-        is_edmf ? unrolled_map(sgs_state_name, sedimenting_sgs_mass_names(Y)) :
-        ()
-    sgs_qt_name = @name(c.sgsʲs.:(1).q_tot)
-    has_sgs_qt = is_edmf && MatrixFields.has_field(Y, sgs_qt_name)
-    if has_sgs_qt && !isempty(sgs_mass_names)
-        MatrixFields.unrolled_foreach((
-            (has_cond, @name(c.ρq_lcl), @name(c.sgsʲs.:(1).q_lcl)),
-            (has_subl, @name(c.ρq_icl), @name(c.sgsʲs.:(1).q_icl)),
-            (has_evap, @name(c.ρq_rai), @name(c.sgsʲs.:(1).q_rai)),
-            (has_subl_sno, @name(c.ρq_sno), @name(c.sgsʲs.:(1).q_sno)),
-        )) do (active, gs_n, sgs_n)
-            if !active && MatrixFields.has_field(Y, sgs_n)
-                @. matrix[sgs_n, sgs_qt_name] = DiagonalMatrixRow(z_FT)
-                if MatrixFields.has_field(Y, gs_n)
-                    @. matrix[gs_n, sgs_qt_name] = DiagonalMatrixRow(z_FT)
-                    MatrixFields.unrolled_foreach(sgs_mass_names) do col_n
-                        col_n === sgs_n && return nothing
-                        @. matrix[gs_n, col_n] = DiagonalMatrixRow(z_FT)
-                        return nothing
-                    end
+        is_edmf ? unrolled_map(sgs_state_name, sedimenting_sgs_mass_names(Y)) : ()
+    ρχ_name(χ_name) = center_state_name(get_ρχ_name(χ_name))
+    is_implicit((χ_name, process)) =
+        !isnothing(process) && MatrixFields.has_field(Y, ρχ_name(χ_name))
+    species = (
+        (@name(q_lcl), procs.cloud_liquid_formation),
+        (@name(q_icl), procs.cloud_ice_formation),
+        (@name(q_rai), procs.rain_condensation_evaporation),
+        (@name(q_sno), procs.snow_deposition_sublimation),
+    )
+    χ_names = unrolled_map(first, unrolled_filter(is_implicit, species))
+    isempty(χ_names) && return nothing
+    ∂ᶜρχ_diags =
+        unrolled_map(χ_name -> matrix[ρχ_name(χ_name), ρχ_name(χ_name)], χ_names)
+    # The grid-mean vapor-coupling block of each species, in a tuple that is
+    # empty when the coupling is turned off.
+    ∂ᶜρχ_∂ᶜρq_tots = unrolled_map(χ_names) do χ_name
+        not_quadrature(p.atmos.sgs_quadrature) || χ_name === @name(q_sno) ?
+        (matrix[ρχ_name(χ_name), gs_qt_name],) : ()
+    end
+
+    # Under PrognosticEDMFX the grid-mean implicit tendency cache is never
+    # populated, so the grid-mean blocks use the environment state and the
+    # environment tendency.
+    if is_edmf
+        (; ᶜp, ᶜTʲs, ᶜρʲs) = p.precomputed
+        (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
+        (; ᶜmp_tendency_implicit⁰, ᶜmp_tendency_implicitʲs) = p.precomputed
+        draft_state = draft_thermo_state_function(p)
+        ∂ᶜχʲ_diags = unrolled_map(χ_names) do χ_name
+            matrix[sgs_state_name(χ_name), sgs_state_name(χ_name)]
+        end
+        ∂ᶜρχ_∂ᶜχʲs = unrolled_map(χ_names) do χ_name
+            matrix[ρχ_name(χ_name), sgs_state_name(χ_name)]
+        end
+        ∂ᶜχʲ_∂ᶜq_totʲs = unrolled_map(χ_names) do χ_name
+            matrix[sgs_state_name(χ_name), sgs_qt_name]
+        end
+        ∂ᶜρχ_∂ᶜq_totʲs = unrolled_map(χ_names) do χ_name
+            matrix[ρχ_name(χ_name), sgs_qt_name]
+        end
+        # The couplings of each grid-mean row to the other updraft condensates.
+        ∂ᶜρχ_∂ᶜqʲs = unrolled_map(χ_names) do χ_name
+            unrolled_map(
+                col_name -> matrix[ρχ_name(χ_name), col_name],
+                unrolled_filter(
+                    col_name -> col_name !== sgs_state_name(χ_name),
+                    sgs_mass_names,
+                ),
+            )
+        end
+        DataLayouts.foreach_point(
+            ∂ᶜρχ_diags, ∂ᶜχʲ_diags, ∂ᶜρχ_∂ᶜχʲs, ∂ᶜρχ_∂ᶜρq_tots, ∂ᶜχʲ_∂ᶜq_totʲs,
+            ∂ᶜρχ_∂ᶜq_totʲs, ∂ᶜρχ_∂ᶜqʲs, Y.c,
+            ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜmp_tendency_implicit⁰,
+            ᶜTʲs.:(1), ᶜρʲs.:(1), ᶜmp_tendency_implicitʲs.:(1), p.core.ᶜΦ,
+        ) do ∂ᶜρχ_diags, ∂ᶜχʲ_diags, ∂ᶜρχ_∂ᶜχʲs, ∂ᶜρχ_∂ᶜρq_tots, ∂ᶜχʲ_∂ᶜq_totʲs,
+        ∂ᶜρχ_∂ᶜq_totʲs, ∂ᶜρχ_∂ᶜqʲs, Yc,
+        ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜmp_tendency⁰,
+        ᶜTʲ, ᶜρʲ, ᶜmp_tendencyʲ, ᶜΦ
+            (zero_FT, ϵ_FT) = (zero(eltype(ᶜp)), eps(eltype(ᶜp)))
+            ᶜρ⁰ = @. max(
+                ϵ_FT,
+                TD.air_density(thp, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰),
+            )
+            ᶜρa⁰ = @. ρa⁰(Yc.ρ, Yc.sgsʲs, tm)
+            ᶜsgsʲ = Yc.sgsʲs.:(1)
+            ᶜq_tot_nonnegʲ = @. thermo_q_tot_nonneg(draft_state(ᶜsgsʲ, ᶜΦ, ᶜp))
+            ᶜq⁰s = unrolled_map(q_names) do χ_name
+                @inline
+                ᶜρχ = MatrixFields.get_field(Yc, get_ρχ_name(χ_name))
+                @. specific_env_value(χ_name, ᶜρχ, Yc.ρ, Yc.sgsʲs, ᶜρa⁰, tm)
+            end
+            ᶜqʲs = unrolled_map(χ_name -> MatrixFields.get_field(ᶜsgsʲ, χ_name), q_names)
+            state⁰ = (ᶜρ⁰, ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq⁰s..., ᶜmp_tendency⁰)
+            stateʲ = (ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ, ᶜqʲs..., ᶜmp_tendencyʲ)
+            ᶜr⁰s = unrolled_map(χ_names) do χ_name
+                @inline
+                @. implicit_mp_rate(χ_name, mp_i, thp, state⁰...)
+            end
+            ᶜrʲs = unrolled_map(χ_names) do χ_name
+                @inline
+                @. implicit_mp_rate(χ_name, mp_i, thp, stateʲ...)
+            end
+            MatrixFields.unrolled_foreach(
+                χ_names, ∂ᶜρχ_diags, ∂ᶜχʲ_diags, ∂ᶜρχ_∂ᶜχʲs, ∂ᶜρχ_∂ᶜρq_tots,
+                ∂ᶜχʲ_∂ᶜq_totʲs, ∂ᶜρχ_∂ᶜq_totʲs, ∂ᶜρχ_∂ᶜqʲs, ᶜr⁰s, ᶜrʲs,
+            ) do χ_name, ∂ᶜρχ, ∂ᶜχʲ, ∂ᶜρχ_∂ᶜχʲ, ∂ᶜρχ_∂ᶜρq_tot, ∂ᶜχʲ_∂ᶜq_totʲ,
+            ∂ᶜρχ_∂ᶜq_totʲ, ∂ᶜρχ_∂ᶜqʲ_blocks, ᶜr⁰, ᶜrʲ
+                @inline
+                @. ∂ᶜρχ += DiagonalMatrixRow(dtγ * ᶜr⁰)
+                @. ∂ᶜχʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
+                if has_sgs_mf
+                    @. ∂ᶜρχ_∂ᶜχʲ += DiagonalMatrixRow(dtγ * ᶜsgsʲ.ρa * (ᶜrʲ - ᶜr⁰))
+                else
+                    @. ∂ᶜρχ_∂ᶜχʲ = TridiagonalMatrixRow(
+                        zero_FT, dtγ * ᶜsgsʲ.ρa * (ᶜrʲ - ᶜr⁰), zero_FT,
+                    )
+                end
+                ᶜc⁰ =
+                    isempty(∂ᶜρχ_∂ᶜρq_tot) ? (@. zero(ᶜr⁰)) :
+                    (@. -implicit_mp_vapor_coupling(χ_name, mp_i, thp, state⁰...))
+                MatrixFields.unrolled_foreach(∂ᶜρχ_∂ᶜρq_tot) do ∂ᶜρχ_∂ᶜρq_tot
+                    @inline
+                    @. ∂ᶜρχ_∂ᶜρq_tot = DiagonalMatrixRow(dtγ * ᶜc⁰)
+                end
+                ᶜcʲ = @. -implicit_mp_vapor_coupling(χ_name, mp_i, thp, stateʲ...)
+                @. ∂ᶜχʲ_∂ᶜq_totʲ = DiagonalMatrixRow(dtγ * ᶜcʲ)
+                @. ∂ᶜρχ_∂ᶜq_totʲ = DiagonalMatrixRow(dtγ * ᶜsgsʲ.ρa * (ᶜcʲ - ᶜc⁰))
+                MatrixFields.unrolled_foreach(∂ᶜρχ_∂ᶜqʲ_blocks) do ∂ᶜρχ_∂ᶜqʲ
+                    @inline
+                    @. ∂ᶜρχ_∂ᶜqʲ = DiagonalMatrixRow(-dtγ * ᶜsgsʲ.ρa * (ᶜcʲ - ᶜc⁰))
                 end
             end
-            return nothing
         end
-    end
-    (has_cond || has_subl || has_evap || has_subl_sno) || return nothing
-    thp = CAP.thermodynamics_params(p.params)
-    # TODO: Fuse the per-species scratch evaluations with the matrix block
-    # updates to reduce kernel launches.
-    ᶜr⁰ = p.scratch.ᶜtemp_scalar
-    ᶜrʲ = p.scratch.ᶜtemp_scalar_2
-    ᶜcʲ = p.scratch.ᶜtemp_scalar_3
-    ᶜc⁰ = p.scratch.ᶜtemp_scalar_4
-
-    # State inputs for the grid-mean Jacobian blocks. Under PrognosticEDMFX the
-    # grid-mean implicit tendency cache is never populated; use environment state
-    # and the environment tendency instead.
-    if is_edmf
-        (; ᶜp) = p.precomputed
-        (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
-        ᶜT = ᶜT⁰
-        eps_FT = eps(FT)
-        ᶜρ = @. lazy(
-            max(
-                eps_FT,
-                TD.air_density(thp, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰),
-            ),
-        )
-        ᶜq_tot_nonneg = ᶜq_tot_nonneg⁰
-        ᶜq_lcl = ᶜspecific_env_value(@name(q_lcl), Y, p)
-        ᶜq_icl = ᶜspecific_env_value(@name(q_icl), Y, p)
-        ᶜq_rai = ᶜspecific_env_value(@name(q_rai), Y, p)
-        ᶜq_sno = ᶜspecific_env_value(@name(q_sno), Y, p)
-        ᶜmp_tend = p.precomputed.ᶜmp_tendency_implicit⁰
     else
-        (; ᶜT, ᶜq_tot_nonneg) = p.precomputed
-        ᶜρ = Y.c.ρ
-        ᶜq_lcl = @. lazy(specific(Y.c.ρq_lcl, Y.c.ρ))
-        ᶜq_icl = @. lazy(specific(Y.c.ρq_icl, Y.c.ρ))
-        ᶜq_rai = @. lazy(specific(Y.c.ρq_rai, Y.c.ρ))
-        ᶜq_sno = @. lazy(specific(Y.c.ρq_sno, Y.c.ρ))
-        ᶜmp_tend = p.precomputed.ᶜmp_tendency_implicit
-    end
-
-    if has_cond
-        @. ᶜr⁰ =
-            -inv(
-                _implicit_mp_τ_lcl(
-                    mp_i, thp, ᶜρ, ᶜT, ᶜq_tot_nonneg,
-                    ᶜq_lcl, ᶜq_icl, ᶜq_rai, ᶜq_sno,
-                ),
-            )
-        ∂ᶜρq_lcl_err_∂ᶜρq_lcl = matrix[@name(c.ρq_lcl), @name(c.ρq_lcl)]
-        @. ∂ᶜρq_lcl_err_∂ᶜρq_lcl += DiagonalMatrixRow(dtγ * ᶜr⁰)
-        if use_gs_cloud_vapor_coupling
-            @. ᶜc⁰ =
-                -_implicit_mp_lcl_vapor_coupling(
-                    mp_i, thp, ᶜρ, ᶜT, ᶜq_tot_nonneg,
-                    ᶜq_lcl, ᶜq_icl, ᶜq_rai, ᶜq_sno,
-                )
-            if has_gs_qt
-                ∂ᶜρq_lcl_err_∂ᶜρq_tot = matrix[@name(c.ρq_lcl), gs_qt_name]
-                @. ∂ᶜρq_lcl_err_∂ᶜρq_tot = DiagonalMatrixRow(dtγ * ᶜc⁰)
+        (; ᶜT, ᶜq_tot_nonneg, ᶜmp_tendency_implicit) = p.precomputed
+        DataLayouts.foreach_point(
+            ∂ᶜρχ_diags, ∂ᶜρχ_∂ᶜρq_tots, Y.c, ᶜT, ᶜq_tot_nonneg, ᶜmp_tendency_implicit,
+        ) do ∂ᶜρχ_diags, ∂ᶜρχ_∂ᶜρq_tots, Yc, ᶜT, ᶜq_tot_nonneg, ᶜmp_tendency
+            ᶜqs = unrolled_map(q_names) do χ_name
+                @inline
+                ᶜρχ = MatrixFields.get_field(Yc, get_ρχ_name(χ_name))
+                @. specific(ᶜρχ, Yc.ρ)
             end
-        else
-            @. ᶜc⁰ = z_FT
-        end
-        if is_edmf && MatrixFields.has_field(Y, @name(c.sgsʲs.:(1).q_lcl))
-            (; ᶜρʲs) = p.precomputed
-            χ = @name(c.sgsʲs.:(1).q_lcl)
-            sgsʲ = Y.c.sgsʲs.:(1)
-            ᶜρʲ = ᶜρʲs.:(1)
-            (; ᶜTʲ, ᶜq_tot_nonnegʲ) = ᶜdraft_thermo_fields(Y, p, 1)
-            @. ᶜrʲ =
-                -inv(
-                    _implicit_mp_τ_lcl(
-                        mp_i, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
-                        sgsʲ.q_lcl, sgsʲ.q_icl, sgsʲ.q_rai, sgsʲ.q_sno,
-                    ),
-                )
-            ∂ᶜq_lclʲ_err_∂ᶜq_lclʲ = matrix[χ, χ]
-            @. ∂ᶜq_lclʲ_err_∂ᶜq_lclʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
-            _add_edmf_mp_offdiag!(
-                matrix[@name(c.ρq_lcl), χ], sgsʲ.ρa, ᶜr⁰, ᶜrʲ,
-                dtγ, FT, has_sgs_mf,
-            )
-            if has_sgs_qt
-                @. ᶜcʲ =
-                    -_implicit_mp_lcl_vapor_coupling(
-                        mp_i, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
-                        sgsʲ.q_lcl, sgsʲ.q_icl, sgsʲ.q_rai, sgsʲ.q_sno,
-                    )
-                @. matrix[χ, sgs_qt_name] = DiagonalMatrixRow(dtγ * ᶜcʲ)
-                _set_edmf_gs_vapor_coupling_blocks!(
-                    matrix, @name(c.ρq_lcl), χ, sgs_mass_names,
-                    sgsʲ.ρa, ᶜcʲ, ᶜc⁰, dtγ,
-                )
-            end
-        end
-    end
-    if has_subl
-        @. ᶜr⁰ =
-            -inv(
-                _implicit_mp_τ_icl(
-                    mp_i, thp, ᶜρ, ᶜT, ᶜq_tot_nonneg,
-                    ᶜq_lcl, ᶜq_icl, ᶜq_rai, ᶜq_sno, ᶜmp_tend.dq_icl_dt,
-                ),
-            )
-        ∂ᶜρq_icl_err_∂ᶜρq_icl = matrix[@name(c.ρq_icl), @name(c.ρq_icl)]
-        @. ∂ᶜρq_icl_err_∂ᶜρq_icl += DiagonalMatrixRow(dtγ * ᶜr⁰)
-        if use_gs_cloud_vapor_coupling
-            @. ᶜc⁰ =
-                -_implicit_mp_icl_vapor_coupling(
-                    mp_i, thp, ᶜρ, ᶜT, ᶜq_tot_nonneg,
-                    ᶜq_lcl, ᶜq_icl, ᶜq_rai, ᶜq_sno, ᶜmp_tend.dq_icl_dt,
-                )
-            if has_gs_qt
-                ∂ᶜρq_icl_err_∂ᶜρq_tot = matrix[@name(c.ρq_icl), gs_qt_name]
-                @. ∂ᶜρq_icl_err_∂ᶜρq_tot = DiagonalMatrixRow(dtγ * ᶜc⁰)
-            end
-        else
-            @. ᶜc⁰ = z_FT
-        end
-        if is_edmf && MatrixFields.has_field(Y, @name(c.sgsʲs.:(1).q_icl))
-            (; ᶜρʲs, ᶜmp_tendency_implicitʲs) = p.precomputed
-            χ = @name(c.sgsʲs.:(1).q_icl)
-            sgsʲ = Y.c.sgsʲs.:(1)
-            ᶜρʲ = ᶜρʲs.:(1)
-            (; ᶜTʲ, ᶜq_tot_nonnegʲ) = ᶜdraft_thermo_fields(Y, p, 1)
-            ᶜtendʲ = ᶜmp_tendency_implicitʲs.:(1)
-            @. ᶜrʲ =
-                -inv(
-                    _implicit_mp_τ_icl(
-                        mp_i, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
-                        sgsʲ.q_lcl, sgsʲ.q_icl, sgsʲ.q_rai, sgsʲ.q_sno,
-                        ᶜtendʲ.dq_icl_dt,
-                    ),
-                )
-            ∂ᶜq_iclʲ_err_∂ᶜq_iclʲ = matrix[χ, χ]
-            @. ∂ᶜq_iclʲ_err_∂ᶜq_iclʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
-            _add_edmf_mp_offdiag!(
-                matrix[@name(c.ρq_icl), χ], sgsʲ.ρa, ᶜr⁰, ᶜrʲ,
-                dtγ, FT, has_sgs_mf,
-            )
-            if has_sgs_qt
-                @. ᶜcʲ =
-                    -_implicit_mp_icl_vapor_coupling(
-                        mp_i, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
-                        sgsʲ.q_lcl, sgsʲ.q_icl, sgsʲ.q_rai, sgsʲ.q_sno,
-                        ᶜtendʲ.dq_icl_dt,
-                    )
-                @. matrix[χ, sgs_qt_name] = DiagonalMatrixRow(dtγ * ᶜcʲ)
-                _set_edmf_gs_vapor_coupling_blocks!(
-                    matrix, @name(c.ρq_icl), χ, sgs_mass_names,
-                    sgsʲ.ρa, ᶜcʲ, ᶜc⁰, dtγ,
-                )
-            end
-        end
-    end
-    if has_evap
-        @. ᶜr⁰ = _implicit_mp_evap_cond_rai(
-            mp_i, ᶜmp_tend.dq_rai_dt, ᶜq_rai, thp, ᶜρ, ᶜT,
-        )
-        ∂ᶜρq_rai_err_∂ᶜρq_rai = matrix[@name(c.ρq_rai), @name(c.ρq_rai)]
-        @. ∂ᶜρq_rai_err_∂ᶜρq_rai += DiagonalMatrixRow(dtγ * ᶜr⁰)
-        if use_gs_cloud_vapor_coupling
-            @. ᶜc⁰ =
-                -_implicit_mp_rai_vapor_coupling(
-                    mp_i, ᶜmp_tend.dq_rai_dt, ᶜq_rai, thp, ᶜρ, ᶜT,
-                )
-            if has_gs_qt
-                ∂ᶜρq_rai_err_∂ᶜρq_tot = matrix[@name(c.ρq_rai), gs_qt_name]
-                @. ∂ᶜρq_rai_err_∂ᶜρq_tot = DiagonalMatrixRow(dtγ * ᶜc⁰)
-            end
-        else
-            @. ᶜc⁰ = z_FT
-        end
-        if is_edmf && MatrixFields.has_field(Y, @name(c.sgsʲs.:(1).q_rai))
-            (; ᶜTʲs, ᶜρʲs, ᶜmp_tendency_implicitʲs) = p.precomputed
-            χ = @name(c.sgsʲs.:(1).q_rai)
-            sgsʲ = Y.c.sgsʲs.:(1)
-            ᶜρʲ = ᶜρʲs.:(1)
-            ᶜTʲ = ᶜTʲs.:(1)
-            ᶜtendʲ = ᶜmp_tendency_implicitʲs.:(1)
-            @. ᶜrʲ = _implicit_mp_evap_cond_rai(
-                mp_i, ᶜtendʲ.dq_rai_dt, sgsʲ.q_rai,
-                thp, ᶜρʲ, ᶜTʲ,
-            )
-            ∂ᶜq_raiʲ_err_∂ᶜq_raiʲ = matrix[χ, χ]
-            @. ∂ᶜq_raiʲ_err_∂ᶜq_raiʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
-            _add_edmf_mp_offdiag!(
-                matrix[@name(c.ρq_rai), χ], sgsʲ.ρa, ᶜr⁰, ᶜrʲ,
-                dtγ, FT, has_sgs_mf,
-            )
-            if has_sgs_qt
-                @. ᶜcʲ =
-                    -_implicit_mp_rai_vapor_coupling(
-                        mp_i, ᶜtendʲ.dq_rai_dt, sgsʲ.q_rai,
-                        thp, ᶜρʲ, ᶜTʲ,
-                    )
-                @. matrix[χ, sgs_qt_name] = DiagonalMatrixRow(dtγ * ᶜcʲ)
-                _set_edmf_gs_vapor_coupling_blocks!(
-                    matrix, @name(c.ρq_rai), χ, sgs_mass_names,
-                    sgsʲ.ρa, ᶜcʲ, ᶜc⁰, dtγ,
-                )
-            end
-        end
-    end
-    if has_subl_sno
-        @. ᶜr⁰ = _implicit_mp_subl_dep_sno(
-            mp_i, ᶜmp_tend.dq_sno_dt, ᶜq_sno, thp, ᶜρ, ᶜT,
-        )
-        ∂ᶜρq_sno_err_∂ᶜρq_sno = matrix[@name(c.ρq_sno), @name(c.ρq_sno)]
-        @. ∂ᶜρq_sno_err_∂ᶜρq_sno += DiagonalMatrixRow(dtγ * ᶜr⁰)
-        @. ᶜc⁰ =
-            -_implicit_mp_sno_vapor_coupling(
-                mp_i, ᶜmp_tend.dq_sno_dt, ᶜq_sno, thp, ᶜρ, ᶜT,
-            )
-        if has_gs_qt
-            ∂ᶜρq_sno_err_∂ᶜρq_tot = matrix[@name(c.ρq_sno), gs_qt_name]
-            @. ∂ᶜρq_sno_err_∂ᶜρq_tot = DiagonalMatrixRow(dtγ * ᶜc⁰)
-        end
-        if is_edmf && MatrixFields.has_field(Y, @name(c.sgsʲs.:(1).q_sno))
-            (; ᶜTʲs, ᶜρʲs, ᶜmp_tendency_implicitʲs) = p.precomputed
-            χ = @name(c.sgsʲs.:(1).q_sno)
-            sgsʲ = Y.c.sgsʲs.:(1)
-            ᶜρʲ = ᶜρʲs.:(1)
-            ᶜTʲ = ᶜTʲs.:(1)
-            ᶜtendʲ = ᶜmp_tendency_implicitʲs.:(1)
-            @. ᶜrʲ = _implicit_mp_subl_dep_sno(
-                mp_i, ᶜtendʲ.dq_sno_dt, sgsʲ.q_sno,
-                thp, ᶜρʲ, ᶜTʲ,
-            )
-            ∂ᶜq_snoʲ_err_∂ᶜq_snoʲ = matrix[χ, χ]
-            @. ∂ᶜq_snoʲ_err_∂ᶜq_snoʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
-            _add_edmf_mp_offdiag!(
-                matrix[@name(c.ρq_sno), χ], sgsʲ.ρa, ᶜr⁰, ᶜrʲ,
-                dtγ, FT, has_sgs_mf,
-            )
-            if has_sgs_qt
-                @. ᶜcʲ =
-                    -_implicit_mp_sno_vapor_coupling(
-                        mp_i, ᶜtendʲ.dq_sno_dt, sgsʲ.q_sno,
-                        thp, ᶜρʲ, ᶜTʲ,
-                    )
-                @. matrix[χ, sgs_qt_name] = DiagonalMatrixRow(dtγ * ᶜcʲ)
-                _set_edmf_gs_vapor_coupling_blocks!(
-                    matrix, @name(c.ρq_sno), χ, sgs_mass_names,
-                    sgsʲ.ρa, ᶜcʲ, ᶜc⁰, dtγ,
-                )
+            state = (Yc.ρ, ᶜT, ᶜq_tot_nonneg, ᶜqs..., ᶜmp_tendency)
+            MatrixFields.unrolled_foreach(
+                χ_names, ∂ᶜρχ_diags, ∂ᶜρχ_∂ᶜρq_tots,
+            ) do χ_name, ∂ᶜρχ, ∂ᶜρχ_∂ᶜρq_tot
+                @inline
+                ᶜr = @. implicit_mp_rate(χ_name, mp_i, thp, state...)
+                @. ∂ᶜρχ += DiagonalMatrixRow(dtγ * ᶜr)
+                MatrixFields.unrolled_foreach(∂ᶜρχ_∂ᶜρq_tot) do ∂ᶜρχ_∂ᶜρq_tot
+                    @inline
+                    ᶜc = @. -implicit_mp_vapor_coupling(χ_name, mp_i, thp, state...)
+                    @. ∂ᶜρχ_∂ᶜρq_tot = DiagonalMatrixRow(dtγ * ᶜc)
+                end
             end
         end
     end
     return nothing
 end
 
-@inline function _add_edmf_mp_offdiag!(
-    off_block, ᶜρaʲ, ᶜr⁰, ᶜrʲ, dtγ, ::Type{FT}, has_sgs_mf::Bool,
-) where {FT}
-    z = zero(FT)
-    if has_sgs_mf
-        @. off_block += DiagonalMatrixRow(dtγ * ᶜρaʲ * (ᶜrʲ - ᶜr⁰))
-    else
-        @. off_block = TridiagonalMatrixRow(z, dtγ * ᶜρaʲ * (ᶜrʲ - ᶜr⁰), z)
-    end
-    return nothing
-end
+"""
+    implicit_mp_rate(χ_name, mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno, tend)
 
-@inline function _set_edmf_gs_vapor_coupling_blocks!(
-    matrix, gs_n, sgs_n, sgs_mass_names, ᶜρaʲ, ᶜcʲ, ᶜc⁰, dtγ,
+Linearized rate `r` of the implicit 1M tendency of the species `χ_name`, as used
+by `update_implicit_microphysics_jacobian!`, where `tend` holds the implicit 1M
+tendencies at the same state.
+"""
+@inline implicit_mp_rate(
+    ::MatrixFields.FieldName{(:q_lcl,)},
+    mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno, tend,
+) = -inv(_implicit_mp_τ_lcl(mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno))
+@inline implicit_mp_rate(
+    ::MatrixFields.FieldName{(:q_icl,)},
+    mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno, tend,
+) =
+    -inv(
+        _implicit_mp_τ_icl(
+            mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno, tend.dq_icl_dt,
+        ),
+    )
+@inline implicit_mp_rate(
+    ::MatrixFields.FieldName{(:q_rai,)},
+    mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno, tend,
+) = _implicit_mp_evap_cond_rai(mp, tend.dq_rai_dt, q_rai, thp, ρ, T)
+@inline implicit_mp_rate(
+    ::MatrixFields.FieldName{(:q_sno,)},
+    mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno, tend,
+) = _implicit_mp_subl_dep_sno(mp, tend.dq_sno_dt, q_sno, thp, ρ, T)
+
+"""
+    implicit_mp_vapor_coupling(χ_name, mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno, tend)
+
+Vapor-saturation coupling coefficient `-c ≤ 0` of the implicit 1M tendency of
+the species `χ_name`, with the arguments of `implicit_mp_rate`.
+"""
+@inline implicit_mp_vapor_coupling(
+    ::MatrixFields.FieldName{(:q_lcl,)},
+    mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno, tend,
+) = _implicit_mp_lcl_vapor_coupling(mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno)
+@inline implicit_mp_vapor_coupling(
+    ::MatrixFields.FieldName{(:q_icl,)},
+    mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno, tend,
+) = _implicit_mp_icl_vapor_coupling(
+    mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno, tend.dq_icl_dt,
 )
-    qt_name = @name(c.sgsʲs.:(1).q_tot)
-    @. matrix[gs_n, qt_name] = DiagonalMatrixRow(dtγ * ᶜρaʲ * (ᶜcʲ - ᶜc⁰))
-    MatrixFields.unrolled_foreach(sgs_mass_names) do col_n
-        @inline
-        col_n === sgs_n && return nothing
-        @. matrix[gs_n, col_n] = DiagonalMatrixRow(-dtγ * ᶜρaʲ * (ᶜcʲ - ᶜc⁰))
-        return nothing
-    end
-    return nothing
-end
+@inline implicit_mp_vapor_coupling(
+    ::MatrixFields.FieldName{(:q_rai,)},
+    mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno, tend,
+) = _implicit_mp_rai_vapor_coupling(mp, tend.dq_rai_dt, q_rai, thp, ρ, T)
+@inline implicit_mp_vapor_coupling(
+    ::MatrixFields.FieldName{(:q_sno,)},
+    mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno, tend,
+) = _implicit_mp_sno_vapor_coupling(mp, tend.dq_sno_dt, q_sno, thp, ρ, T)
 
 """
     _implicit_mp_τ_lcl(mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno)

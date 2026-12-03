@@ -1488,9 +1488,9 @@ prognostic (`true`) or diagnostic (`false`) turbulent kinetic energy.
 
   - `a_half`: Area fraction at which the SGS weight function equals 0.5, i.e. the
     threshold below which subdomain values are smoothly blended toward the
-    grid mean [-]. Only meant to be used through `specific`. It is stored in a
-    `SmallAreaFraction`, since `ClimaParams.@params` would replace the keyword
-    constructor of `PrognosticEDMFX` with one that takes `a_half`.
+    grid mean [-]. It is stored in a `SmallAreaFraction`, since `ClimaParams.@params`
+    would replace the keyword constructor of `PrognosticEDMFX` with one that takes
+    `a_half`.
 
 See the constructor `PrognosticEDMFX(; n_updrafts, prognostic_tke, area_fraction)`.
 """

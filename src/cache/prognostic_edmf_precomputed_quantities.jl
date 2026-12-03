@@ -57,15 +57,16 @@ are the grid mean minus the drafts (`specific_env_value`, `specific_env_mse`).
     c, h_tot, K, Φ, p, turbconv_model, thermo_params, T_min_sgs,
 )
     ρa⁰_val = ρa⁰(c.ρ, c.sgsʲs, turbconv_model)
+    weight⁰ = sgs_weight_function(ρa⁰_val / c.ρ, turbconv_model.a_half)
     χ⁰(name) = specific_env_value(
         name, MatrixFields.get_field(c, get_ρχ_name(name)), c.ρ, c.sgsʲs, ρa⁰_val,
-        turbconv_model,
+        weight⁰,
     )
     q_liq = max(0, χ⁰(@name(q_lcl))) + max(0, χ⁰(@name(q_rai)))
     q_ice = max(0, χ⁰(@name(q_icl))) + max(0, χ⁰(@name(q_sno)))
     # Clamp q_tot ≥ q_cond to ensure non-negative vapor (q_vap = q_tot - q_cond)
     q_tot_nonneg = max(q_liq + q_ice, χ⁰(@name(q_tot)))
-    h = specific_env_mse(c.ρ, c.sgsʲs, h_tot, K, ρa⁰_val, turbconv_model) - Φ
+    h = specific_env_mse(c.ρ, c.sgsʲs, h_tot, K, ρa⁰_val, weight⁰) - Φ
     T = max(
         T_min_sgs,
         TD.air_temperature(thermo_params, TD.ph(), h, q_tot_nonneg, q_liq, q_ice),
@@ -368,7 +369,7 @@ Requires `PrognosticEDMFX`.
 ᶜenv_velocity(Y, p) = p.precomputed.ᶜu⁰
 
 """
-    set_prognostic_edmf_nonequilibrium_quantities!(Y, p, ᶠuₕ³)
+    set_prognostic_edmf_nonequilibrium_quantities!(Y, p, ᶠuₕ³, ᶜsgsʲs_snapshot = nothing)
 
 Update, for `PrognosticEDMFX` with `NonEquilibriumMicrophysics1M`/`2M`, the
 grid-mean velocity and thermodynamic quantities, the draft temperatures `ᶜTʲs` and
@@ -376,9 +377,16 @@ densities `ᶜρʲs`, and the environment quantities in one column loop. Writes 
 same `p.precomputed` fields, with the same values, as the grid-mean loop of
 `set_implicit_precomputed_quantities_core!`,
 `set_prognostic_edmf_precomputed_quantities_draft!`, and
-`set_prognostic_edmf_precomputed_quantities_environment!`. Returns `nothing`.
+`set_prognostic_edmf_precomputed_quantities_environment!`. Unless
+`ᶜsgsʲs_snapshot` is `nothing`, the same loop copies the drafts `Y.c.sgsʲs` into
+it. Returns `nothing`.
 """
-NVTX.@annotate function set_prognostic_edmf_nonequilibrium_quantities!(Y, p, ᶠuₕ³)
+NVTX.@annotate function set_prognostic_edmf_nonequilibrium_quantities!(
+    Y,
+    p,
+    ᶠuₕ³,
+    ᶜsgsʲs_snapshot = nothing,
+)
     (; turbconv_model) = p.atmos
     n_val = Val(n_mass_flux_subdomains(turbconv_model))
     thermo_params = CAP.thermodynamics_params(p.params)
@@ -395,10 +403,11 @@ NVTX.@annotate function set_prognostic_edmf_nonequilibrium_quantities!(Y, p, ᶠ
     )
     environment =
         (pc.ᶜu⁰, pc.ᶠu³⁰, pc.ᶜK⁰, pc.ᶜT⁰, pc.ᶜq_tot_nonneg⁰, pc.ᶜq_liq⁰, pc.ᶜq_ice⁰)
+    snapshots = isnothing(ᶜsgsʲs_snapshot) ? () : (ᶜsgsʲs_snapshot,)
     mm = p.atmos.microphysics_model
     DataLayouts.foreach_column(
-        grid_mean, drafts, environment, Y.c, Y.f, ᶠuₕ³, p.core.ᶜΦ,
-    ) do grid_mean, drafts, environment, Yc, Yf, ᶠuₕ³, ᶜΦ
+        grid_mean, drafts, environment, snapshots, Y.c, Y.f, ᶠuₕ³, p.core.ᶜΦ,
+    ) do grid_mean, drafts, environment, snapshots, Yc, Yf, ᶠuₕ³, ᶜΦ
         set_grid_mean_column!(
             grid_mean..., Yc, Yf.u₃, ᶠuₕ³, ᶜΦ, mm, thermo_params, T_min_sgs,
         )
@@ -412,6 +421,9 @@ NVTX.@annotate function set_prognostic_edmf_nonequilibrium_quantities!(Y, p, ᶠ
             environment, Yc, Yf, ᶠuₕ³, ᶜΦ, ᶜK, ᶜh_tot, ᶜp,
             mm, turbconv_model, thermo_params, T_min_sgs,
         )
+        for ᶜsnapshot in snapshots
+            @. ᶜsnapshot = Yc.sgsʲs
+        end
     end
     return nothing
 end
@@ -549,8 +561,8 @@ Returns `nothing`.
 
 Mutates in `p.precomputed` the squared norm of the vertical shear of the
 horizontal wind `ᶜstrain_rate_norm` [1/s²], set by `set_strain_rate_norm!` and
-read by the covariance closure, the surface TKE flux `ρtke_flux`, and (via
-`set_edmfx_surface_conditions!`) the per-updraft surface payload at level 1.
+read by the covariance closure, and (via `set_edmfx_surface_conditions!`) the
+surface TKE flux `ρtke_flux` and the per-updraft surface payload at level 1.
 The draft closures, which read the environment cloud fraction, follow the
 cloud-fraction update (`set_prognostic_edmf_draft_closures!`).
 
@@ -563,28 +575,11 @@ NVTX.@annotate function set_prognostic_edmf_precomputed_quantities_explicit_clos
     p,
     t,
 )
-    (; ustar) = p.precomputed.sfc_conditions
-    (; ρtke_flux) = p.precomputed
-    turbconv_params = CAP.turbconv_params(p.params)
-
     set_strain_rate_norm!(Y, p)
 
-    # Surface BC payload per updraft at level 1 (capped mass flux +
-    # buoyant-air mse/q_tot values).
+    # Surface TKE flux and surface BC payload per updraft at level 1 (capped
+    # mass flux + buoyant-air mse/q_tot values).
     set_edmfx_surface_conditions!(Y, p)
-
-    ρtke_flux_values = Fields.field_values(ρtke_flux)
-    ρ_sfc_values = Fields.field_values(Fields.level(Y.c.ρ, 1)) # TODO: replace by surface value
-    ustar_values = Fields.field_values(ustar)
-    sfc_local_geometry_values = Fields.field_values(
-        Fields.level(Fields.local_geometry_field(Y.f), half),
-    )
-    @. ρtke_flux_values = surface_flux_tke(
-        turbconv_params,
-        ρ_sfc_values,
-        ustar_values,
-        sfc_local_geometry_values,
-    )
 
     return nothing
 end
@@ -639,11 +634,7 @@ NVTX.@annotate function set_prognostic_edmf_draft_closures!(Y, p)
     ᶜlg = Fields.local_geometry_field(Y.c)
     ᶜtke = @. lazy(specific(Y.c.ρtke, Y.c.ρ))
     # Updraft radius of the form drag, for the TKE-driven turbulent entrainment.
-    scale_height = CAP.R_d(params) * CAP.T_surf_ref(params) / CAP.grav(params)
-    a_min = CAP.min_area(turbconv_params)
-    a_max = CAP.max_area(turbconv_params)
-    c_R = CAP.pressure_drag_plume_radius_slope(turbconv_params)
-    R_max = CAP.pressure_drag_plume_radius_max(turbconv_params)
+    (; scale_height, a_min, a_max, c_R, R_max) = updraft_closure_consts(params)
 
     entr_model = p.atmos.edmfx_model.entr_model
     zero_FT = FT(0)

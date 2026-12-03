@@ -6,8 +6,7 @@ both the surface and model top. Over sloped terrain-following coordinates
 this is non-trivial because the horizontal wind projects onto the vertical
 contravariant component (ᶠuₕ³ ≠ 0).
 
-See src/cache/precomputed_quantities.jl for set_velocity_at_surface! and
-set_velocity_at_top!.
+See set_boundary_velocities! in src/cache/precomputed_quantities.jl.
 =#
 
 using Test
@@ -15,7 +14,7 @@ import ClimaComms
 ClimaComms.@import_required_backends
 import ClimaAtmos as CA
 import ClimaAtmos.Parameters as CAP
-import ClimaCore: Fields, Spaces, Geometry
+import ClimaCore: DataLayouts, Fields, Spaces, Geometry
 const TD = CA.TD
 
 include("../test_helpers.jl")
@@ -55,8 +54,8 @@ include("../test_helpers.jl")
 
     # With the updraft velocity, buoyancy anomaly, and the entrainment,
     # detrainment, and surface sources zeroed, sedimentation is the only
-    # process in edmfx_sgs_vertical_advection_tendency! and in the analytic
-    # ρa solve.
+    # process in edmfx_sgs_vertical_advection_tendency!, in the analytic ρa
+    # solve, and in the updraft scalar rows of the Jacobian.
     fill!(Y.f.sgsʲs.:(1).u₃, Geometry.Covariant3Vector(FT(0)))
     # The Jacobian advects the updraft equations with `ᶠwʲ_maxs`, which
     # `update_jacobian!` fills and the tests below bypass.
@@ -65,6 +64,7 @@ include("../test_helpers.jl")
         :ᶜρ_diffʲs,
         :ᶜentr_vel_scaleʲs,
         :ᶜentr_nonvel_rateʲs,
+        :ᶜturb_entrʲs,
         :sfc_mass_flux_sourceʲs,
     )
         fill!(getproperty(p.precomputed, name).:(1), FT(0))
@@ -257,7 +257,7 @@ include("../test_helpers.jl")
         # dtγ = 1 and omit the dilution diagonal -ρ̂⁻¹ S of the (mse, mse)
         # block.
         diagnose_draft_temperature!()
-        CA.update_sgs_advection_jacobian!(matrix, Y, p, FT(1))
+        CA.update_sgs_advection_jacobian!(matrix, Y, p, FT(1), CA.IgnoreDerivative())
         ᶜv = @. sin(ᶜz / FT(700)) + FT(0.5)
         mse_state = CA.@name(c.sgsʲs.:(1).mse)
         for (state, χ) in (
@@ -348,7 +348,7 @@ include("../test_helpers.jl")
     #    unclamped lateral coefficient from the (q_tot, q_sno) block and leaves
     #    the off-diagonals unchanged.
     q_sno_state = CA.@name(c.sgsʲs.:(1).q_sno)
-    CA.update_sgs_advection_jacobian!(matrix, Y, p, FT(1))
+    CA.update_sgs_advection_jacobian!(matrix, Y, p, FT(1), CA.IgnoreDerivative())
     ∂q_tot_open = copy(matrix[CA.@name(c.sgsʲs.:(1).q_tot), q_sno_state])
     ᶜρʲ = p.precomputed.ᶜρʲs.:(1)
     ᶜa = @. sgsʲ.ρa / ᶜρʲ
@@ -369,7 +369,7 @@ include("../test_helpers.jl")
        )
     @test maximum(abs, arr(ᶜlateral_open)) > 0
     fill!(Y.c.ρq_sno, FT(0))
-    CA.update_sgs_advection_jacobian!(matrix, Y, p, FT(1))
+    CA.update_sgs_advection_jacobian!(matrix, Y, p, FT(1), CA.IgnoreDerivative())
     ∂q_tot_clamped = matrix[CA.@name(c.sgsʲs.:(1).q_tot), q_sno_state]
     expected_clamped =
         @. ∂q_tot_open - CA.DiagonalMatrixRow(ᶜlateral_open)
@@ -398,6 +398,9 @@ end
             "implicit_diffusion" => false,
             "prognostic_tke" => false,
             "microphysics_model" => "1M",
+            # A cloud ice velocity that varies in space, which the Jacobian
+            # replaces with its running column max.
+            "cloud_ice_terminal_velocity" => "Chen2022",
             "z_max" => 3000.0,
             "z_elem" => 15,
             "z_stretch" => false,
@@ -451,9 +454,12 @@ end
     parent(p.precomputed.ᶜwᵣʲs.:(1)) .= w_vals
     parent(p.precomputed.ᶜwᵣ) .= w_vals
 
-    # fill_column_max!: at each cell i, the value is max of w over cells ≥ i.
+    # running_column_max: at each cell i, the value is max of w over cells ≥ i.
     w_max = similar(p.precomputed.ᶜwᵣʲs.:(1))
-    CA.fill_column_max!(w_max, p.precomputed.ᶜwᵣʲs.:(1))
+    DataLayouts.foreach_column(w_max, p.precomputed.ᶜwᵣʲs.:(1)) do w_max, w
+        ᶜw_max = CA.running_column_max(w)
+        @. w_max = ᶜw_max
+    end
     w_max_vals = arr(w_max)
     for i in 1:n
         @test w_max_vals[i, 1, 1, 1, 1] ≈
@@ -468,7 +474,7 @@ end
     # below the shaft must have nonzero super-diagonal.
     jac_cache = CA.jacobian_cache(CA.ManualSparseJacobian(), Y, p.atmos)
     matrix = jac_cache.matrix.matrix
-    CA.update_sgs_advection_jacobian!(matrix, Y, p, FT(1))
+    CA.update_sgs_advection_jacobian!(matrix, Y, p, FT(1), CA.IgnoreDerivative())
     q_rai_state = CA.@name(c.sgsʲs.:(1).q_rai)
     ∂q_rai = matrix[q_rai_state, q_rai_state]
     ᶜprobe = similar(sgsʲ.q_rai)
@@ -507,7 +513,7 @@ end
     wi_vals[shaft_start:n, :, :, :, :] .= FT(1.2)
     parent(p.precomputed.ᶜwᵢʲs.:(1)) .= wi_vals
     parent(p.precomputed.ᶜwᵢ) .= wi_vals
-    CA.update_sgs_advection_jacobian!(matrix, Y, p, FT(1))
+    CA.update_sgs_advection_jacobian!(matrix, Y, p, FT(1), CA.IgnoreDerivative())
     for q_state in (CA.@name(c.sgsʲs.:(1).q_sno), CA.@name(c.sgsʲs.:(1).q_icl))
         ∂q_sp = matrix[q_state, q_state]
         for i in 1:(shaft_start - 1)

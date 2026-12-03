@@ -680,18 +680,18 @@ end
 """
     tail_entrainment_fields(p, f_tail)
 
-The environment fields that `tail_entrainment_increments` reads,
-`(ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq)`, for the
-column loops of the entrainment tendency, or
-an empty tuple when tail entrainment is off: for `f_tail = 1`, and without the
+The environment fields that `tail_entrainment_increments` reads, the named tuple
+`(; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq)`, for the
+column loops of the entrainment tendency, or an empty named tuple when tail
+entrainment is off: for `f_tail = 1`, and without the
 SGS covariance cache (`uses_covariances`), where the environment has no subgrid
 variance and its tail is its mean.
 """
 function tail_entrainment_fields(p, f_tail)
-    (f_tail < 1 && hasproperty(p.precomputed, :ᶜT′T′)) || return ()
+    (f_tail < 1 && hasproperty(p.precomputed, :ᶜT′T′)) || return (;)
     (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq) =
         p.precomputed
-    return (ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq)
+    return (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq)
 end
 
 """
@@ -721,60 +721,110 @@ The generic method is a no-op; the `PrognosticEDMFX` method mutates
 edmfx_entr_detr_tendency!(Yₜ, Y, p, t, turbconv_model) = nothing
 
 function edmfx_entr_detr_tendency!(Yₜ, Y, p, t, turbconv_model::PrognosticEDMFX)
-    (; ᶜK, ᶜh_tot, ᶜturb_entrʲs) = p.precomputed
-    (; ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs) = p.precomputed
+    (; ᶜK, ᶜh_tot) = p.precomputed
     χ_names = sgs_tracer_names(Y)
-    FT = eltype(p.params)
-    thermo_params = CAP.thermodynamics_params(p.params)
-    f_tail = FT(CAP.edmf_tail_entr_fraction(p.params))
-    (; dt) = p
-    tail_fields = tail_entrainment_fields(p, f_tail)
+    (entr_fields, entr_consts) = entrainment_inputs(Y, p)
     # One fused column loop for every draft and scalar.
     DataLayouts.foreach_column(
-        Yₜ.c, Y.c, Y.f, Fields.local_geometry_field(Y.c), ᶜK, ᶜh_tot,
-        (ᶜturb_entrʲs, ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs),
-        tail_fields,
-    ) do Yₜc, Yc, Yf, ᶜlg, ᶜK, ᶜh_tot,
-    (ᶜturb_entrʲs, ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs),
-    tail_fields
-        ᶜρa⁰ = @. ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model)
-        ᶜmse⁰ = @. specific_env_mse(
-            Yc.ρ, Yc.sgsʲs, ᶜh_tot, ᶜK, ᶜρa⁰, turbconv_model,
+        Yₜ.c, Y.c, ᶜK, ᶜh_tot, entr_fields,
+    ) do Yₜc, Yc, ᶜK, ᶜh_tot, entr_fields
+        ᶜenv_values = environment_column_values(Yc, ᶜh_tot, ᶜK, χ_names, turbconv_model)
+        add_entrainment_tendencies!(
+            Yₜc, Yc, ᶜenv_values, entr_fields, entr_consts, χ_names, turbconv_model,
         )
-        ᶜχ⁰s = unrolled_map((@name(q_tot), χ_names...)) do χ_name
+    end
+    return nothing
+end
+
+"""
+    entrainment_inputs(Y, p)
+
+The fields that `add_entrainment_tendencies!` reads in a column loop, as a named
+tuple that includes those of `tail_entrainment_fields`, and its constants
+`(thermo_params, f_tail, dt, Val(tail))`, where `tail` is whether tail
+entrainment is on. The loop evaluates the draft velocities from the draft
+vertical velocities in `Y.f.sgsʲs` (`ᶜdraft_velocity`).
+"""
+function entrainment_inputs(Y, p)
+    (; ᶜturb_entrʲs, ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs) = p.precomputed
+    FT = eltype(p.params)
+    f_tail = FT(CAP.edmf_tail_entr_fraction(p.params))
+    tail_fields = tail_entrainment_fields(p, f_tail)
+    fields = (;
+        ᶜlg = Fields.local_geometry_field(Y.c), ᶜturb_entrʲs, ᶠsgsʲs = Y.f.sgsʲs,
+        ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs, tail_fields...,
+    )
+    consts = (
+        CAP.thermodynamics_params(p.params), f_tail, p.dt, Val(!isempty(tail_fields)),
+    )
+    return (fields, consts)
+end
+
+"""
+    environment_column_values(Yc, ᶜh_tot, ᶜK, χ_names, turbconv_model)
+
+The environment mass `ρa⁰`, moist static energy `mse⁰`, and values `χ⁰` of
+`q_tot` and of the SGS tracers `χ_names` in one column `Yc` of a fused loop, as
+register temporaries, which the entrainment and the environment mass flux share.
+"""
+@inline function environment_column_values(Yc, ᶜh_tot, ᶜK, χ_names, turbconv_model)
+    ᶜρa⁰ = @. ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model)
+    ᶜmse⁰ = @. specific_env_mse(Yc.ρ, Yc.sgsʲs, ᶜh_tot, ᶜK, ᶜρa⁰, turbconv_model)
+    ᶜχ⁰s = unrolled_map((@name(q_tot), χ_names...)) do χ_name
+        @inline
+        Base.materialize(ᶜspecific_env_value(χ_name, Yc, ᶜρa⁰, turbconv_model))
+    end
+    return (ᶜρa⁰, ᶜmse⁰, ᶜχ⁰s)
+end
+
+"""
+    add_entrainment_tendencies!(
+        Yₜc, Yc, env_values, entr_fields, entr_consts, χ_names, turbconv_model,
+    )
+
+Add the entrainment tendencies of `edmfx_entr_detr_tendency!` to the draft
+scalars of one column `Yₜc` of a fused loop, with the environment values of
+`environment_column_values` and the fields and constants of `entrainment_inputs`.
+"""
+@inline function add_entrainment_tendencies!(
+    Yₜc,
+    Yc,
+    (ᶜρa⁰, ᶜmse⁰, ᶜχ⁰s),
+    fields,
+    (thermo_params, f_tail, dt, tail),
+    χ_names,
+    turbconv_model,
+)
+    (; ᶜlg, ᶜturb_entrʲs, ᶠsgsʲs, ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs) = fields
+    for j in 1:n_mass_flux_subdomains(turbconv_model)
+        ᶜsgsʲ = Yc.sgsʲs.:($j)
+        ᶜsgsʲₜ = Yₜc.sgsʲs.:($j)
+        ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, ᶠsgsʲs.:($j).u₃)
+        ᶜentrʲ = @. compute_entrainment(
+            ᶜentr_vel_scaleʲs.:($$j),
+            ᶜentr_nonvel_rateʲs.:($$j),
+            get_physical_w(ᶜuʲ, ᶜlg),
+        )
+        ᶜentr_totʲ = @. ᶜentrʲ + ᶜturb_entrʲs.:($$j)
+        @. ᶜsgsʲₜ.mse += ᶜentr_totʲ * (ᶜmse⁰ - ᶜsgsʲ.mse)
+        unrolled_foreach((@name(q_tot), χ_names...), ᶜχ⁰s) do χ_name, ᶜχ⁰
             @inline
-            Base.materialize(ᶜspecific_env_value(χ_name, Yc, ᶜρa⁰, turbconv_model))
+            ᶜχʲ = MatrixFields.get_field(ᶜsgsʲ, χ_name)
+            ᶜχʲₜ = MatrixFields.get_field(ᶜsgsʲₜ, χ_name)
+            @. ᶜχʲₜ += ᶜentr_totʲ * (ᶜχ⁰ - ᶜχʲ)
         end
-        for j in 1:n_mass_flux_subdomains(turbconv_model)
-            ᶜsgsʲ = Yc.sgsʲs.:($j)
-            ᶜsgsʲₜ = Yₜc.sgsʲs.:($j)
-            ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, Yf.sgsʲs.:($j).u₃)
-            ᶜentrʲ = @. compute_entrainment(
-                ᶜentr_vel_scaleʲs.:($$j),
-                ᶜentr_nonvel_rateʲs.:($$j),
-                get_physical_w(ᶜuʲ, ᶜlg),
+        # Dynamical entrainment draws from the environment's tail
+        # (`tail_entrainment_increments`); turbulent entrainment, a two-way
+        # exchange outside the ρa equation, mixes the environment and updraft means.
+        if tail isa Val{true}
+            (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq) = fields
+            ᶜρaʲ = ᶜsgsʲ.ρa
+            ᶜtailʲ = @. tail_entrainment_increments(
+                thermo_params, f_tail, ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰,
+                ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜρa⁰, ᶜρaʲ, ᶜentrʲ, dt,
             )
-            ᶜentr_totʲ = @. ᶜentrʲ + ᶜturb_entrʲs.:($$j)
-            @. ᶜsgsʲₜ.mse += ᶜentr_totʲ * (ᶜmse⁰ - ᶜsgsʲ.mse)
-            unrolled_foreach((@name(q_tot), χ_names...), ᶜχ⁰s) do χ_name, ᶜχ⁰
-                @inline
-                ᶜχʲ = MatrixFields.get_field(ᶜsgsʲ, χ_name)
-                ᶜχʲₜ = MatrixFields.get_field(ᶜsgsʲₜ, χ_name)
-                @. ᶜχʲₜ += ᶜentr_totʲ * (ᶜχ⁰ - ᶜχʲ)
-            end
-            # Dynamical entrainment draws from the environment's tail
-            # (`tail_entrainment_increments`); turbulent entrainment, a two-way
-            # exchange outside the ρa equation, mixes the environment and updraft means.
-            if !isempty(tail_fields)
-                (ᶜT⁰, ᶜq_tot⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq) = tail_fields
-                ᶜρaʲ = ᶜsgsʲ.ρa
-                ᶜtailʲ = @. tail_entrainment_increments(
-                    thermo_params, f_tail, ᶜT⁰, ᶜq_tot⁰, ᶜq_liq⁰, ᶜq_ice⁰,
-                    ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜρa⁰, ᶜρaʲ, ᶜentrʲ, dt,
-                )
-                @. ᶜsgsʲₜ.mse += ᶜentrʲ * ᶜtailʲ.mse
-                @. ᶜsgsʲₜ.q_tot += ᶜentrʲ * ᶜtailʲ.q_tot
-            end
+            @. ᶜsgsʲₜ.mse += ᶜentrʲ * ᶜtailʲ.mse
+            @. ᶜsgsʲₜ.q_tot += ᶜentrʲ * ᶜtailʲ.q_tot
         end
     end
     return nothing

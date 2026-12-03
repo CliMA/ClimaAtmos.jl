@@ -366,13 +366,9 @@ end
     # which add damping.
     ᶠu³ʲ = CA.compute_ᶠu³(Y.c.uₕ, Y.c.ρ, Y.f.sgsʲs.:(1).u₃)
     @. p.precomputed.ᶠwʲ_maxs.:(1) = max(CA.w_component(CA.WVec(ᶠu³ʲ, ᶠlg)), 0)
-    CA.update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
-    CA.update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
     flag = cache.derivative_flags.diffusion_flag
-    CA.update_sgs_diffusion_and_entr_detr_jacobian!(matrix, Y, p, dtγ, flag)
-    CA.update_sgs_boundary_condition_jacobian!(matrix, Y, p, dtγ)
-    CA.update_sgs_massflux_jacobian!(matrix, Y, p, dtγ)
-    CA.update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
+    CA.update_sgs_advection_jacobian!(matrix, Y, p, dtγ, flag)
+    CA.update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
     for (χ, ∂χ) in zip(
         (mse, q_tot),
         (
