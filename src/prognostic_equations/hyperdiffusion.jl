@@ -34,13 +34,14 @@ end
 Allocate the cache fields that hold the DSSed Laplacians (`∇²`) used by the
 hyperdiffusion tendencies.
 
-Returns an empty `NamedTuple` when `atmos.hyperdiff` is `nothing`. Otherwise
-allocates one field per Laplacian and, when the space requires DSS, one DSS
-buffer for all of them (`hyperdiffusion_ghost_buffer`), so that their halo
-exchange sends one message per neighboring process. The `NamedTuple` `ᶜ∇²`
-groups the fields, so that one slab loop fills them and the DSS runs over all of
-them, and each field is also a cache entry of its own: `ᶜ∇²u`, the energy-split
-fields `ᶜ∇²T`, `ᶜ∇²Φ`, and, when `ρq_tot` is prognostic, `ᶜ∇²q_tot_eff` (energy
+Returns an empty `NamedTuple` when `atmos.hyperdiff` is `nothing` or `Y` is on
+a column space, where the hyperdiffusion tendencies vanish. Otherwise allocates
+one field per Laplacian and, when the space requires DSS, one DSS buffer for all
+of them (`hyperdiffusion_ghost_buffer`), so that their halo exchange sends one
+message per neighboring process. The `NamedTuple` `ᶜ∇²` groups the fields, so
+that one slab loop fills them and the DSS runs over all of them, and each field
+is also a cache entry of its own: `ᶜ∇²u`, the energy-split fields `ᶜ∇²T`,
+`ᶜ∇²Φ`, and, when `ρq_tot` is prognostic, `ᶜ∇²q_tot_eff` (energy
 hyperdiffusion acts on the sensible heat `c_p ∇∇²T`, the geopotential, and an
 enthalpy-weighted effective total water, never on a lumped `h_tot`),
 `ᶜ∇²specific_tracers` when the state has passive grid-scale tracers, the
@@ -55,6 +56,7 @@ total-water tendencies `ᶜq_tot_hyperdiffʲs` of
 function hyperdiffusion_cache(Y, atmos)
     (; hyperdiff, turbconv_model) = atmos
     isnothing(hyperdiff) && return (;)  # No hyperdiffiusion
+    iscolumn(axes(Y.c)) && return (;)
     hyperdiffusion_cache(Y, hyperdiff, turbconv_model)
 end
 
