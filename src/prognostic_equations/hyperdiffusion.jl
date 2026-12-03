@@ -171,7 +171,10 @@ NVTX.@annotate function prep_hyperdiffusion_tendency!(Y, p)
     gs_names = hyperdiffused_gs_tracer_names(Y)
     sgs_names = is_edmf ? hyperdiffused_sgs_tracer_names(Y) : ()
     (; ᶜu, ᶜT, ᶜp) = p.precomputed
-    ᶜdraft_inputs = is_edmf ? (p.precomputed.ᶜuʲs, p.precomputed.ᶜTʲs) : ()
+    ᶜdraft_inputs =
+        is_edmf ?
+        (set_draft_velocities!(p.scratch.ᶜtemp_C123s, Y, p), p.precomputed.ᶜTʲs) :
+        ()
 
     # Scalars are hyperdiffused as perturbations from a smooth hydrostatic
     # reference profile: on tilted terrain-following surfaces, `gradₕ` of a
@@ -375,13 +378,8 @@ NVTX.@annotate function apply_hyperdiffusion_tendency!(Yₜ, Y, p, t)
     ᶜq_water = ᶜdiffusing_water_phases(Y, p)
     drafts =
         is_edmf ?
-        (;
-            ᶜcpʲs,
-            ᶜh_eff_minus_h_dʲs,
-            p.precomputed.ᶜTʲs,
-            p.precomputed.ᶜq_liqʲs,
-            p.precomputed.ᶜq_iceʲs,
-        ) : (;)
+        (; ᶜcpʲs, ᶜh_eff_minus_h_dʲs, p.precomputed.ᶜTʲs, p.precomputed.ᶜp) : (;)
+    draft_state = draft_thermo_state_function(p)
     DataLayouts.foreach_column(
         Yₜ.c.uₕ, ᶜcp, ᶜh_eff_plus_Φ, ᶜ∇⁴u, Y.c, ᶜT, ᶜΦ, drafts,
         something(ᶜq_water, ()),
@@ -392,8 +390,11 @@ NVTX.@annotate function apply_hyperdiffusion_tendency!(Yₜ, Y, p, t)
             ᶜh_eff_plus_Φ!(ᶜh_eff_plus_Φ, thermo_params, ᶜT, ᶜΦ, ᶜq_water)
         unrolled_foreach(draft_indices) do j
             @inline
+            ᶜstateʲ = @inline @. lazy(draft_state(Yc.sgsʲs.:($$j), ᶜΦ, drafts.ᶜp))
             ᶜq_waterʲ = updraft_diffusing_water(
-                Yc.sgsʲs.:($j), drafts.ᶜq_liqʲs.:($j), drafts.ᶜq_iceʲs.:($j),
+                Yc.sgsʲs.:($j),
+                (@inline @. lazy(thermo_q_liq(ᶜstateʲ))),
+                (@inline @. lazy(thermo_q_ice(ᶜstateʲ))),
                 nonequilibrium_val,
             )
             ᶜcp_diffusing!(drafts.ᶜcpʲs.:($j), thermo_params, ᶜq_waterʲ)

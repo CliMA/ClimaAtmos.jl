@@ -160,7 +160,8 @@ end
 # own broadcast over the whole space and DSSed on its own.
 function reference_laplacians(Y, p)
     thermo_params = CAP.thermodynamics_params(p.params)
-    (; ᶜu, ᶜT, ᶜp, ᶜuʲs, ᶜTʲs) = p.precomputed
+    (; ᶜu, ᶜT, ᶜp, ᶜTʲs) = p.precomputed
+    ᶜuʲ = Base.materialize(CA.ᶜdraft_velocities(Y, p)[1])
     (; ᶜΦ) = p.core
     FT = eltype(Y)
     ᶜT_r = @. CA.air_temperature_reference(thermo_params, ᶜp)
@@ -178,8 +179,8 @@ function reference_laplacians(Y, p)
         tke = @.(CA.wdivₕ(CA.gradₕ(CA.specific(Y.c.ρtke, Y.c.ρ)))),
         q_gas_A = @.(CA.wdivₕ(CA.gradₕ(CA.specific(Y.c.ρq_gas_A, Y.c.ρ)))),
         u¹ = @.(
-            CA.C123(CA.wgradₕ(CA.divₕ(ᶜuʲs.:(1)))) -
-            CA.C123(CA.wcurlₕ(CA.C123(CA.curlₕ(ᶜuʲs.:(1)))))
+            CA.C123(CA.wgradₕ(CA.divₕ(ᶜuʲ))) -
+            CA.C123(CA.wcurlₕ(CA.C123(CA.curlₕ(ᶜuʲ))))
         ),
         T¹ = @.(CA.wdivₕ(CA.gradₕ(ᶜTʲs.:(1) - ᶜT_r))),
         q_tot_eff¹ = @.(CA.wdivₕ(CA.gradₕ(Y.c.sgsʲs.:(1).q_tot - ᶜq_tot_r))),

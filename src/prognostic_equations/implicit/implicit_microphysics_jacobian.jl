@@ -245,7 +245,8 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
     # grid-mean implicit tendency cache is never populated; use environment state
     # and the environment tendency instead.
     if is_edmf
-        (; ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = p.precomputed
+        (; ᶜp) = p.precomputed
+        (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
         ᶜT = ᶜT⁰
         eps_FT = eps(FT)
         ᶜρ = @. lazy(
@@ -294,12 +295,11 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
             @. ᶜc⁰ = z_FT
         end
         if is_edmf && MatrixFields.has_field(Y, @name(c.sgsʲs.:(1).q_lcl))
-            (; ᶜTʲs, ᶜρʲs, ᶜq_tot_nonnegʲs) = p.precomputed
+            (; ᶜρʲs) = p.precomputed
             χ = @name(c.sgsʲs.:(1).q_lcl)
             sgsʲ = Y.c.sgsʲs.:(1)
             ᶜρʲ = ᶜρʲs.:(1)
-            ᶜTʲ = ᶜTʲs.:(1)
-            ᶜq_tot_nonnegʲ = ᶜq_tot_nonnegʲs.:(1)
+            (; ᶜTʲ, ᶜq_tot_nonnegʲ) = ᶜdraft_thermo_fields(Y, p, 1)
             @. ᶜrʲ =
                 -inv(
                     _implicit_mp_τ_lcl(
@@ -351,13 +351,11 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
             @. ᶜc⁰ = z_FT
         end
         if is_edmf && MatrixFields.has_field(Y, @name(c.sgsʲs.:(1).q_icl))
-            (; ᶜTʲs, ᶜρʲs, ᶜq_tot_nonnegʲs, ᶜmp_tendency_implicitʲs) =
-                p.precomputed
+            (; ᶜρʲs, ᶜmp_tendency_implicitʲs) = p.precomputed
             χ = @name(c.sgsʲs.:(1).q_icl)
             sgsʲ = Y.c.sgsʲs.:(1)
             ᶜρʲ = ᶜρʲs.:(1)
-            ᶜTʲ = ᶜTʲs.:(1)
-            ᶜq_tot_nonnegʲ = ᶜq_tot_nonnegʲs.:(1)
+            (; ᶜTʲ, ᶜq_tot_nonnegʲ) = ᶜdraft_thermo_fields(Y, p, 1)
             ᶜtendʲ = ᶜmp_tendency_implicitʲs.:(1)
             @. ᶜrʲ =
                 -inv(

@@ -30,7 +30,8 @@ Increments (all with a minus sign, i.e., flux divergences and gradients are sink
     `p.atmos.turbconv_model isa PrognosticEDMFX` (advective form for `mse`).
 
 Reads `Y.c` and, from the cache `p`, the precomputed fields `ᶜu`, `ᶜK`, `ᶜp`, `ᶜT`,
-`ᶜq_liq`, `ᶜq_ice`, `ᶜq_tot_nonneg`, `ᶜh_tot` (and `ᶜuʲs` for `PrognosticEDMFX`) and
+`ᶜq_liq`, `ᶜq_ice`, `ᶜq_tot_nonneg`, `ᶜh_tot` (and, for `PrognosticEDMFX`, the draft
+velocities, evaluated into `p.scratch.ᶜtemp_C123s` by `set_draft_velocities!`) and
 the geopotential `ᶜΦ` and Coriolis parameter `ᶜf³` from `p.core`, in the slab loop of
 `horizontal_advection_tendency!`. Called from `remaining_tendency!` (through
 `horizontal_advection_tendency!`), i.e., placed in the explicit part of the IMEX
@@ -57,7 +58,7 @@ Increments (with a minus sign on each flux divergence):
   - Every auto-discovered SGS tracer in `Yₜ.c.sgsʲs.:(j)` (microphysics species and
     user-defined passive tracers, from `sgs_tracer_names`), also in advective form.
 
-Reads `Y.c`, the precomputed velocities `ᶜu` (and `ᶜuʲs` for `PrognosticEDMFX`) from
+Reads `Y.c`, the precomputed velocity `ᶜu` (and the draft velocities for `PrognosticEDMFX`) from
 `p`, in the slab loop of `horizontal_advection_tendency!`. `t` is unused. Called
 from `remaining_tendency!` (through `horizontal_advection_tendency!`) with the
 limited tendency vector `Yₜ_lim`, so these tendencies pass through the tracer
@@ -83,7 +84,10 @@ NVTX.@annotate function horizontal_advection_tendency!(Yₜ, Yₜ_lim, Y, p, t)
     cp_d = thermo_params.cp_d
     # The vertical vorticity vanishes on 2D spaces.
     is_3d = Val(eltype(Fields.coordinate_field(Y.c)) <: Geometry.Abstract3DPoint)
-    ᶜuʲs = turbconv_model isa PrognosticEDMFX ? p.precomputed.ᶜuʲs : ()
+    # (materialized: the slab loop below applies horizontal operators to them)
+    ᶜuʲs =
+        turbconv_model isa PrognosticEDMFX ?
+        set_draft_velocities!(p.scratch.ᶜtemp_C123s, Y, p) : ()
     # An absent tendency vector, and the inputs that only its tendencies read,
     # are empty tuples.
     Yₜc = isnothing(Yₜ) ? () : Yₜ.c
@@ -223,8 +227,9 @@ Increments:
   - `Yₜ.f.sgsʲs.:(j).u₃` for each prognostic updraft: the analogous vector-invariant
     terms with updraft vorticities and kinetic energies.
 
-Reads `Y`, the core field `ᶠf¹²`, the precomputed `ᶜu`, `ᶠu³`, `ᶜK` (and
-`ᶜuʲs`, `ᶜKʲs`, `ᶠKᵥʲs` for prognostic updrafts), and scratch space. Called from
+Reads `Y`, the core field `ᶠf¹²`, the precomputed `ᶜu`, `ᶠu³`, and `ᶜK`, the
+draft velocities evaluated from `Y` (`ᶜdraft_velocity`, for prognostic
+updrafts), and scratch space. Called from
 `remaining_tendency!`. Returns `nothing`.
 """
 NVTX.@annotate function explicit_vertical_advection_tendency!(Yₜ, Y, p, t)
@@ -236,7 +241,6 @@ NVTX.@annotate function explicit_vertical_advection_tendency!(Yₜ, Y, p, t)
     ᶠJ = Fields.local_geometry_field(Y.f).J
     (; ᶠf¹²) = p.core
     (; ᶜu, ᶠu³, ᶜK) = p.precomputed
-    (; ᶜuʲs, ᶜKʲs, ᶠKᵥʲs) = n > 0 ? p.precomputed : all_nothing
     (; tracer_upwinding) = p.atmos.numerics
     thermo_params = CAP.thermodynamics_params(p.params)
 
@@ -273,7 +277,7 @@ NVTX.@annotate function explicit_vertical_advection_tendency!(Yₜ, Y, p, t)
     # and ρtke are advected in `implicit_vertical_advection_tendency!`.
     tracer_names = passive_gs_tracer_names(Y)
     drafts = ntuple(
-        j -> (ᶠω¹²ʲs.:($j), ᶜuʲs.:($j), ᶜKʲs.:($j), ᶠKᵥʲs.:($j), Yₜ.f.sgsʲs.:($j).u₃),
+        j -> (ᶠω¹²ʲs.:($j), Y.f.sgsʲs.:($j).u₃, Yₜ.f.sgsʲs.:($j).u₃),
         n_val,
     )
 
@@ -300,8 +304,13 @@ NVTX.@annotate function explicit_vertical_advection_tendency!(Yₜ, Y, p, t)
         ᶜu¹² = @. CT12(ᶜu)
         @. Yₜc.uₕ -= ᶜinterp(ᶠω¹²_tot × (ᶠinterp(ᶜρ * ᶜJ) * ᶠu³)) / (ᶜρ * ᶜJ)
         @. Yₜf.u₃ -= ᶠω¹²_tot × ᶠinterp(ᶜu¹²) + ᶠgradᵥ(ᶜK)
-        MatrixFields.unrolled_foreach(drafts) do (ᶠω¹²ʲ, ᶜuʲ, ᶜKʲ, ᶠKᵥʲ, ᶠu₃ʲₜ)
+        MatrixFields.unrolled_foreach(drafts) do (ᶠω¹²ʲ, ᶠu₃ʲ, ᶠu₃ʲₜ)
             @inline
+            # The draft velocity and kinetic energy, and the vertical part of
+            # the kinetic energy at faces.
+            ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, ᶠu₃ʲ)
+            ᶜKʲ = compute_kinetic(Yc.uₕ, ᶠu₃ʲ)
+            ᶠKᵥʲ = @inline @. lazy((adjoint(CT3(ᶠu₃ʲ)) * ᶠu₃ʲ) / 2)
             ᶠω¹²ʲ_tot = ᶠf¹² === () ? ᶠω¹²ʲ : (@. lazy(ᶠf¹² + ᶠω¹²ʲ))
             @. ᶠu₃ʲₜ -=
                 ᶠω¹²ʲ_tot × ᶠinterp(CT12(ᶜuʲ)) + ᶠgradᵥ(ᶜKʲ - ᶜinterp(ᶠKᵥʲ))
@@ -344,11 +353,11 @@ The fallback method is a no-op for turbulence-convection models other than
     every SGS tracer also receive the dilution `-χ Σ_μ vtt_μ / ρaʲ` by the
     sedimented mass. This path supports a single updraft.
 
-Reads `Y`, the precomputed `ᶠu³ʲs`, `ᶜρʲs`, `ᶜρ_diffʲs`, `ᶜρ_ref_excess`,
-`ᶜTʲs`, `ᶜT⁰`, and sedimentation velocities, and the core fields `ᶜgradᵥ_ᶠΦ` and
-`ᶜΦ`, in one column loop for each updraft. `t` is unused. Called from
-`implicit_tendency!`. See the "PROPHET: Overview and Equations" page
-(`docs/src/prophet.md`) for the continuous equations. Returns `nothing`.
+Reads `Y`, the precomputed `ᶜρʲs`, `ᶜρ_diffʲs`, `ᶜρ_ref_excess`, `ᶜTʲs`, `ᶜT⁰`,
+and sedimentation velocities, and the core fields `ᶜgradᵥ_ᶠΦ` and `ᶜΦ`, in one
+column loop for each updraft. `t` is unused. Called from `implicit_tendency!`.
+See the "PROPHET: Overview and Equations" page (`docs/src/prophet.md`) for the
+continuous equations. Returns `nothing`.
 """
 edmfx_sgs_vertical_advection_tendency!(Yₜ, Y, p, t, turbconv_model) = nothing
 
@@ -361,7 +370,8 @@ function edmfx_sgs_vertical_advection_tendency!(
 )
     n = n_prognostic_mass_flux_subdomains(turbconv_model)
     (; edmfx_mse_humidity_upwinding, edmfx_tracer_upwinding) = p.atmos.numerics
-    (; ᶠu³ʲs, ᶜρʲs, ᶜρ_diffʲs, ᶜρ_ref_excess, ᶜTʲs, ᶜT⁰) = p.precomputed
+    (; ᶜρʲs, ᶜρ_diffʲs, ᶜρ_ref_excess, ᶜTʲs) = p.precomputed
+    (; ᶜT⁰) = ᶜenv_thermo_fields(Y, p)
     (; ᶜgradᵥ_ᶠΦ, ᶜΦ, ᶠ∂ξ³∂x³) = p.core
     (; microphysics_model) = p.atmos
 
@@ -417,8 +427,8 @@ function edmfx_sgs_vertical_advection_tendency!(
     drafts = unrolled_map(StaticOneTo(n)) do j
         @inline
         (
-            Yₜ.c.sgsʲs.:($j), Y.c.sgsʲs.:($j), Y.f.sgsʲs.:($j).u₃, ᶠu³ʲs.:($j),
-            ᶜρ_diffʲs.:($j), ᶜρʲs.:($j), ᶜTʲs.:($j),
+            Yₜ.c.sgsʲs.:($j), Y.c.sgsʲs.:($j), Y.f.sgsʲs.:($j).u₃, ᶜρ_diffʲs.:($j),
+            ᶜρʲs.:($j), ᶜTʲs.:($j),
         )
     end
     # One fused column loop for every updraft: buoyancy, vertical advection of
@@ -432,7 +442,7 @@ function edmfx_sgs_vertical_advection_tendency!(
         # apart from the draft's own vertical velocity
         # (`updraft_vertical_advection`).
         ᶠuₕ³ = compute_ᶠuₕ³(Yc.uₕ, Yc.ρ)
-        for (ᶜsgsʲₜ, ᶜsgsʲ, ᶠu₃ʲ, ᶠu³ʲ, ᶜρ_diffʲ, ᶜρʲ, ᶜTʲ) in drafts
+        for (ᶜsgsʲₜ, ᶜsgsʲ, ᶠu₃ʲ, ᶜρ_diffʲ, ᶜρʲ, ᶜTʲ) in drafts
             # The pressure work `(w / ρʲ) ∂p/∂z + w ∂Φ/∂z` with the hydrostatic
             # grid-mean pressure gradient `∂p/∂z = −ρ ∂Φ/∂z`, so the density
             # excess is `(ρʲ − ρ) / ρʲ` over the grid-mean density: `ᶜρ_diffʲs`
@@ -475,7 +485,7 @@ function edmfx_sgs_vertical_advection_tendency!(
             isempty(ᶜw_mass) && continue
 
             ᶜJ = Fields.local_geometry_field(axes(ᶜρʲ)).J
-            ᶠJ = Fields.local_geometry_field(axes(ᶠu³ʲ)).J
+            ᶠJ = Fields.local_geometry_field(axes(ᶠu₃ʲ)).J
             ᶜa = @. draft_area(max(zero_FT, ᶜsgsʲ.ρa), ᶜρʲ)
             ᶜinv_ρ̂ = @. specific(one_FT, ᶜsgsʲ.ρa, zero_FT, ᶜρʲ, turbconv_model)
             ∂a∂z = @. ᶜprecipdivᵥ(CT3(ᶠ∂ξ³∂x³ * (ᶠinterp(ᶜJ) / ᶠJ * ᶠtop_bias(ᶜa))))

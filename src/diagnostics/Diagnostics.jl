@@ -95,6 +95,11 @@ import ..specific
 import ..ᶜspecific_env_value
 import ..uses_env_autoconversion_velocity
 import ..ᶜenv_autoconversion_velocity
+import ..ᶜenv_thermo_fields
+import ..ᶜenv_velocity
+import ..ᶜdraft_thermo_tuples
+import ..compute_ᶠu
+import ..ᶜdraft_velocities
 
 
 # We need the abbreviations for symbols like curl, grad, and so on

@@ -133,7 +133,7 @@ function sgs_u₃_implicit_tendency!(
 )
     (; params) = p
     (; rayleigh_sponge) = p.atmos
-    (; ᶜρʲs, ᶠKᵥʲs, ᶜρ_ref_excess) = p.precomputed
+    (; ᶜρʲs, ᶜρ_ref_excess) = p.precomputed
     (; ᶠgradᵥ_ᶜΦ) = p.core
     (;
         ᶜturb_entrʲs,
@@ -178,9 +178,9 @@ function sgs_u₃_implicit_tendency!(
         DataLayouts.foreach_column(
             Yₜ.f.sgsʲs.:($j).u₃, Y.c.sgsʲs.:($j).ρa, Y.c.sgsʲs,
             Y.f.sgsʲs.:($j).u₃, ᶜρʲs.:($j), ᶜρʲs, Y.c.ρ, ᶜρ_ref_excess,
-            ᶠgradᵥ_ᶜΦ, ᶠdz, ᶠz, rates, ᶠKᵥʲs.:($j), ᶜz, z_sfc,
+            ᶠgradᵥ_ᶜΦ, ᶠdz, ᶠz, rates, ᶜz, z_sfc,
         ) do ᶠu₃ₜʲ, ᶜρaʲ, ᶜsgsʲs, ᶠu₃ʲ, ᶜρʲ, ᶜρʲs, ᶜρ, ᶜρ_ref_excess,
-        ᶠgradᵥ_ᶜΦ, ᶠdz, ᶠz, rates, ᶠKᵥʲ, ᶜz, z_sfc
+        ᶠgradᵥ_ᶜΦ, ᶠdz, ᶠz, rates, ᶜz, z_sfc
             @inline
             (ᶜentr_vel_scaleʲ, ᶜentr_nonvel_rateʲ, ᶜturb_entrʲ) = rates
             # Clamp a⁰ ∈ [1−a_max, 1] to guard out-of-range ρa during Newton.
@@ -196,6 +196,7 @@ function sgs_u₃_implicit_tendency!(
             ᶠu₃_data = @. ᶠu₃ʲ.components.data.:1
             # KE advection ∂(w²/2)/∂z: sign-based upwinding — from below for
             # upward flow (u₃ ≥ 0), from above for downward flow.
+            ᶠKᵥʲ = @inline @. lazy((adjoint(CT3(ᶠu₃ʲ)) * ᶠu₃ʲ) / 2)
             ᶜKE_grad = @. ᶜgradᵥ(ᶠKᵥʲ)
             ᶠKE_adv_b = @. ᶠbottom_bias(ᶜKE_grad)
             ᶠKE_adv_t = @. ᶠtop_bias(ᶜKE_grad)
@@ -264,7 +265,7 @@ function sgs_ρa_implicit_tendency!(
     t,
     turbconv_model::PrognosticEDMFX,
 )
-    (; ᶜρ_diffʲs, ᶜρʲs, ᶠu³ʲs) = p.precomputed
+    (; ᶜρ_diffʲs, ᶜρʲs) = p.precomputed
     (; ᶠgradᵥ_ᶜΦ) = p.core
     (; ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs) = p.precomputed
     FT = eltype(p.params)
@@ -303,19 +304,18 @@ function sgs_ρa_implicit_tendency!(
             ()
         rates = (ᶜentr_vel_scaleʲs.:($j), ᶜentr_nonvel_rateʲs.:($j))
         DataLayouts.foreach_column(
-            Yₜ.c.sgsʲs.:($j).ρa, Y.c.sgsʲs.:($j).ρa, ᶠu³ʲs.:($j),
+            Yₜ.c.sgsʲs.:($j).ρa, Y.c.sgsʲs.:($j).ρa,
             ᶜρʲs.:($j), ᶜρ_diffʲs.:($j), rates, ᶜr_mass,
             p.precomputed.sfc_mass_flux_sourceʲs.:($j), ᶠgradᵥ_ᶜΦ, ᶜdz,
             Y.f.sgsʲs.:($j).u₃, Y.c.uₕ, Y.c.ρ,
-        ) do ᶜρaₜʲ, ᶜρaʲ, ᶠu³ʲ, ᶜρʲ, ᶜρ_diffʲ, rates, ᶜr_mass_column,
+        ) do ᶜρaₜʲ, ᶜρaʲ, ᶜρʲ, ᶜρ_diffʲ, rates, ᶜr_mass_column,
         mass_flux_source, ᶠgradᵥ_ᶜΦ, ᶜdz, ᶠu₃ʲ, ᶜuₕ, ᶜρ
             @inline
             (ᶜentr_vel_scaleʲ, ᶜentr_nonvel_rateʲ) = rates
             ᶜr_massʲ = ᶜr_mass_column === () ? zero_FT : ᶜr_mass_column
-            ᶠlg = Fields.local_geometry_field(axes(ᶠu³ʲ))
+            ᶠlg = Fields.local_geometry_field(axes(ᶠu₃ʲ))
             # Physical vertical velocity of the updraft, from its covariant
-            # component; the contravariant ᶠu³ʲ, used for the mass flux below,
-            # also carries the horizontal wind across terrain-following levels.
+            # component.
             ᶠw = @. get_physical_w(ᶠu₃ʲ, ᶠlg)
             # Draft area and area limiters evaluated at the current iterate.
             ᶜaʲ = @. draft_area(ᶜρaʲ, ᶜρʲ)
