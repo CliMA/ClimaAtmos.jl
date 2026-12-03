@@ -152,13 +152,13 @@ if HAS_VARIANTS && length(Base.unwrap_unionall(CCEXT.ThisHost).parameters) == 3
                 subscope,
                 can_exceed_level(kernel_subscope, Val(L), op, f, args...),
                 Val(R),
-                Val(W),
                 op,
                 DataLayouts.with_slice_parameter(f, Val(parameter)),
                 mask,
                 enumerate,
                 compact_args,
                 max_slices,
+                default_max_waves(Val(W)),
             )
         end
     end
