@@ -20,6 +20,12 @@ inputs:
       on every x86-64 GitHub runner. Code compiled during the run still targets
       the runner's own CPU.
     default: haswell
+  artifacts:
+    description: >-
+      Whether to cache `~/.julia/artifacts`. Turn it off when the artifacts are
+      large and download about as fast as a cache restores them. Pass the same
+      value to `julia-depot-save`.
+    default: 'true'
 outputs:
   key:
     description: Full cache key, `prefix-cpu-target-hash-run_id`.
@@ -39,7 +45,7 @@ runs:
       with:
         # Keep in sync with the path list in julia-depot-save.
         path: |
-          ~/.julia/artifacts
+          ${{ inputs.artifacts == 'true' && '~/.julia/artifacts' || '' }}
           ~/.julia/compiled
           ~/.julia/logs
           ~/.julia/packages

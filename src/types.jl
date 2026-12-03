@@ -83,22 +83,22 @@ it.
 Any process that is not passed keeps its default, so
 `NonEquilibriumMicrophysics1M()` turns every process on with these variants:
 
-| Process                         | Default variant                      |
-|:------------------------------- |:------------------------------------ |
-| `cloud_liquid_formation`        | `CloudLiquidFormation()`             |
-| `cloud_ice_formation`           | `TemperatureDependentIceNumber()`    |
-| `cloud_ice_melt`                | `CloudIceMelt()`                     |
-| `cloud_liquid_freezing`         | `HomogeneousAndHeterogeneous()`      |
-| `rain_autoconversion`           | `Kessler1M()`                        |
-| `snow_autoconversion`           | `NoSupersaturation()`                |
-| `rain_condensation_evaporation` | `RainEvaporation()`                  |
-| `snow_deposition_sublimation`   | `DepositionWithoutCloudCondensate()` |
-| `snow_melt`                     | `SnowMelt()`                         |
-| `cloud_liquid_rain_accretion`   | `CloudLiquidRainAccretion()`         |
-| `cloud_liquid_snow_accretion`   | `CloudLiquidSnowAccretion()`         |
-| `cloud_ice_rain_accretion`      | `CloudIceRainAccretion()`            |
-| `cloud_ice_snow_accretion`      | `CloudIceSnowAccretion()`            |
-| `rain_snow_accretion`           | `RainSnowAccretion()`                |
+| Process                         | Default variant                   |
+|:------------------------------- |:--------------------------------- |
+| `cloud_liquid_formation`        | `CloudLiquidFormation()`          |
+| `cloud_ice_formation`           | `TemperatureDependentIceNumber()` |
+| `cloud_ice_melt`                | `CloudIceMelt()`                  |
+| `cloud_liquid_freezing`         | `HomogeneousAndHeterogeneous()`   |
+| `rain_autoconversion`           | `Kessler1M()`                     |
+| `snow_autoconversion`           | `NoSupersaturation()`             |
+| `rain_condensation_evaporation` | `RainEvaporation()`               |
+| `snow_deposition_sublimation`   | `DepositionAndSublimation()`      |
+| `snow_melt`                     | `SnowMelt()`                      |
+| `cloud_liquid_rain_accretion`   | `CloudLiquidRainAccretion()`      |
+| `cloud_liquid_snow_accretion`   | `CloudLiquidSnowAccretion()`      |
+| `cloud_ice_rain_accretion`      | `CloudIceRainAccretion()`         |
+| `cloud_ice_snow_accretion`      | `CloudIceSnowAccretion()`         |
+| `rain_snow_accretion`           | `RainSnowAccretion()`             |
 
 These match the defaults of the corresponding config keys, so a model built here
 and one built from an unmodified configuration file agree (see
@@ -141,8 +141,7 @@ struct NonEquilibriumMicrophysics1M{OPT} <: AbstractMicrophysicsModel
         n_substeps_quad = 2,
         process_options...,
     )
-        # Override CM's `ConstantTimescale` ice formation and
-        # `DepositionAndSublimation` snow defaults to match
+        # Override CM's `ConstantTimescale` ice formation default to match
         # `default_config.yml`. `create_parameters.jl` splits
         # `cloud_liquid_formation`, `cloud_ice_formation`,
         # `rain_condensation_evaporation`, and `snow_deposition_sublimation`
@@ -151,7 +150,6 @@ struct NonEquilibriumMicrophysics1M{OPT} <: AbstractMicrophysicsModel
         # `implicit_microphysics`.
         processes = CMP.Microphysics1MOptions(;
             cloud_ice_formation = CMP.TemperatureDependentIceNumber(),
-            snow_deposition_sublimation = CMP.DepositionWithoutCloudCondensate(),
             process_options...,
         )
         return new{typeof(processes)}(n_substeps, n_substeps_quad, processes)
@@ -1559,8 +1557,7 @@ Subtypes:
   - `PiGroupsEntrainment`: rate built from the nondimensional Π groups (`"PiGroups"`).
   - `InvZEntrainment`: rate proportional to `1/z` above the surface (`"Generalized"`).
 
-Subtypes dispatch `entrainment_velocity_scale`; the area-bounding relaxation in
-`area_bounding_entr_detr` is applied on top and does not dispatch on the model.
+Subtypes dispatch `entrainment_velocity_scale`.
 """
 abstract type AbstractEntrainmentModel end
 
@@ -1595,8 +1592,7 @@ Subtypes:
 
 Subtypes dispatch `detrainment_rate`, whose fallback for the abstract type
 returns zero. Only `BuoyancyVelocityDetrainment` currently defines a method, so
-the other subtypes give no dynamical detrainment; the area-bounding relaxation
-in `area_bounding_entr_detr` is applied regardless of the model.
+the other subtypes give no dynamical detrainment.
 """
 abstract type AbstractDetrainmentModel end
 
@@ -1950,10 +1946,9 @@ types for compile-time dispatch.
     `Val`. `:first_order` gives positive first-order transport of `e_tot - Φ`,
     `q_tot`, and the sedimenting species with the leading diffusivity of
     backward-Euler upwind; `:third_order` is linear and unlimited (not positive
-    or monotone on discontinuities); `:none` skips their post-Newton dissipation
-    and antidiffusion, leaving their vertical advection forward-Euler central
-    under one Newton iteration with `ManualSparseJacobian` (amplifying
-    oscillatory modes unless vertical diffusion damps them).
+    or monotone on discontinuities); `:none` leaves their vertical advection
+    central. The reconstruction is applied in the Newton residual of the
+    implicit stage.
   - `tracer_upwinding = :vanleer_limiter`: Upwinding for the passive non-water
     grid-scale tracers (`ρtke` uses implicit first-order upwinding directly in
     the Newton residual), same valid values.
@@ -2063,10 +2058,6 @@ value. The keyword constructor accepts plain `Bool`s for all of them.
     (`edmfx_filter`).
   - `scale_blending_method`: `AbstractScaleBlendingMethod` used to blend the
     mixing-length scales (`edmfx_scale_blending`).
-  - `updraft_picard_rounds`: Number of velocity ↔ buoyancy-affecting-tracers
-    Picard rounds inside `initialize_implicit_stage_problem!` before the final
-    `u₃` and `ρa` analytic solves. `0` reproduces the single-pass behavior
-    (`edmfx_updraft_picard_rounds`).
 """
 struct EDMFXModel{
     EEM, EDM, ESDFH <: ValTF, EHD <: ValTF,
@@ -2082,7 +2073,6 @@ struct EDMFXModel{
     horizontal_diffusion::EHD
     filter::Bool
     scale_blending_method::SBM
-    updraft_picard_rounds::Int
 end
 
 
@@ -2109,8 +2099,6 @@ and storing the rest as plain `Bool`s.
   - `horizontal_diffusion = false`: Enable horizontal diffusion of the updrafts.
   - `filter = false`: Enable relaxation of negative updraft velocities.
   - `scale_blending_method`: Required; an `AbstractScaleBlendingMethod`.
-  - `updraft_picard_rounds = 0`: Picard rounds for the velocity ↔ tracer
-    sub-solve at implicit-stage initialization; `0` disables the loop.
 
 Each switch may also be given as an already-wrapped `Val{true}`/`Val{false}`.
 An unrecognized keyword, such as a misspelled switch, raises a `MethodError`.
@@ -2138,15 +2126,11 @@ function EDMFXModel(;
     horizontal_diffusion::Union{Bool, ValTF} = false,
     filter::Union{Bool, ValTF} = false,
     scale_blending_method,
-    updraft_picard_rounds::Integer = 0,
 )
     parse_val_tf(x::Bool) = Val(x)
     parse_val_tf(x::ValTF) = x
     parse_bool(x::Bool) = x
     parse_bool(::Val{B}) where {B} = B
-    updraft_picard_rounds ≥ 0 || error(
-        "`updraft_picard_rounds` must be non-negative, got $updraft_picard_rounds",
-    )
     return EDMFXModel(
         entr_model,
         detr_model,
@@ -2158,7 +2142,6 @@ function EDMFXModel(;
         parse_val_tf(horizontal_diffusion),
         parse_bool(filter),
         scale_blending_method,
-        Int(updraft_picard_rounds),
     )
 end
 
@@ -2292,8 +2275,8 @@ Group of moisture, cloud, and microphysics choices inside an
     `EquilibriumVarianceFidelity()` by default.
   - `terminal_velocity_liquid`, `terminal_velocity_ice`, `terminal_velocity_rain`,
     `terminal_velocity_snow`: the `AbstractTerminalVelocityMode` of each species,
-    `FixedTerminalVelocity()` for cloud liquid and cloud ice, and
-    `Chen2022TerminalVelocity()` for rain and snow by default.
+    `StokesTerminalVelocity()` for cloud liquid and `Chen2022TerminalVelocity()`
+    for cloud ice, rain, and snow by default.
 
 # Examples
 
@@ -2313,8 +2296,8 @@ water = ClimaAtmos.AtmosWater(;
     tq_correlation_model::TQC = DiagnosedTqCorrelation()
     sgs_variance_curvature::Bool = false
     sgs_variance_fidelity_model::SVF = EquilibriumVarianceFidelity()
-    terminal_velocity_liquid::TVL = FixedTerminalVelocity()
-    terminal_velocity_ice::TVI = FixedTerminalVelocity()
+    terminal_velocity_liquid::TVL = StokesTerminalVelocity()
+    terminal_velocity_ice::TVI = Chen2022TerminalVelocity()
     terminal_velocity_rain::TVR = Chen2022TerminalVelocity()
     terminal_velocity_snow::TVS = Chen2022TerminalVelocity()
 end
@@ -2612,6 +2595,7 @@ const GROUPED_PROPERTY_MAP = Dict{Symbol, Symbol}(
 
 # These fields tie a model to one specific run, all other fields contain physics
 const _MODEL_NON_PHYSICS_FIELDS = (:grid, :params, :setup)
+const _MODEL_PHYSICS_FIELDS = filter(!in(_MODEL_NON_PHYSICS_FIELDS), fieldnames(AtmosModel))
 
 """
     Base.getproperty(atmos::AtmosModel, ::Val{property_name})
@@ -2962,11 +2946,8 @@ end
 
 # NamedTuple of every physics field. Used by checkpoint hashing, `show`, and
 # validation.
-_physics_fields(model::AtmosModel) = (;
-    (
-        name => getfield(model, name) for
-        name in fieldnames(AtmosModel) if !(name in _MODEL_NON_PHYSICS_FIELDS)
-    )...,
+_physics_fields(model::AtmosModel) = NamedTuple{_MODEL_PHYSICS_FIELDS}(
+    map(name -> getfield(model, name), _MODEL_PHYSICS_FIELDS),
 )
 
 """

@@ -68,7 +68,7 @@ git diff --quiet "$pr_head" HEAD || exit 1
 # (4) staged reproducibility bundle for this PR exists and is non-empty.
 #     SKIP_CI_STAGING_ROOT overrides the path for tests; production uses the
 #     default below.
-staging_root="${SKIP_CI_STAGING_ROOT:-/resnick/scratch/esm/slurm-buildkite/climaatmos-main-staging}"
+staging_root="${SKIP_CI_STAGING_ROOT:-/resnick/scratch/esm/slurm-buildkite-teja/climaatmos-main-staging}"  # TEMPORARY: using slurm-buildkite-teja while there are cluster issues
 bundle="${staging_root}/pr-${pr_number}/reproducibility_bundle"
 { [ -d "$bundle" ] && [ -n "$(ls -A "$bundle" 2>/dev/null)" ]; } || exit 1
 

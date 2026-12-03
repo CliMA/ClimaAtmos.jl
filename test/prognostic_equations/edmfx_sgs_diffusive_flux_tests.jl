@@ -51,7 +51,6 @@ include("../test_helpers.jl")
             "dt" => "1secs",
             "t_end" => "10secs",
             "ode_algo" => "ARS222",
-            "toml" => [joinpath(pkgdir(CA), "toml", "default_parameters.toml")],
             "output_default_diagnostics" => false,
         );
         job_id = "edmfx_sgs_diffusive_flux_water_test",
@@ -101,19 +100,26 @@ include("../test_helpers.jl")
             ᶜq_ice⁰,
         )
         cmp = CAP.cloud_formation_1m_params(p.params)
+        (; constant_timescales, τ_liquid, τ_ice) =
+            CA.cloud_species_blend_params(p)
+        τ_phase = phase isa TD.Liquid ? τ_liquid : τ_ice
         ᶜλ = @. CA.cloud_species_flux_blend(
             ᶜl_mix,
             Y.c.ρtke / Y.c.ρ,
             c_d,
-            CA.cloud_species_relaxation_time(
-                cmp,
-                thermo_params,
-                ᶜT⁰,
-                ᶜρ_air,
-                ᶜq_tot⁰,
-                ᶜq_liq⁰,
-                ᶜq_ice⁰,
-                phase,
+            ifelse(
+                constant_timescales,
+                τ_phase,
+                CA.cloud_species_relaxation_time(
+                    cmp,
+                    thermo_params,
+                    ᶜT⁰,
+                    ᶜρ_air,
+                    ᶜq_tot⁰,
+                    ᶜq_liq⁰,
+                    ᶜq_ice⁰,
+                    phase,
+                ),
             ),
         )
         ᶜc_qt = @. first(
@@ -457,6 +463,8 @@ include("../test_helpers.jl")
     CA.set_precomputed_quantities!(Y, p, t)
 
     jac = CA.Jacobian(CA.ManualSparseJacobian(), Y, p.atmos)
+    # The Krylov work vectors are allocated only with `krylov = true`.
+    @test !hasproperty(jac.cache, :ΔY_krylov)
     matrix = jac.cache.matrix
     for state_name in (
         @name(c.ρq_lcl),
@@ -480,7 +488,6 @@ include("../test_helpers.jl")
     p.precomputed.ᶜturb_entrʲs.:1 .= 0
     p.precomputed.ᶜentr_vel_scaleʲs.:1 .= 0
     p.precomputed.ᶜentr_nonvel_rateʲs.:1 .= 0
-    p.precomputed.ᶜarea_bounding_entr_detrʲs.:1 .= 0
     CA.update_sgs_diffusion_and_entr_detr_jacobian!(
         matrix,
         Y,

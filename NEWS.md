@@ -3,6 +3,125 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] Add `S_freeze_lcl_icl`, the freezing of cloud
+  liquid to cloud ice, to the 1-moment process diagnostics (`mp1m_`, `mp1mup_`,
+  `mp1men_`), so that they cover every process rate of the CloudMicrophysics
+  1-moment scheme.
+- ![][badge-🚀performance] Models without `PrognosticEDMFX` or the
+  stage-weighted precipitation accumulator (dry and 0-moment microphysics)
+  register no `initialize_imp!` stage hook
+  (`initialize_implicit_stage_hook`), so ClimaTimeSteppers applies one state DSS
+  per implicit stage fewer (3 of 10 per `ARS343` step), and one
+  `constrain_state!` fewer with `update_constrain_state_every = "dss"`. Results
+  with horizontal DSS change at roundoff, and by more where
+  `TracerNonnegativityElementConstraint` limits tracers at the pre-implicit DSS
+  (`"dss"`) or before an implicit first stage (`SSP222`, `SSP322`, `SSP332`,
+  `SSP433`), as the Newton solve then starts from the limited state.
+- ![][badge-🔥behavioralΔ] The `tas` diagnostic (near-surface air temperature)
+  is the air temperature 2 m above the apparent sink for heat, reconstructed
+  from the Monin-Obukhov profiles of the surface flux solve with
+  `SurfaceFluxes.screen_level_values` and stored as `sfc_conditions.T_2m`. It
+  was the temperature at the bottom cell center. With `ExchangeCoefficients`, or
+  with prescribed fluxes, whose surface and interior states do not determine
+  the fluxes, no profile is defined, and `tas` is still the bottom cell center
+  temperature. When the coupler provides the surface (`flux_scheme ===
+  nothing`), the coupler writes `T_2m`; until it does (at the initial time, or
+  with a coupler that does not), `tas` is the bottom cell center temperature.
+  Requires SurfaceFluxes 1.5.
+- ![][badge-🐛bugfix] Forwarded `vapor_relaxation` into
+  `microphysics_1m_implicit_params`, added 1-moment implicit vapor-coupling
+  Jacobian blocks (`(q_μʲ, q_totʲ)`, `(ρq_μ, q_totʲ)`, `(ρq_μ, q_νʲ)`, and
+  grid-mean `(ρq_μ, ρq_tot)` with cloud and rain gated on `not_quadrature`),
+  and added `_WaterCoupledSolve` so the linear solve captures multi-species
+  vapor competition while preserving sedimentation vapor invariance
+  (`Δq_v = 0`). The solver applies the couplings between the condensates of one
+  water block through `A[μ, ν] = −A[μ, q_tot]`, which holds for vapor exchange,
+  so the matrix stores no `(μ, ν)` blocks.
+
+0.43.1
+------
+- ![][badge-🔥behavioralΔ] Change the default parameters of the EDMF, 1-moment
+  microphysics, and SGS cloud scheme.
+- ![][badge-✨feature/enhancement] Add an optional prescribed-aerosol droplet
+  number for the liquid cloud optics of `allsky` / `allskywithclear` radiation
+  (`aerosol_radiation_nd`, default `false`). With it on, the droplet number in
+  the Liu–Hallett effective radius is diagnosed from the submicron soluble CCN
+  mass `M = ρ (SO4 + 0.5 OC2 + 0.1 OC1 + SSLT01 + 0.25 SSLT02)` as
+  `N = N₀ (M / 4e-10)^β`, floored at 25 cm⁻³ and saturating smoothly toward
+  350 cm⁻³, with the new parameters `aerosol_nd_reference_number` (`N₀`,
+  9e7 m⁻³) and `aerosol_nd_mass_exponent` (`β`, 0.41). Radiation only; the
+  microphysics is unchanged.
+- ![][badge-💥breaking] Remove the ML-based aerosol droplet number of the liquid
+  cloud optics (`ml_N_cloud_liquid_droplets`, `sum_aerosol_bins!`, the `aml`
+  field of `cloud_parameters`). Its calibration coefficients
+  (`dust_calibration_coefficient`, `seasalt_calibration_coefficient`,
+  `ammonium_sulfate_calibration_coefficient`,
+  `liquid_water_specific_humidity_calibration_coefficient`) are no longer read.
+- ![][badge-✨feature/enhancement] Add a convective vertical velocity for the
+  `Kessler1M` rain autoconversion of the `PrognosticEDMFX` environment
+  (`env_autoconversion_velocity`). The fraction `f_neq` of the environment cloud
+  condensate in excess of its SGS equilibrium value, which detrainment from
+  updrafts supplies, converts at `max(w⁰, f_neq (c_w w_up + w_d))`, with `w_up`
+  the area-weighted mean updraft velocity of the cell. The new provisional
+  parameters `sgs_env_autoconversion_updraft_velocity_weight` (`c_w`) and
+  `sgs_env_autoconversion_detrained_velocity` (`w_d`) are `0` by default, which
+  keeps the environment vertical velocity `w⁰`. The `mp1men_` diagnostics are
+  evaluated at the same velocity.
+- ![][badge-🔥behavioralΔ] Change the default 1-moment cloud-condensate terminal
+  velocities from `Fixed` to `Stokes` for cloud liquid
+  (`cloud_liquid_terminal_velocity: "Stokes"`) and `Chen2022` for cloud ice
+  (`cloud_ice_terminal_velocity: "Chen2022"`), matching the state-dependent
+  `Chen2022` defaults used for rain and snow.
+- ![][badge-🚀performance] Hyperdiffusion computes all its Laplacians,
+  including those of passive grid-scale and SGS tracers, in one slab loop
+  (`p.hyperdiff.ᶜ∇²` groups their fields), and one halo exchange for the DSS of
+  all of them runs while the horizontal advection tendencies are computed. Dry runs carry no
+  `∇²q_tot_eff`, and only passive tracers have Laplacian fields. Results are
+  bitwise unchanged.
+- ![][badge-🚀performance] The DSS of the state (`Y.c` and `Y.f`), of the
+  hyperdiffusion Laplacians, and of the three horizontal-gradient invariants of
+  `set_covariance_cache_and_cloud_fraction!` each sends one message per
+  neighboring process, using the multi-field DSS buffers of ClimaCore 1.1
+  (`Spaces.create_dss_buffer(field1, field2, ...)`). `p.ghost_buffer` is one
+  `Topologies.MultiDSSBuffer` for `Y.c` and `Y.f`. Results are bitwise unchanged.
+- ![][badge-💥breaking] `Jacobian(alg, Y, atmos)` allocates its two state-sized
+  Krylov work vectors (`ΔY_krylov`, `R_krylov`) only with the new keyword
+  `krylov = true`, which defaults to `false`. Code that constructs a `Jacobian`
+  directly for a Newton method with a Krylov method must pass `krylov = true`;
+  runs configured through `use_krylov_method` set it automatically.
+- ![][badge-🚀performance] In multi-process runs, only the root process reads
+  `graceful_exit.dat` and broadcasts the result, so all ranks stop at the same
+  step. The check runs every `CLIMAATMOS_GRACEFUL_EXIT_NSTEPS` steps (default
+  100). `graceful_exit_callback` takes the communications context as its second
+  argument.
+- ![][badge-🔥behavioralΔ] With 1-moment microphysics under SGS quadrature, rain and
+  snow sediment at the mass-weighted mean of the terminal velocities in the
+  precipitation shaft and in the rest of the cell (`shaft_weighted_terminal_velocity`),
+  consistent with the shaft placement of the microphysics rates
+  (`sgs_precip_incloud_fraction`, default `1`). In a shaft at the default floor of `0.1`
+  of the cell, rain falls 1.2-1.7x faster (more for lighter rain) and snow ~1.2x faster
+  than the same mass spread over the cell.
+- ![][badge-✨feature/enhancement] The 1-moment cloud liquid and cloud ice terminal
+  velocities can be evaluated at the in-cloud specific humidity `q / clamp(CF, c_min, 1)`,
+  with `c_min` the new parameter `sgs_cloud_sedimentation_cf_floor` in `(0, 1]`. `q` and
+  the cloud fraction `CF` are those of the cell or, with `PrognosticEDMFX`, of the
+  environment. The default `1` keeps the velocities at the mean specific humidity.
+- ![][badge-✨feature/enhancement] `InvZEntrainment` has an optional subsaturation term
+  that raises dynamical entrainment where a draft is moister than its environment,
+  `(c_sub / H) max(0, RHʲ - RH⁰ʲ)^p_sub` with `H` the pressure scale height and both
+  relative humidities taken against saturation over the draft condensate. It is off by
+  default (`entr_subsat_coeff = 0`); `entr_subsat_power` sets `p_sub`.
+- ![][badge-🔥behavioralΔ] The relative-humidity contrast `Π₄` of `PiGroupsEntrainment`
+  measures the environment against saturation over the draft condensate, the reference of
+  the draft relative humidity. Below freezing, a condensate-free environment was measured
+  against ice and a liquid draft against liquid, which shrank the contrast by a factor of
+  about 3 at 258 K. This changes `PiGroups` runs with supercooled or mixed-phase drafts.
+- ![][badge-✨feature/enhancement] EDMF updraft plume radius `R` (`plume_radius`)
+  with a height-growing floor `min(c_R (z − z_sfc), R_max)`, shared by the form
+  drag and a new TKE-driven turbulent entrainment `2 c_e √tke / R`, plus an
+  optional Gaussian height taper of turbulent entrainment. New provisional
+  parameters `pressure_drag_plume_radius_slope`, `pressure_drag_plume_radius_max`,
+  `turb_entr_tke_coeff`, `turb_entr_height_scale`, all default `0` (off).
 - ![][badge-🔥behavioralΔ] Set `Setups.ISDAC` surface sensible and latent heat
   fluxes to zero (`shf = 0`, `lhf = 0`) per Ovchinnikov et al. (2014), Appendix
   A2 (previously `MoninObukhov(; z0 = 4e-4)` computed interactive surface heat
@@ -11,6 +130,16 @@ main
   `PrognosticEDMFX` updraft MSE, and add the `Setups.MPACE` single-layer Arctic
   mixed-phase cloud setup (`MPACEForcing`, `prognostic_edmfx_isdac_column.yml`,
   and `prognostic_edmfx_mpace_column.yml`).
+- ![][badge-🔥behavioralΔ] ![][badge-✨feature/enhancement] `toml/default_parameters.toml`
+  is applied to every `AtmosConfig` as a default layer: ClimaParams defaults, then this
+  file, then the files under the `toml` config key. Its entries are not overrides, so
+  `strict_params` does not flag unused ones. `ClimaAtmosParameters(FT)` (and so
+  `AtmosModel`, `AtmosSimulation(model; ...)` and the presets) and the single-set `FT`
+  constructors such as `TurbulenceConvectionParameters(FT)` also apply it. Runs that did
+  not list it change results, and the shipped configs no longer list it. Its path is
+  `ClimaAtmos.Parameters.DEFAULT_PARAMS_FILEPATH`, and
+  `ClimaAtmos.create_toml_dict(FT; override_file)` builds a dictionary with the same
+  layers.
 - ![][badge-💥breaking] ![][badge-🔥behavioralΔ] Update to CloudMicrophysics 0.51.
   In 1-moment rain collisions with cloud ice and snow, collected rain freezes over a linear
   temperature ramp below freezing (`temperature_rain_collision_snow`), collected cloud ice
@@ -47,6 +176,29 @@ main
   temperature, so `N²` was about 10% too low in the top cell (stratospheric warming) and
   too high in the bottom cell (where temperature falls with height). This changes the
   results of every run with either scheme enabled.
+- ![][badge-🔥behavioralΔ] The implicit stage is one Newton problem whose
+  residual matches the ODE: `energy_humidity_upwinding` is applied in the
+  residual, `post_newton_stage_update!` and
+  `compensate_explicit_scalar_advection` are removed, and `max_newton_iters_ode`
+  defaults to 2. Changes the output of every job with implicit vertical
+  advection or `PrognosticEDMFX`.
+- ![][badge-🔥behavioralΔ] The `PrognosticEDMFX` updraft `u₃` and `ρa` are Newton
+  unknowns with physical right-hand sides (`updraft_tendency.jl`) and manual
+  Jacobian blocks, replacing the closed-form stage solves and
+  `edmfx_updraft_picard_rounds`. The Newton guess is the analytic `u₃` solve and
+  one upward sweep of `ρa` and the draft scalars. The updraft's own velocity and
+  the horizontal wind across sloping levels are upwinded separately.
+- ![][badge-🔥behavioralΔ] `min_area_limiter_scale` and `max_area_limiter_scale`
+  are removed. Bounds-restoring terms keep the updraft `ρa` in `[0, ρʲ a_max]`
+  and `u₃ ≥ 0`, at 1 s⁻¹ (`1/dt` under `prescribed_flow`), and `edmfx_filter`
+  clamps `ρa` to `ρʲ a_max`. `PrognosticEDMFX` without `edmfx_filter` errors on
+  IMEX tableaus that evaluate the implicit tendency explicitly (SSP333,
+  ARK437L2SA1, ARK548L2SA2, IMKG343a).
+- ![][badge-🔥behavioralΔ] With `ManualSparseJacobian`, non-equilibrium
+  precipitation, and `update_cache_every = "stage"`, the stage-weighted surface
+  precipitation (and the slab ocean's share of it) is sampled by the first
+  `cache!` call of each implicit stage, so the column-plus-slab water budget
+  closes.
 
 0.43.0
 ------

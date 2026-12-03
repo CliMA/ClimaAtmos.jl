@@ -83,11 +83,83 @@ total water, density or total energy.
     In the above derivations, we assume that the volume
     of the working fluid is constant (not the pressure).
 
+### Autoconversion velocity of the PROPHET environment
+
+The `Kessler1M` rain autoconversion blends its threshold and timescale between
+quiescent (stratiform) and convective values with the factor
+``w_+^2 / (w_+^2 + w_0^2)``, where ``w_+ = \max(w, 0)`` is the upward velocity
+of the subdomain for which the rate is evaluated. With `PrognosticEDMFX`, each
+updraft takes its own velocity ``w^j`` and the environment its velocity
+``w^0``. The environment descends where updrafts rise, so cloud liquid that
+updrafts detrain into it converts to rain at the quiescent values. Two
+provisional parameters let it convert at convective values: the environment
+autoconversion is evaluated at
+
+```math
+w^0_{mp} = \max\!\left( w^0, \; f_{neq} \left( c_w w_{up} + w_d \right) \right),
+\qquad
+w_{up} = \frac{\sum_j a^j \max(w^j, 0)}{\max\!\left( \sum_j a^j, \, a_{\min} \right)},
+\qquad
+f_{neq} = \frac{\left( q_c^0 - q_{c,eq}^0 \right)_+}{q_c^0} .
+```
+
+Here, ``w_{up}`` is the area-weighted mean updraft velocity of the cell, and
+``f_{neq}`` is the fraction of the environment cloud condensate
+``q_c^0 = q_{liq}^0 + q_{ice}^0`` in excess of the equilibrium condensate
+``q_{c,eq}^0`` of the subgrid saturation-excess distribution (see
+[PROPHET: Closures](prophet_closures.md)). Cloud liquid relaxes to equilibrium
+within its condensation timescale, so an excess persists where detrainment
+supplies it: ``f_{neq} \approx 0`` in a stratocumulus deck, and
+``f_{neq} \approx 1`` for condensate detrained into a subsaturated cumulus
+layer. The weight ``c_w`` (`sgs_env_autoconversion_updraft_velocity_weight`)
+scales the updraft velocity, and ``w_d``
+(`sgs_env_autoconversion_detrained_velocity`) is the velocity of detrained
+condensate that has outlived its drafts. Both are zero by default, which
+recovers ``w^0``.
+
+The excess ``q_c^0 - q_{c,eq}^0`` is the vapor deficit of the environment; for
+a narrow distribution with a saturated mean, it equals
+``q_{sat}^0 - q_{vap}^0``. It is independent of the phase partition of the
+condensate, so cloud ice, which relaxes more slowly than cloud liquid, enters
+``f_{neq}`` through the total ``q_c^0``. Where the excess is positive, the
+vapor is subsaturated with respect to liquid, and cloud liquid evaporates
+within its condensation timescale unless detrainment supplies it.
+
+In a descending environment, the blending factor of the autoconversion is
+``x^2 / (1 + x^2)`` with ``x = f_{neq} (c_w w_{up} + w_d) / w_0``. It is
+quadratic in ``f_{neq}`` for ``x \ll 1`` and reaches one half at
+``f_{neq} = w_0 / (c_w w_{up} + w_d)``. The parameters ``c_w`` and ``w_d``
+hence act relative to the velocity scale ``w_0``
+(`rain_autoconversion_velocity_scale`): values that take
+``c_w w_{up} + w_d`` far above ``w_0`` turn the blending into a switch at
+small ``f_{neq}``.
+
 ## Sedimentation
 
 All microphysics tracers sediment with a bulk (group) sedimentation velocity.
 The sedimentation velocity can be parameterized via CloudMicrophysics.jl or
 specified as a fixed value for each tracer.
+
+Cloud condensate that fills only part of a cell is more concentrated within the
+cloud than in the cell mean, and its particles are larger and fall faster: the
+1-moment velocities of cloud liquid (Stokes) and cloud ice (Chen et al., 2022)
+take the mean particle size from the specific humidity and the prescribed
+number concentration of cloudy air. With the parameter `sgs_cloud_sedimentation_cf_floor` set below
+its default of 1, these velocities are evaluated at the in-cloud specific
+humidity `q / clamp(CF, c_min, 1)`, where `CF` is the cloud fraction and
+`c_min` is the value of the parameter. The velocity multiplies the mean
+condensate, so the sedimentation flux is the in-cloud flux weighted by the
+cloud fraction. With `PrognosticEDMFX`, `q` and `CF` are those of the
+environment; the updrafts sediment cloud condensate at their own mean specific
+humidity.
+
+Under SGS quadrature, the one-moment microphysics places a fraction of the rain
+and snow on a subgrid precipitation shaft (`sgs_precip_incloud_fraction`,
+`sgs_precip_fraction_floor`), and the two species sediment at the mass-weighted
+mean of the terminal velocities in the shaft and in the rest of the cell
+(`shaft_weighted_terminal_velocity`). Because the terminal velocity increases
+with the specific humidity of the species, precipitation concentrated in the
+shaft falls faster than the same mass spread over the cell.
 
 Sedimentation is treated implicitly through a first-order upwinding scheme.
 Because all tracers are part of the working fluid, their sedimentation
@@ -98,39 +170,27 @@ number), rain, snow, and rain-number sedimentation Jacobians retain the running
 column-maximum terminal velocity `w_jac` across empty and negative cells
 (including level 1, where `dz_bottom` gives the largest sedimentation Courant
 number in the column) so multi-cell falls at Courant numbers above one traverse
-them in a single stage. In one Newton step, a cell's linearized outflow is
-therefore `w_base max(0, ρq^g) + w_jac (ρq* - ρq^g)` (nonzero out of a negative
-cell whenever `w_jac > 0` and `ρq* ≠ ρq^g`). Across the implicit stages of each
-step, `surface_rain_flux`, `surface_snow_flux`, and
-`col_integrated_precip_energy_tendency` are accumulated with the IMEX tableau
-`b_imp` weights from those linearized stage bottom-face fluxes (and a
-`SlabOceanTemperature` surface receives the matching post-Newton increment per
-stage when the accumulator is active). Both the accumulated surface diagnostic
-and `SlabOceanTemperature` conservation match the discrete column sedimentation
-sink under four conditions: direct Newton solve without Krylov or line search,
-with the Jacobian updated at the final Newton iterate
-(`update_jacobian_every = "solve"`, or `"stage"` when
-`max_newton_iters_ode == 1`); `ManualSparseJacobian` (Krylov, line search,
-`update_jacobian_every = "dt"`, `"stage"` with `max_newton_iters_ode > 1`, and
-autodiff Jacobians disable the `w_jac` accumulator and leave a slab ocean on the
-pointwise stage flux, with a one-time warning in `build_cache`); direct
-inversion of the block-lower-triangular scalar submatrix
-(`ApproximateBlockArrowheadIterativeSolve` approximates only the velocity Schur
-complement, whose `ᶜadvdivᵥ` columns integrate to zero over each column); and
-`constrain_state!` leaving column water unchanged (`ρq_tot ≥ 0`; setting
-`update_constrain_state_every = "dss"` under condensate warm-starting preserves
-conservation when `ρq_tot ≥ 0`, but re-clamping `U^g` before the solve can drive
-the stage flux upward). On tableaus with an explicit-diagonal stage that carries
-nonzero `b_imp` (`SSP`, `IMKG` with `β ≠ 0`), redistributing that weight across
-the implicit stages is approximate for the surface diagnostic. A stage flux is
-upward whenever `|w_jac| (ρq^g - ρq*) > |w_base| max(0, ρq^g)` — from a negative
-bottom cell with a net implicit sink and `w_jac > 0` (from condensate aloft, the
-1M `10⁻⁸` rain terminal-velocity floor, or `FixedTerminalVelocity`), or a
-positive bottom cell drained below `(1 - w_base / w_jac) ρq^g` in one stage
-(such as subcloud evaporation at linearized dimensionless rate
-`dtγ λ > w_base / (w_jac - w_base)`) — and negative `b_imp` weights (`ARS343`
-has `b_imp[3] ≈ -0.644`) can make the step sum upward even when every stage flux
-is downward; in each case the accumulated value equals the discrete column sink.
+them in a single stage. The residual keeps the physical flux, so a converged
+Newton solve is independent of `w_jac`.
+
+Across the implicit stages of each step, `surface_rain_flux`,
+`surface_snow_flux`, and `col_integrated_precip_energy_tendency` are
+accumulated with the IMEX tableau `b_imp` weights from the bottom-face
+sedimentation fluxes `F(U*)` of each stage, evaluated directly from the
+Newton-solved stage state and its terminal velocities
+(`accumulate_stage_precipitation_surface_fluxes!`). The accumulator samples the
+`cache!` call at each Newton-solved stage, so it is built only for
+`ManualSparseJacobian` with non-equilibrium precipitation and
+`update_cache_every = "stage"`; other configurations use the pointwise surface
+flux of the current state. The timestepper takes the implicit stage tendency as
+`(U* - temp) / (γ Δt)`, which equals the residual tendency at `U*` only when
+the Newton solve has converged, so the accumulated flux matches the discrete
+column sedimentation sink to within the Newton residual of the last iterate.
+`SlabOceanTemperature` receives the flux `F(U^g)` at the last Newton iterate
+`U^g`, so the slab-plus-atmosphere water and energy budgets close to within the
+last Newton increment `U* - U^g`.
+Negative `b_imp` weights (`ARS343` has `b_imp[3] ≈ -0.644`) can make the step
+sum upward even when every stage flux is downward.
 
 !!! note
 
@@ -175,8 +235,7 @@ options from `microphysics_1m_params` (bulk) to
 every other process `nothing`. `set_microphysics_tendency_cache!` then
 calls `microphysics_tendencies_1m` twice — once with each parameter set —
 and stores the results in `ᶜmp_tendency` and `ᶜmp_tendency_implicit`
-(and the EDMFX siblings). The tendency function and the EDMFX Picard
-predictor read both caches; the Newton solve attaches a
+(and the EDMFX siblings). The tendency function reads both caches; the Newton solve attaches a
 `-\Delta t_{\gamma} / \tau_{cond}` diagonal on `(ρq_lcl, ρq_lcl)` and
 `(sgsʲs.:(j).q_lcl, sgsʲs.:(j).q_lcl)`, and a
 `-\Delta t_{\gamma} / \tau_{subl}` diagonal on the matching `q_icl`
@@ -215,8 +274,8 @@ fully-coupled implicit microphysics solver.
 `update_implicit_microphysics_jacobian!` builds piecewise analytical Jacobian
 entries for cloud condensation/sublimation, rain evaporation, and snow
 sublimation/deposition, plus their `PrognosticEDMFX` off-diagonal couplings.
-With the default `max_newton_iters_ode = 1`, these entries set the single-step
-Newton increment directly (whereas multi-iteration or Krylov solves converge to
+With the default `max_newton_iters_ode = 2`, these entries serve as the
+preconditioner for each Newton iteration (whereas Krylov solves converge to
 the SGS-integrated residual of `update_implicit_1m_tendency!`):
 
   - **Cell-mean evaluation of `τ`, `C`, and `Γ`.** `τ`, the ventilation
@@ -240,10 +299,21 @@ the SGS-integrated residual of `update_implicit_1m_tendency!`):
     is CM's isobaric psychrometric factor, which bounds single-step evaporation
     to `(q_{sat} - q_v) / Γ` (within `Γ_ρ / Γ - 1 ≈ 15–20%` of the fixed-`ρ`
     saturation point on the grid mean).
-  - **`PrognosticEDMFX` off-diagonal coupling.** Under `PrognosticEDMFX`,
-    `(c.ρq_x, c.sgsʲs.:(1).q_x)` accumulates `Δtγ · ρa¹ (r¹ − r⁰)` so stiff
-    updraft phase changes map `Δρq_x = ρa¹ Δq_x¹` without perturbing an
-    inactive environment condensate `q_x⁰`.
+  - **`PrognosticEDMFX` off-diagonal and vapor-coupling blocks.** Under
+    `PrognosticEDMFX`, `(c.ρq_μ, c.sgsʲs.:(1).q_μ)` accumulates
+    `Δtγ · ρa¹ (r¹ − r⁰)` so stiff updraft phase changes map
+    `Δρq_μ = ρa¹ Δq_μ¹` without perturbing an inactive environment condensate
+    `q_μ⁰`. Vapor-saturation coupling blocks `(q_μ¹, q_tot¹)`,
+    lower-triangular updraft-to-grid-mean blocks `(ρq_μ, q_tot¹)` and
+    `(ρq_μ, q_ν¹)` (`ν ≠ μ`) with coefficient `±Δtγ · ρa¹ (c_μ¹ − c_μ⁰)`, and
+    grid-mean vapor-coupling blocks `(ρq_μ, ρq_tot)` (with `ρq_lcl`, `ρq_icl`,
+    and `ρq_rai` gated on `not_quadrature(p.atmos.sgs_quadrature)` while
+    `ρq_sno` stays active) are solved jointly by `_WaterCoupledSolve` using
+    vapor elimination and defect correction so sedimentation preserves
+    `Δq_v = 0`. Vapor exchange depends on the other water species through
+    `q_v = q_tot − Σ_ν q_ν`, so the couplings between the condensates of one
+    water block are `A[μ, ν] = −A[μ, q_tot]` (`ν ≠ μ`); the solver applies them
+    through this identity, and the matrix stores no `(μ, ν)` blocks.
 
 ### Enforcing physical constraints
 
@@ -390,6 +460,7 @@ throughout the domain.
 | ``\Phi``                          | Geopotential                                                                                              | m² s⁻²        |
 | ``\rho``, ``\rho e``              | Density and volumetric total energy of moist air                                                          | kg m⁻³, J m⁻³ |
 | ``a^j``, ``\chi^j``               | Area fraction and tracer of updraft subdomain ``j``                                                       | varies        |
+| ``w^j``, ``w^0``                  | Vertical velocity of updraft ``j`` and of the environment                                                 | m s⁻¹         |
 | ``\Delta t``                      | Model timestep                                                                                            | s             |
 
 [Notation and Symbols](notation.md) maps these onto the field names in the code;

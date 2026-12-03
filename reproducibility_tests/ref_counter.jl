@@ -1,4 +1,4 @@
-479
+489
 
 # **README**
 #
@@ -32,6 +32,62 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+489
+- Update ClimaCore from 1.0.8 to 1.1.0 in the Buildkite Manifest. The fused
+  column reductions, accumulations, and solves of ClimaCore 1.0.9 change the
+  output at roundoff.
+
+488
+- Add the 1M implicit microphysics vapor-coupling Jacobian blocks and solve the
+  coupled water blocks with `_WaterCoupledSolve`. Changes the output of jobs
+  with 1M microphysics and `implicit_microphysics`.
+
+487
+- Models without `PrognosticEDMFX` or the stage-weighted precipitation
+  accumulator register no `initialize_imp!` hook, which removes one state DSS
+  per implicit stage. Changes the output of such jobs with horizontal DSS at
+  roundoff.
+
+486
+- Drop the `(ρe_tot, ρ)` and `(ρq_tot, ρ)` Jacobian blocks of the SGS mass flux
+  and diffusion. Changes the output of `PrognosticEDMFX` jobs with
+  `sgs_mass_flux`.
+
+485
+- Recalibrate the EDMF / 1M / SGS cloud defaults (`entr_coeff` 0.2, 1M
+  still-air autoconversion and ice thresholds, collision efficiencies, cloud
+  fraction steepness, constant SGS timescales, precipitation placement, snow
+  `DepositionAndSublimation`) and remove the ML droplet number. Changes the
+  output of the `PrognosticEDMFX` and 1M/2M jobs.
+
+484
+- Move energy/humidity/condensate upwinding into the Newton residual (2 Newton
+  iterations by default) and delete the post-Newton advection correction.
+  Solve the updraft `u₃` and `ρa` with their physical right-hand sides and
+  manual Jacobian blocks instead of closed-form stage solves. Changes the
+  output of every job with implicit vertical advection or `PrognosticEDMFX`.
+
+483
+- Change default 1-moment cloud-liquid and cloud-ice terminal velocities from `Fixed`
+  to `Stokes` (`cloud_liquid_terminal_velocity: "Stokes"`) and `Chen2022`
+  (`cloud_ice_terminal_velocity: "Chen2022"`). Changes the output of 1M runs that use
+  the default cloud-condensate terminal velocities.
+
+482
+- `toml/default_parameters.toml` is applied to every run. Changes the output of
+  the jobs that did not list it.
+
+481
+- 1-moment rain and snow sediment at the mass-weighted terminal velocity of the
+  subgrid precipitation shaft and the rest of the cell
+  (`shaft_weighted_terminal_velocity`). Changes the output of every 1M run
+  under SGS quadrature.
+
+480
+- EDMF form drag computed from the plume radius, `α_d / 2 (1 / Rʲ + 1 / R⁰)` with
+  `R = H √a`, instead of `α_d / (2 H) (1 / √aʲ + 1 / √a⁰)`: equal in exact
+  arithmetic with the new parameters at their default `0`, but rounded
+  differently, so prognostic EDMF jobs change by roundoff.
 479
 - Gravity-wave drag: each layer's non-orographic drag is divided by the mean mass of
   its two cells, the non-orographic damping layer spans at least the top three cells,

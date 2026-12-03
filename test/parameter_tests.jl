@@ -37,7 +37,7 @@ end
     @test defaults.processes.cloud_ice_formation isa
           CMP.TemperatureDependentIceNumber
     @test defaults.processes.snow_deposition_sublimation isa
-          CMP.DepositionWithoutCloudCondensate
+          CMP.DepositionAndSublimation
     # Unknown process names are rejected where they are written
     @test_throws Exception CA.NonEquilibriumMicrophysics1M(; not_a_process = 1)
 
@@ -141,7 +141,7 @@ end
     # Defaults from ClimaParams (name_map) or the provisional block of
     # `SGSQuadratureParameters`.
     for FT in (Float32, Float64)
-        sq = CA.ClimaAtmosParameters(FT).sgs_quadrature_params
+        sq = CA.SGSQuadratureParameters(CP.create_toml_dict(FT))
         @test CAP.sgs_variance_horizontal_scale_factor(sq) == FT(1.24)
         @test CAP.sgs_variance_geometric_coeff(sq) == FT(1 // 12)
         @test CAP.sgs_variance_max_rel_std(sq) == FT(0.5)
@@ -154,11 +154,14 @@ end
         @test CAP.sgs_variance_horizontal_cross_correlation(sq) == FT(0.74)
         @test CAP.sgs_liquid_uniform_fraction(sq) == FT(1)
         @test CAP.sgs_ice_uniform_fraction(sq) == FT(1)
-        @test CAP.sgs_precip_incloud_fraction(sq) == FT(1)
-        @test CAP.sgs_precip_overlap_decay(sq) == FT(1)
-        @test CAP.sgs_precip_fraction_floor(sq) == FT(0.1)
+        @test CAP.sgs_precip_incloud_fraction(sq) == FT(0.55)
+        @test CAP.sgs_precip_overlap_decay(sq) == FT(0.9)
+        @test CAP.sgs_precip_fraction_floor(sq) == FT(0.21)
+        @test CAP.sgs_cloud_sedimentation_cf_floor(sq) == FT(1)
         @test CAP.sgs_displacement_truncation(sq) == FT(3)
-        @test CAP.cloud_fraction_eps_rel(sq) == FT(0)
+        @test CAP.cloud_fraction_eps_rel(sq) == FT(0.05)
+        @test CAP.sgs_env_autoconversion_updraft_velocity_weight(sq) == FT(0)
+        @test CAP.sgs_env_autoconversion_detrained_velocity(sq) == FT(0)
     end
     @test_throws ArgumentError CA.SGSQuadratureParameters(
         Float64,
@@ -167,6 +170,14 @@ end
     @test_throws ArgumentError CA.SGSQuadratureParameters(
         Float64,
         (; cloud_fraction_eps_rel = -0.05),
+    )
+    @test_throws ArgumentError CA.SGSQuadratureParameters(
+        Float64,
+        (; sgs_env_autoconversion_updraft_velocity_weight = -0.5),
+    )
+    @test_throws ArgumentError CA.SGSQuadratureParameters(
+        Float64,
+        (; sgs_env_autoconversion_detrained_velocity = -1.0),
     )
     @test CAP.edmf_tail_entr_fraction(CA.TurbulenceConvectionParameters(Float64)) ==
           0.5
@@ -177,8 +188,8 @@ end
         )
     end
     @test CAP.edmf_buoyancy_clear_env_weight(
-        CA.TurbulenceConvectionParameters(Float64),
-    ) == 0
+        CA.TurbulenceConvectionParameters(CP.create_toml_dict(Float64)),
+    ) == 1
     for f_ev in (-0.1, 1.1)
         @test_throws ArgumentError CA.TurbulenceConvectionParameters(
             Float64,
@@ -210,7 +221,8 @@ end
         @test CAP.sgs_variance_horizontal_scale_factor(sq) == 2.0
         @test CAP.sgs_ice_uniform_fraction(sq) == 0.5
         @test CAP.cloud_fraction_eps_rel(sq) == 0.25
-        @test CAP.sgs_liquid_uniform_fraction(sq) == 1.0
+        @test CAP.sgs_liquid_uniform_fraction(sq) ==
+              CAP.sgs_liquid_uniform_fraction(CA.SGSQuadratureParameters(Float32))
     end
     # The parameter log leaves out the superseded ClimaParams value of `c_Δx`,
     # so a rerun from the log keeps the code default, while an override equal
@@ -431,4 +443,140 @@ end
     @test isnothing(config_0m(nothing).evaporation)
     @test config_0m("Kessler").evaporation.k_E === Float32(2e-4)  # default FLOAT_TYPE
     @test_throws ErrorException config_0m("NotAnOption")
+end
+
+# Defined at top level: on Julia 1.10, a closure capturing the loop variable
+# `FT` infers `FT(x)` as `Any` and fails `@inferred`.
+function invz_vel_scale(thp, tc, z, RHʲ, RH⁰ʲ)
+    FT = typeof(z)
+    return CA.entrainment_velocity_scale(
+        thp, tc, z, zero(FT), FT(70000), FT(0.9), FT(0.02), FT(2), RHʲ,
+        FT(0.01), zero(FT), RH⁰ʲ, zero(FT), FT(0.5), CA.InvZEntrainment(),
+    )
+end
+
+@testset "InvZEntrainment subsaturation term" begin
+    for FT in (Float32, Float64)
+        params = CA.ClimaAtmosParameters(FT)
+        thp = CAP.thermodynamics_params(params)
+        tc_off = CAP.turbconv_params(params)
+        @test CAP.entr_subsat_coeff(tc_off) == zero(FT)
+        @test CAP.entr_subsat_power(tc_off) == FT(2)
+        tc_on = CA.TurbulenceConvectionParameters(
+            FT,
+            (; entr_subsat_coeff = FT(5)),
+        )
+
+        p, ρ, aʲ = FT(70000), FT(0.9), FT(0.02)
+        ref_H = p / (ρ * FT(CAP.grav(params)))
+
+        @test @inferred(invz_vel_scale(thp, tc_on, zero(FT), one(FT), FT(0.35))) ===
+              zero(FT)
+
+        # The term vanishes where the draft is no moister than the environment
+        # and otherwise grows with the contrast squared.
+        z = FT(3000)
+        base = invz_vel_scale(thp, tc_off, z, one(FT), FT(0.35))
+        @test invz_vel_scale(thp, tc_on, z, FT(0.8), FT(0.8)) == base
+        @test invz_vel_scale(thp, tc_on, z, FT(0.6), FT(0.8)) == base
+        U_a = CA.upper_area_limiter_factor(aʲ, tc_on)
+        @test @inferred(invz_vel_scale(thp, tc_on, z, one(FT), FT(0.35))) ≈
+              base + U_a * (FT(5) / ref_H) * FT(0.65)^2
+        @test CA.subsaturation_entrainment_inv_length(
+            thp, tc_on, p, ρ, one(FT), zero(FT),
+        ) ≈ FT(5) / ref_H
+        tc_linear = CA.TurbulenceConvectionParameters(
+            FT,
+            (; entr_subsat_coeff = FT(5), entr_subsat_power = one(FT)),
+        )
+        @test CA.subsaturation_entrainment_inv_length(
+            thp, tc_linear, p, ρ, one(FT), FT(0.35),
+        ) ≈ FT(5) / ref_H * FT(0.65)
+
+        # Below freezing, a condensate-free environment is measured against
+        # saturation over the updraft condensate phase.
+        T, q_tot, q_c = FT(258), FT(1.2e-3), FT(1e-4)
+        e_vap = TD.partial_pressure_vapor(thp, p, q_tot)
+        RH⁰_liq = CA.environment_relative_humidity_draft_phase(
+            thp, T, p, q_tot, zero(FT), zero(FT), q_c, zero(FT),
+        )
+        @test RH⁰_liq ≈ e_vap / TD.saturation_vapor_pressure(thp, T, TD.Liquid())
+        @test RH⁰_liq < TD.relative_humidity(thp, T, p, q_tot)
+        @test CA.environment_relative_humidity_draft_phase(
+            thp, T, p, q_tot, zero(FT), zero(FT), zero(FT), q_c,
+        ) ≈ TD.relative_humidity(thp, T, p, q_tot)
+        @test CA.environment_relative_humidity_draft_phase(
+            thp, T, p, q_tot, zero(FT), zero(FT), zero(FT), zero(FT),
+        ) ≈ TD.relative_humidity(thp, T, p, q_tot)
+
+        for (name, value) in ((:entr_subsat_coeff, -1), (:entr_subsat_power, 0.5))
+            @test_throws ArgumentError CA.TurbulenceConvectionParameters(
+                FT,
+                NamedTuple{(name,)}((FT(value),)),
+            )
+        end
+    end
+end
+
+@testset "Turbulent entrainment: TKE term and height taper" begin
+    for FT in (Float32, Float64)
+        # Off by default: the height and TKE arguments change nothing.
+        tc_def = CA.TurbulenceConvectionParameters(FT)
+        @test CA.turbulent_entrainment(
+            tc_def, FT(0.002), FT(5000), FT(0), FT(0.5), FT(300),
+        ) === CA.turbulent_entrainment(tc_def, FT(0.002))
+        # `2 c_e √tke / R` adds to the area term; the sum decays as
+        # `exp(-((z - z_sfc) / H_t)^2)`.
+        tc = CA.TurbulenceConvectionParameters(
+            FT,
+            (; turb_entr_tke_coeff = FT(0.5), turb_entr_height_scale = FT(3500)),
+        )
+        tke, R = FT(0.64), FT(400)
+        e0 = CA.turbulent_entrainment(tc, FT(0.002), FT(0), FT(0), tke, R)
+        @test e0 ≈ CA.turbulent_entrainment(tc, FT(0.002)) + 2 * FT(0.5) * sqrt(tke) / R
+        @test CA.turbulent_entrainment(tc, FT(0.002), FT(5000), FT(0), tke, R) ≈
+              e0 * exp(-(FT(5000) / FT(3500))^2)
+    end
+end
+
+@testset "ClimaAtmos default parameters" begin
+    name = "zd_rayleigh"
+    defaults = CP.create_toml_dict(Float64; override_file = CAP.DEFAULT_PARAMS_FILEPATH)
+    atmos_default = defaults.data[name]["value"]
+    @test atmos_default != CP.create_toml_dict(Float64).data[name]["value"]
+
+    # The defaults file reaches `toml_dict` without being listed under `toml`
+    config = CA.AtmosConfig(Dict(); job_id = "parameter_test_atmos_defaults")
+    @test config.toml_dict.data[name]["value"] == atmos_default
+
+    # Every entry is read once every optional parameter set is built
+    CA.ClimaAtmosParameters(
+        config.toml_dict;
+        microphysics_model = CA.NonEquilibriumMicrophysics1M(),
+        has_non_orographic_gw = true,
+        has_orographic_gw = true,
+        has_beres_source = true,
+    )
+    unread = filter(collect(keys(defaults.override_dict))) do key
+        !haskey(config.toml_dict.data[key], "used_in")
+    end
+    @test isempty(unread)
+
+    # `ClimaAtmosParameters(FT)`, used without a config, applies it as well
+    @test CAP.max_area(CA.ClimaAtmosParameters(Float64)) ==
+          defaults.data["EDMF_max_area"]["value"]
+
+    # A `toml` file overrides it, and only `toml` files are overrides
+    override_file = joinpath(mktempdir(), "override.toml")
+    write(override_file, "[$name]\nvalue = 12345.0\ntype = \"float\"\n")
+    config = CA.AtmosConfig(
+        Dict("toml" => [override_file]);
+        job_id = "parameter_test_atmos_defaults_override",
+    )
+    @test config.toml_dict.data[name]["value"] == 12345.0
+    @test collect(keys(config.toml_dict.override_dict)) == [name]
+
+    # `strict_params` does not flag unused defaults
+    CP.get_parameter_values(config.toml_dict, [name], "test")
+    @test isnothing(CP.check_override_parameter_usage(config.toml_dict, true))
 end

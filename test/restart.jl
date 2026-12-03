@@ -102,6 +102,10 @@ function test_restart(test_dict; job_id, comms_ctx, more_ignore = Symbol[])
             :ghost_buffer,
             # Computed in tendencies (which are not computed in this case)
             :hyperdiff,
+            # Implicit-solver scratch, written by update_jacobian! and at the
+            # start of each implicit stage (no step is taken in this case)
+            :ᶠwʲ_maxs,
+            :ᶜsgsʲs_stage_snapshot,
             # rc is some CUDA/CuArray internal object that we don't care about
             :rc,
             # DataHandlers contains caches, so they are stateful
@@ -113,12 +117,6 @@ function test_restart(test_dict; job_id, comms_ctx, more_ignore = Symbol[])
             :ᶜq′q′,
             :ᶜcorr_Tq,
             :ᶜT′q′,
-            # Scratch fields for prognostic EDMF (uninitialized until tendencies run)
-            :ᶠu₃_tendencyʲs,
-            :ᶜρa_tendencyʲs,
-            # Picard snapshots written each stage by `initialize_implicit_stage_problem!`
-            :ᶠsgsʲs_picard_snapshot,
-            :ᶜsgsʲs_picard_snapshot,
             # The raw RRTMGP solver contains internal workspaces that are
             # uninitialized or only partially written by design; its
             # domain-masked outputs are compared through the public getters
@@ -180,9 +178,6 @@ function test_restart(test_dict; job_id, comms_ctx, more_ignore = Symbol[])
             :ᶜq′q′,
             :ᶜcorr_Tq,
             :ᶜT′q′,
-            # Picard snapshots written each stage by `initialize_implicit_stage_problem!`
-            :ᶠsgsʲs_picard_snapshot,
-            :ᶜsgsʲs_picard_snapshot,
             # The raw RRTMGP solver contains internal workspaces that are
             # uninitialized or only partially written by design; its
             # domain-masked outputs are compared through the public getters
@@ -306,7 +301,9 @@ if MANYTESTS
     end
     # 1M PrognosticEDMFX column with the clear-air updraft buoyancy reference,
     # whose draft closures read the environment cloud fraction of the same
-    # cache update. In DYCOMS RF01, a stratocumulus deck condenses within
+    # cache update, and with the Stokes cloud liquid velocity at the in-cloud
+    # specific humidity (`sgs_cloud_sedimentation_cf_floor`), which reads it
+    # too. In DYCOMS RF01, a stratocumulus deck condenses within
     # seconds, and the reference density excess becomes nonzero at its
     # partly cloudy edges, which the test checks. The case runs on CPUs only:
     # 1M PrognosticEDMFX exceeds the 4 KiB kernel-parameter limit of the P100
@@ -336,8 +333,12 @@ if MANYTESTS
                 "dt_save_state_to_disk" => "10secs",
                 "enable_diagnostics" => false,
                 "debug_tendency_diagnostics" => false,
+                "cloud_liquid_terminal_velocity" => "Stokes",
                 "toml" => [
-                    joinpath(@__DIR__, "../toml/default_parameters.toml"),
+                    joinpath(
+                        @__DIR__,
+                        "../toml/cloud_sedimentation_restart_test.toml",
+                    ),
                 ],
                 "output_dir" => joinpath(edmf_1m_output_loc, edmf_1m_job_id),
             ),
@@ -405,7 +406,6 @@ else
             "radiation_reset_rng_seed" => true,
             "microphysics_model" => "0M", # Using 0M because 1M doesn't work on P100 GPUs
             "toml" => [
-                joinpath(@__DIR__, "../toml/default_parameters.toml"),
                 joinpath(@__DIR__, "../toml/nogw_beres_test.toml"),
             ],
         ),

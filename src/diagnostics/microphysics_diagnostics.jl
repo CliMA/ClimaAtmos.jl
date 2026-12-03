@@ -87,14 +87,14 @@ non-quadrature `microphysics_tendencies_1m`.
 end
 
 # ---------------------------------------------------------------------------
-# The 18 source terms produced by _microphysics_source_terms.
+# The 1-moment source terms
 # Each entry: (field_symbol, human-readable description)
 # ---------------------------------------------------------------------------
 """
     MP1M_SOURCE_TERMS
 
-The eighteen 1-moment source terms exposed as diagnostics, as
-`(field_symbol, description)` pairs.
+The 1-moment source terms exposed as diagnostics, one for each process rate of the
+CloudMicrophysics 1-moment scheme, as `(field_symbol, description)` pairs.
 
 Each entry is registered three times — for the grid mean, the first updraft, and the
 environment — under the `mp1m_`, `mp1mup_`, and `mp1men_` prefixes.
@@ -118,6 +118,7 @@ const MP1M_SOURCE_TERMS = [
     (:S_phase_change_vap_sno, "Snow deposition/sublimation"),
     (:S_melt_icl_lcl, "Cloud ice melt → cloud liquid"),
     (:S_melt_sno_rai, "Snow melt → rain"),
+    (:S_freeze_lcl_icl, "Cloud liquid freezing → cloud ice"),
 ]
 
 # ---------------------------------------------------------------------------
@@ -222,7 +223,8 @@ The four-argument form dispatches jointly on `cache.atmos.microphysics_model` an
 `cache.atmos.turbconv_model`, and errors unless both `NonEquilibriumMicrophysics1M` and
 `PrognosticEDMFX` are active. The environment density is diagnosed from the environment
 temperature and the grid-mean pressure; the condensate and precipitation mixing ratios
-come from `ᶜspecific_env_value`.
+come from `ᶜspecific_env_value`. The vertical velocity is that of the environment
+tendency (`env_autoconversion_velocity` where it is active).
 """
 function compute_mp1m_source_env(state, cache, ::Val{F}) where {F}
     cmp = CAP.microphysics_1m_params(cache.params)
@@ -236,9 +238,14 @@ function compute_mp1m_source_env(state, cache, ::Val{F}) where {F}
             TD.air_density(thp, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰),
         ),
     )
-    ᶜw⁰ = @. lazy(w_component(Geometry.WVector(cache.precomputed.ᶜu⁰)))
     ᶜq_lcl⁰ = ᶜspecific_env_value(@name(q_lcl), state, cache)
     ᶜq_icl⁰ = ᶜspecific_env_value(@name(q_icl), state, cache)
+    # The velocity of the environment tendency (`set_environment_1m_tendency!`).
+    ᶜw⁰ = if uses_env_autoconversion_velocity(cmp, cache.params)
+        ᶜenv_autoconversion_velocity(state, cache, ᶜq_lcl⁰, ᶜq_icl⁰)
+    else
+        @. lazy(w_component(Geometry.WVector(cache.precomputed.ᶜu⁰)))
+    end
     ᶜq_rai⁰ = ᶜspecific_env_value(@name(q_rai), state, cache)
     ᶜq_sno⁰ = ᶜspecific_env_value(@name(q_sno), state, cache)
     return @. lazy(

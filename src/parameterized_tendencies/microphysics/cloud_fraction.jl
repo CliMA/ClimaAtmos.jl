@@ -49,7 +49,7 @@ function set_covariance_cache_and_cloud_fraction!(Y, p)
     # they depend only on `(ᶜq_tot_nonneg, ᶜθ_li)`, which are fixed during
     # Picard. The invariants of `hgrad_invariant!` for q_tot and θ_li and the
     # cross invariant of `hgrad_cross_invariant!` for (θ_li, q_tot) are computed
-    # in one slab loop and then DSSed. The slab loop requests the shared memory
+    # in one slab loop and then DSSed with one halo exchange. The slab loop requests the shared memory
     # of the `:medium` level, which its lumped restrictions need, so that it is
     # not first compiled without it.
     if uses_hgrad
@@ -67,12 +67,9 @@ function set_covariance_cache_and_cloud_fraction!(Y, p)
             @. ᶜinv_θ = lumpedₕ(norm_sqr(ᶜ∇θ))
             @. ᶜinv_θq = lumpedₕ(dot(Geometry.Contravariant12Vector(ᶜ∇θ), ᶜ∇q))
         end
-        buf = p.scratch.ᶜscalar_dss_buffer
-        if buf !== nothing
-            Spaces.weighted_dss!(ᶜinv_q, buf)
-            Spaces.weighted_dss!(ᶜinv_θ, buf)
-            Spaces.weighted_dss!(ᶜinv_θq, buf)
-        end
+        buffer = p.scratch.ᶜinvariants_dss_buffer
+        isnothing(buffer) ||
+            Spaces.weighted_dss!((ᶜinv_q, ᶜinv_θ, ᶜinv_θq) => buffer)
     end
 
     if p.atmos.numerics.reproducible_restart
@@ -404,7 +401,7 @@ quadratic term is centred so that the mean of `S` is `μ_S`; its variance
 end
 
 """
-    hgrad_invariant!(ᶜinv, ᶜψ, p)
+    hgrad_invariant!(ᶜinv, ᶜψ, dss_buffer)
 
 Write the element-scale horizontal-gradient invariant `|∇_h ψ|²` of the center field `ᶜψ`
 into `ᶜinv`: the invariant of the nodal spectral-element gradient, replaced within each
@@ -412,28 +409,27 @@ element by its lumped GLL{2} restriction (`lumpedₕ`, ClimaCore's `LumpedRestri
 one fused broadcast. The nodal invariant is systematically too large at the element-boundary
 nodes and too small inside once `ψ` has structure near the element scale; the restriction removes
 that node-position bias while conserving each element's WJ-weighted integral of the invariant.
-One weighted DSS then makes the result continuous across elements. On a space that
-needs no DSS (single column) the restriction is a no-op and the nodal invariant is used.
+One weighted DSS with `dss_buffer`, a buffer of `Spaces.create_dss_buffer(ᶜinv)`, then
+makes the result continuous across elements. On a space that needs no DSS (single column),
+pass `nothing` for `dss_buffer`; the restriction is a no-op and the nodal invariant is used.
 """
-function hgrad_invariant!(ᶜinv, ᶜψ, p)
+function hgrad_invariant!(ᶜinv, ᶜψ, dss_buffer)
     @. ᶜinv = lumpedₕ(norm_sqr(gradₕ(ᶜψ)))
-    buf = p.scratch.ᶜscalar_dss_buffer
-    buf === nothing || Spaces.weighted_dss!(ᶜinv, buf)
+    isnothing(dss_buffer) || Spaces.weighted_dss!(ᶜinv, dss_buffer)
     return nothing
 end
 
 """
-    hgrad_cross_invariant!(ᶜinv, ᶜψ1, ᶜψ2, p)
+    hgrad_cross_invariant!(ᶜinv, ᶜψ1, ᶜψ2, dss_buffer)
 
 Write the horizontal-gradient cross invariant `∇_h ψ1 · ∇_h ψ2` into `ᶜinv`, with the
 same gradient estimate and element filter as `hgrad_invariant!`: the nodal
 cross invariant, replaced within each element by its lumped GLL{2} restriction, then one
-weighted DSS (skipped on a space that needs no DSS).
+weighted DSS with `dss_buffer` (skipped when `dss_buffer` is `nothing`).
 """
-function hgrad_cross_invariant!(ᶜinv, ᶜψ1, ᶜψ2, p)
+function hgrad_cross_invariant!(ᶜinv, ᶜψ1, ᶜψ2, dss_buffer)
     @. ᶜinv = lumpedₕ(dot(Geometry.Contravariant12Vector(gradₕ(ᶜψ1)), gradₕ(ᶜψ2)))
-    buf = p.scratch.ᶜscalar_dss_buffer
-    buf === nothing || Spaces.weighted_dss!(ᶜinv, buf)
+    isnothing(dss_buffer) || Spaces.weighted_dss!(ᶜinv, dss_buffer)
     return nothing
 end
 
@@ -1089,7 +1085,7 @@ end
 #
 # with the subsaturation deficit `δ_sub = max(0, −μ_S)`. The absolute floor
 # `σ_abs` keeps CF finite in the singular limit `(q_c, σ_S²) → 0`. The
-# deficit floor `ε_rel · δ_sub` (`cloud_fraction_eps_rel`, default 0) bounds
+# deficit floor `ε_rel · δ_sub` (`cloud_fraction_eps_rel`, default 0.05) bounds
 # the normalized condensate by `q_c / (ε_rel · δ_sub)`, so the cover of
 # subsaturated air vanishes with its condensate where `α · σ_S` shrinks with
 # `q_c`. Equilibrium condensate `min(q_c, q_c_eq)` is normalized by `σ_aug`

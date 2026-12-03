@@ -706,7 +706,8 @@ function Q_lat_explicit(mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno)
     freeze =
         src.S_accr_lcl_sno_cold +
         src.S_accr_freeze_icl_rai +
-        src.S_accr_rai_sno_cold
+        src.S_accr_rai_sno_cold +
+        src.S_freeze_lcl_icl
     # ice → liquid (melting), −L_f
     melt =
         src.S_melt_icl_lcl +
@@ -730,6 +731,7 @@ const FREEZE_MELT_TERMS = (
     :S_accr_melt_lcl_sno,
     :S_accr_melt_icl_rai,
     :S_accr_melt_rai_sno,
+    :S_freeze_lcl_icl,
 )
 
 @testset "Beres canonical latent heating: dual-formulation oracle" begin

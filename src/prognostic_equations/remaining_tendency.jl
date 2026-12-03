@@ -1,26 +1,49 @@
 """
-    hyperdiffusion_tendency!(Yₜ, Yₜ_lim, Y, p, t)
+    start_hyperdiffusion_tendency!(Y, p)
 
-Orchestrate the prep → DSS → apply sequence of the hyperdiffusion tendencies.
-
-Calls `prep_tracer_hyperdiffusion_tendency!` and `prep_hyperdiffusion_tendency!`
-to fill the `∇²` cache fields, DSSes them (via `dss_hyperdiffusion_tendency_pairs`)
-when the space requires DSS and hyperdiffusion is active, and then calls
-`apply_tracer_hyperdiffusion_tendency!` and `apply_hyperdiffusion_tendency!`.
-
-Tracer tendencies accumulate into `Yₜ_lim`, which is subject to the tracer
-limiters, while momentum, energy, and TKE tendencies accumulate into `Yₜ`. Called
-from `remaining_tendency!`.
+Begin the hyperdiffusion tendencies: fill the Laplacian fields of
+`p.hyperdiff.ᶜ∇²` (`prep_hyperdiffusion_tendency!`) and, when the space requires
+DSS, start their halo exchanges, so that independent work can run while the
+messages are in flight. `finish_hyperdiffusion_tendency!` completes the DSS and
+adds the tendencies. Does nothing when `p.atmos.hyperdiff` is `nothing`. Returns
+`nothing`.
 """
-NVTX.@annotate function hyperdiffusion_tendency!(Yₜ, Yₜ_lim, Y, p, t)
-    prep_tracer_hyperdiffusion_tendency!(Yₜ_lim, Y, p, t)
-    prep_hyperdiffusion_tendency!(Yₜ, Y, p, t)
-    if do_dss(axes(Y.c)) && !isnothing(p.atmos.hyperdiff)
-        pairs = dss_hyperdiffusion_tendency_pairs(p)
-        Spaces.weighted_dss!(pairs...)
-    end
+NVTX.@annotate function start_hyperdiffusion_tendency!(Y, p)
+    isnothing(p.atmos.hyperdiff) && return nothing
+    prep_hyperdiffusion_tendency!(Y, p)
+    do_dss(axes(Y.c)) && start_hyperdiffusion_dss!(p)
+    return nothing
+end
+
+"""
+    finish_hyperdiffusion_tendency!(Yₜ, Yₜ_lim, Y, p, t)
+
+Complete the DSS of the fields of `p.hyperdiff.ᶜ∇²` started by
+`start_hyperdiffusion_tendency!` and add the hyperdiffusion tendencies
+(`apply_tracer_hyperdiffusion_tendency!` and `apply_hyperdiffusion_tendency!`).
+Tracer tendencies accumulate into `Yₜ_lim`, which is subject to the tracer
+limiters, while momentum, energy, and TKE tendencies accumulate into `Yₜ`.
+Returns `nothing`.
+"""
+NVTX.@annotate function finish_hyperdiffusion_tendency!(Yₜ, Yₜ_lim, Y, p, t)
+    isnothing(p.atmos.hyperdiff) && return nothing
+    do_dss(axes(Y.c)) && finish_hyperdiffusion_dss!(p)
     apply_tracer_hyperdiffusion_tendency!(Yₜ_lim, Y, p, t)
     apply_hyperdiffusion_tendency!(Yₜ, Y, p, t)
+    return nothing
+end
+
+"""
+    hyperdiffusion_tendency!(Yₜ, Yₜ_lim, Y, p, t)
+
+Add the hyperdiffusion tendencies, with no other work overlapping the DSS of the
+Laplacians: `start_hyperdiffusion_tendency!` followed by
+`finish_hyperdiffusion_tendency!`. Returns `nothing`.
+"""
+NVTX.@annotate function hyperdiffusion_tendency!(Yₜ, Yₜ_lim, Y, p, t)
+    start_hyperdiffusion_tendency!(Y, p)
+    finish_hyperdiffusion_tendency!(Yₜ, Yₜ_lim, Y, p, t)
+    return nothing
 end
 
 """
@@ -33,7 +56,10 @@ accumulates, in order:
 
  1. `horizontal_advection_tendency!`: `horizontal_tracer_advection_tendency!` (into
     `Yₜ_lim`) and `horizontal_dynamics_tendency!` in one slab loop.
- 2. `hyperdiffusion_tendency!` (tracer part into `Yₜ_lim`).
+ 2. The hyperdiffusion tendencies (tracer part into `Yₜ_lim`). Their Laplacians
+    are computed, and their DSS halo exchange is started, before the horizontal
+    advection, which runs while the messages are in flight
+    (`start_hyperdiffusion_tendency!` and `finish_hyperdiffusion_tendency!`).
  3. `explicit_vertical_advection_tendency!`.
  4. `additional_tendency!` (sponges, forcings, parameterizations, EDMFX SGS terms).
 
@@ -62,8 +88,12 @@ function add_remaining_tendency!(Yₜ, Yₜ_lim, Y, p, t)
     ensure_sgs_moments!(Y, p)
     Yₜ_lim .= zero(eltype(Yₜ_lim))
     fill_with_nans!(p)  # TODO: would be better to limit this to debug mode (e.g., if p.debug_mode...)
+    # The horizontal advection reads only `Y` and precomputed quantities, so it
+    # can run while the halo exchange of the hyperdiffusion Laplacians is in
+    # flight; the tendencies still accumulate in the same order.
+    start_hyperdiffusion_tendency!(Y, p)
     horizontal_advection_tendency!(Yₜ, Yₜ_lim, Y, p, t)
-    hyperdiffusion_tendency!(Yₜ, Yₜ_lim, Y, p, t)
+    finish_hyperdiffusion_tendency!(Yₜ, Yₜ_lim, Y, p, t)
     explicit_vertical_advection_tendency!(Yₜ, Y, p, t)
     additional_tendency!(Yₜ, Y, p, t)
     return Yₜ
@@ -256,10 +286,9 @@ end
     fully_explicit_tendency!(Yₜ, Yₜ_lim, Y, p, t)
 
 Compute the full tendency explicitly, by adding the tendencies of
-`remaining_tendency!` to those of `implicit_tendency!`, together with the
-vertical advection corrections that the implicit path applies after the Newton
-solve (`add_vertical_advection_corrections!` with a unit Courant limiter), so
-that `energy_humidity_upwinding` and `tracer_upwinding` take full effect.
+`remaining_tendency!` to those of `implicit_tendency!`. The upwinding
+reconstruction for `e_tot - Φ`, `q_tot`, and the sedimenting condensates is
+applied directly inside `implicit_tendency!` via `energy_humidity_upwinding`.
 
 Experimental timestepping mode used by `args_integrator` when `prescribed_flow` is
 set, where the flow is imposed and implicit treatment of sound waves is
@@ -268,6 +297,5 @@ unnecessary. Mutates `Yₜ` and `Yₜ_lim`.
 function fully_explicit_tendency!(Yₜ, Yₜ_lim, Y, p, t)
     implicit_tendency!(Yₜ, Y, p, t)
     add_remaining_tendency!(Yₜ, Yₜ_lim, Y, p, t)
-    add_vertical_advection_corrections!(Yₜ, Y, p, zero(p.dtγ))
     return nothing
 end

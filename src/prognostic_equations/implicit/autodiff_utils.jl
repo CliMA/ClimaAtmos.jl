@@ -29,14 +29,15 @@ parent_memory(x) =
 Return a view of the first column of every `DataLayout` within `x`, leaving
 non-field components unchanged.
 
-`DataLayout`s in `DSSBuffer`s are replaced by `nothing`, since they are not
-needed in a single column. Used to build single-column states and caches for
+DSS buffers (`DSSBuffer`s and `MultiDSSBuffer`s) are replaced by `nothing`,
+since they are not needed in a single column. Used to build single-column states and caches for
 the Jacobian debugging utilities.
 """
 first_column_view(x::DataLayouts.DataLayout) = Fields.column(x, 1, 1, 1)
 first_column_view(x::Fields.Field) = Fields.column(x, 1, 1, 1)
 first_column_view(x::Fields.FieldVector) = Fields.column(x, 1, 1, 1)
 first_column_view(x::Topologies.DSSBuffer) = nothing
+first_column_view(x::Topologies.MultiDSSBuffer) = nothing
 first_column_view(x) =
     contains_data_layout(x) ? map_components(first_column_view, x) : x
 
