@@ -47,6 +47,12 @@ struct _WaterCoupledSolve{
 end
 Base.zero(alg::_WaterCoupledSolve) = alg
 
+# `((acc - terms[1]) - terms[2]) - ...` as one lazy broadcast expression, with
+# the order of operations of a loop that subtracts one term at a time.
+@inline _lazy_subtract_each(acc) = acc
+@inline _lazy_subtract_each(acc, term, terms...) =
+    _lazy_subtract_each(Base.Broadcast.broadcasted(-, acc, term), terms...)
+
 function _water_coupled_solve!(
     alg::_WaterCoupledSolve,
     x,
@@ -63,7 +69,9 @@ function _water_coupled_solve!(
     one_FT = one(FT)
     eps_FT = eps(FT)
 
-    @. ws.A_v = A_tt
+    # Every sum over the species is one lazy expression (see
+    # `_lazy_subtract_each`), so it is evaluated in a single pass over the
+    # fields instead of one pass per species.
     MatrixFields.unrolled_foreach(
         map(tuple, snames, ws.B_mats, ws.α_s),
     ) do (μ, B_μ, α_μ)
@@ -78,57 +86,65 @@ function _water_coupled_solve!(
             z_FT,
             one_FT - eps_FT,
         )
-        @. ws.A_v -= DiagonalMatrixRow((one_FT - α_μ) * _band_diag(A_μt))
         return nothing
     end
+    A_v_terms = map(snames, ws.α_s) do μ, α_μ
+        @inline
+        A_μt = A[μ, qt]
+        @. lazy(DiagonalMatrixRow((one_FT - α_μ) * _band_diag(A_μt)))
+    end
+    Base.materialize!(ws.A_v, _lazy_subtract_each(A_tt, A_v_terms...))
 
     # Pass 1: vapor-elimination solve
-    @. ws.rhs_v = b[qt]
-    MatrixFields.unrolled_foreach(map(tuple, snames, ws.α_s)) do (μ, α_μ)
+    rhs_v_terms = map(snames, ws.α_s) do μ, α_μ
         @inline
-        @. ws.rhs_v -= (one_FT - α_μ) * b[μ]
-        return nothing
+        @. lazy((one_FT - α_μ) * b[μ])
     end
+    Base.materialize!(ws.rhs_v, _lazy_subtract_each(b[qt], rhs_v_terms...))
     solve_single!(ws.x_v, ws.A_v, ws.rhs_v, ws.A_v_cache)
-    @. ws.rhs_t = b[qt]
     MatrixFields.unrolled_foreach(
         map(tuple, snames, ws.B_mats, ws.B_caches, ws.rhs_μ),
     ) do (μ, B_μ, B_c, rhs_m)
         @inline
         @. rhs_m = b[μ] - A[μ, qt] * ws.x_v
         solve_single!(x[μ], B_μ, rhs_m, B_c)
-        @. ws.rhs_t -= A[qt, μ] * x[μ]
         return nothing
     end
+    rhs_t_terms = map(snames) do μ
+        @inline
+        @. lazy(A[qt, μ] * x[μ])
+    end
+    Base.materialize!(ws.rhs_t, _lazy_subtract_each(b[qt], rhs_t_terms...))
     solve_single!(x[qt], A_tt, ws.rhs_t, ws.A_t_cache)
 
     # Defect-correction passes for pool depletion (δ_μ > 0) and A_μ ≠ A_t
     for _ in 2:alg.n_iters
-        @. ws.x_v = x[qt]
-        MatrixFields.unrolled_foreach(snames) do μ
-            @inline
-            @. ws.x_v -= x[μ]
-            return nothing
-        end
-        @. ws.r_t = b[qt] - A_tt * x[qt]
+        x_μs = map(μ -> x[μ], snames)
+        Base.materialize!(ws.x_v, _lazy_subtract_each(x[qt], x_μs...))
         MatrixFields.unrolled_foreach(
             map(tuple, snames, ws.B_mats, ws.r_μ),
         ) do (μ, B_μ, r_m)
             @inline
             @. r_m = b[μ] - B_μ * x[μ] - A[μ, qt] * ws.x_v
-            @. ws.r_t -= A[qt, μ] * x[μ]
             return nothing
         end
-        @. ws.rhs_v = ws.r_t
-        MatrixFields.unrolled_foreach(
-            map(tuple, ws.r_μ, ws.α_s),
-        ) do (r_m, α_μ)
+        r_t_terms = map(snames) do μ
             @inline
-            @. ws.rhs_v -= (one_FT - α_μ) * r_m
-            return nothing
+            @. lazy(A[qt, μ] * x[μ])
         end
+        Base.materialize!(
+            ws.r_t,
+            _lazy_subtract_each((@. lazy(b[qt] - A_tt * x[qt])), r_t_terms...),
+        )
+        defect_rhs_v_terms = map(ws.r_μ, ws.α_s) do r_m, α_μ
+            @inline
+            @. lazy((one_FT - α_μ) * r_m)
+        end
+        Base.materialize!(
+            ws.rhs_v,
+            _lazy_subtract_each(ws.r_t, defect_rhs_v_terms...),
+        )
         solve_single!(ws.x_v, ws.A_v, ws.rhs_v, ws.A_v_cache)
-        @. ws.rhs_t = ws.r_t
         MatrixFields.unrolled_foreach(
             map(
                 tuple,
@@ -144,9 +160,16 @@ function _water_coupled_solve!(
             @. rhs_m = r_m - A[μ, qt] * ws.x_v
             solve_single!(dx_m, B_μ, rhs_m, B_c)
             @. x[μ] += dx_m
-            @. ws.rhs_t -= A[qt, μ] * dx_m
             return nothing
         end
+        defect_rhs_t_terms = map(snames, ws.dx_μ) do μ, dx_m
+            @inline
+            @. lazy(A[qt, μ] * dx_m)
+        end
+        Base.materialize!(
+            ws.rhs_t,
+            _lazy_subtract_each(ws.r_t, defect_rhs_t_terms...),
+        )
         solve_single!(ws.dx_t, A_tt, ws.rhs_t, ws.A_t_cache)
         @. x[qt] += ws.dx_t
     end
