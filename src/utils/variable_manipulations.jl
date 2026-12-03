@@ -398,7 +398,7 @@ A lazy center `Field` with the environment value `χ⁰`.
 function ᶜspecific_env_value(χ_name, Y, p)
     turbconv_model = p.atmos.turbconv_model
     if turbconv_model isa PrognosticEDMFX
-        ᶜρa⁰ = @inline @. lazy(ρa⁰(Y.c.ρ, Y.c.sgsʲs, turbconv_model))
+        ᶜρa⁰ = @. lazy(ρa⁰(Y.c.ρ, Y.c.sgsʲs, turbconv_model))
         return ᶜspecific_env_value(χ_name, Y.c, ᶜρa⁰, turbconv_model)
     elseif turbconv_model isa EDOnlyEDMFX
         error("Not implemented. You should use grid mean values.")
@@ -414,7 +414,7 @@ end
 # of a fused loop, with the environment mass `ᶜρa⁰`.
 @inline function ᶜspecific_env_value(χ_name, ᶜY, ᶜρa⁰, turbconv_model)
     ᶜρχ = MatrixFields.get_field(ᶜY, get_ρχ_name(χ_name))
-    return @inline @. lazy(
+    return @. lazy(
         specific_env_value(χ_name, ᶜρχ, ᶜY.ρ, ᶜY.sgsʲs, ᶜρa⁰, turbconv_model),
     )
 end

@@ -210,7 +210,7 @@ of the grid-mean advection, `grid_mean_upwinding`. The draft content then change
 environment by the environment flux, so a scalar carried by the drafts alone
 stays out of the environment whatever the grid-mean scheme and velocity; as
 the drafts vanish, ``\chi^0 \to \chi`` and ``\tilde{u}^0 \to \tilde{u}``, and the
-flux vanishes. The Jacobian (`update_sgs_massflux_jacobian!`) linearizes the
+flux vanishes. The Jacobian (`update_diffusion_and_sgs_mass_flux_jacobian!`) linearizes the
 environment and grid-mean values as first-order upwind with their own
 velocities (central for `none`), so that its resolved-flux terms vanish with
 the drafts as well. For energy, the reconstructed scalar is
@@ -286,7 +286,7 @@ PROPHET terms are distributed between the two halves of the IMEX splitting (see
   - the explicit part of the draft vertical momentum equation (vorticity terms
     and the horizontal/cross kinetic-energy gradient), in
     `explicit_vertical_advection_tendency!`;
-  - TKE shear and buoyancy production (`edmfx_tke_tendency!`);
+  - TKE shear and buoyancy production (`edmfx_sgs_diffusive_flux_tendency!`);
   - hyperdiffusion, the Rayleigh sponge relaxation of the draft scalars toward
     the grid mean, and the optional horizontal diffusive fluxes;
   - the diffusive fluxes, when `implicit_diffusion` is not set.
@@ -414,7 +414,7 @@ backward-Euler step from the current Newton iterate. The flux through each
 face comes from the cell above, so the operator is upper bidiagonal and each column is solved in one top-to-bottom sweep. For
 ``q_{\mathrm{icl}}``, ``q_{\mathrm{rai}}``, and ``q_{\mathrm{sno}}`` (mass) and
 ``n_{\mathrm{rai}}`` (2M number), the super-diagonal uses the running column max
-of the terminal velocity at and above each cell (`fill_column_max!`) instead of
+of the terminal velocity at and above each cell (`running_column_max`) instead of
 the pointwise ``w^n``. This keeps the super-diagonal nonzero at the leading edge
 of a falling shaft, where the pointwise ``w(q^n \approx 0)`` would collapse and
 pile the whole Newton step into the first empty cell below the shaft; one Newton
@@ -473,16 +473,14 @@ ways that are easy to misread:
 
 The implicit residual is linearized by the Jacobian algorithms of
 [Implicit Solver](implicit_solver.md). For `ManualSparseJacobian`, the PROPHET
-blocks are assembled by five update functions that mirror the tendency
-structure, in a fixed order because they accumulate into shared blocks:
+blocks are assembled by the update functions below:
 
-| Update                                         | Covers                                                                                                                                                                                                                                                                                                                                                                                                                         |
-|:---------------------------------------------- |:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `update_sgs_advection_jacobian!`               | vertical advection of the draft scalars (assigns the diagonals, including the ``-I`` residual term) and draft sedimentation with its lateral-mixing correction and the ``T^j`` dependence of its enthalpy flux                                                                                                                                                                                                                 |
-| `update_sgs_diffusion_and_entr_detr_jacobian!` | vertical diffusion of the draft scalars down their own gradients, and the entrainment relaxation, including the feedback through the environment residual                                                                                                                                                                                                                                                                      |
-| `update_sgs_boundary_condition_jacobian!`      | the surface mass-source relaxation in the first cell, and a Patankar barrier `S / (ρʲ a_max − ρ̂ʲ)` on the ``\hat{\rho}^j`` diagonal that keeps the Newton iterate below ``\rho^j a_{\max}`` against the surface mass source `S`                                                                                                                                                                                               |
-| `update_sgs_massflux_jacobian!`                | the mass-flux contributions to the grid-mean scalars                                                                                                                                                                                                                                                                                                                                                                           |
-| `update_sgs_u₃_and_ρa_jacobian!`               | the ``u_3^j`` rows (kinetic-energy advection, entrainment and form drag, the sponge, the Patankar barrier against negative buoyancy, and the stable-draft buoyancy feedback; no blocks with respect to the draft scalars) and the ``\hat{\rho}^j`` rows (upwinded mass-flux divergence and its ``u_3^j`` derivative, net entrainment minus detrainment, the Patankar barrier on the gross gain, and the bounds-restoring term) |
+| Update                                         | Covers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+|:---------------------------------------------- |:--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `update_sgs_advection_jacobian!`               | the draft scalar rows: vertical advection of the draft scalars (including the ``-I`` residual term), draft sedimentation with its lateral-mixing correction and the ``T^j`` dependence of its enthalpy flux, vertical diffusion of the draft scalars down their own gradients, the entrainment relaxation, including the feedback through the environment residual, and the surface mass-source relaxation in the first cell                                                                                                                                                            |
+| `update_advection_jacobian!`                   | the mass-flux contributions to the grid-mean scalars with respect to the grid-mean and draft velocities and ``\hat{\rho}^j``                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `update_diffusion_and_sgs_mass_flux_jacobian!` | the mass-flux contributions to the grid-mean scalars with respect to the scalars                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `update_sgs_u₃_and_ρa_jacobian!`               | the ``u_3^j`` rows (kinetic-energy advection, entrainment and form drag, the sponge, the Patankar barrier against negative buoyancy, and the stable-draft buoyancy feedback; no blocks with respect to the draft scalars) and the ``\hat{\rho}^j`` rows (upwinded mass-flux divergence and its ``u_3^j`` derivative, net entrainment minus detrainment, the Patankar barrier on the gross gain, the bounds-restoring term, and a Patankar barrier `S / (ρʲ a_max − ρ̂ʲ)` in the first cell that keeps the Newton iterate below ``\rho^j a_{\max}`` against the surface mass source `S`) |
 
 The diagonal advection blocks of the draft scalars, ``\hat{\rho}^j``, and
 ``u_3^j`` (kinetic energy) advect with ``W^j`` instead of the Newton iterate's

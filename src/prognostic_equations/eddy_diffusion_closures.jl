@@ -621,7 +621,7 @@ end
 Column body of `set_strain_rate_norm!`.
 """
 @inline function set_strain_rate_norm_column!(ᶜstrain_rate_norm, ᶜuₕ, ᶠu³)
-    ᶠu_col = @inline @. lazy(C123(ᶠinterp(ᶜuₕ)) + C123(ᶠu³))
+    ᶠu_col = @. lazy(C123(ᶠinterp(ᶜuₕ)) + C123(ᶠu³))
     ᶜstrain_rate_col = compute_strain_rate_center_vertical(ᶠu_col)
     @. ᶜstrain_rate_norm = vertical_shear_norm_sqr(ᶜstrain_rate_col)
     return nothing
@@ -688,10 +688,10 @@ NVTX.@annotate function set_face_diffusivities!(Y, p)
             ᶠ∂θli∂z,
             ᶠ∂qt∂z,
         )
-        ᶠκ = @inline @. lazy(ᶠinterp(max(ᶜtke, zero_FT)))
-        ᶠstrain = @inline @. lazy(ᶠinterp(ᶜstrain_rate_norm))
-        ᶠPr = @inline @. lazy(turbulent_prandtl_number(turbconv_params, ᶠbuoygrad, ᶠstrain))
-        ᶠml = @inline @. lazy(
+        ᶠκ = @. lazy(ᶠinterp(max(ᶜtke, zero_FT)))
+        ᶠstrain = @. lazy(ᶠinterp(ᶜstrain_rate_norm))
+        ᶠPr = @. lazy(turbulent_prandtl_number(turbconv_params, ᶠbuoygrad, ᶠstrain))
+        ᶠml = @. lazy(
             mixing_length_lopez_gomez_2020(
                 turbconv_params,
                 sf_params,
@@ -824,19 +824,16 @@ function set_horizontal_diffusivities!(Y, p)
 end
 
 """
-    ᶜh_eff_plus_Φ!(ᶜout, thermo_params, ᶜT, ᶜΦ, ᶜq_water)
-    ᶜh_eff_minus_h_d!(ᶜout, thermo_params, ᶜT, ᶜq_water)
+    h_eff(thermo_params, T, q_tot, q_liq, q_ice)
 
-Write `h_eff + Φ` or `h_eff - h_d(T)` into the center field `ᶜout` and return
-it, where
+Return the mass-weighted specific enthalpy of the diffusing water,
 
-    h_eff = (h_v q_v + h_l q_l + h_i q_i) / max(q_v + q_l + q_i, ε)
+    h_eff = (h_v q_v + h_l q_l + h_i q_i) / max(q_v + q_l + q_i, ε),
 
-is the mass-weighted specific enthalpy of the diffusing water
-`ᶜq_water = (q_t, q_l, q_i)` (`ᶜdiffusing_water_phases`, or its value in a
-PROPHET subdomain), with the vapor `q_v = q_t - q_l - q_i`. Every specific
-humidity is clipped at zero, so a limiter undershoot cannot change the sign of
-the weights or of the denominator.
+with `(q_tot, q_liq, q_ice)` the total, liquid, and ice water that diffuses
+(`ᶜdiffusing_water_phases`, or its value in a PROPHET subdomain) and the vapor
+`q_v = q_tot - q_liq - q_ice`. Every specific humidity is clipped at zero, so a
+limiter undershoot cannot change the sign of the weights or of the denominator.
 
 `h_eff + Φ` is the coefficient of the aggregate water Laplacian gradient in the
 fourth-order enthalpy hyperdiffusion flux
@@ -845,30 +842,7 @@ fourth-order enthalpy hyperdiffusion flux
 counterpart in the hyperdiffusion of updraft moist static energy `mseʲ`, where
 diffusing water replaces dry air at constant specific mass, so the geopotential
 cancels and a reference-temperature shift shifts the coefficient by
-`C_water - C_d`.
-
-The result is written into a field rather than returned lazily because every
-caller passes it to a divergence operator, where the nested expression exceeds
-GPU kernel parameter limits.
-"""
-@inline function ᶜh_eff_plus_Φ!(ᶜout, thermo_params, ᶜT, ᶜΦ, ᶜq_water)
-    ᶜq_tot, ᶜq_liq, ᶜq_ice = ᶜq_water
-    @. ᶜout = h_eff(thermo_params, ᶜT, ᶜq_tot, ᶜq_liq, ᶜq_ice) + ᶜΦ
-    return ᶜout
-end
-@inline function ᶜh_eff_minus_h_d!(ᶜout, thermo_params, ᶜT, ᶜq_water)
-    ᶜq_tot, ᶜq_liq, ᶜq_ice = ᶜq_water
-    @. ᶜout =
-        h_eff(thermo_params, ᶜT, ᶜq_tot, ᶜq_liq, ᶜq_ice) -
-        TD.enthalpy_dry(thermo_params, ᶜT)
-    return ᶜout
-end
-
-"""
-    h_eff(thermo_params, T, q_tot, q_liq, q_ice)
-
-Return the mass-weighted specific enthalpy `h_eff` of the diffusing water.
-Called from `ᶜh_eff_plus_Φ!` and `ᶜh_eff_minus_h_d!`.
+`C_water - C_d`. Called from `apply_hyperdiffusion_tendency!`.
 """
 @inline function h_eff(thermo_params, T, q_tot, q_liq, q_ice)
     FT = typeof(T)
@@ -1324,7 +1298,7 @@ register temporary of a fused loop.
     ᶜcp = ᶜcp_diffusing!(ᶜscratch, thermo_params, ᶜq_water)
     ᶠF_sl = materialize_into!(
         ᶠF_sl,
-        (@inline @. lazy(-(ᶠw * (ᶠinterp(ᶜcp) * ᶠgradᵥ(ᶜT) + ᶠgradᵥ(ᶜΦ))))),
+        (@. lazy(-(ᶠw * (ᶠinterp(ᶜcp) * ᶠgradᵥ(ᶜT) + ᶠgradᵥ(ᶜΦ))))),
     )
     ᶜh = ᶜh_liq_minus_vap!(ᶜscratch, thermo_params, ᶜT)
     ᶜq = maybe_materialize!(ᶜq_scratch, ᶜq_liq)
@@ -1415,7 +1389,7 @@ twice.
     fused = isnothing(ᶜscratch)
     ᶜq_tot, ᶜq_liq, ᶜq_ice = ᶜq_water
     ᶜρ_air_lazy =
-        @inline @. lazy(TD.air_density(thermo_params, ᶜT, ᶜp, ᶜq_tot, ᶜq_liq, ᶜq_ice))
+        @. lazy(TD.air_density(thermo_params, ᶜT, ᶜp, ᶜq_tot, ᶜq_liq, ᶜq_ice))
     ᶜρ_air = fused ? Base.materialize(ᶜρ_air_lazy) : ᶜρ_air_lazy
     # The relaxation time of the species is that of the 1M process at the cell
     # state or, with `sgs_cloud_species_constant_timescales > 0`, the constant
@@ -1423,7 +1397,7 @@ twice.
     τ_phase = phase isa TD.Liquid ? τ_liquid : τ_ice
     ᶜλ = materialize_into!(
         ᶜλ_out,
-        (@inline @. lazy(
+        (@. lazy(
             cloud_species_flux_blend(
                 ᶜl_mix,
                 ᶜtke,
@@ -1445,7 +1419,7 @@ twice.
             ),
         )),
     )
-    ᶜsensitivities_lazy = @inline @. lazy(
+    ᶜsensitivities_lazy = @. lazy(
         equilibrium_condensate_sensitivities(
             thermo_params,
             ᶜT,
@@ -1460,8 +1434,8 @@ twice.
     )
     ᶜsensitivities =
         fused ? Base.materialize(ᶜsensitivities_lazy) : ᶜsensitivities_lazy
-    ᶜc_qt = materialize_into!(ᶜc_qt_out, (@inline @. lazy(first(ᶜsensitivities))))
-    ᶜc_sl = materialize_into!(ᶜc_sl_out, (@inline @. lazy(last(ᶜsensitivities))))
+    ᶜc_qt = materialize_into!(ᶜc_qt_out, (@. lazy(first(ᶜsensitivities))))
+    ᶜc_sl = materialize_into!(ᶜc_sl_out, (@. lazy(last(ᶜsensitivities))))
     @. ᶜρχₜ -= ᶜdiffdivᵥ(
         -((1 - ᶠinterp(ᶜλ)) * ᶠw * ᶠgradᵥ(ᶜq_μ)) +
         ᶠinterp(ᶜλ) * (ᶠinterp(ᶜc_qt) * ᶠF_qt + ᶠinterp(ᶜc_sl) * ᶠF_sl),
@@ -1679,12 +1653,12 @@ function add_blended_cloud_species_diffusionᵥ!(
         ᶠF_sl = ᶠliquid_ice_static_energy_flux!(
             nothing, ᶠρK, ᶜT, ᶜq_water, thermo_params, ᶜΦ,
         )
-        ᶜtke = @inline @. lazy(specific(Yc.ρtke, Yc.ρ))
+        ᶜtke = @. lazy(specific(Yc.ρtke, Yc.ρ))
         MatrixFields.unrolled_foreach(cloud_names) do (χ_name, ρχ_name)
             @inline
             ᶜρχ = MatrixFields.get_field(Yc, ρχ_name)
             ᶜρχₜ = MatrixFields.get_field(Yₜc, ρχ_name)
-            ᶜq_μ = @inline @. lazy(specific(ᶜρχ, Yc.ρ))
+            ᶜq_μ = @. lazy(specific(ᶜρχ, Yc.ρ))
             add_cloud_species_diffusionᵥ!(
                 ᶜρχₜ, ᶠρK, ᶠF_qt, ᶠF_sl, ᶜT, ᶜq_water, ᶜsgs_moments, ᶜq_μ,
                 cloud_species_phase(χ_name), nothing, blend_params, ᶜl_mix, ᶜp,
@@ -1868,7 +1842,7 @@ remainder `q_t - q_l - q_i`.
 With a non-equilibrium scheme, these are `(q_tot - q_rai - q_sno, q_lcl, q_icl)`,
 since rain and snow sediment rather than follow the turbulent flow at the scales
 of the boundary-layer and PROPHET closures; the same tuple weights the
-fourth-order hyperdiffusive water enthalpy (`ᶜh_eff_plus_Φ!`). With `precipitation = true`, used by
+fourth-order hyperdiffusive water enthalpy (`h_eff`). With `precipitation = true`, used by
 the LES closures, whose subgrid eddies carry falling precipitation as well, they
 are `(q_tot, q_lcl + q_rai, q_icl + q_sno)`. With an equilibrium scheme, they
 are `q_tot` and the diagnostic `ᶜq_liq` and `ᶜq_ice` in either case. In dry
@@ -1885,21 +1859,21 @@ end
 # `ᶜdiffusing_water_phases` of the center state `ᶜY`, a whole field or a slice
 # of a fused loop, with the cached diagnostic `ᶜq_liq` and `ᶜq_ice`.
 @inline diffusing_water_phases(ᶜY, ᶜq_liq, ᶜq_ice, microphysics_model, _) =
-    ((@inline @. lazy(specific(ᶜY.ρq_tot, ᶜY.ρ))), ᶜq_liq, ᶜq_ice)
+    ((@. lazy(specific(ᶜY.ρq_tot, ᶜY.ρ))), ᶜq_liq, ᶜq_ice)
 @inline diffusing_water_phases(ᶜY, ᶜq_liq, ᶜq_ice, ::DryModel, _) = nothing
 @inline diffusing_water_phases(
     ᶜY, ᶜq_liq, ᶜq_ice, ::NonEquilibriumMicrophysics, ::Val{true},
 ) = (
-    (@inline @. lazy(specific(ᶜY.ρq_tot, ᶜY.ρ))),
-    (@inline @. lazy(specific(ᶜY.ρq_lcl + ᶜY.ρq_rai, ᶜY.ρ))),
-    (@inline @. lazy(specific(ᶜY.ρq_icl + ᶜY.ρq_sno, ᶜY.ρ))),
+    (@. lazy(specific(ᶜY.ρq_tot, ᶜY.ρ))),
+    (@. lazy(specific(ᶜY.ρq_lcl + ᶜY.ρq_rai, ᶜY.ρ))),
+    (@. lazy(specific(ᶜY.ρq_icl + ᶜY.ρq_sno, ᶜY.ρ))),
 )
 @inline diffusing_water_phases(
     ᶜY, ᶜq_liq, ᶜq_ice, ::NonEquilibriumMicrophysics, ::Val{false},
 ) = (
-    (@inline @. lazy(specific(ᶜY.ρq_tot - ᶜY.ρq_rai - ᶜY.ρq_sno, ᶜY.ρ))),
-    (@inline @. lazy(specific(ᶜY.ρq_lcl, ᶜY.ρ))),
-    (@inline @. lazy(specific(ᶜY.ρq_icl, ᶜY.ρ))),
+    (@. lazy(specific(ᶜY.ρq_tot - ᶜY.ρq_rai - ᶜY.ρq_sno, ᶜY.ρ))),
+    (@. lazy(specific(ᶜY.ρq_lcl, ᶜY.ρ))),
+    (@. lazy(specific(ᶜY.ρq_icl, ᶜY.ρ))),
 )
 
 """

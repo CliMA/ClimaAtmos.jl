@@ -393,14 +393,13 @@ column rather than only in the surface layer.
     `edmfx_sgs_horizontal_diffusive_flux`; see
     [Horizontal Diffusion](prophet_horizontal_diffusion.md).
 
-    What *is* implemented, in `edmfx_tke_sources!`, is shear and buoyancy
-    production evaluated at the faces from the same face diffusivities, face
-    strain rate, and face buoyancy gradient as the fluxes they parameterize,
-    and then interpolated to the centers, so the discrete conversions mirror
-    the discrete fluxes: summed over a column, the shear production equals the
-    kinetic energy the momentum flux removes from the horizontal wind, up to
-    the interpolation of ``\rho``. Transport and dissipation are applied in
-    `edmfx_sgs_diffusive_flux_tendency!`.
+    What *is* implemented, in `edmfx_sgs_diffusive_flux_tendency!` with the
+    TKE transport and dissipation, is shear and buoyancy production evaluated
+    at the faces from the same face diffusivities, face strain rate, and face
+    buoyancy gradient as the fluxes they parameterize, and then interpolated to
+    the centers, so the discrete conversions mirror the discrete fluxes: summed
+    over a column, the shear production equals the kinetic energy the momentum
+    flux removes from the horizontal wind, up to the interpolation of ``\rho``.
 
 ### Mixing-length scales
 

@@ -78,6 +78,6 @@ end
     # Off for fraction 1, and without the SGS covariance cache, where the
     # environment has no subgrid variance and its tail is its mean.
     no_covariances = (; precomputed = (;))
-    @test CA.tail_entrainment_fields(no_covariances, 0.5) == ()
-    @test CA.tail_entrainment_fields(no_covariances, 1.0) == ()
+    @test isempty(CA.tail_entrainment_fields(no_covariances, 0.5))
+    @test isempty(CA.tail_entrainment_fields(no_covariances, 1.0))
 end
