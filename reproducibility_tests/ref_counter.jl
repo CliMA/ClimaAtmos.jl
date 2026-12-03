@@ -1,4 +1,4 @@
-488
+489
 
 # **README**
 #
@@ -32,6 +32,11 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+489
+- Update ClimaCore from 1.0.8 to 1.1.0 in the Buildkite Manifest. The fused
+  column reductions, accumulations, and solves of ClimaCore 1.0.9 change the
+  output at roundoff.
+
 488
 - Add the 1M implicit microphysics vapor-coupling Jacobian blocks and solve the
   coupled water blocks with `_WaterCoupledSolve`. Changes the output of jobs
