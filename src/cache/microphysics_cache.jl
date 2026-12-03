@@ -58,7 +58,7 @@ the air velocity.
   - `ᶜu_air`: Air velocity [m/s].
 """
 @inline function Kin(ᶜw_precip, ᶜu_air)
-    return @inline @. lazy(
+    return @. lazy(
         norm_sqr(
             Geometry.UVWVector(0, 0, -(ᶜw_precip)) + Geometry.UVWVector(ᶜu_air),
         ) / 2,
@@ -76,22 +76,22 @@ long as it is small but safely above underflow.
 ϵ_numerics(FT) = cbrt(floatmin(FT))
 
 """
-    fill_column_max!(ᶜw_max, ᶜw)
+    running_column_max(ᶜw)
 
-Fill `ᶜw_max[i]` with the running maximum of `ᶜw` over the levels at and above
-cell `i` (`max_{j ≥ i} ᶜw[j]`), using one top-down sweep of
-`Operators.column_accumulate!`. At the top this is just `ᶜw[top]`; at the
-bottom it is the full column max. Used by the implicit sedimentation
-Jacobian (`update_sedimentation_jacobian!`, `update_sgs_advection_jacobian!`)
-as a cheap overestimate of the upwind-donor rain velocity that stays nonzero
-wherever rain exists anywhere above the current cell — enough to keep the
-receiver-cell super-diagonal from collapsing without the cost of a second
-sweep to flatten the result to a true scalar column max. Device-portable
-(CPU/GPU).
+A temporary of a column loop with the running maximum of `ᶜw` over the levels at and above
+each cell `i` (`max_{j ≥ i} ᶜw[j]`), computed in one top-down sweep of
+`Operators.column_accumulate!`. At the top, this is `ᶜw[top]`. At the bottom, it is the
+maximum of the whole column. The implicit sedimentation Jacobian
+(`update_sedimentation_jacobian!`, `update_sgs_advection_jacobian!`) and
+`updraft_sedimentation_rate!` use it as a cheap overestimate of the terminal velocity of a
+sedimenting species in the upwind donor cell. The overestimate stays nonzero wherever the
+species is present at or above the cell. This keeps the super-diagonal of the receiver cell
+from collapsing. A true column maximum at every level would take a second sweep.
 """
-function fill_column_max!(ᶜw_max, ᶜw)
+@inline function running_column_max(ᶜw)
+    ᶜw_max = register_copy(ᶜw)
     Operators.column_accumulate!(max, ᶜw_max, ᶜw; reverse = true)
-    return nothing
+    return ᶜw_max
 end
 
 """
@@ -993,7 +993,7 @@ function update_implicit_microphysics_cache!(
         @. ᶜρ_de_tot_dt = ᶜρ_dq_tot_dt * ᶜmp_tendency⁰.e_tot_hlpr
         for j in 1:n_mass_flux_subdomains(tm)
             ρdq_tot_dtʲ =
-                @inline @. lazy(Yc.sgsʲs.:($$j).ρa * ᶜmp_tendencyʲs.:($$j).dq_tot_dt)
+                @. lazy(Yc.sgsʲs.:($$j).ρa * ᶜmp_tendencyʲs.:($$j).dq_tot_dt)
             @. ᶜρ_dq_tot_dt += ρdq_tot_dtʲ
             @. ᶜρ_de_tot_dt += ρdq_tot_dtʲ * ᶜmp_tendencyʲs.:($$j).e_tot_hlpr
         end
@@ -1315,6 +1315,10 @@ function ᶜenv_autoconversion_velocity(Y, p, ᶜq_lcl⁰, ᶜq_icl⁰)
     )
 end
 
+# The vertical velocity [m/s] from a Field of vertical velocities or velocity vectors.
+vertical_air_velocity(ᶜw_or_u) =
+    eltype(ᶜw_or_u) <: Real ? ᶜw_or_u : @. lazy(w_component(WVec(ᶜw_or_u)))
+
 """
     set_environment_1m_tendency!(
         ᶜmp_tendency⁰, Y, p, tm, cmp, thp, dt, nsubs, nsubs_quad, mode_args,
@@ -1373,14 +1377,16 @@ function set_environment_1m_tendency!(
     # The velocity of the `Kessler1M` autoconversion (see
     # `env_autoconversion_velocity`) is materialized, so that the microphysics
     # kernel takes one field for it, as for the other environment inputs.
-    ᶜw⁰_air = if uses_env_autoconversion_velocity(cmp, p.params)
+    # Otherwise, the kernel takes the vertical component of `ᶜu⁰`.
+    ᶜw⁰_src = if uses_env_autoconversion_velocity(cmp, p.params)
         ᶜw⁰_mp = p.scratch.ᶜtemp_scalar_7
         ᶜw⁰_mp .= ᶜenv_autoconversion_velocity(Y, p, ᶜq_lcl⁰, ᶜq_icl⁰)
         ᶜw⁰_mp
     else
-        @. lazy(w_component(WVec(ᶜu⁰)))
+        ᶜu⁰
     end
     if not_quadrature(sgs_quad)
+        ᶜw⁰_air = vertical_air_velocity(ᶜw⁰_src)
         @. ᶜmp_tendency⁰ = microphysics_tendencies_1m(
             ᶜρ⁰, ᶜq_tot_nonneg⁰, ᶜq_lcl⁰, ᶜq_icl⁰, ᶜq_rai⁰, ᶜq_sno⁰,
             ᶜT⁰, ᶜw⁰_air, cmp, thp, dt, nsubs, mode_args...,
@@ -1388,12 +1394,21 @@ function set_environment_1m_tendency!(
     else
         (; ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα, ᶜsgs_moments, ᶜprecip_frac) = p.precomputed
         opts = sgs_microphysics_options(p.params)
-        @. ᶜmp_tendency⁰ = microphysics_tendencies_1m(
-            BMT.Microphysics1Moment(), sgs_quad, cmp, thp, ᶜρ⁰, ᶜT⁰, ᶜw⁰_air,
-            ᶜq_tot_nonneg⁰, ᶜq_lcl⁰, ᶜq_icl⁰, ᶜq_rai⁰, ᶜq_sno⁰,
-            ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜsgs_moments, ᶜα, dt, nsubs_quad,
-            ᶜλ⁰, ᶜmu_S⁰, ᶜprecip_frac, opts, mode_args...,
-        )
+        DataLayouts.foreach_point(
+            ᶜmp_tendency⁰, ᶜρ⁰, ᶜT⁰, ᶜw⁰_src, ᶜq_tot_nonneg⁰,
+            ᶜq_lcl⁰, ᶜq_icl⁰, ᶜq_rai⁰, ᶜq_sno⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq,
+            ᶜsgs_moments, ᶜα, ᶜλ⁰, ᶜmu_S⁰, ᶜprecip_frac,
+        ) do ᶜmp_tendency⁰, ᶜρ⁰, ᶜT⁰, ᶜw⁰_src, ᶜq_tot_nonneg⁰,
+        ᶜq_lcl⁰, ᶜq_icl⁰, ᶜq_rai⁰, ᶜq_sno⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq,
+        ᶜsgs_moments, ᶜα, ᶜλ⁰, ᶜmu_S⁰, ᶜprecip_frac
+            ᶜw⁰ = vertical_air_velocity(ᶜw⁰_src)
+            @. ᶜmp_tendency⁰ = microphysics_tendencies_1m(
+                BMT.Microphysics1Moment(), sgs_quad, cmp, thp, ᶜρ⁰, ᶜT⁰, ᶜw⁰,
+                ᶜq_tot_nonneg⁰, ᶜq_lcl⁰, ᶜq_icl⁰, ᶜq_rai⁰, ᶜq_sno⁰,
+                ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜsgs_moments, ᶜα, dt, nsubs_quad,
+                ᶜλ⁰, ᶜmu_S⁰, ᶜprecip_frac, opts, mode_args...,
+            )
+        end
     end
     return nothing
 end
@@ -1925,7 +1940,7 @@ function set_microphysics_tendency_cache!(
     seasalt_mean_radius, sulfate_num
         for j in 1:n_mass_flux_subdomains(tm)
             ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, Yf.sgsʲs.:($j).u₃)
-            ᶜwʲ = @inline @. lazy(max(0, w_component(WVec(ᶜuʲ))))
+            ᶜwʲ = @. lazy(max(0, w_component(WVec(ᶜuʲ))))
             @. ᶜmp_tendencyʲs.:($$j).dn_lcl_dt += aerosol_activation_sources(
                 acp, seasalt_num, seasalt_mean_radius, sulfate_num,
                 thermo_q_tot_nonneg(draft_state(Yc.sgsʲs.:($$j), ᶜΦ, ᶜp)),
@@ -2297,6 +2312,7 @@ function accumulate_stage_precipitation_surface_fluxes!(
         b_imp_stages,
         n_imp_stages,
         precip_stage_idx,
+        sfc_precip_lin_state,
         surface_rain_flux_accum,
         surface_snow_flux_accum,
         col_integrated_precip_energy_tendency_accum,
@@ -2307,33 +2323,30 @@ function accumulate_stage_precipitation_surface_fluxes!(
     precip_stage_idx[] = k
     b_k = b_imp_stages[k]
 
-    lin = p.scratch.sfc_precip_lin_state
     # The condensate of the solved stage, before the post-Newton clip.
     solved = solved_precipitation_condensate(Y, p)
-    int_ρq_lcl = solved.ρq_lcl
-    int_ρq_icl = solved.ρq_icl
-    int_ρq_rai = solved.ρq_rai
-    int_ρq_sno = solved.ρq_sno
-
-    f_lcl = @. lazy(lin.f_guess_lcl + lin.w_lcl_jac * (int_ρq_lcl - lin.ρq_lcl_guess))
-    f_icl = @. lazy(lin.f_guess_icl + lin.w_icl_jac * (int_ρq_icl - lin.ρq_icl_guess))
-    f_rai = @. lazy(lin.f_guess_rai + lin.w_rai_jac * (int_ρq_rai - lin.ρq_rai_guess))
-    f_sno = @. lazy(lin.f_guess_sno + lin.w_sno_jac * (int_ρq_sno - lin.ρq_sno_guess))
-    f_rain = @. lazy(f_rai + f_lcl)
-    f_snow = @. lazy(f_sno + f_icl)
-    f_energy = @. lazy(
-        lin.f_e_sgs + f_rai * lin.e_rai + f_lcl * lin.e_lcl + f_sno * lin.e_sno +
-        f_icl * lin.e_icl,
-    )
-
-    if k == 1
-        @. surface_rain_flux_accum = b_k * f_rain
-        @. surface_snow_flux_accum = b_k * f_snow
-        @. col_integrated_precip_energy_tendency_accum = b_k * f_energy
-    else
-        @. surface_rain_flux_accum += b_k * f_rain
-        @. surface_snow_flux_accum += b_k * f_snow
-        @. col_integrated_precip_energy_tendency_accum += b_k * f_energy
+    first_stage = k == 1
+    DataLayouts.foreach_point(
+        Fields.field_values(surface_rain_flux_accum),
+        Fields.field_values(surface_snow_flux_accum),
+        Fields.field_values(col_integrated_precip_energy_tendency_accum),
+        Fields.field_values(sfc_precip_lin_state),
+        Fields.field_values(solved),
+    ) do rain_accum, snow_accum, energy_accum, lin, solved
+        f_lcl = @. lin.f_guess_lcl + lin.w_lcl_jac * (solved.ρq_lcl - lin.ρq_lcl_guess)
+        f_icl = @. lin.f_guess_icl + lin.w_icl_jac * (solved.ρq_icl - lin.ρq_icl_guess)
+        f_rai = @. lin.f_guess_rai + lin.w_rai_jac * (solved.ρq_rai - lin.ρq_rai_guess)
+        f_sno = @. lin.f_guess_sno + lin.w_sno_jac * (solved.ρq_sno - lin.ρq_sno_guess)
+        f_rain = @. b_k * (f_rai + f_lcl)
+        f_snow = @. b_k * (f_sno + f_icl)
+        f_energy = @. b_k * (
+            lin.f_e_sgs + f_rai * lin.e_rai + f_lcl * lin.e_lcl + f_sno * lin.e_sno +
+            f_icl * lin.e_icl
+        )
+        # The first stage of a step starts the sums.
+        @. rain_accum = ifelse(first_stage, f_rain, rain_accum + f_rain)
+        @. snow_accum = ifelse(first_stage, f_snow, snow_accum + f_snow)
+        @. energy_accum = ifelse(first_stage, f_energy, energy_accum + f_energy)
     end
     add_stage_slab_precipitation_increment!(Y, p, p.atmos.surface.temperature)
     return nothing
@@ -2346,50 +2359,52 @@ function set_precipitation_surface_fluxes!(
 )
     (; surface_rain_flux, surface_snow_flux) = p.precomputed
     (; col_integrated_precip_energy_tendency) = p.precomputed
+    sfc_fluxes =
+        (surface_rain_flux, surface_snow_flux, col_integrated_precip_energy_tendency)
     if eltype(Y) === eltype(p.params) &&
        has_precip_stage_accumulator(p) &&
        !p.atmos.numerics.reproducible_restart &&
        p.scratch.precip_stage_idx[] == p.scratch.n_imp_stages
-        @. surface_rain_flux = p.scratch.surface_rain_flux_accum
-        @. surface_snow_flux = p.scratch.surface_snow_flux_accum
-        @. col_integrated_precip_energy_tendency =
-            p.scratch.col_integrated_precip_energy_tendency_accum
+        DataLayouts.foreach_point(
+            unrolled_map(Fields.field_values, sfc_fluxes)...,
+            Fields.field_values(p.scratch.surface_rain_flux_accum),
+            Fields.field_values(p.scratch.surface_snow_flux_accum),
+            Fields.field_values(p.scratch.col_integrated_precip_energy_tendency_accum),
+        ) do rain_flux, snow_flux, energy_tendency, rain_accum, snow_accum, energy_accum
+            @. rain_flux = rain_accum
+            @. snow_flux = snow_accum
+            @. energy_tendency = energy_accum
+        end
         return nothing
     end
     (; ᶜwᵣ, ᶜwₛ, ᶜwₗ, ᶜwᵢ, sfc_wₕhₜ) = p.precomputed
     ᶜJ = Fields.local_geometry_field(Y.c).J
     ᶠJ = Fields.local_geometry_field(Y.f).J
     sfc_J = Fields.level(ᶠJ, Fields.half)
-    sfc_space = axes(sfc_J)
 
     # Jacobian-weighted extrapolation from interior to surface, consistent with
     # the reconstruction of density on cell faces, ᶠρ = ᶠinterp(Y.c.ρ * ᶜJ) / ᶠJ
-    sfc_lev(x) =
-        Fields.Field(Fields.field_values(Fields.level(x, 1)), sfc_space)
-    int_J = sfc_lev(ᶜJ)
-    int_ρ = sfc_lev(Y.c.ρ)
-    int_ρq_rai = sfc_lev(Y.c.ρq_rai)
-    int_ρq_sno = sfc_lev(Y.c.ρq_sno)
-    int_ρq_lcl = sfc_lev(Y.c.ρq_lcl)
-    int_ρq_icl = sfc_lev(Y.c.ρq_icl)
-    sfc_wᵣ = sfc_lev(ᶜwᵣ)
-    sfc_wₛ = sfc_lev(ᶜwₛ)
-    sfc_wₗ = sfc_lev(ᶜwₗ)
-    sfc_wᵢ = sfc_lev(ᶜwᵢ)
-    sfc_ρ = @. lazy(int_ρ * int_J / sfc_J)
-
-    @. surface_rain_flux =
-        sfc_ρ * (
-            max(specific(int_ρq_rai, int_ρ), zero(int_ρ)) * (-sfc_wᵣ) +
-            max(specific(int_ρq_lcl, int_ρ), zero(int_ρ)) * (-sfc_wₗ)
-        )
-    @. surface_snow_flux =
-        sfc_ρ * (
-            max(specific(int_ρq_sno, int_ρ), zero(int_ρ)) * (-sfc_wₛ) +
-            max(specific(int_ρq_icl, int_ρ), zero(int_ρ)) * (-sfc_wᵢ)
-        )
-    @. col_integrated_precip_energy_tendency = sfc_ρ * (-sfc_wₕhₜ)
-
+    int_val(x) = Fields.field_values(Fields.level(x, 1))
+    DataLayouts.foreach_point(
+        unrolled_map(Fields.field_values, sfc_fluxes)..., Fields.field_values(sfc_J),
+        int_val(ᶜJ), int_val(Y.c), int_val(ᶜwᵣ), int_val(ᶜwₛ), int_val(ᶜwₗ), int_val(ᶜwᵢ),
+        Fields.field_values(sfc_wₕhₜ),
+    ) do rain_flux, snow_flux, energy_tendency, sfc_J, int_J, int_Yc, sfc_wᵣ, sfc_wₛ,
+    sfc_wₗ, sfc_wᵢ, sfc_wₕhₜ
+        int_ρ = int_Yc.ρ
+        sfc_ρ = @. int_ρ * int_J / sfc_J
+        @. rain_flux =
+            sfc_ρ * (
+                max(specific(int_Yc.ρq_rai, int_ρ), zero(int_ρ)) * (-sfc_wᵣ) +
+                max(specific(int_Yc.ρq_lcl, int_ρ), zero(int_ρ)) * (-sfc_wₗ)
+            )
+        @. snow_flux =
+            sfc_ρ * (
+                max(specific(int_Yc.ρq_sno, int_ρ), zero(int_ρ)) * (-sfc_wₛ) +
+                max(specific(int_Yc.ρq_icl, int_ρ), zero(int_ρ)) * (-sfc_wᵢ)
+            )
+        @. energy_tendency = sfc_ρ * (-sfc_wₕhₜ)
+    end
     return nothing
 end
 

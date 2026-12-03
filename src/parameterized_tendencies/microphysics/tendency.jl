@@ -203,52 +203,71 @@ function microphysics_tendency!(
     Y,
     p,
     t,
-    ::NonEquilibriumMicrophysics1M,
+    microphysics_model::NonEquilibriumMicrophysics1M,
     turbconv_model::PrognosticEDMFX,
 )
-    (;
-        ᶜmp_tendencyʲs, ᶜmp_tendency⁰,
-        ᶜmp_tendency_implicitʲs, ᶜmp_tendency_implicit⁰,
-    ) = p.precomputed
-    draft_indices = StaticOneTo(n_mass_flux_subdomains(turbconv_model))
+    mp_fields = microphysics_column_fields(p, microphysics_model, turbconv_model)
+    DataLayouts.foreach_column(Yₜ.c, Y.c, mp_fields) do Yₜc, Yc, mp_fields
+        add_microphysics_column_tendencies!(Yₜc, Yc, mp_fields, turbconv_model)
+    end
+    return nothing
+end
 
-    DataLayouts.foreach_column(
-        Yₜ.c,
-        Y.c,
-        ᶜmp_tendency⁰,
-        ᶜmp_tendencyʲs,
-        ᶜmp_tendency_implicit⁰,
-        ᶜmp_tendency_implicitʲs,
-    ) do Yₜc, Yc, ᶜmp_tendency⁰, ᶜmp_tendencyʲs,
-    ᶜmp_tendency_implicit⁰, ᶜmp_tendency_implicitʲs
-        ᶜρa⁰ = @. ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model)
-        sgs_args = (ᶜρa⁰, ᶜmp_tendency⁰, Yc.sgsʲs, ᶜmp_tendencyʲs)
-        sgs_args_imp =
-            (ᶜρa⁰, ᶜmp_tendency_implicit⁰, Yc.sgsʲs, ᶜmp_tendency_implicitʲs)
-        # Bulk CM BMT accumulation (all 1M species).
-        @. Yₜc.ρq_lcl = add_sgs_tendencies(Yₜc.ρq_lcl, sgs_args..., @name(dq_lcl_dt))
-        @. Yₜc.ρq_icl = add_sgs_tendencies(Yₜc.ρq_icl, sgs_args..., @name(dq_icl_dt))
-        @. Yₜc.ρq_rai = add_sgs_tendencies(Yₜc.ρq_rai, sgs_args..., @name(dq_rai_dt))
-        @. Yₜc.ρq_sno = add_sgs_tendencies(Yₜc.ρq_sno, sgs_args..., @name(dq_sno_dt))
-        # Implicit cond/evap/subl accumulation (q_lcl, q_icl, q_rai, q_sno).
-        @. Yₜc.ρq_lcl =
-            add_sgs_tendencies(Yₜc.ρq_lcl, sgs_args_imp..., @name(dq_lcl_dt))
-        @. Yₜc.ρq_icl =
-            add_sgs_tendencies(Yₜc.ρq_icl, sgs_args_imp..., @name(dq_icl_dt))
-        @. Yₜc.ρq_rai =
-            add_sgs_tendencies(Yₜc.ρq_rai, sgs_args_imp..., @name(dq_rai_dt))
-        @. Yₜc.ρq_sno =
-            add_sgs_tendencies(Yₜc.ρq_sno, sgs_args_imp..., @name(dq_sno_dt))
+"""
+    microphysics_column_fields(p, microphysics_model, turbconv_model)
 
-        for j in draft_indices
-            ᶜmpʲ = ᶜmp_tendencyʲs.:($j)
-            ᶜmp_impʲ = ᶜmp_tendency_implicitʲs.:($j)
-            ᶜsgsʲₜ = Yₜc.sgsʲs.:($j)
-            @. ᶜsgsʲₜ.q_lcl += ᶜmpʲ.dq_lcl_dt + ᶜmp_impʲ.dq_lcl_dt
-            @. ᶜsgsʲₜ.q_icl += ᶜmpʲ.dq_icl_dt + ᶜmp_impʲ.dq_icl_dt
-            @. ᶜsgsʲₜ.q_rai += ᶜmpʲ.dq_rai_dt + ᶜmp_impʲ.dq_rai_dt
-            @. ᶜsgsʲₜ.q_sno += ᶜmpʲ.dq_sno_dt + ᶜmp_impʲ.dq_sno_dt
-        end
+The cached tendencies that `add_microphysics_column_tendencies!` applies in the column loop
+of `implicit_vertical_transport_tendency!`. For `NonEquilibriumMicrophysics1M` with
+`PrognosticEDMFX`, `implicit_tendency!` fuses `microphysics_tendency!` into that loop. For
+the other models, this is `()`.
+"""
+microphysics_column_fields(p, _, _) = ()
+microphysics_column_fields(p, ::NonEquilibriumMicrophysics1M, ::PrognosticEDMFX) = (
+    p.precomputed.ᶜmp_tendency⁰,
+    p.precomputed.ᶜmp_tendencyʲs,
+    p.precomputed.ᶜmp_tendency_implicit⁰,
+    p.precomputed.ᶜmp_tendency_implicitʲs,
+)
+
+"""
+    add_microphysics_column_tendencies!(Yₜc, Yc, mp_fields, turbconv_model)
+
+Apply the 1M tendencies of `microphysics_tendency!` with `PrognosticEDMFX` to one
+column `Yₜc` of a fused loop, with the fields of `microphysics_column_fields`.
+"""
+@inline function add_microphysics_column_tendencies!(
+    Yₜc,
+    Yc,
+    (ᶜmp_tendency⁰, ᶜmp_tendencyʲs, ᶜmp_tendency_implicit⁰, ᶜmp_tendency_implicitʲs),
+    turbconv_model::PrognosticEDMFX,
+)
+    ᶜρa⁰ = @. ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model)
+    sgs_args = (ᶜρa⁰, ᶜmp_tendency⁰, Yc.sgsʲs, ᶜmp_tendencyʲs)
+    sgs_args_imp =
+        (ᶜρa⁰, ᶜmp_tendency_implicit⁰, Yc.sgsʲs, ᶜmp_tendency_implicitʲs)
+    # Bulk CM BMT accumulation (all 1M species).
+    @. Yₜc.ρq_lcl = add_sgs_tendencies(Yₜc.ρq_lcl, sgs_args..., @name(dq_lcl_dt))
+    @. Yₜc.ρq_icl = add_sgs_tendencies(Yₜc.ρq_icl, sgs_args..., @name(dq_icl_dt))
+    @. Yₜc.ρq_rai = add_sgs_tendencies(Yₜc.ρq_rai, sgs_args..., @name(dq_rai_dt))
+    @. Yₜc.ρq_sno = add_sgs_tendencies(Yₜc.ρq_sno, sgs_args..., @name(dq_sno_dt))
+    # Implicit cond/evap/subl accumulation (q_lcl, q_icl, q_rai, q_sno).
+    @. Yₜc.ρq_lcl =
+        add_sgs_tendencies(Yₜc.ρq_lcl, sgs_args_imp..., @name(dq_lcl_dt))
+    @. Yₜc.ρq_icl =
+        add_sgs_tendencies(Yₜc.ρq_icl, sgs_args_imp..., @name(dq_icl_dt))
+    @. Yₜc.ρq_rai =
+        add_sgs_tendencies(Yₜc.ρq_rai, sgs_args_imp..., @name(dq_rai_dt))
+    @. Yₜc.ρq_sno =
+        add_sgs_tendencies(Yₜc.ρq_sno, sgs_args_imp..., @name(dq_sno_dt))
+
+    for j in StaticOneTo(n_mass_flux_subdomains(turbconv_model))
+        ᶜmpʲ = ᶜmp_tendencyʲs.:($j)
+        ᶜmp_impʲ = ᶜmp_tendency_implicitʲs.:($j)
+        ᶜsgsʲₜ = Yₜc.sgsʲs.:($j)
+        @. ᶜsgsʲₜ.q_lcl += ᶜmpʲ.dq_lcl_dt + ᶜmp_impʲ.dq_lcl_dt
+        @. ᶜsgsʲₜ.q_icl += ᶜmpʲ.dq_icl_dt + ᶜmp_impʲ.dq_icl_dt
+        @. ᶜsgsʲₜ.q_rai += ᶜmpʲ.dq_rai_dt + ᶜmp_impʲ.dq_rai_dt
+        @. ᶜsgsʲₜ.q_sno += ᶜmpʲ.dq_sno_dt + ᶜmp_impʲ.dq_sno_dt
     end
     return nothing
 end

@@ -210,7 +210,7 @@ with `κ .= compute_kinetic(uₕ, uᵥ)`.
     @assert eltype(uᵥ) <: C3
     FT = Spaces.undertype(axes(uₕ))
     onehalf = FT(1 / 2)
-    return @inline @. lazy(
+    return @. lazy(
         onehalf * (
             dot(C123(uₕ), CT123(uₕ)) +
             ᶜinterp(dot(C123(uᵥ), CT123(uᵥ))) +
@@ -310,7 +310,7 @@ A lazy face `Field` with the symmetric `UVW × UVW` strain-rate tensor
     ∇bc = Operators.SetGradient(∇ᵥuvw_boundary)
     ᶠgradᵥ = Operators.GradientC2F(bottom = ∇bc, top = ∇bc)
     axis_uvw = (Geometry.UVWAxis(),)
-    return @inline @. lazy(symmetric_part(Geometry.project(axis_uvw, ᶠgradᵥ(UVW(ᶜu)))))
+    return @. lazy(symmetric_part(Geometry.project(axis_uvw, ᶠgradᵥ(UVW(ᶜu)))))
 end
 
 """
@@ -320,7 +320,7 @@ Compute the strain rate from the velocity `u`, with horizontal gradients only.
 """
 @inline function compute_strain_rate_horizontal(u)
     axis_uvw = (Geometry.UVWAxis(),)
-    return @inline @. lazy(symmetric_part(Geometry.project(axis_uvw, gradₕ(UVW(u)))))
+    return @. lazy(symmetric_part(Geometry.project(axis_uvw, gradₕ(UVW(u)))))
 end
 
 """

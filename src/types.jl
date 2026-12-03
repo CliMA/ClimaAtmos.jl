@@ -1483,7 +1483,7 @@ prognostic (`true`) or diagnostic (`false`) turbulent kinetic energy.
 
   - `a_half`: Area fraction at which the SGS weight function equals 0.5, i.e. the
     threshold below which subdomain values are smoothly blended toward the
-    grid mean [-]. Only meant to be used through `specific`.
+    grid mean [-].
 
 # Examples
 
@@ -1492,7 +1492,7 @@ turbconv = ClimaAtmos.PrognosticEDMFX{1, true}(1.0f-5)
 ```
 """
 @params struct PrognosticEDMFX{N, TKE, FT} <: AbstractEDMF
-    a_half::FT # WARNING: this should never be used outside of `specific`
+    a_half::FT
 end
 PrognosticEDMFX{N, TKE}(a_half::FT) where {N, TKE, FT} =
     PrognosticEDMFX{N, TKE, FT}(a_half)
