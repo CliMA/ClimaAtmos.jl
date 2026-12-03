@@ -323,8 +323,6 @@ function set_sfc_sgs_precip_energy_flux!(dest, Y, p, ::PrognosticEDMFX, gm)
     )
     isempty(sgs_species) && return nothing
     (; ᶜρʲs, ᶜTʲs, ᶜp) = p.precomputed
-    # (materialized: only the bottom level is read)
-    ᶜuʲs = set_draft_velocities!(p.scratch.ᶜtemp_C123s, Y, p)
     (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
     ᶜu⁰ = ᶜenv_velocity(Y, p)
     (; sfc_lev, J_ratio, int_T, int_uvw) = gm
@@ -332,12 +330,30 @@ function set_sfc_sgs_precip_energy_flux!(dest, Y, p, ::PrognosticEDMFX, gm)
 
     int_ρʲ = sfc_lev(ᶜρʲs.:(1))
     int_Tʲ = sfc_lev(ᶜTʲs.:(1))
+    # Draft velocity at level 1 (`ᶜdraft_velocity`): the horizontal velocity plus
+    # the mean of the draft `u₃` on the two faces around the cell, with all three
+    # level fields placed on the space whose metric converts the result to UVW.
+    ᶠu₃ʲ = Y.f.sgsʲs.:(1).u₃
+    on_space(x, space) = Fields.Field(Fields.field_values(x), space)
+    int_uₕ_and_u₃ʲ(space) = (
+        on_space(Fields.level(Y.c.uₕ, 1), space),
+        on_space(Fields.level(ᶠu₃ʲ, Fields.half), space),
+        on_space(Fields.level(ᶠu₃ʲ, 1 + Fields.half), space),
+    )
     int_uvwʲ = if hasproperty(p.scratch, :c_lev1_uvwʲ)
-        @. p.scratch.c_lev1_uvwʲ =
-            Geometry.UVWVector($(Fields.level(ᶜuʲs.:(1), 1)))
-        Fields.Field(Fields.field_values(p.scratch.c_lev1_uvwʲ), axes(dest))
+        (; c_lev1_uvwʲ) = p.scratch
+        (int_uₕ, int_u₃ʲ⁻, int_u₃ʲ⁺) = int_uₕ_and_u₃ʲ(axes(c_lev1_uvwʲ))
+        @. c_lev1_uvwʲ = Geometry.UVWVector(
+            C123(int_uₕ) + (C123(int_u₃ʲ⁻) + C123(int_u₃ʲ⁺)) / 2,
+        )
+        on_space(c_lev1_uvwʲ, axes(dest))
     else
-        @. lazy(Geometry.UVWVector($(sfc_lev(ᶜuʲs.:(1)))))
+        (int_uₕ, int_u₃ʲ⁻, int_u₃ʲ⁺) = int_uₕ_and_u₃ʲ(axes(dest))
+        @. lazy(
+            Geometry.UVWVector(
+                C123(int_uₕ) + (C123(int_u₃ʲ⁻) + C123(int_u₃ʲ⁺)) / 2,
+            ),
+        )
     end
     int_T⁰ = sfc_lev(ᶜT⁰)
     int_uvw⁰ = if hasproperty(p.scratch, :c_lev1_uvw⁰)
