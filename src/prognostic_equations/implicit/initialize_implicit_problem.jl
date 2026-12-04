@@ -62,7 +62,7 @@ For `PrognosticEDMFX`:
     velocity, the buoyancy `ᶜρ_diffʲs` of the last `cache!` call (the refreshed
     `ρʲ` carries the extrapolation error of the stage), and the precomputed
     entrainment and drag inputs, then impose the impenetrable velocity on the
-    boundary faces (`set_velocity_at_surface!`, `set_velocity_at_top!`), where
+    boundary faces (`set_boundary_velocities!`), where
     the sweep gives zero or a swept value.
 
  4. Transport `ρa` (`predict_sgs_ρa!`) and then the draft scalars
@@ -92,15 +92,14 @@ NVTX.@annotate function initialize_implicit_stage_problem!(Y, p, dtγ)
     dtγ = FT(dtγ)
     zero_FT = zero(FT)
     # `t` is unused by the core refresh.
-    set_implicit_precomputed_quantities_core!(Y, p, zero_FT)
-    ᶜsnapshot = p.precomputed.ᶜsgsʲs_stage_snapshot
-    @. ᶜsnapshot = Y.c.sgsʲs
+    set_implicit_precomputed_quantities_core!(
+        Y, p, zero_FT, p.precomputed.ᶜsgsʲs_stage_snapshot,
+    )
     predict_sgs_u₃!(Y, p, dtγ)
     if !(p.atmos.prescribed_flow isa PrescribedFlow)
         ᶠuₕ³ = p.scratch.ᶠtemp_CT3
         @. ᶠuₕ³ = $compute_ᶠuₕ³(Y.c.uₕ, Y.c.ρ)
-        set_velocity_at_surface!(Y, ᶠuₕ³, turbconv_model)
-        set_velocity_at_top!(Y, ᶠuₕ³, turbconv_model)
+        set_boundary_velocities!(Y, ᶠuₕ³, turbconv_model)
     end
     predict_sgs_ρa!(Y, p, dtγ)
     predict_sgs_tracers!(Y, p, dtγ)
@@ -211,14 +210,8 @@ NVTX.@annotate function predict_sgs_u₃!(Y, p, dtγ)
     (zero_FT, one_FT) = (zero(FT), one(FT))
     inv_dtγ = 1 / dtγ
 
-    turbconv_params = CAP.turbconv_params(params)
-    α_b = CAP.pressure_normalmode_buoy_coeff1(turbconv_params)
-    α_d = CAP.pressure_normalmode_drag_coeff(turbconv_params)
-    a_min = CAP.min_area(turbconv_params)
-    a_max = CAP.max_area(turbconv_params)
-    c_R = CAP.pressure_drag_plume_radius_slope(turbconv_params)
-    R_max = CAP.pressure_drag_plume_radius_max(turbconv_params)
-    scale_height = CAP.R_d(params) * CAP.T_surf_ref(params) / CAP.grav(params)
+    (; α_b, α_d, a_min, a_max, c_R, R_max, scale_height) =
+        updraft_closure_consts(params)
     nh_pressure = p.atmos.edmfx_model.nh_pressure
     (sponge, ᶠz) =
         isnothing(rayleigh_sponge) ? ((), ()) :
@@ -480,35 +473,39 @@ function predict_sgs_tracers!(Y, p, dtγ)
         has_implicit_1m_microphysics(p)
     ) || return nothing
     set_prognostic_edmf_precomputed_quantities_draft!(Y, p)
-    (; ᶜρʲs, ᶜTʲs, ᶜmp_tendency_implicitʲs) = p.precomputed
-    (; ᶜq_tot_nonnegʲs) = ᶜdraft_thermo_tuples(Y, p)
+    (; ᶜρʲs, ᶜTʲs, ᶜp, ᶜmp_tendency_implicitʲs) = p.precomputed
+    draft_state = draft_thermo_state_function(p)
     FT = eltype(p.params)
     thp = CAP.thermodynamics_params(p.params)
     cmp_i = CAP.microphysics_1m_implicit_params(p.params)
     nsubs = microphysics_model.n_substeps
-    ϵ = ϵ_numerics(FT)
+    (dtγ, ϵ) = (FT(dtγ), ϵ_numerics(FT))
     ᶠlg = Fields.local_geometry_field(Y.f)
-    ᶜratio = p.scratch.ᶜtemp_scalar
     for j in 1:n_mass_flux_subdomains(turbconv_model)
-        ᶜsgsʲ = Y.c.sgsʲs.:($j)
-        ᶜSʲ = ᶜmp_tendency_implicitʲs.:($j)
-        ᶜwʲ = @. lazy(ᶜinterp(get_physical_w(Y.f.sgsʲs.:($$j).u₃, ᶠlg)))
-        @. ᶜSʲ = microphysics_tendencies_1m(
-            ᶜρʲs.:($$j), ᶜq_tot_nonnegʲs.:($$j),
-            ᶜsgsʲ.q_lcl, ᶜsgsʲ.q_icl, ᶜsgsʲ.q_rai, ᶜsgsʲ.q_sno,
-            ᶜTʲs.:($$j), ᶜwʲ, cmp_i, thp, FT(dtγ), nsubs,
-        )
-        ᶜq_lcl = @. lazy(max(zero(FT), ᶜsgsʲ.q_lcl + dtγ * ᶜSʲ.dq_lcl_dt))
-        ᶜq_icl = @. lazy(max(zero(FT), ᶜsgsʲ.q_icl + dtγ * ᶜSʲ.dq_icl_dt))
-        ᶜq_rai = @. lazy(max(zero(FT), ᶜsgsʲ.q_rai + dtγ * ᶜSʲ.dq_rai_dt))
-        ᶜq_sno = @. lazy(max(zero(FT), ᶜsgsʲ.q_sno + dtγ * ᶜSʲ.dq_sno_dt))
-        @. ᶜratio = condensate_rescale_ratio(
-            ᶜq_lcl + ᶜq_icl + ᶜq_rai + ᶜq_sno, ᶜsgsʲ.q_tot, ϵ,
-        )
-        @. ᶜsgsʲ.q_lcl = ᶜq_lcl * ᶜratio
-        @. ᶜsgsʲ.q_icl = ᶜq_icl * ᶜratio
-        @. ᶜsgsʲ.q_rai = ᶜq_rai * ᶜratio
-        @. ᶜsgsʲ.q_sno = ᶜq_sno * ᶜratio
+        DataLayouts.foreach_column(
+            Y.c.sgsʲs.:($j), ᶜmp_tendency_implicitʲs.:($j), Y.f.sgsʲs.:($j).u₃,
+            ᶜρʲs.:($j), ᶜTʲs.:($j), p.core.ᶜΦ, ᶜp, ᶠlg,
+            ; maxregs = Val(64),
+        ) do ᶜsgsʲ, ᶜSʲ, ᶠu₃ʲ, ᶜρʲ, ᶜTʲ, ᶜΦ, ᶜp, ᶠlg
+            ᶜwʲ = @. lazy(ᶜinterp(get_physical_w(ᶠu₃ʲ, ᶠlg)))
+            ᶜq_tot_nonnegʲ =
+                @. lazy(thermo_q_tot_nonneg(draft_state(ᶜsgsʲ, ᶜΦ, ᶜp)))
+            @. ᶜSʲ = microphysics_tendencies_1m(
+                ᶜρʲ, ᶜq_tot_nonnegʲ, ᶜsgsʲ.q_lcl, ᶜsgsʲ.q_icl, ᶜsgsʲ.q_rai,
+                ᶜsgsʲ.q_sno, ᶜTʲ, ᶜwʲ, cmp_i, thp, dtγ, nsubs,
+            )
+            ᶜq_lcl = @. max(zero(ϵ), ᶜsgsʲ.q_lcl + dtγ * ᶜSʲ.dq_lcl_dt)
+            ᶜq_icl = @. max(zero(ϵ), ᶜsgsʲ.q_icl + dtγ * ᶜSʲ.dq_icl_dt)
+            ᶜq_rai = @. max(zero(ϵ), ᶜsgsʲ.q_rai + dtγ * ᶜSʲ.dq_rai_dt)
+            ᶜq_sno = @. max(zero(ϵ), ᶜsgsʲ.q_sno + dtγ * ᶜSʲ.dq_sno_dt)
+            ᶜratio = @. condensate_rescale_ratio(
+                ᶜq_lcl + ᶜq_icl + ᶜq_rai + ᶜq_sno, ᶜsgsʲ.q_tot, ϵ,
+            )
+            @. ᶜsgsʲ.q_lcl = ᶜq_lcl * ᶜratio
+            @. ᶜsgsʲ.q_icl = ᶜq_icl * ᶜratio
+            @. ᶜsgsʲ.q_rai = ᶜq_rai * ᶜratio
+            @. ᶜsgsʲ.q_sno = ᶜq_sno * ᶜratio
+        end
     end
     return nothing
 end
@@ -624,8 +621,8 @@ NVTX.@annotate function _sweep_sgs_updraft_tracers!(Y, p, dtγ)
                     ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜρa⁰_old, ᶜρaʲ_old, ᶜentrʲ, dt,
                 )
                 (
-                    @inline(@. lazy(ᶜentrʲ * ᶜtailʲ.mse)),
-                    @inline(@. lazy(ᶜentrʲ * ᶜtailʲ.q_tot)),
+                    (@. lazy(ᶜentrʲ * ᶜtailʲ.mse)),
+                    (@. lazy(ᶜentrʲ * ᶜtailʲ.q_tot)),
                 )
             end
             ᶜden = @. 1 / dtγ + ᶜα + ᶜentr_tot
@@ -633,7 +630,7 @@ NVTX.@annotate function _sweep_sgs_updraft_tracers!(Y, p, dtγ)
             # The grid-mean density of each solved scalar (for mse, ρ (h_tot - K))
             # and its tail-entrainment source.
             ᶜρχs = unrolled_map(χ_names) do χ_name
-                χ_name === @name(mse) ? (@inline @. lazy(Yc.ρ * (ᶜh_tot - ᶜK))) :
+                χ_name === @name(mse) ? (@. lazy(Yc.ρ * (ᶜh_tot - ᶜK))) :
                 MatrixFields.get_field(Yc, get_ρχ_name(χ_name))
             end
             ᶜtails = unrolled_map(χ_names) do χ_name
@@ -776,40 +773,41 @@ in `p.precomputed.ᶜsgsʲs_stage_snapshot`, and the energy decomposition
 `ρe_tot = ρa⁰ mse⁰ + Σⱼ ρaʲ mseʲ + (ρK − p)` at fixed `ρK − p`. Without this
 update, the environment of the guess absorbs the change of the updraft
 content. The grid-mean `ρ` is unchanged. Tracers without a grid-mean
-counterpart are skipped. Writes `p.scratch.ᶜtemp_scalar`.
+counterpart are skipped.
 """
 function warm_start_grid_mean_tracers!(Y, p)
     (; turbconv_model) = p.atmos
     (; ᶜh_tot, ᶜK) = p.precomputed
     ᶜsnapshot = p.precomputed.ᶜsgsʲs_stage_snapshot
-    ᶜχ⁰_old = p.scratch.ᶜtemp_scalar
     zero_FT = zero(eltype(p.params))
-    ᶜρa⁰_old = @. lazy(ρa⁰(Y.c.ρ, ᶜsnapshot, turbconv_model))
-    ᶜΔρa⁰ = @. lazy(ρa⁰(Y.c.ρ, Y.c.sgsʲs, turbconv_model) - ᶜρa⁰_old)
-
     χ_names = unrolled_filter(
         χ_name -> MatrixFields.has_field(Y.c, get_ρχ_name(χ_name)),
         (@name(q_tot), sgs_tracer_names(Y)...),
     )
-    MatrixFields.unrolled_foreach(χ_names) do χ_name
-        ᶜρχ = MatrixFields.get_field(Y.c, get_ρχ_name(χ_name))
-        contrib(sgsʲ) = sgsʲ.ρa * MatrixFields.get_field(sgsʲ, χ_name)
-        @. ᶜχ⁰_old = max(
-            zero_FT,
-            specific_env_value(
-                χ_name, ᶜρχ, Y.c.ρ, ᶜsnapshot, ᶜρa⁰_old, turbconv_model,
-            ),
-        )
-        @. ᶜρχ +=
-            ᶜΔρa⁰ * ᶜχ⁰_old + draft_sum(contrib, Y.c.sgsʲs) -
-            draft_sum(contrib, ᶜsnapshot)
-    end
-
     contrib_mse(sgsʲ) = sgsʲ.ρa * sgsʲ.mse
-    @. ᶜχ⁰_old =
-        specific_env_mse(Y.c.ρ, ᶜsnapshot, ᶜh_tot, ᶜK, ᶜρa⁰_old, turbconv_model)
-    @. Y.c.ρe_tot +=
-        ᶜΔρa⁰ * ᶜχ⁰_old + draft_sum(contrib_mse, Y.c.sgsʲs) -
-        draft_sum(contrib_mse, ᶜsnapshot)
+    DataLayouts.foreach_point(Y.c, ᶜsnapshot, ᶜh_tot, ᶜK) do Yc, ᶜsnapshot, ᶜh_tot, ᶜK
+        ᶜρa⁰_old = @. ρa⁰(Yc.ρ, ᶜsnapshot, turbconv_model)
+        ᶜΔρa⁰ = @. ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model) - ᶜρa⁰_old
+        MatrixFields.unrolled_foreach(χ_names) do χ_name
+            @inline
+            ᶜρχ = MatrixFields.get_field(Yc, get_ρχ_name(χ_name))
+            contrib(sgsʲ) = sgsʲ.ρa * MatrixFields.get_field(sgsʲ, χ_name)
+            ᶜχ⁰_old = @. max(
+                zero_FT,
+                specific_env_value(
+                    χ_name, ᶜρχ, Yc.ρ, ᶜsnapshot, ᶜρa⁰_old, turbconv_model,
+                ),
+            )
+            @. ᶜρχ +=
+                ᶜΔρa⁰ * ᶜχ⁰_old + draft_sum(contrib, Yc.sgsʲs) -
+                draft_sum(contrib, ᶜsnapshot)
+        end
+        ᶜmse⁰_old = @. specific_env_mse(
+            Yc.ρ, ᶜsnapshot, ᶜh_tot, ᶜK, ᶜρa⁰_old, turbconv_model,
+        )
+        @. Yc.ρe_tot +=
+            ᶜΔρa⁰ * ᶜmse⁰_old + draft_sum(contrib_mse, Yc.sgsʲs) -
+            draft_sum(contrib_mse, ᶜsnapshot)
+    end
     return nothing
 end

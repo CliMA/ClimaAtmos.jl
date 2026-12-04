@@ -1678,10 +1678,9 @@ uuid = "4af54fe1-eca0-43a8-85a7-787d91b784e3"
 version = "1.11.0"
 
 [[deps.LazyBroadcast]]
-git-tree-sha1 = "6d2586dfde8b989198181fe21b8b6d0a42787ab8"
-registries = "General"
+git-tree-sha1 = "3464b4d939a94c552c3544e14866193dda776600"
 uuid = "9dccce8e-a116-406d-9fcc-a88ed4f510c8"
-version = "1.0.0"
+version = "1.1.0"
 
 [[deps.LazyJLLWrappers]]
 deps = ["Artifacts", "Libdl", "Pkg", "Preferences", "TOML"]

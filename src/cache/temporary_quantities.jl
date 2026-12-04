@@ -34,8 +34,8 @@ function implicit_temporary_quantities(Y, atmos)
         ᶜtemp_scalar_3 = Fields.Field(FT, center_space), # ᶜK_h_scaled
         ᶜtemp_scalar_4 = Fields.Field(FT, center_space), # ᶜq_icl (in surface conditions)
         ᶜtemp_scalar_5 = Fields.Field(FT, center_space), # updraft sedimentation mass rate in sgs_ρa_implicit_tendency!
-        ᶜtemp_scalar_6 = Fields.Field(FT, center_space), # column max of wʲ in updraft_sedimentation_rate!
-        temp_data = Fields.field_values(Fields.Field(FT, center_space)), # column max of wʲ in updraft_sedimentation_rate!
+        ᶜtemp_scalar_6 = Fields.Field(FT, center_space), # ᶜλ⁰ of the SGS-quadrature microphysics inputs
+        temp_data = Fields.field_values(Fields.Field(FT, center_space)), # ᶜmu_S⁰ of the SGS-quadrature microphysics inputs
         ᶠtemp_CT3 = Fields.Field(CT3{FT}, face_space), # ᶠuₕ³
         ᶠtemp_CT123 = Fields.Field(CT123{FT}, face_space), # ᶠu of the implicit Smagorinsky strain rate
         ᶜtemp_UVWxUVW = Fields.Field(typeof(uvw_vec * uvw_vec'), center_space), # ᶜτ_smag in the implicit Smagorinsky tendency
@@ -112,10 +112,7 @@ function precipitation_surface_flux_accumulator_quantities(
         surface_rain_flux_accum = zeros(sfc_space),
         surface_snow_flux_accum = zeros(sfc_space),
         col_integrated_precip_energy_tendency_accum = zeros(sfc_space),
-        sfc_precip_env_density = zeros(sfc_space),
         c_lev1_uvw = Fields.Field(UVW{FT}, c_lev1_space),
-        c_lev1_uvwʲ = Fields.Field(UVW{FT}, c_lev1_space),
-        c_lev1_uvw⁰ = Fields.Field(UVW{FT}, c_lev1_space),
     )
 end
 function precipitation_surface_flux_accumulator_quantities(
@@ -219,11 +216,11 @@ function temporary_quantities(
             ntuple(_ -> Fields.Field(FT, center_space), 3)...,
         ) : nothing,
         ᶠtemp_CT3 = Fields.Field(CT3{FT}, face_space), # ᶠuₕ³
-        ᶠtemp_CT12 = Fields.Field(CT12{FT}, face_space), # ᶠω¹²
+        ᶠtemp_CT12 = Fields.Field(CT12{FT}, face_space), # ᶠω¹²ₕ, the curl of u₃
         ᶠtemp_CT12ʲs = Fields.Field(
             NTuple{n_mass_flux_subdomains(atmos.turbconv_model), CT12{FT}},
             face_space,
-        ), # ᶠω¹²ʲs
+        ), # ᶠω¹²ₕʲs, the curls of the draft u₃
         ᶜtemp_C123s = Fields.Field(
             NTuple{n_mass_flux_subdomains(atmos.turbconv_model), C123{FT}},
             center_space,
