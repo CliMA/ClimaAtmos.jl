@@ -44,6 +44,18 @@ main
   (`Δq_v = 0`). The solver applies the couplings between the condensates of one
   water block through `A[μ, ν] = −A[μ, q_tot]`, which holds for vapor exchange,
   so the matrix stores no `(μ, ν)` blocks.
+- ![][badge-🔥behavioralΔ] The `mslp` diagnostic reduces the surface pressure to
+  mean sea level with the ECMWF IFS method that gives ERA5's `msl` (Trenberth et
+  al. 1993): the lowest-level temperature is extrapolated to the surface, and the
+  air column below the surface is limited to 290.5 K over warm terrain and raised
+  toward 255 K over cold terrain, with the dry gas constant. It reduced from the
+  lowest model level with a fixed 6.5 K/km lapse rate, which, compared with the
+  IFS method, overestimated `mslp` by up to ~30 hPa over cold high terrain
+  (Antarctica, Greenland) and underestimated it by up to ~20 hPa over warm high
+  terrain (Tibet in summer). Ocean points (zero surface altitude) are unchanged
+  up to the hydrostatic half cell below the lowest level. `mslp` is now also
+  available for dry models, and its standard name is
+  `air_pressure_at_mean_sea_level`.
 
 0.43.1
 ------
