@@ -1,4 +1,4 @@
-490
+491
 
 # **README**
 #
@@ -32,6 +32,12 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+491
+- Release v0.43.2: update the Buildkite Manifest. SurfaceFluxes 1.6.0 -> 1.7.0,
+  Thermodynamics 1.3.0 -> 1.4.0, CloudMicrophysics 0.51.0 -> 0.51.1 (bounded 1M
+  cloud ice terminal velocity), RRTMGP 1.1.2 -> 1.2.0, ClimaParams 1.3.13 ->
+  1.3.14, and KernelAbstractions 0.9.48 -> 0.10.9.
+
 490
 - Remove 12 precomputed fields.
 
