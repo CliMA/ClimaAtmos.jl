@@ -151,7 +151,7 @@ values map to same-named types in `Setups`:
   - Idealized profiles: `"DecayingProfile"`, `"IsothermalProfile"`,
     `"ConstantBuoyancyFrequencyProfile"`, `"DryDensityCurrentProfile"`,
     `"RisingThermalBubbleProfile"`, `"MoistAdiabaticProfileEDMFX"`, `"SimplePlume"`,
-    `"PrecipitatingColumn"`, `"ShipwayHill2012"`.
+    `"UpdraftTracerAdvection"`, `"PrecipitatingColumn"`, `"ShipwayHill2012"`.
   - Baroclinic waves: `"DryBaroclinicWave"`, `"MoistBaroclinicWave"`,
     `"MoistBaroclinicWaveWithEDMF"`, which read `perturb_initstate` and `deep_atmosphere`.
   - LES/SCM cases: `"Bomex"`, `"Rico"`, `"Soares"`, `"GATE_III"`, `"DYCOMS_RF01"`,
@@ -303,6 +303,8 @@ function get_setup_type(parsed_args, thermo_params)
         return Setups.SimplePlume(;
             prognostic_tke = parsed_args["prognostic_tke"],
         )
+    elseif ic_name == "UpdraftTracerAdvection"
+        return Setups.UpdraftTracerAdvection()
     elseif ic_name in ("RCEMIPIProfile_295", "RCEMIPIProfile_300", "RCEMIPIProfile_305",
         "RCEMIPIIProfile_295", "RCEMIPIIProfile_300", "RCEMIPIIProfile_305")
         return getproperty(Setups, Symbol(ic_name))()

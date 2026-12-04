@@ -82,7 +82,7 @@ into the implicit-stage solve described below.
 
 ### Draft scalars
 
-All draft scalars are advected in advective form. Horizontally, the code uses
+Horizontally, all draft scalars are advected in advective form. The code uses
 the split, skew-symmetric divergence in the combination that makes the advective
 form exact,
 
@@ -101,7 +101,30 @@ vertical divergence,
 ```
 
 so that the reconstruction and the divergence operator are the same ones the
-flux form would use. The reconstruction ``U^f`` is selected by the
+flux form would use. The vertical advection uses this construction with the
+draft mass flux ``F = U^f(\tilde{\boldsymbol{u}}^j, \hat\rho a^j)``
+(first-order upwind) in place of the velocity, divided by the draft mass,
+
+```math
+\frac{w}{\hat\rho a^j} \left(
+- D^c \left[ U^f(F, \psi^j) \right] + \psi^j \, D^c \left[ F \right] \right)
++ (1 - w) \left(
+- D^c \left[ U^f(\tilde{\boldsymbol{u}}^j, \psi^j) \right]
++ \psi^j \, D^c \left[ \tilde{\boldsymbol{u}}^j \right] \right) ,
+```
+
+with the weight ``w`` of the regularized division of `specific` (`sgs_weight_function`
+of the draft area). With the draft continuity equation, the mass-flux part
+changes the draft content ``\hat\rho a^j \psi^j`` by
+``- D^c [U^f(F, \psi^j)]``, the flux that the grid mean receives from the SGS
+mass flux, so the draft and the grid mean stay consistent; where the draft is
+thin, the advection goes smoothly to the velocity form. The mass flux upwinds
+the upward part of the draft velocity and the non-negative part of
+``\hat\rho a^j``: a Newton iterate can overshoot to a negative velocity in a
+stagnant draft, or to a negative draft mass in an empty cell below a draft
+front, and a flux from such a cell would carry draft scalar into a nearly
+empty neighbor with the large weight ``w / \hat\rho a^j``. The Jacobian
+assumes the same. The reconstruction ``U^f`` is selected by the
 configuration: `edmfx_mse_humidity_upwinding` for ``h_s^j``, ``q_t^j``, and the
 sedimenting draft microphysics species (default `first_order`), so that the
 draft energy and water cross each face with one reconstruction;
@@ -157,24 +180,44 @@ likewise in the implicit solve.
 
 ### Subgrid-scale fluxes onto the grid mean
 
-The mass-flux contribution is discretized in the difference form of
-[Coupling to the resolved equations](prophet.md#Coupling-to-the-resolved-equations):
-for each subdomain ``k`` (drafts and environment), the tendency added to a
-grid-mean scalar is the vertical transport of ``a^k (\chi^k - \chi)`` by the
-velocity difference,
+The mass-flux contribution of
+[Coupling to the resolved equations](prophet.md#Coupling-to-the-resolved-equations)
+is discretized as the transport by the subdomains minus the resolved transport
+of the grid-mean advection, so that the two together are exactly the sum of
+the subdomain fluxes. With ``\mathcal{U}^f(\tilde{u}, \chi)`` the face value of
+``\chi`` reconstructed for transport by ``\tilde{u}``, the draft flux
+``F^j = \mathcal{U}^f(\tilde{u}^j, \rho a^j)\, \tilde{u}^j`` (with ``\rho a^j``
+upwinded, as in the draft continuity equation), the resolved flux
+``R = \hat\rho\, \tilde{u}`` of the grid-mean advection (``\hat\rho`` its face
+density), and the environment flux ``R - \sum_j F^j``, the tendency added to a
+grid-mean scalar is
 
 ```math
-- D^c \left[ \frac{I^f(\rho^k J)}{J^f} \, U^f \!\left(
-    \tilde{\boldsymbol{u}}^k - \tilde{\boldsymbol{u}}, \;
-    a^k (\chi^k - \chi) \right) \right] ,
+- D^c \left[ \sum_j F^j \left(
+    \mathcal{U}^f\!\left(\tilde{u}^j, \chi^j\right) -
+    \mathcal{U}^f\!\left(\tilde{u}^0, \chi^0\right) \right)
+  + R \left(
+    \mathcal{U}^f\!\left(\tilde{u}^0, \chi^0\right) -
+    \mathcal{U}^f\!\left(\tilde{u}, \chi\right) \right) \right] .
 ```
 
-reconstructed with `edmfx_sgsflux_upwinding` (default `none`, i.e. central).
-Writing the flux with both differences taken explicitly makes it vanish
-identically when ``\chi^k = \chi``, whatever the area gradients. For energy, the
-transported scalar is ``h_s^j + \kappa^j`` for the drafts and the grid-mean
-enthalpy is subtracted; the ``q_t`` flux also increments ``\rho``,
-because subgrid moisture transport moves moist air mass.
+Each subdomain value is reconstructed with its own velocity: the draft value
+with `edmfx_sgsflux_upwinding` (default `first_order`, the reconstruction of
+the draft advection), and the environment and grid-mean values with the scheme
+of the grid-mean advection of that scalar (`energy_humidity_upwinding` for
+energy, total water, and the sedimenting species, `tracer_upwinding` for the
+passive tracers). The draft content then changes by its own flux and the
+environment by the environment flux, so a scalar carried by the drafts alone
+stays out of the environment whatever the grid-mean scheme and velocity; as
+the drafts vanish, ``\chi^0 \to \chi`` and ``\tilde{u}^0 \to \tilde{u}``, and the
+flux vanishes. The Jacobian (`update_sgs_massflux_jacobian!`) linearizes the
+environment and grid-mean values as first-order upwind with their own
+velocities (central for `none`), so that its resolved-flux terms vanish with
+the drafts as well. For energy, the reconstructed scalar is
+``h_s^k + \kappa^k - \Phi - p/\rho`` in each subdomain and ``e - \Phi`` for the
+grid mean, which the grid-mean advection reconstructs while keeping ``\Phi``
+and ``p`` central, so the central parts cancel; the ``q_t`` flux also
+increments ``\rho``, because subgrid moisture transport moves moist air mass.
 
 The diffusive fluxes are evaluated at faces from the face-native diffusivities
 ``K_h``, ``K_u`` (see

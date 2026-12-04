@@ -36,8 +36,9 @@ approximate_linear_solve_iters: 2
 ```
 
 Nearly all physics configurations in `config/model_configs/` set exactly this
-list. The two diagnostic cases (`prognostic_edmfx_adv_test_column.yml` and
-`prognostic_edmfx_simpleplume_column.yml`) deliberately switch the grid-mean
+list. The diagnostic case `prognostic_edmfx_adv_test_column.yml` switches off
+everything except advection and the SGS mass flux,
+`prognostic_edmfx_simpleplume_column.yml` deliberately switches the grid-mean
 feedback off, and `prognostic_edmfx_bomex_fixtke_column.yml` runs with
 `prognostic_tke: false`. Start from one of the physics configurations,
 `prognostic_edmfx_bomex_column.yml` for a single column or
@@ -65,7 +66,7 @@ mass-flux contribution, and as a lighter boundary-layer scheme.
 | `edmfx_scale_blending`                | `"SmoothMinimum"` | How the mixing-length scales are blended; `HardMinimum` is the non-smooth alternative.                                                                                         |
 | `edmfx_mse_humidity_upwinding`        | `"first_order"`   | Vertical reconstruction for the draft ``h_s``, ``q_t``, and condensate masses and numbers. `none` is central.                                                                  |
 | `edmfx_tracer_upwinding`              | `"first_order"`   | Vertical reconstruction for the remaining (passive) draft tracers.                                                                                                             |
-| `edmfx_sgsflux_upwinding`             | `"none"`          | Reconstruction of the SGS mass flux applied to the grid mean.                                                                                                                  |
+| `edmfx_sgsflux_upwinding`             | `"first_order"`   | Reconstruction of the draft values in the SGS mass flux applied to the grid mean; the environment values use the grid-mean scheme.                                             |
 | `edmfx_sgs_horizontal_diffusive_flux` | `false`           | Add the horizontal component of the diffusive SGS flux. See [Horizontal Diffusion](prophet_horizontal_diffusion.md).                                                           |
 | `edmfx_horizontal_diffusion`          | `false`           | Diffuse each draft scalar down its own horizontal gradient, and include the draft horizontal diffusive fluxes in the grid-mean flux. Requires the flag above.                  |
 | `cloud_model`                         | `"quadrature"`    | `grid_scale` evaluates cloud fraction at the mean state; `quadrature` integrates over the SGS distribution; `MLCloud` uses a network.                                          |
@@ -173,9 +174,15 @@ regime each one probes is tabulated there.
 | Externally driven     | `prognostic_edmfx_gcmdriven_column.yml`, `prognostic_edmfx_armvaranal_column.yml`, `prognostic_edmfx_tv_era5driven_column.yml` |
 | Global                | `prognostic_edmfx_aquaplanet.yml`                                                                                              |
 
-`prognostic_edmfx_adv_test_column.yml` is diagnostic rather than physical: it
-switches off all momentum tendencies (`advection_test: true`) to test the
-advection of draft variables in isolation. The `*_sparse_autodiff` and
+`prognostic_edmfx_adv_test_column.yml` is diagnostic rather than physical
+(setup [`UpdraftTracerAdvection`](@ref ClimaAtmos.Setups.UpdraftTracerAdvection)):
+it fixes all velocities (`advection_test: true`), with a slowly subsiding grid
+mean, and switches off entrainment, detrainment, and surface fluxes, so only
+the grid-mean and draft advection and the grid-mean SGS mass flux act on the
+draft total water, which stays far from saturation. In the
+exact solution the grid-mean total water equals the draft content and the
+environment stays dry. The
+`*_sparse_autodiff` and
 `*_dense_autodiff` variants exercise the automatic-differentiation Jacobians
 against the hand-written one, and `prognostic_edmfx_bomex_fixtke_column.yml`
 runs BOMEX with `prognostic_tke: false`.

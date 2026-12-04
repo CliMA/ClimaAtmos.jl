@@ -1,4 +1,4 @@
-490
+491
 
 # **README**
 #
@@ -32,6 +32,13 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+491
+- Rewrite the PROPHET SGS mass flux as the transport by the subdomains minus
+  the resolved transport of the grid-mean advection, with upwinded draft and
+  environment reconstructions (and matching Jacobian blocks), and advect the
+  draft scalars vertically by the draft mass flux. Changes the output of every
+  `PrognosticEDMFX` job.
+
 490
 - Remove 12 precomputed fields.
 

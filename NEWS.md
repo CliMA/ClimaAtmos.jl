@@ -10,10 +10,50 @@ main
   condensate and `f_neq` its fraction in excess of the equilibrium condensate
   of the environment's own fluctuations (`env_detrained_condensate_fraction`).
   The default `equilibrium` fidelity is unchanged.
+- ![][badge-🐛bugfix] The PROPHET SGS mass flux onto the grid mean is the
+  transport by the subdomains minus the resolved transport of the grid-mean
+  advection, `Σⱼ ρ̂aʲ u³ʲ (χ̂ʲ - χ̂⁰) + ρ̂ u³ (χ̂⁰ - χ̂)`, with `ρaʲ` upwinded with
+  the draft velocity, so that the grid-mean advection plus the SGS flux is
+  exactly the sum of the draft and environment fluxes and a scalar carried by
+  the drafts alone stays out of the environment. The draft values are
+  reconstructed with `edmfx_sgsflux_upwinding` and the draft velocity, and the
+  environment and grid-mean values with the scheme of the grid-mean advection
+  (`energy_humidity_upwinding` or `tracer_upwinding`) and the environment and
+  grid-mean velocities. It replaced per-subdomain transport of `aᵏ (χᵏ - χ)` by
+  `u³ᵏ - u³`, which with `first_order` upwinding made the grid-mean tracer
+  overshoot and the environment tracer negative in
+  `prognostic_edmfx_adv_test_column`. The Jacobian blocks of the flux are
+  linearized with the draft taken as upward and the environment and grid-mean
+  values upwinded with their own velocities (first-order unless the scheme is
+  `none`), so that, as in the residual, the resolved-flux terms cancel where
+  the drafts vanish. The default of
+  `edmfx_sgsflux_upwinding` is now `first_order` instead of `none`. Results
+  change for every configuration with `edmfx_sgs_mass_flux: true`.
+- ![][badge-🐛bugfix] The PROPHET draft scalars are advected vertically by the
+  draft mass flux, `(-∂(F χ̂) + χ ∂F) / ρaʲ` with `F` the upwind `ρaʲ` flux,
+  blended into the velocity form where the draft is thin with the weight of
+  `specific`, instead of in the velocity form alone. The draft content then
+  changes by the flux the grid mean receives from the SGS mass flux, so draft
+  scalar content is no longer lost to the environment at draft fronts. The
+  mass flux upwinds the upward part of the draft velocity and the non-negative
+  part of `ρaʲ`, so that a Newton iterate with a negative draft velocity or mass
+  does not carry draft scalar into a nearly empty cell with its weight
+  `1 / ρaʲ`. In
+  advection tests (`advection_test: true`), the Newton warm start keeps the
+  fixed draft velocity instead of predicting it from buoyancy. Results change
+  for every `PrognosticEDMFX` configuration.
 - ![][badge-✨feature/enhancement] Add `S_freeze_lcl_icl`, the freezing of cloud
   liquid to cloud ice, to the 1-moment process diagnostics (`mp1m_`, `mp1mup_`,
   `mp1men_`), so that they cover every process rate of the CloudMicrophysics
   1-moment scheme.
+- ![][badge-🔥behavioralΔ] The `prognostic_edmfx_adv_test_column` job tests the
+  consistency of the grid mean with the updraft (setup
+  `UpdraftTracerAdvection`, replacing `MoistAdiabaticProfileEDMFX` there):
+  subsaturated total water (350 K, no condensation) in a sine-mode updraft with
+  fixed velocity through a dry, slowly subsiding grid mean, with no surface
+  fluxes and only advection and the SGS mass flux active. In the exact solution
+  the grid-mean total water stays equal to the updraft content and the
+  environment stays dry.
 - ![][badge-🚀performance] Models without `PrognosticEDMFX` or the
   stage-weighted precipitation accumulator (dry and 0-moment microphysics)
   register no `initialize_imp!` stage hook

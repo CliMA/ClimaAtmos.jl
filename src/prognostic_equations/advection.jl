@@ -332,14 +332,14 @@ The fallback method is a no-op for turbulence-convection models other than
   - `Yₜ.c.sgsʲs.:(j).mse`: the pressure work of the hydrostatic grid mean
     (geopotential gradient times the updraft density excess `(ρʲ − ρ) / ρʲ`
     over the grid-mean density `ρ`, `ᶜρ_diffʲs + ᶜρ_ref_excess / ρʲ`),
-    advective-form vertical advection with
-    the updraft velocity using the `p.atmos.numerics.edmfx_mse_humidity_upwinding`
-    scheme, and the static energy `h_μ(Tʲ) + Φ` carried by condensate and
-    precipitation sedimentation (with laterally entrained environment condensate
-    at `h_μ(T⁰) + Φ`).
-  - `Yₜ.c.sgsʲs.:(j).q_tot`: advective-form vertical advection (same scheme), plus
+    vertical advection by the updraft mass flux (`updraft_mass_flux_advection`,
+    which keeps the updraft content consistent with the SGS mass flux) using the
+    `p.atmos.numerics.edmfx_mse_humidity_upwinding` scheme, and the static
+    energy `h_μ(Tʲ) + Φ` carried by condensate and precipitation sedimentation
+    (with laterally entrained environment condensate at `h_μ(T⁰) + Φ`).
+  - `Yₜ.c.sgsʲs.:(j).q_tot`: the same vertical advection (same scheme), plus
     the total-water contribution of condensate and precipitation sedimentation.
-  - Every auto-discovered SGS tracer (from `sgs_tracer_names`): advective-form
+  - Every auto-discovered SGS tracer (from `sgs_tracer_names`): the same
     vertical advection, with the same `edmfx_mse_humidity_upwinding` scheme as
     `mse` and `q_tot` for the sedimenting microphysics species (so the updraft
     condensates, total water, and energy cross each face with one
@@ -453,13 +453,15 @@ function edmfx_sgs_vertical_advection_tendency!(
                 adjoint(CT3(ᶜinterp(ᶠu₃ʲ))) * (ᶜρ_diffʲ + ᶜρ_ref_excess / ᶜρʲ) *
                 ᶜgradᵥ_ᶠΦ
 
-            va = updraft_vertical_advection(
-                ᶠu₃ʲ, ᶠuₕ³, ᶜsgsʲ.mse, edmfx_mse_humidity_upwinding,
+            va = updraft_mass_flux_advection(
+                ᶠu₃ʲ, ᶠuₕ³, ᶜsgsʲ.ρa, ᶜρʲ, ᶜsgsʲ.mse, edmfx_mse_humidity_upwinding,
+                turbconv_model,
             )
             @. ᶜsgsʲₜ.mse += va
 
-            va = updraft_vertical_advection(
-                ᶠu₃ʲ, ᶠuₕ³, ᶜsgsʲ.q_tot, edmfx_mse_humidity_upwinding,
+            va = updraft_mass_flux_advection(
+                ᶠu₃ʲ, ᶠuₕ³, ᶜsgsʲ.ρa, ᶜρʲ, ᶜsgsʲ.q_tot, edmfx_mse_humidity_upwinding,
+                turbconv_model,
             )
             @. ᶜsgsʲₜ.q_tot += va
 
@@ -467,8 +469,9 @@ function edmfx_sgs_vertical_advection_tendency!(
                 @inline
                 ᶜχʲ = MatrixFields.get_field(ᶜsgsʲ, χ_name)
                 ᶜχʲₜ = MatrixFields.get_field(ᶜsgsʲₜ, χ_name)
-                va_χ = updraft_vertical_advection(
-                    ᶠu₃ʲ, ᶠuₕ³, ᶜχʲ, edmfx_mse_humidity_upwinding,
+                va_χ = updraft_mass_flux_advection(
+                    ᶠu₃ʲ, ᶠuₕ³, ᶜsgsʲ.ρa, ᶜρʲ, ᶜχʲ, edmfx_mse_humidity_upwinding,
+                    turbconv_model,
                 )
                 @. ᶜχʲₜ += va_χ
             end
@@ -476,8 +479,9 @@ function edmfx_sgs_vertical_advection_tendency!(
                 @inline
                 ᶜχʲ = MatrixFields.get_field(ᶜsgsʲ, χ_name)
                 ᶜχʲₜ = MatrixFields.get_field(ᶜsgsʲₜ, χ_name)
-                va_χ = updraft_vertical_advection(
-                    ᶠu₃ʲ, ᶠuₕ³, ᶜχʲ, edmfx_tracer_upwinding,
+                va_χ = updraft_mass_flux_advection(
+                    ᶠu₃ʲ, ᶠuₕ³, ᶜsgsʲ.ρa, ᶜρʲ, ᶜχʲ, edmfx_tracer_upwinding,
+                    turbconv_model,
                 )
                 @. ᶜχʲₜ += va_χ
             end
