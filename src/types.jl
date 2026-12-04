@@ -1924,7 +1924,7 @@ Base.broadcastable(x::AtmosNumerics) = tuple(x)
         energy_humidity_upwinding = :vanleer_limiter,
         tracer_upwinding = :vanleer_limiter,
         edmfx_mse_humidity_upwinding = :first_order,
-        edmfx_sgsflux_upwinding = :none,
+        edmfx_sgsflux_upwinding = :first_order,
         edmfx_tracer_upwinding = :first_order,
         test_dycore_consistency = false,
         reproducible_restart = false,
@@ -1955,7 +1955,7 @@ types for compile-time dispatch.
   - `edmfx_mse_humidity_upwinding = :first_order`: Upwinding for the EDMF
     subdomain `mse`, `q_tot`, and sedimenting microphysics species; `:none` or
     `:first_order`.
-  - `edmfx_sgsflux_upwinding = :none`: Upwinding for the EDMF subgrid-scale mass
+  - `edmfx_sgsflux_upwinding = :first_order`: Upwinding for the EDMF subgrid-scale mass
     flux.
   - `edmfx_tracer_upwinding = :first_order`: Upwinding for the passive EDMF
     subdomain tracers; `:none` or `:first_order`.
@@ -1980,7 +1980,7 @@ function AtmosNumerics(;
     energy_humidity_upwinding = :vanleer_limiter,
     tracer_upwinding = :vanleer_limiter,
     edmfx_mse_humidity_upwinding = :first_order,
-    edmfx_sgsflux_upwinding = :none,
+    edmfx_sgsflux_upwinding = :first_order,
     edmfx_tracer_upwinding = :first_order,
     test_dycore_consistency = false,
     reproducible_restart = false,

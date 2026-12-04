@@ -209,21 +209,67 @@ The vertical advection of an updraft scalar `ᶜχ` (advective form, with the
 updraft `ᶜρaʲ`, with the two parts of the contravariant updraft velocity
 upwinded separately: the draft's own vertical velocity `CT3(ᶠu₃ʲ)` and the
 component `ᶠuₕ³` of the horizontal wind across sloping coordinate surfaces.
-Since `u₃ʲ ≥ 0`, the part that depends on the Newton unknown `u₃ʲ` is always
-upwinded from below, which the Jacobian assumes; the side the horizontal part
-is upwinded from is fixed within the implicit stage, since `uₕ` is not a Newton
-unknown. Where the two parts have the same sign, the sum is the upwind scheme
+The draft's own velocity enters as its upward part `max(0, u₃ʲ)`, so the part
+that depends on the Newton unknown `u₃ʲ` is always upwinded from below, which
+the Jacobian assumes: a Newton iterate can overshoot to `u₃ʲ < 0` where the
+draft is stagnant, and a downward flux from a full draft cell into a nearly
+empty one is amplified by their area ratio in the mass-flux form of
+`updraft_mass_flux_advection`. The side the horizontal part is upwinded from is
+fixed within the implicit stage, since `uₕ` is not a Newton unknown. Where the two parts have the same sign, the sum is the upwind scheme
 for the full velocity; where they have opposite signs, each part is upwinded
 from its own side.
 """
 function updraft_vertical_advection(ᶠu₃ʲ, ᶠuₕ³, ᶜχ, upwinding)
-    ᶠu³_draft = @. lazy(CT3(ᶠu₃ʲ))
+    ᶠu³_draft = @. lazy(upward_u³(CT3(ᶠu₃ʲ)))
     ᶜadvection_draft = vertical_advection(ᶠu³_draft, ᶜχ, upwinding)
     ᶜadvection_wind = vertical_advection(ᶠuₕ³, ᶜχ, upwinding)
     return @. lazy(ᶜadvection_draft + ᶜadvection_wind)
 end
 updraft_ρa_flux(ᶠu₃ʲ, ᶠuₕ³, ᶜρaʲ) =
     @inline @. lazy(ᶠupwind1(CT3(ᶠu₃ʲ), ᶜρaʲ) + ᶠupwind1(ᶠuₕ³, ᶜρaʲ))
+
+"""
+    updraft_mass_flux_advection(ᶠu₃ʲ, ᶠuₕ³, ᶜρaʲ, ᶜρʲ, ᶜχ, upwinding, turbconv_model)
+
+The vertical advection of an updraft scalar `ᶜχ` by the updraft mass flux,
+`(-∂ᵥ(F χ̂) + χ ∂ᵥF) / ρaʲ`, where `F` is the upwind face flux of
+`updraft_ρa_flux` (with the upward part of `u₃ʲ`, and the non-negative part
+`max(ρaʲ, 0)` as the upwinded face value, so that a Newton iterate with negative
+`ρaʲ` below a nearly empty cell does not transport the draft scalar backwards
+with the large weight `1 / ρaʲ` of that cell) and `χ̂` the face value of `upwinding` (the draft and
+horizontal-wind parts reconstructed separately, as in
+`updraft_vertical_advection`). Combined with `Tρa = -∂ᵥF`, it changes the
+updraft content `ρaʲ χ` by `-∂ᵥ(F χ̂)`, the flux the grid mean receives from the
+SGS mass flux, so the updraft content stays consistent with the grid mean in
+continuous time.
+
+The division by `ρaʲ` uses the regularization of `specific`, as for the updraft
+sedimentation: with `w = sgs_weight_function(ρaʲ / ρʲ, a_half)`, the result is
+`w (-∂ᵥ(F χ̂) + χ ∂ᵥF) / ρaʲ + (1 - w) V`, where `V` is the velocity-form
+advection of `updraft_vertical_advection`, so the advection goes smoothly to
+the velocity form where the updraft is thin.
+"""
+@inline function updraft_mass_flux_advection(
+    ᶠu₃ʲ, ᶠuₕ³, ᶜρaʲ, ᶜρʲ, ᶜχ, upwinding, turbconv_model,
+)
+    # A cell whose draft mass is negative, as a Newton iterate can make it,
+    # transports no draft scalar.
+    ᶜρaʲ⁺ = @. lazy(max(zero(ᶜρaʲ), ᶜρaʲ))
+    ᶠρa_flux_draft = @. lazy(ᶠupwind1(upward_u³(CT3(ᶠu₃ʲ)), ᶜρaʲ⁺))
+    ᶠρa_flux_wind = @. lazy(ᶠupwind1(ᶠuₕ³, ᶜρaʲ⁺))
+    ᶜmass_advection_draft = vertical_advection(ᶠρa_flux_draft, ᶜχ, upwinding)
+    ᶜmass_advection_wind = vertical_advection(ᶠρa_flux_wind, ᶜχ, upwinding)
+    ᶜvelocity_advection = updraft_vertical_advection(ᶠu₃ʲ, ᶠuₕ³, ᶜχ, upwinding)
+    return @. lazy(
+        specific(
+            ᶜmass_advection_draft + ᶜmass_advection_wind,
+            ᶜρaʲ,
+            ᶜρʲ * ᶜvelocity_advection,
+            ᶜρʲ,
+            turbconv_model,
+        ),
+    )
+end
 
 # The contravariant component of a `CT3` value, and its upward part
 # `max(0, u³)`, pointwise.

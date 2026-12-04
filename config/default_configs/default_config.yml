@@ -527,8 +527,8 @@ edmfx_tracer_upwinding:
   help: "Eddy-diffusivity mass-flux upwinding mode for passive updraft tracers; updraft water species follow `edmfx_mse_humidity_upwinding` [`none`, `first_order` (default)]"
   value: first_order
 edmfx_sgsflux_upwinding:
-  help: "Eddy-diffusivity mass-flux subgrid-scale mass flux upwinding mode [`none` (default), `first_order`, `third_order`]"
-  value: none
+  help: "Eddy-diffusivity mass-flux subgrid-scale mass flux upwinding mode [`none`, `first_order` (default), `third_order`]"
+  value: first_order
 edmfx_sgs_mass_flux:
   help: "If set to true, it switches on the eddy-diffusivity mass-flux subgrid-scale mass flux.  [`true`, `false` (default)]"
   value: false
