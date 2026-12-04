@@ -347,6 +347,109 @@ add_diagnostic_variable!(short_name = "hussnup", units = "kg kg^-1",
 )
 
 ###
+# Updraft air and water mass per unit volume (3d) and per unit area (2d)
+###
+compute_updraft_mass(state, cache, time, name) = compute_updraft_mass(
+    state, cache, time, name,
+    cache.atmos.microphysics_model, cache.atmos.turbconv_model,
+)
+compute_updraft_mass(_, _, _, ::Val{name}, mp_model, tc_model) where {name} =
+    error_diagnostic_variable("updraft mass of $name", (mp_model, tc_model))
+
+function compute_updraft_mass(
+    state, _, _, ::Val{name}, ::NonEquilibriumMicrophysics1M, ::PrognosticEDMFX,
+) where {name}
+    ᶜρaʲ = (state.c.sgsʲs.:1).ρa
+    name == :ρa && return ᶜρaʲ
+    ᶜqʲ = getproperty(state.c.sgsʲs.:1, name)
+    return @. lazy(ᶜρaʲ * ᶜqʲ)
+end
+
+function compute_updraft_mass_path(state, cache, time, name)
+    out = cache.scratch.ᶠtemp_field_level
+    Operators.column_integral_definite!(out, compute_updraft_mass(state, cache, time, name))
+    return out
+end
+
+add_diagnostic_variable!(short_name = "budup_m_dens", units = "kg m^-3",
+    long_name = "Updraft Air Mass per Unit Volume",
+    comments = "Mass of air in the first updraft per unit volume of the grid cell",
+    compute = (state, cache, time) -> compute_updraft_mass(state, cache, time, Val(:ρa)),
+)
+
+add_diagnostic_variable!(short_name = "budup_qt_dens", units = "kg m^-3",
+    long_name = "Updraft Total Water Mass per Unit Volume",
+    comments = "Mass of total water in the first updraft per unit volume of the grid cell",
+    compute = (state, cache, time) -> compute_updraft_mass(state, cache, time, Val(:q_tot)),
+)
+
+add_diagnostic_variable!(short_name = "budup_ql_dens", units = "kg m^-3",
+    long_name = "Updraft Cloud Liquid Mass per Unit Volume",
+    comments = "Mass of cloud liquid in the first updraft per unit volume of the grid cell",
+    compute = (state, cache, time) -> compute_updraft_mass(state, cache, time, Val(:q_lcl)),
+)
+
+add_diagnostic_variable!(short_name = "budup_qi_dens", units = "kg m^-3",
+    long_name = "Updraft Cloud Ice Mass per Unit Volume",
+    comments = "Mass of cloud ice in the first updraft per unit volume of the grid cell",
+    compute = (state, cache, time) -> compute_updraft_mass(state, cache, time, Val(:q_icl)),
+)
+
+add_diagnostic_variable!(short_name = "budup_qr_dens", units = "kg m^-3",
+    long_name = "Updraft Rain Mass per Unit Volume",
+    comments = "Mass of rain in the first updraft per unit volume of the grid cell",
+    compute = (state, cache, time) -> compute_updraft_mass(state, cache, time, Val(:q_rai)),
+)
+
+add_diagnostic_variable!(short_name = "budup_qs_dens", units = "kg m^-3",
+    long_name = "Updraft Snow Mass per Unit Volume",
+    comments = "Mass of snow in the first updraft per unit volume of the grid cell",
+    compute = (state, cache, time) -> compute_updraft_mass(state, cache, time, Val(:q_sno)),
+)
+
+add_diagnostic_variable!(short_name = "budupvi_m_path", units = "kg m^-2",
+    long_name = "Updraft Air Mass per Unit Area",
+    comments = "Mass of air in the first updraft per unit area of the column",
+    compute = (state, cache, time) ->
+        compute_updraft_mass_path(state, cache, time, Val(:ρa)),
+)
+
+add_diagnostic_variable!(short_name = "budupvi_qt_path", units = "kg m^-2",
+    long_name = "Updraft Total Water Mass per Unit Area",
+    comments = "Mass of total water in the first updraft per unit area of the column",
+    compute = (state, cache, time) ->
+        compute_updraft_mass_path(state, cache, time, Val(:q_tot)),
+)
+
+add_diagnostic_variable!(short_name = "budupvi_ql_path", units = "kg m^-2",
+    long_name = "Updraft Cloud Liquid Mass per Unit Area",
+    comments = "Mass of cloud liquid in the first updraft per unit area of the column",
+    compute = (state, cache, time) ->
+        compute_updraft_mass_path(state, cache, time, Val(:q_lcl)),
+)
+
+add_diagnostic_variable!(short_name = "budupvi_qi_path", units = "kg m^-2",
+    long_name = "Updraft Cloud Ice Mass per Unit Area",
+    comments = "Mass of cloud ice in the first updraft per unit area of the column",
+    compute = (state, cache, time) ->
+        compute_updraft_mass_path(state, cache, time, Val(:q_icl)),
+)
+
+add_diagnostic_variable!(short_name = "budupvi_qr_path", units = "kg m^-2",
+    long_name = "Updraft Rain Mass per Unit Area",
+    comments = "Mass of rain in the first updraft per unit area of the column",
+    compute = (state, cache, time) ->
+        compute_updraft_mass_path(state, cache, time, Val(:q_rai)),
+)
+
+add_diagnostic_variable!(short_name = "budupvi_qs_path", units = "kg m^-2",
+    long_name = "Updraft Snow Mass per Unit Area",
+    comments = "Mass of snow in the first updraft per unit area of the column",
+    compute = (state, cache, time) ->
+        compute_updraft_mass_path(state, cache, time, Val(:q_sno)),
+)
+
+###
 # Entrainment (3d)
 ###
 compute_entr(state, cache, time) =

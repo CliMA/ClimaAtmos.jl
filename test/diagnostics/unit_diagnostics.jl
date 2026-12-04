@@ -502,6 +502,10 @@ VALID_CASES = [
     cases(("clwen", "clien"), (:m0_pedmfx, :m1_pedmfx))...,
     # 1M+PrognosticEDMFX
     cases(("husraen", "hussnen"), :m1_pedmfx)...,
+    cases(("budup_m_dens", "budup_qt_dens", "budup_ql_dens"), :m1_pedmfx)...,
+    cases(("budup_qi_dens", "budup_qr_dens", "budup_qs_dens"), :m1_pedmfx)...,
+    cases(("budupvi_m_path", "budupvi_qt_path", "budupvi_ql_path"), :m1_pedmfx)...,
+    cases(("budupvi_qi_path", "budupvi_qr_path", "budupvi_qs_path"), :m1_pedmfx)...,
     # "cdncup", "cdncen", "ncraup", "ncraen" (2M + PrognosticEDMFX) DISABLED
     # (CloudMicrophysics 0.37 compat) and moved to SKIP_CASES below.
     # cases(("cdncup", "cdncen", "ncraup", "ncraen"), :m2_pedmfx)...,
