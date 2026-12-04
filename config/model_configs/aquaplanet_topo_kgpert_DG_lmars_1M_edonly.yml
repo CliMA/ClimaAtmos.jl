@@ -41,7 +41,6 @@ ic_hydrostatic_rebalance: true
 era5_ic_full_pressure: true # false = hydrostatic p from surface pressure; true = read 3D p from file
 t_end: "10days"
 approximate_linear_solve_iters: 2
-max_newton_iters_ode: 1
 diagnostics:
   # Instantaneous snapshots (no reduction_time => not time-averaged)
   - short_name: [ua, va, wa, rv, ta, hus, pfull, rhoa, hur, ts, ke, pr, clw, cli, lwp, clivi]
