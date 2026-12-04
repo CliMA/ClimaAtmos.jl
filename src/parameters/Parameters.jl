@@ -384,8 +384,9 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     and lower bound `α_min` of the updraft rule of the variance fidelity
     (`sgs_variance_fidelity_model: updraft`),
     `α = clamp(c_u q_c,up / σ_S, α_min, 1 / (1 − w_eq))`, blended in by the
-    cloud cover and area-limiter factor of the updrafts
-    (`updraft_variance_fidelity`). `α_min` is a provisional floor that keeps
+    cloud cover and area-limiter factor of the updrafts times the liquid
+    fraction `λ_env` and the non-equilibrium fraction `f_neq` of the
+    environment condensate (`updraft_variance_fidelity`). `α_min` is a provisional floor that keeps
     the environment condensate from spreading uniformly over the cell [-].
   - `cloud_fraction_sigma_abs`: Absolute floor `σ_abs` on the cloud-fraction
     width (`_sgs_augmented_sigma`) and on the updraft cover width

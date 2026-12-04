@@ -97,7 +97,7 @@ import ClimaCore.Geometry as Geometry
     z_lo = FT(3000)                     # updraft band bottom (above z_bot_floor)
     z_hi = FT(10000)                    # updraft band top
 
-    (; ᶜρʲs, ᶜTʲs, ᶜT, ᶠu³ʲs, ᶠu³) = p.precomputed
+    (; ᶜρʲs, ᶜTʲs, ᶜT, ᶠu³) = p.precomputed
     ᶜρ = Y.c.ρ
 
     # Draft density = grid-mean density (so Q_conv = a0·Q_conv_ic in-band).
@@ -122,7 +122,7 @@ import ClimaCore.Geometry as Geometry
     # grid-mean velocity. The DSE anomaly is band-limited, so the constant
     # in-column velocity carries flux only within the heating band.
     ᶠlg = Fields.local_geometry_field(Y.f)
-    @. ᶠu³ʲs.:(1) = Geometry.Contravariant3Vector(
+    @. Y.f.sgsʲs.:(1).u₃ = Geometry.Covariant3Vector(
         Geometry.WVector(ifelse(abs(ᶠlat) < lat_active, FT(1), FT(0))),
         ᶠlg,
     )

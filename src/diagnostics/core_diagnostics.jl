@@ -81,7 +81,7 @@ add_diagnostic_variable!(short_name = "wa", units = "m s^-1",
     long_name = "Upward Air Velocity",
     standard_name = "upward_air_velocity",
     comments = "Vertical wind component",
-    compute = (_, cache, _) -> @.(lazy(w_component(WVec(cache.precomputed.ᶠu)))),
+    compute = (state, cache, _) -> @.(lazy(w_component(WVec($(compute_ᶠu(state, cache)))))),
 )
 
 ###
@@ -1070,15 +1070,15 @@ add_diagnostic_variable!(short_name = "vaerror", units = "m s^-1",
     compute = (_, cache, _) -> compute_vaerror(cache),
 )
 
-compute_waerror(cache) = @. lazy(
-    w_component(UVW(cache.precomputed.ᶠu)) -
+compute_waerror(state, cache) = @. lazy(
+    w_component(UVW($(compute_ᶠu(state, cache)))) -
     w_component(cache.steady_state_velocity.ᶠu),
 )
 
 add_diagnostic_variable!(short_name = "waerror", units = "m s^-1",
     long_name = "Error of Upward Air Velocity",
     comments = "Error of steady-state vertical wind component",
-    compute = (_, cache, _) -> compute_waerror(cache),
+    compute = (state, cache, _) -> compute_waerror(state, cache),
 )
 
 ###

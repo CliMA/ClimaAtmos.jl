@@ -1,4 +1,4 @@
-489
+490
 
 # **README**
 #
@@ -32,6 +32,9 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+490
+- Remove 12 precomputed fields.
+
 489
 - Update ClimaCore from 1.0.8 to 1.1.0 in the Buildkite Manifest. The fused
   column reductions, accumulations, and solves of ClimaCore 1.0.9 change the
