@@ -1208,6 +1208,21 @@ condensation timescale unless detrainment supplies it.
         truncated_gaussian_condensate(λ_eq, sigma_S),
         zero(λ_eq),
     )
+    return env_detrained_condensate_fraction(q_c, q_c_eq)
+end
+
+"""
+    env_detrained_condensate_fraction(q_c, q_c_eq)
+
+`f_neq = clamp((q_c − q_c_eq) / q_c, 0, 1)` for the environment condensate
+`q_c ≥ 0` [kg/kg] and its equilibrium value `q_c_eq` [kg/kg], and `0` where
+`q_c = 0`. The four-argument method evaluates it at the equilibrium condensate
+of the SGS moments (`λ_eq`); the updraft variance fidelity
+(`set_updraft_variance_fidelity!`), which runs before the SGS moments are
+computed, calls it with `equilibrium_condensate`, the equilibrium condensate
+from which `λ_eq` is fitted.
+"""
+@inline function env_detrained_condensate_fraction(q_c, q_c_eq)
     # The floor on the denominator gives `f_neq = 0` at `q_c = 0` without a
     # comparison of `q_c` to zero, which `ForwardDiff` decides on the partials
     # where the values tie.

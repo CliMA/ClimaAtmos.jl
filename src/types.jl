@@ -2238,9 +2238,12 @@ Closure for the variance fidelity `α` of the condensate reconstruction
   - `EquilibriumVarianceFidelity` (`"equilibrium"`, default):
     `α = α_Da · α_eq` (`sgs_variance_fidelity`).
   - `UpdraftVarianceFidelity` (`"updraft"`): with `PrognosticEDMFX` and
-    non-equilibrium microphysics, `α` is set from the condensate of the cloudy
-    updrafts where they are active (`updraft_variance_fidelity`), and is
-    `α_Da · α_eq` elsewhere. Other configurations ignore it.
+    non-equilibrium microphysics, the rule `α σ_S = c_u q_c,up` from the
+    condensate of the cloudy updrafts is blended into `α_Da · α_eq` with the
+    weight of the updrafts' cloud cover and area-limiter factor times the
+    liquid fraction `λ_env` and the non-equilibrium fraction `f_neq` of the
+    environment condensate (`updraft_variance_fidelity`); `α = α_Da · α_eq`
+    where the weight is zero. Other configurations ignore it.
 """
 abstract type AbstractVarianceFidelityModel end
 struct EquilibriumVarianceFidelity <: AbstractVarianceFidelityModel end

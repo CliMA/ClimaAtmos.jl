@@ -847,7 +847,18 @@ set by the in-cloud condensate of the updrafts,
 cloud cover and EDMF lower area-limiter factor (`updraft_variance_fidelity`): in
 cumulus, environmental cloud is mostly detrained, and its spread follows the
 updraft condensate rather than the variance closure. ``c_u = 0.6`` is
-provisional, from FastEddy BOMEX and SGP environment liquid.
+provisional, from FastEddy BOMEX and SGP environment liquid. Since the rule
+assumes that the environment cloud is detrained updraft air, its blend weight is
+further multiplied by ``\lambda_{\mathrm{env}} f_{\mathrm{neq}}``:
+``f_{\mathrm{neq}} = \max(0, q_c - q_{c,\mathrm{eq}}) / q_c`` is the fraction of
+the environment condensate in excess of the equilibrium condensate of the
+environment's own fluctuations (the same ``q_{c,\mathrm{eq}}`` as in
+``\alpha_{\mathrm{eq}}``; the condensate supplied from outside that
+equilibrium, such as by detrainment), and
+``\lambda_{\mathrm{env}} = q_{lcl} / (q_{lcl} + q_{icl})`` the liquid fraction
+of the environment condensate, since ``c_u`` is calibrated on warm liquid cloud.
+Environment cloud in equilibrium with its own fluctuations, such as a
+stratocumulus deck, and glaciated cloud keep the equilibrium fidelity.
 
 The rule follows from the shape of the integrand: the
 node evaluator is piecewise linear in ``S'`` between the three edges, so the

@@ -6,6 +6,7 @@ Unit tests for the updraft rule of the variance fidelity
     fallback to the equilibrium rule without cloudy updrafts, the weight from
     the updraft cloud cover and the lower area-limiter factor, and several
     updrafts,
+  - the factors of the blend weight,
   - config parsing and parameters,
   - no allocations,
   - dispatch: a no-op outside its models.
@@ -32,6 +33,14 @@ rule(α, ups, σ_S, thp, mm, tcp, σ_abs, c_u, α_min, α_max) =
         α, map(u -> u.sgs, ups), map(u -> u.ρ, ups), map(u -> u.T, ups),
         map(u -> u.q_tot, ups), map(u -> u.q_liq, ups), map(u -> u.q_ice, ups),
         σ_S, thp, mm, tcp, σ_abs, c_u, α_min, α_max,
+    )
+
+# The rule with the blend-weight factors `λ_env f_neq`.
+rule(α, ups, σ_S, thp, mm, tcp, σ_abs, c_u, α_min, α_max, λ_env, f_neq) =
+    CA.updraft_variance_fidelity(
+        α, map(u -> u.sgs, ups), map(u -> u.ρ, ups), map(u -> u.T, ups),
+        map(u -> u.q_tot, ups), map(u -> u.q_liq, ups), map(u -> u.q_ice, ups),
+        σ_S, thp, mm, tcp, σ_abs, c_u, α_min, α_max, λ_env, f_neq,
     )
 
 function allocs_updraft(α, ups, σ_S, thp, mm, tcp, σ_abs, c_u, α_min, α_max)
@@ -109,6 +118,30 @@ end
             dry = updraft(thp, 0.1, 0, 0)
             @test r((updraft(thp, 0.1, 1e-3, 0), dry), 5e-4) ≈
                   blend(L(0.1) / 2, FT(1.2)) rtol = 100 * eps(FT)
+        end
+    end
+
+    @testset "blend-weight factors" begin
+        for FT in (Float32, Float64)
+            params = CA.ClimaAtmosParameters(FT)
+            thp = CAP.thermodynamics_params(params)
+            tcp = CAP.turbconv_params(params)
+            σ_abs = CAP.cloud_fraction_sigma_abs(params)
+            mm = CA.NonEquilibriumMicrophysics2M()
+            c_u, α_min, α_max, α_eq = FT(0.6), FT(0.05), FT(2), FT(1.3)
+            σ_S = FT(3e-4)
+            u = updraft(thp, 0.1, 1e-4, 0)
+            f(λ_env, f_neq) = rule(
+                α_eq, (u,), σ_S, thp, mm, tcp, σ_abs, c_u, α_min, α_max,
+                FT(λ_env), FT(f_neq),
+            )
+            base = rule(α_eq, (u,), σ_S, thp, mm, tcp, σ_abs, c_u, α_min, α_max)
+            # unit factors: the unrestricted rule; either factor 0: the equilibrium rule
+            @test f(1, 1) == base
+            @test f(0, 1) == α_eq
+            @test f(1, 0) == α_eq
+            # the factors scale the departure from the equilibrium rule
+            @test f(0.3, 0.2) - α_eq ≈ FT(0.06) * (base - α_eq) rtol = 1000 * eps(FT)
         end
     end
 
