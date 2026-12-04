@@ -3,6 +3,9 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] Add single-column Prognostic EDMF 1-moment
+  configurations and Buildkite CI jobs for GATE Phase III maritime deep
+  convection and RCEMIP radiative-convective equilibrium.
 - ![][badge-🔥behavioralΔ] Restrict the updraft rule of the variance fidelity
   (`sgs_variance_fidelity_model: updraft`) to environment cloud supplied by the
   updrafts: its blend weight is multiplied by `λ_env f_neq`, with

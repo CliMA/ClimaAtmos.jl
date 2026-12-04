@@ -447,7 +447,7 @@ VALID_CASES = [
     # Non-EDMF (Smagorinsky formula), EDMF (mixing-length closure)
     case("lmix",  (:dry, :multicolumn, :m0_pedmfx)),
     # 1M / 2M microphysics
-    cases(("husra", "hussn", "rwp", "swp"), :m1)...,  # Union{1M, 2M}, single method
+    cases(("husra", "hussn", "prflux", "rwp", "swp"), :m1)...,  # Union{1M, 2M}, single method
     # "cdnc", "ncra" (2M only) DISABLED (CloudMicrophysics 0.37 compat) and
     # moved to SKIP_CASES below - see the `:m2` note near `states` above.
     # cases(("cdnc", "ncra"), :m2)...,  # 2M only
@@ -619,7 +619,7 @@ end
 @testset "Model dispatch error paths" begin
     for name in ("hus", "hur", "husv", "clw", "cli", "hussfc",
         "evspsbl", "hfls", "lwp", "iwp", "clivi", "clwvi", "clvi",
-        "prw", "hurvi", "husra", "hussn", "rwp",
+        "prw", "hurvi", "husra", "hussn", "prflux", "rwp",
         "cdnc", "ncra", "utendnogw", "vtendnogw")
         @testset "$name errors on dry model" begin
             @test_throws Exception compute_diag(getdiag(name), Y_dry, p_dry)

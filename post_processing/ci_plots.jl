@@ -55,6 +55,18 @@ import Statistics: mean
 
 const days = 86400
 
+# Approximate duration in seconds of a ClimaDiagnostics filename period string
+# (including calendar `w`, `M`, `y`/`Y` tokens) for ordering available periods.
+function diag_period_seconds(s::AbstractString)
+    m = match(r"^(\d+(?:\.\d+)?)(w|M|y|Y)$", s)
+    if !isnothing(m)
+        val = parse(Float64, m.captures[1])
+        u = m.captures[2]
+        return val * (u == "w" ? 7 * 86400.0 : u == "M" ? 30 * 86400.0 : 365 * 86400.0)
+    end
+    return CA.time_to_seconds(String(s))
+end
+
 # Return the last common directory across several files
 function common_dirname(files::Vector{T}) where {T <: AbstractString}
     # Split the path of each file into a vector of strings
@@ -1379,6 +1391,8 @@ EDMFColumnPlotsWithPrecip = Union{
     Val{:prognostic_edmfx_bomex_tracerA_column},
     Val{:prognostic_edmfx_isdac_column},
     Val{:prognostic_edmfx_mpace_column},
+    Val{:prognostic_edmfx_gate_iii_column},
+    Val{:prognostic_edmfx_rcemip_column},
 }
 
 """
@@ -1537,7 +1551,7 @@ function make_plots(
                 reduction = reduction_avg,
             ),
         )
-        return periods[argmin(CA.time_to_seconds.(periods))]
+        return periods[argmin(diag_period_seconds.(periods))]
     end
 
     available_periods_inst = collect(
@@ -1548,7 +1562,7 @@ function make_plots(
         ),
     )
     period_inst =
-        available_periods_inst[argmin(CA.time_to_seconds.(available_periods_inst))]
+        available_periods_inst[argmin(diag_period_seconds.(available_periods_inst))]
 
     short_name_tuples = pair_edmf_names(short_names)
     var_groups_zt =
@@ -2019,7 +2033,7 @@ function make_plots(sim_type::Larcform1Plots, output_paths::Vector{<:AbstractStr
                 ),
             )
             period_inst =
-                available_periods_inst[argmin(CA.time_to_seconds.(available_periods_inst))]
+                available_periods_inst[argmin(diag_period_seconds.(available_periods_inst))]
 
             mp1m_vars_zt =
                 map_comparison(mp1m_simdirs, mp1m_all_names) do simdir, sn

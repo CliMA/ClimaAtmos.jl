@@ -149,7 +149,7 @@ function center_initial_condition(setup::RCEMIPProfile, local_geometry, params)
     end
     T = T_v / (1 + FT(0.608) * q)
 
-    if setup.experiment isa RCEMIPI
+    if setup.experiment isa RCEMIPI && !(local_geometry.coordinates isa Geometry.ZPoint)
         T += rcemipi_thermal_noise(local_geometry.coordinates)
     end
 
@@ -178,10 +178,24 @@ function rcemipii_temperature(
     return SST_mean - SST_delta / 2 * cospi(2 * x / SST_wavelength)
 end
 
+function rcemipii_temperature(
+    ::Geometry.ZPoint,
+    surface_temp_params, _,
+)
+    return surface_temp_params.SST_mean
+end
+
 # original RCEMIP setup -- Wing et. al. (2018)
 function rcemipi_temperature(
-    coordinates::Union{Geometry.XZPoint, Geometry.XYZPoint},
-    surface_temp_params, _,
+    ::Union{
+        Geometry.ZPoint,
+        Geometry.XZPoint,
+        Geometry.XYZPoint,
+        Geometry.LatLongPoint,
+        Geometry.LatLongZPoint,
+    },
+    surface_temp_params,
+    _,
 )
     (; SST_mean) = surface_temp_params
     return SST_mean

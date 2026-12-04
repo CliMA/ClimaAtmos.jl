@@ -44,10 +44,11 @@ device = ClimaComms.device()
         larcform1 = Setups.Larcform1(; thermo_params)
         shipwayhill = Setups.ShipwayHill2012(; thermo_params)
         trmm_lba = Setups.TRMM_LBA(; prognostic_tke = true, thermo_params)
+        gate_iii = Setups.GATE_III(; prognostic_tke = true, thermo_params)
         @test shipwayhill isa Setups.ShipwayHill2012
 
         spaces = (center_column_space(FT, device), center_box_space(FT, device))
-        for space in spaces, setup in (larcform1, shipwayhill, trmm_lba)
+        for space in spaces, setup in (larcform1, shipwayhill, trmm_lba, gate_iii)
             ic_p(lg) = Setups.center_initial_condition(setup, lg, params).p
             ᶜp = Setups.initial_condition_field(ic_p, space)
             @test ᶜp isa Fields.Field

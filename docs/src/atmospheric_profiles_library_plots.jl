@@ -20,6 +20,7 @@ const VARIABLE_UNITS = Dict(
     "tke" => "m²/s²",
     "tke_prescribed" => "m²/s²",
     "dTdt" => "K/s",
+    "dTdt_adv" => "K/s",
     "dqtdt" => "kg/kg/s",
     "radiation" => "K/s",
     "shf" => "W/m²",

@@ -140,22 +140,36 @@ end
 """
 [Khairoutdinov2009](@cite)
 """
-function GATE_III_dTdt(::Type{FT}) where {FT}
+function GATE_III_dTdt_adv(::Type{FT}) where {FT}
     z_in = GATE_III_z_in(FT)
-    # Radiative forcing for T [K/d] converted to [K/sec]
+    # Large-scale advective T forcing [K/d] converted to [K/sec]
+    Ttend_in =
+        FT[0.0, -1.0, -2.2, -3.0, -3.5, -3.8, -4.0, -4.1, -4.2, -4.2, -4.1, -4.0, -3.85,
+            -3.7, -3.5, -3.25, -3.0, -2.8, -2.5, -2.1, -1.7, -1.3, -1.0, -0.7, -0.5, -0.4,
+            -0.3, -0.2, -0.1, -0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] ./ (24 * 3600)
+    return ZProfile(linear_interp(z_in, Ttend_in))
+end
+
+"""
+[Khairoutdinov2009](@cite)
+"""
+function GATE_III_radiation(::Type{FT}) where {FT}
+    z_in = GATE_III_z_in(FT)
+    # Prescribed radiative T forcing [K/d] converted to [K/sec]
     RAD_in =
         FT[-2.9, -1.1, -0.8, -1.1, -1.25, -1.35, -1.4, -1.4, -1.44, -1.52, -1.6, -1.54,
             -1.49,
             -1.43, -1.36, -1.3, -1.25, -1.2, -1.15, -1.1, -1.05, -1.0, -0.95, -0.9, -0.85,
             -0.8,
             -0.75, -0.7, -0.6, -0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] ./ (24 * 3600)
-    # Radiative T forcing [K/d] converted to [K/sec]
-    Ttend_in =
-        FT[0.0, -1.0, -2.2, -3.0, -3.5, -3.8, -4.0, -4.1, -4.2, -4.2, -4.1, -4.0, -3.85,
-            -3.7, -3.5, -3.25, -3.0, -2.8, -2.5, -2.1, -1.7, -1.3, -1.0, -0.7, -0.5, -0.4,
-            -0.3, -0.2, -0.1, -0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] ./ (24*3600)
+    return ZProfile(linear_interp(z_in, RAD_in))
+end
 
-    profile_T = linear_interp(z_in, Ttend_in)
-    profile_R = linear_interp(z_in, RAD_in)
+"""
+[Khairoutdinov2009](@cite)
+"""
+function GATE_III_dTdt(::Type{FT}) where {FT}
+    profile_T = GATE_III_dTdt_adv(FT)
+    profile_R = GATE_III_radiation(FT)
     return ZProfile(z -> profile_T(z) + profile_R(z))
 end

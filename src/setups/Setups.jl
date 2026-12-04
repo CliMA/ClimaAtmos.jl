@@ -46,7 +46,7 @@ import ..Parameters.ClimaAtmosParameters
 import Thermodynamics.Parameters.ThermodynamicsParameters
 
 # Model types returned by setup interface methods
-import ..ISDACForcing, ..MPACEForcing
+import ..ISDACForcing, ..MPACEForcing, ..GATEForcing
 import ..ExternalDrivenTVForcing, ..default_forcing_terms
 import ..ColumnDatasets
 import ..ExternalTVInsolation, ..TimeVaryingInsolation

@@ -48,7 +48,7 @@ outdir = args["outdir"]
 only_cases = isempty(args["cases"]) ? String[] : split(args["cases"], ",")
 
 # ── Case registry ─────────────────────────────────────────────────────────────
-# Order matches the Buildkite pipeline: Soares, GABLS, BOMEX, DYCOMS RF01/RF02, Rico, TRMM, ISDAC, MPACE.
+# Order matches the Buildkite pipeline: Soares, GABLS, BOMEX, DYCOMS RF01/RF02, Rico, TRMM, ISDAC, MPACE, GATE_III, RCEMIP.
 const CASES = [
     (case = "Soares", job_id = "prognostic_edmfx_soares_column", ref_file = "Soares.nc"),
     (case = "GABLS", job_id = "prognostic_edmfx_gabls_column", ref_file = "GABLS.nc"),
@@ -67,6 +67,8 @@ const CASES = [
     (case = "TRMM_LBA", job_id = "prognostic_edmfx_trmm_column", ref_file = "TRMM_LBA.nc"),
     (case = "ISDAC", job_id = "prognostic_edmfx_isdac_column", ref_file = nothing),
     (case = "MPACE", job_id = "prognostic_edmfx_mpace_column", ref_file = nothing),
+    (case = "GATE_III", job_id = "prognostic_edmfx_gate_iii_column", ref_file = nothing),
+    (case = "RCEMIP", job_id = "prognostic_edmfx_rcemip_column", ref_file = nothing),
 ]
 
 # ── Setup ─────────────────────────────────────────────────────────────────────

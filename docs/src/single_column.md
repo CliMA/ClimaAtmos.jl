@@ -8,14 +8,16 @@ regime. They include variants of `bomex`, `dycoms`, `rico`, `soares`, `gabls`,
 and `trmm`, and live in the `config/model_configs` directory. The table below
 summarizes what each one probes:
 
-| Abbreviation | Long Name                                            | Cloud Regime          | Reference                                                                                                                   |
-|:------------ |:---------------------------------------------------- |:--------------------- |:--------------------------------------------------------------------------------------------------------------------------- |
-| BOMEX        | Barbados Oceanographic and Meteorological Experiment | Marine Cumulus        | [Siebesma et al. (2003)](https://doi.org/10.1175/1520-0469(2003)60%3C1201:ALESIS%3E2.0.CO%3B2)                              |
-| DYCOMS       | Dynamics and Chemistry of Marine Stratocumulus       | Marine Stratocumulus  | [Stevens et al. (2005)](https://doi.org/10.1175/MWR2930.1), [Ackerman et al. (2009)](https://doi.org/10.1175/2008MWR2582.1) |
-| RICO         | Rain in Cumulus over the Ocean                       | Rainy Cumulus         | [Rauber et al. (2007)](https://doi.org/10.1175/BAMS-88-12-1912)                                                             |
-| SOARES       | Shallow Cumulus Convection                           | Shallow Cumulus       | [Soares et al. (2004)](https://doi.org/10.1256/qj.03.223)                                                                   |
-| GABLS        | GEWEX Atmospheric Boundary Layer Study               | Stable Boundary Layer | [Beare et al. (2006)](https://doi.org/10.1007/s10546-004-2820-6)                                                            |
-| TRMM         | Tropical Rainfall Measuring Mission                  | Deep Convection       | [Grabowski et al. (2006)](https://doi.org/10.1256/qj.04.147)                                                                |
+| Abbreviation | Long Name                                            | Cloud Regime                     | Reference                                                                                                                   |
+|:------------ |:---------------------------------------------------- |:-------------------------------- |:--------------------------------------------------------------------------------------------------------------------------- |
+| BOMEX        | Barbados Oceanographic and Meteorological Experiment | Marine Cumulus                   | [Siebesma et al. (2003)](https://doi.org/10.1175/1520-0469(2003)60%3C1201:ALESIS%3E2.0.CO%3B2)                              |
+| DYCOMS       | Dynamics and Chemistry of Marine Stratocumulus       | Marine Stratocumulus             | [Stevens et al. (2005)](https://doi.org/10.1175/MWR2930.1), [Ackerman et al. (2009)](https://doi.org/10.1175/2008MWR2582.1) |
+| RICO         | Rain in Cumulus over the Ocean                       | Rainy Cumulus                    | [Rauber et al. (2007)](https://doi.org/10.1175/BAMS-88-12-1912)                                                             |
+| SOARES       | Shallow Cumulus Convection                           | Shallow Cumulus                  | [Soares et al. (2004)](https://doi.org/10.1256/qj.03.223)                                                                   |
+| GABLS        | GEWEX Atmospheric Boundary Layer Study               | Stable Boundary Layer            | [Beare et al. (2006)](https://doi.org/10.1007/s10546-004-2820-6)                                                            |
+| TRMM         | Tropical Rainfall Measuring Mission                  | Deep Convection                  | [Grabowski et al. (2006)](https://doi.org/10.1256/qj.04.147)                                                                |
+| GATE-III     | GARP Atlantic Tropical Experiment (Phase III)        | Maritime Deep Convection         | [Khairoutdinov et al. (2009)](https://doi.org/10.3894/JAMES.2009.1.15)                                                      |
+| RCEMIP       | Radiative-Convective Equilibrium MIP                 | Radiative-Convective Equilibrium | [Wing et al. (2018)](https://doi.org/10.5194/gmd-11-793-2018)                                                               |
 
 These are the canonical intercomparison cases; the [Setups](setups.md)
 reference page lists all available setups, including further idealized
