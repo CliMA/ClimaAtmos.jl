@@ -3,6 +3,9 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+
+0.43.2
+------
 - ![][badge-🔥behavioralΔ] Restrict the updraft rule of the variance fidelity
   (`sgs_variance_fidelity_model: updraft`) to environment cloud supplied by the
   updrafts: its blend weight is multiplied by `λ_env f_neq`, with
@@ -10,6 +13,28 @@ main
   condensate and `f_neq` its fraction in excess of the equilibrium condensate
   of the environment's own fluctuations (`env_detrained_condensate_fraction`).
   The default `equilibrium` fidelity is unchanged.
+- ![][badge-🚀performance] Hyperdiffusion computes all its Laplacians,
+  including those of passive grid-scale and SGS tracers, in one slab loop
+  (`p.hyperdiff.ᶜ∇²` groups their fields), and one halo exchange for the DSS of
+  all of them runs while the horizontal advection tendencies are computed. Dry runs carry no
+  `∇²q_tot_eff`, and only passive tracers have Laplacian fields. Results are
+  bitwise unchanged.
+- ![][badge-🚀performance] The DSS of the state (`Y.c` and `Y.f`), of the
+  hyperdiffusion Laplacians, and of the three horizontal-gradient invariants of
+  `set_covariance_cache_and_cloud_fraction!` each sends one message per
+  neighboring process, using the multi-field DSS buffers of ClimaCore 1.1
+  (`Spaces.create_dss_buffer(field1, field2, ...)`). `p.ghost_buffer` is one
+  `Topologies.MultiDSSBuffer` for `Y.c` and `Y.f`. Results are bitwise unchanged.
+- ![][badge-💥breaking] `Jacobian(alg, Y, atmos)` allocates its two state-sized
+  Krylov work vectors (`ΔY_krylov`, `R_krylov`) only with the new keyword
+  `krylov = true`, which defaults to `false`. Code that constructs a `Jacobian`
+  directly for a Newton method with a Krylov method must pass `krylov = true`;
+  runs configured through `use_krylov_method` set it automatically.
+- ![][badge-🚀performance] In multi-process runs, only the root process reads
+  `graceful_exit.dat` and broadcasts the result, so all ranks stop at the same
+  step. The check runs every `CLIMAATMOS_GRACEFUL_EXIT_NSTEPS` steps (default
+  100). `graceful_exit_callback` takes the communications context as its second
+  argument.
 - ![][badge-✨feature/enhancement] Add `S_freeze_lcl_icl`, the freezing of cloud
   liquid to cloud ice, to the 1-moment process diagnostics (`mp1m_`, `mp1mup_`,
   `mp1men_`), so that they cover every process rate of the CloudMicrophysics
@@ -44,6 +69,12 @@ main
   (`Δq_v = 0`). The solver applies the couplings between the condensates of one
   water block through `A[μ, ν] = −A[μ, q_tot]`, which holds for vapor exchange,
   so the matrix stores no `(μ, ν)` blocks.
+- ![][badge-🐛bugfix] With `cloud_model: "MLCloud"`, `build_mlcloud` in the
+  `ClimaAtmosFlux` extension reads only the network from the
+  `Optimisers.Restructure` stored in the architecture file and rebuilds the
+  restructure with `Flux.destructure`, so the file loads with Optimisers 0.4.13,
+  whose `Restructure` has more fields than the one that wrote it. The network is
+  bitwise unchanged.
 
 0.43.1
 ------
@@ -79,28 +110,6 @@ main
   (`cloud_liquid_terminal_velocity: "Stokes"`) and `Chen2022` for cloud ice
   (`cloud_ice_terminal_velocity: "Chen2022"`), matching the state-dependent
   `Chen2022` defaults used for rain and snow.
-- ![][badge-🚀performance] Hyperdiffusion computes all its Laplacians,
-  including those of passive grid-scale and SGS tracers, in one slab loop
-  (`p.hyperdiff.ᶜ∇²` groups their fields), and one halo exchange for the DSS of
-  all of them runs while the horizontal advection tendencies are computed. Dry runs carry no
-  `∇²q_tot_eff`, and only passive tracers have Laplacian fields. Results are
-  bitwise unchanged.
-- ![][badge-🚀performance] The DSS of the state (`Y.c` and `Y.f`), of the
-  hyperdiffusion Laplacians, and of the three horizontal-gradient invariants of
-  `set_covariance_cache_and_cloud_fraction!` each sends one message per
-  neighboring process, using the multi-field DSS buffers of ClimaCore 1.1
-  (`Spaces.create_dss_buffer(field1, field2, ...)`). `p.ghost_buffer` is one
-  `Topologies.MultiDSSBuffer` for `Y.c` and `Y.f`. Results are bitwise unchanged.
-- ![][badge-💥breaking] `Jacobian(alg, Y, atmos)` allocates its two state-sized
-  Krylov work vectors (`ΔY_krylov`, `R_krylov`) only with the new keyword
-  `krylov = true`, which defaults to `false`. Code that constructs a `Jacobian`
-  directly for a Newton method with a Krylov method must pass `krylov = true`;
-  runs configured through `use_krylov_method` set it automatically.
-- ![][badge-🚀performance] In multi-process runs, only the root process reads
-  `graceful_exit.dat` and broadcasts the result, so all ranks stop at the same
-  step. The check runs every `CLIMAATMOS_GRACEFUL_EXIT_NSTEPS` steps (default
-  100). `graceful_exit_callback` takes the communications context as its second
-  argument.
 - ![][badge-🔥behavioralΔ] With 1-moment microphysics under SGS quadrature, rain and
   snow sediment at the mass-weighted mean of the terminal velocities in the
   precipitation shaft and in the rest of the cell (`shaft_weighted_terminal_velocity`),

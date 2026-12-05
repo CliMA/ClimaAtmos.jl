@@ -1,4 +1,4 @@
-490
+491
 
 # **README**
 #
@@ -32,6 +32,10 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+491
+- Upgrades to CloudMicrophysics v0.51.1, which bounds the 1M cloud ice terminal
+  velocity (Buildkite Manifest update for the v0.43.2 release).
+
 490
 - Remove 12 precomputed fields.
 
