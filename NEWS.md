@@ -69,6 +69,12 @@ main
   (`Δq_v = 0`). The solver applies the couplings between the condensates of one
   water block through `A[μ, ν] = −A[μ, q_tot]`, which holds for vapor exchange,
   so the matrix stores no `(μ, ν)` blocks.
+- ![][badge-🐛bugfix] `build_mlcloud` (the `ClimaAtmosFlux` extension, used by
+  `cloud_model: "MLCloud"`) reads only the network from the
+  `Optimisers.Restructure` stored in the architecture file and rebuilds the
+  restructure with `Flux.destructure`, so the file loads with Optimisers 0.4.13,
+  whose `Restructure` has more fields than the one that wrote it. The network is
+  bitwise unchanged.
 
 0.43.1
 ------
