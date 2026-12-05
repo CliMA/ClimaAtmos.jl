@@ -23,8 +23,6 @@ env:
   # that the end-to-end performance pipeline pins resolves CUDA 5.11 and GPUCompiler 1.17)
   COUPLER_COMMIT: "ff8318886e257c33b864b09c540f74f718ebcd58"
   TREES: "b=0f186bdbd9003ce3051bbdee4a4a8de959ff2c5c@@@763d876355c34e92e602214b7357827321faa5dd;n=0f186bdbd9003ce3051bbdee4a4a8de959ff2c5c@@@43ab4102f63674276630fd6b358f8eee2283b3c8"
-  # RRTMGP of every tree
-  RRTMGP_REV: "d11e3775925bf20d3e25e5cf7b5c0110d82dc71d"
   RUNS: "b n b n"
   AUTO_RUNS: "0 0 0 0"
   VARIANTS: "base"
@@ -75,7 +73,6 @@ steps:
           cp -r $$PROFILE_DIR/coupler $$PROFILE_DIR/coupler_$$name
           printf '[ClimaComms]\noptimize_device = true\n' > $$PROFILE_DIR/coupler_$$name/experiments/AMIP/LocalPreferences.toml
           julia --project=$$PROFILE_DIR/coupler_$$name/experiments/AMIP -e 'using Pkg; Pkg.develop(path = joinpath(ENV["PROFILE_DIR"], "ClimaAtmos_" * ARGS[1])); isempty(ARGS[2]) || Pkg.add(PackageSpec(; url = "https://github.com/CliMA/CloudMicrophysics.jl", rev = ARGS[2])); Pkg.precompile(); Pkg.status(["ClimaAtmos", "CloudMicrophysics", "ClimaCore", "CUDA"])' $$name "$$cm"
-          julia --project=$$PROFILE_DIR/coupler_$$name/experiments/AMIP -e 'using Pkg; Pkg.add(PackageSpec(; url = "https://github.com/CliMA/RRTMGP.jl", rev = ENV["RRTMGP_REV"])); Pkg.status("RRTMGP")'
           [ -z "$$cc" ] || julia --project=$$PROFILE_DIR/coupler_$$name/experiments/AMIP -e 'using Pkg; Pkg.add(PackageSpec(; url = "https://github.com/CliMA/ClimaCore.jl", rev = ARGS[1])); Pkg.status("ClimaCore")' $$cc
           [ -z "$$comms" ] || julia --project=$$PROFILE_DIR/coupler_$$name/experiments/AMIP -e 'using Pkg; Pkg.add(PackageSpec(; url = "https://github.com/CliMA/ClimaComms.jl", rev = ARGS[1])); Pkg.status("ClimaComms")' $$comms
         done
