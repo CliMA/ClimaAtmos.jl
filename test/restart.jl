@@ -106,6 +106,8 @@ function test_restart(test_dict; job_id, comms_ctx, more_ignore = Symbol[])
             # start of each implicit stage (no step is taken in this case)
             :ᶠwʲ_maxs,
             :ᶜsgsʲs_stage_snapshot,
+            # Set by the implicit cache at each Newton iterate
+            :ᶜupdraft_sedimentation_rate,
             # rc is some CUDA/CuArray internal object that we don't care about
             :rc,
             # DataHandlers contains caches, so they are stateful

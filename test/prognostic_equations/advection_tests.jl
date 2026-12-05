@@ -247,6 +247,9 @@ include("../test_helpers.jl")
         # sedimentation mass source r ρa over the stage window p.dtγ.
         CA.updraft_sedimentation_rate!(r, Y, p, 1, p.dtγ)
         fill!(Yₜ, FT(0))
+        # The state and the velocities were set without the implicit cache,
+        # which sets the rate that the ρa tendency reads.
+        CA.set_updraft_sedimentation_rate!(Y, p)
         CA.sgs_ρa_implicit_tendency!(Yₜ, Y, p, FT(0), turbconv_model)
         @test maximum(abs, arr(r)) > 0
         @test arr(Yₜ.c.sgsʲs.:(1).ρa) ≈ arr(r) .* arr(sgsʲ.ρa) rtol = 1e-10

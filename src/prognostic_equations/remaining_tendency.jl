@@ -5,11 +5,11 @@ Begin the hyperdiffusion tendencies: fill the Laplacian fields of
 `p.hyperdiff.ᶜ∇²` (`prep_hyperdiffusion_tendency!`) and, when the space requires
 DSS, start their halo exchanges, so that independent work can run while the
 messages are in flight. `finish_hyperdiffusion_tendency!` completes the DSS and
-adds the tendencies. Does nothing when `p.atmos.hyperdiff` is `nothing`. Returns
-`nothing`.
+adds the tendencies. Does nothing when `p.atmos.hyperdiff` is `nothing` or `Y` is
+on a column space, which has no horizontal discretization. Returns `nothing`.
 """
 NVTX.@annotate function start_hyperdiffusion_tendency!(Y, p)
-    isnothing(p.atmos.hyperdiff) && return nothing
+    (isnothing(p.atmos.hyperdiff) || iscolumn(axes(Y.c))) && return nothing
     prep_hyperdiffusion_tendency!(Y, p)
     do_dss(axes(Y.c)) && start_hyperdiffusion_dss!(p)
     return nothing
@@ -22,11 +22,11 @@ Complete the DSS of the fields of `p.hyperdiff.ᶜ∇²` started by
 `start_hyperdiffusion_tendency!` and add the hyperdiffusion tendencies
 (`apply_tracer_hyperdiffusion_tendency!` and `apply_hyperdiffusion_tendency!`).
 Tracer tendencies accumulate into `Yₜ_lim`, which is subject to the tracer
-limiters, while momentum, energy, and TKE tendencies accumulate into `Yₜ`.
-Returns `nothing`.
+limiters, while momentum, energy, and TKE tendencies accumulate into `Yₜ`. Does
+nothing when `start_hyperdiffusion_tendency!` does nothing. Returns `nothing`.
 """
 NVTX.@annotate function finish_hyperdiffusion_tendency!(Yₜ, Yₜ_lim, Y, p, t)
-    isnothing(p.atmos.hyperdiff) && return nothing
+    (isnothing(p.atmos.hyperdiff) || iscolumn(axes(Y.c))) && return nothing
     do_dss(axes(Y.c)) && finish_hyperdiffusion_dss!(p)
     apply_tracer_hyperdiffusion_tendency!(Yₜ_lim, Y, p, t)
     apply_hyperdiffusion_tendency!(Yₜ, Y, p, t)
