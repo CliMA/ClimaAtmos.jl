@@ -22,7 +22,7 @@ env:
   # ClimaCoupler main, whose AMIP environment resolves CUDA 6 and GPUCompiler 2 (the coupler commit
   # that the end-to-end performance pipeline pins resolves CUDA 5.11 and GPUCompiler 1.17)
   COUPLER_COMMIT: "ff8318886e257c33b864b09c540f74f718ebcd58"
-  TREES: "b=0f186bdbd9003ce3051bbdee4a4a8de959ff2c5c@@@763d876355c34e92e602214b7357827321faa5dd;n=0f186bdbd9003ce3051bbdee4a4a8de959ff2c5c@@@43ab4102f63674276630fd6b358f8eee2283b3c8"
+  TREES: "b=0f186bdbd9003ce3051bbdee4a4a8de959ff2c5c@@@763d876355c34e92e602214b7357827321faa5dd;n=0f186bdbd9003ce3051bbdee4a4a8de959ff2c5c@@@b82f05f8c613148f435e34ecdd0c3c3cfda59dd6"
   RUNS: "b n b n"
   AUTO_RUNS: "0 0 0 0"
   VARIANTS: "base"
