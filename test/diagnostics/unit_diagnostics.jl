@@ -480,7 +480,7 @@ VALID_CASES = [
     cases(("rsdcs", "rsdscs", "rsucs", "rsutcs"), :allsky)...,
     cases(("rsuscs", "rldcs", "rldscs", "rlucs", "rlutcs"), :allsky)...,
     cases(("clt", "cltl"), :allsky)...,
-    cases(("reffclw", "reffcli", "od550aer", "odsc550aer"), :allsky)...,
+    cases(("reffclw", "reffcli", "swcldchi", "nd_liq", "od550aer", "odsc550aer"), :allsky)...,
 
     # ---------------------
     # edmfx_diagnostics.jl

@@ -341,6 +341,13 @@ function build_cache(
     )
 
     precomputed = precomputed_quantities(Y, atmos)
+    # Seed liquid droplet number concentration to the configured constant
+    # default so `nd_liq` is physically initialized even under idealized clouds
+    # or before the first `update_cloud_properties!` call.
+    fill!(
+        precomputed.ᶜN_d,
+        FT(CAP.microphysics_cloud_params(params).N_cloud_liquid_droplets),
+    )
     precomputing_arguments = (;
         atmos,
         core,

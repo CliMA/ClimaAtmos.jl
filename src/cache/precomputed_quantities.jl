@@ -318,6 +318,11 @@ function precomputed_quantities(Y, atmos)
     # Cloud fraction is used to calculate buoyancy gradient, so we initialize it to 0 here.
     ᶜcloud_fraction = similar(Y.c, FT)
     @. ᶜcloud_fraction = FT(0)
+    # Cloud liquid droplet number concentration seen by RRTMGP radiation [m^-3]
+    # (allocated outside `implicit_precomputed_quantities` for a single concrete
+    # cache type and zero AD Dual duplication; seeded in `build_cache` and
+    # refreshed in `update_cloud_properties!`).
+    ᶜN_d = zeros(axes(Y.c))
 
     cosp_quantities = cosp_precomputed_quantities(Y, atmos.cosp)
 
@@ -577,6 +582,7 @@ function precomputed_quantities(Y, atmos)
         precipitation_quantities...,
         surface_precip_fluxes...,
         ᶜcloud_fraction,
+        ᶜN_d,
         cosp_quantities...,
         covariance_quantities...,
         smagorinsky_lilly_quantities...)
