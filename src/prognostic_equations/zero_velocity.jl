@@ -24,7 +24,10 @@ function zero_velocity_tendency!(Yₜ, Y, p, t)
     DataLayouts.foreach_point(Yₜ.f) do Yₜf
         @. Yₜf.u₃ = C3(0)
         turbconv_model isa PrognosticEDMFX || return
-        for j in 1:n_mass_flux_subdomains(turbconv_model)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(turbconv_model)),
+        ) do j
+            @inline
             @. Yₜf.sgsʲs.:($$j).u₃ = C3(0)
         end
     end
@@ -63,8 +66,8 @@ function zero_velocity_jacobian!(∂Yₜ_err_∂Y, Y, p, t)
             set_identity_matrix_entry!(matrix_entry, row_name, col_name)
         end
         if p.atmos.turbconv_model isa PrognosticEDMFX
-            for j in 1:n_mass_flux_subdomains(p.atmos.turbconv_model)
-                if row_name == MatrixFields.FieldName(:f, :sgsʲs, j, :u₃)
+            foreach_draft(p.atmos.turbconv_model) do val_j
+                if row_name == sgs_u₃_name(val_j)
                     set_identity_matrix_entry!(matrix_entry, row_name, col_name)
                 end
             end

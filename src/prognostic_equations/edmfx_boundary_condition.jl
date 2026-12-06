@@ -73,6 +73,10 @@ function set_edmfx_surface_conditions!(Y, p)
     dz_int_val = Fields.field_values(Fields.level(ᶜdz, 1))
 
 
+    n = n_mass_flux_subdomains(turbconv_model)
+    val_n = Val(n)
+    draft_indices = StaticOneTo(n)
+
     DataLayouts.foreach_point(
         Fields.field_values(Fields.level(sfc_mse_buoyantʲs, 1)),
         Fields.field_values(Fields.level(sfc_q_tot_buoyantʲs, 1)),
@@ -91,48 +95,88 @@ function set_edmfx_surface_conditions!(Y, p)
             @inline @. lazy(projected_vector_data(C3, ρ_flux_h_tot_face_val, lg_val))
         ρ_flux_q_tot_val =
             @inline @. lazy(projected_vector_data(C3, ρ_flux_q_tot_face_val, lg_val))
-        for j in 1:n_mass_flux_subdomains(turbconv_model)
-            # Buoyant-air surface values first, so the mass-flux cap can
-            # consume them. Each broadcast writes a plain scalar DataF.
-            @. mse_buoyantʲs_val.:($$j) = edmfx_sfc_buoyant(
-                bf_val,
-                ρ_int_val,
-                ustar_val,
-                obukhov_val,
-                lg_val,
-                z_int_val - z_sfc_val,
-                h_tot_int_val - K_int_val,
-                ρ_flux_h_tot_val,
-                turbconv_params,
-            )
-            @. q_tot_buoyantʲs_val.:($$j) = edmfx_sfc_buoyant(
-                bf_val,
-                ρ_int_val,
-                ustar_val,
-                obukhov_val,
-                lg_val,
-                z_int_val - z_sfc_val,
-                specific(ρq_tot_int_val, ρ_int_val),
-                ρ_flux_q_tot_val,
-                turbconv_params,
-            )
-            @. mass_flux_sourceʲs_val.:($$j) = edmfx_sfc_mass_flux_source(
-                bf_val,
-                ρʲs_val.:($$j),
-                sgsʲs_val.:($$j).ρa,
-                ustar_val,
-                dz_int_val,
-                mse_buoyantʲs_val.:($$j),
-                q_tot_buoyantʲs_val.:($$j),
-                mse_env_val,
-                q_tot_env_val,
-                ρ_flux_h_tot_val,
-                ρ_flux_q_tot_val,
-                turbconv_params,
-            )
+        f_root = CAP.EDMF_root_partition_fraction(turbconv_params)
+        # The buoyant-air surface values, shared by all drafts (as for n = 1).
+        mse_b = @. edmfx_sfc_buoyant(
+            bf_val,
+            ρ_int_val,
+            ustar_val,
+            obukhov_val,
+            lg_val,
+            z_int_val - z_sfc_val,
+            h_tot_int_val - K_int_val,
+            ρ_flux_h_tot_val,
+            turbconv_params,
+        )
+        q_tot_b = @. edmfx_sfc_buoyant(
+            bf_val,
+            ρ_int_val,
+            ustar_val,
+            obukhov_val,
+            lg_val,
+            z_int_val - z_sfc_val,
+            specific(ρq_tot_int_val, ρ_int_val),
+            ρ_flux_q_tot_val,
+            turbconv_params,
+        )
+        # The total surface mass-flux source F_sfc_tot, from the combined
+        # first-cell area of the drafts and their partition-weighted density,
+        # so that Σⱼ F_sfc,j = F_sfc_tot with and without the cap.
+        a_tot = _col_total_draft_area(sgsʲs_val, ρʲs_val, val_n)
+        ρ_eff = _sfc_weighted_draft_density(ρʲs_val, f_root, val_n)
+        F_sfc_tot = @. edmfx_sfc_mass_flux_source_from_area(
+            bf_val,
+            ρ_eff,
+            a_tot,
+            ustar_val,
+            dz_int_val,
+            mse_b,
+            q_tot_b,
+            mse_env_val,
+            q_tot_env_val,
+            ρ_flux_h_tot_val,
+            ρ_flux_q_tot_val,
+            turbconv_params,
+        )
+        # The share F_sfc,j = fⱼ F_sfc_tot of each draft.
+        MatrixFields.unrolled_foreach(draft_indices) do j
+            @inline
+            fj = _root_partition_weight(j, n, f_root)
+            @. mse_buoyantʲs_val.:($$j) = mse_b
+            @. q_tot_buoyantʲs_val.:($$j) = q_tot_b
+            @. mass_flux_sourceʲs_val.:($$j) = fj * F_sfc_tot
         end
     end
     return nothing
+end
+
+@inline function _sfc_weighted_draft_density(ρʲs_val, f_root, ::Val{N}) where {N}
+    return _sfc_weighted_draft_density_acc(ρʲs_val, f_root, Val(N), Val(N))
+end
+@inline function _sfc_weighted_draft_density_acc(
+    ρʲs_val,
+    f_root,
+    ::Val{1},
+    ::Val{N},
+) where {N}
+    f1 = _root_partition_weight(1, N, f_root)
+    return @. f1 * ρʲs_val.:(1)
+end
+@inline function _sfc_weighted_draft_density_acc(
+    ρʲs_val,
+    f_root,
+    ::Val{K},
+    ::Val{N},
+) where {K, N}
+    prev = _sfc_weighted_draft_density_acc(ρʲs_val, f_root, Val(K - 1), Val(N))
+    fk = _root_partition_weight(K, N, f_root)
+    return @. prev + fk * ρʲs_val.:($$K)
+end
+
+@inline function _root_partition_weight(j, n, f)
+    n == 1 && return one(f)
+    n == 2 && return j == 1 ? f : (one(f) - f)
+    return one(f) / oftype(f, n)
 end
 
 """
@@ -204,19 +248,20 @@ The buoyant-air surface value of the scalar, in the units of `scalar_grid`.
 end
 
 """
-    edmfx_sfc_mass_flux_source(
-        sfc_buoyancy_flux, ρʲ_int, ρaʲ_int, ustar, dz_int,
+    edmfx_sfc_mass_flux_source_from_area(
+        sfc_buoyancy_flux, ρʲ_int, a_tot_int, ustar, dz_int,
         mse_buoyant, q_tot_buoyant, mse_env, q_tot_env,
         sfc_ρ_flux_h_tot, sfc_ρ_flux_q_tot, turbconv_params,
     )
 
-Return the volumetric mass source rate `F_sfc / dz_int` [kg/m³/s] at the first
-cell for one PROPHET updraft, equivalent to `div(F·ẑ)` at level 1.
+Return the total volumetric mass source rate `F_sfc / dz_int` [kg/m³/s] at the
+first cell for PROPHET updrafts given their combined first-cell area fraction
+`a_tot_int`, equivalent to `div(F·ẑ)` at level 1.
 
 `F_sfc` is the capped surface mass flux (`surface_mass_flux`) with the
 `upper_area_limiter_factor` baked in:
 
-    F_pre   = surface_mass_flux(...) · upper_area_limiter_factor(a),
+    F_pre   = surface_mass_flux(...) · upper_area_limiter_factor(a_tot_int),
     F_max_χ = α · sfc_ρ_flux_χ / max(ϵ, χ_buoyant − χ_env)
                                               for χ ∈ {mse, q_tot},
     F_sfc   = max(0, min(F_pre, F_max_mse, F_max_q_tot)).
@@ -234,8 +279,9 @@ elsewhere by the `mse`/`q_tot` tendency.
 # Arguments
 
   - `sfc_buoyancy_flux`: Surface buoyancy flux [m²/s³].
-  - `ρʲ_int`, `ρaʲ_int`: Updraft density [kg/m³] and area-weighted density
-    [kg/m³] at the first interior cell center.
+  - `ρʲ_int`: Partition-weighted updraft air density [kg/m³] at the first
+    interior cell center.
+  - `a_tot_int`: Combined first-cell updraft area fraction `Σⱼ aʲ` [-].
   - `ustar`: Friction velocity [m/s].
   - `dz_int`: Depth of the first model cell [m].
   - `mse_buoyant`, `mse_env`: Buoyant-air and environment moist static energy
@@ -251,10 +297,10 @@ elsewhere by the `mse`/`q_tot` tendency.
 
 The non-negative volumetric mass source rate [kg/m³/s].
 """
-@inline function edmfx_sfc_mass_flux_source(
+@inline function edmfx_sfc_mass_flux_source_from_area(
     sfc_buoyancy_flux,
     ρʲ_int,
-    ρaʲ_int,
+    a_tot_int,
     ustar,
     dz_int,
     mse_buoyant,
@@ -279,10 +325,7 @@ The non-negative volumetric mass source rate [kg/m³/s].
             ustar,
             a_s_max,
             c_u,
-        ) * upper_area_limiter_factor(
-            draft_area(ρaʲ_int, ρʲ_int),
-            turbconv_params,
-        )
+        ) * upper_area_limiter_factor(a_tot_int, turbconv_params)
     F_max_mse =
         α_sfc_flux_cap * sfc_ρ_flux_h_tot /
         max(ϵ_numerics(FT), mse_buoyant - mse_env)
@@ -290,6 +333,48 @@ The non-negative volumetric mass source rate [kg/m³/s].
         α_sfc_flux_cap * sfc_ρ_flux_q_tot /
         max(ϵ_numerics(FT), q_tot_buoyant - q_tot_env)
     return max(zero(FT), min(F_pre, F_max_mse, F_max_q)) / dz_int
+end
+
+"""
+    edmfx_sfc_mass_flux_source(
+        sfc_buoyancy_flux, ρʲ_int, ρaʲ_int, ustar, dz_int,
+        mse_buoyant, q_tot_buoyant, mse_env, q_tot_env,
+        sfc_ρ_flux_h_tot, sfc_ρ_flux_q_tot, turbconv_params,
+    )
+
+Single-draft convenience wrapper around `edmfx_sfc_mass_flux_source_from_area`,
+converting `ρaʲ_int` [kg/m³] and `ρʲ_int` [kg/m³] into `a_tot_int` via
+`draft_area`. See `edmfx_sfc_mass_flux_source_from_area` for argument units and
+semantics.
+"""
+@inline function edmfx_sfc_mass_flux_source(
+    sfc_buoyancy_flux,
+    ρʲ_int,
+    ρaʲ_int,
+    ustar,
+    dz_int,
+    mse_buoyant,
+    q_tot_buoyant,
+    mse_env,
+    q_tot_env,
+    sfc_ρ_flux_h_tot,
+    sfc_ρ_flux_q_tot,
+    turbconv_params,
+)
+    return edmfx_sfc_mass_flux_source_from_area(
+        sfc_buoyancy_flux,
+        ρʲ_int,
+        draft_area(ρaʲ_int, ρʲ_int),
+        ustar,
+        dz_int,
+        mse_buoyant,
+        q_tot_buoyant,
+        mse_env,
+        q_tot_env,
+        sfc_ρ_flux_h_tot,
+        sfc_ρ_flux_q_tot,
+        turbconv_params,
+    )
 end
 
 """
@@ -363,6 +448,8 @@ function edmfx_boundary_condition_tendency!(
     ) = p.precomputed
     a_min = CAP.min_area(CAP.turbconv_params(params))
 
+    draft_indices = StaticOneTo(n_mass_flux_subdomains(turbconv_model))
+
     DataLayouts.foreach_point(
         Fields.field_values(Fields.level(Yₜ.c.sgsʲs, 1)),
         Fields.field_values(Fields.level(Y.c.sgsʲs, 1)),
@@ -372,7 +459,8 @@ function edmfx_boundary_condition_tendency!(
         Fields.field_values(Fields.level(sfc_q_tot_buoyantʲs, 1)),
     ) do sgsₜʲs_val, sgsʲs_val, ρʲs_val, mass_flux_sourceʲs_val, mse_buoyantʲs_val,
     q_tot_buoyantʲs_val
-        for j in 1:n_mass_flux_subdomains(turbconv_model)
+        MatrixFields.unrolled_foreach(draft_indices) do j
+            @inline
             # `r_sfc · (val_buoyant − val)` with `r_sfc` from
             # `edmfx_sfc_relaxation_rate`.
             sfc_rate = @inline @. lazy(

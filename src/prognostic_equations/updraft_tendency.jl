@@ -5,11 +5,11 @@
 """
     u₃_linear_sink_rate(entr_nonvel_rate, turb_entr, a⁰_inv)
 
-Rate [1/s] of the linear sink of the updraft vertical velocity from the
-velocity-independent entrainment rates, `(entr_nonvel_rate + turb_entr) / a⁰`,
-where the factor `1/a⁰` comes from eliminating the environment velocity with
-`w⁰ − w ≈ −w / a⁰`. Shared by `sgs_u₃_implicit_tendency!`,
-`predict_sgs_u₃!`, and `update_sgs_u₃_and_ρa_jacobian!`.
+Rate [1/s] of the linear sink of the updraft vertical velocity in the single-draft
+(`N = 1`) path from the velocity-independent entrainment rates,
+`(entr_nonvel_rate + turb_entr) / a⁰`, where `1/a⁰` eliminates the environment
+velocity via `w⁰ − w ≈ −w / a⁰`. Shared by `sgs_u₃_implicit_tendency!`,
+`predict_sgs_u₃!`, and `update_sgs_u₃_and_ρa_jacobian!` when `N = 1`.
 """
 @inline u₃_linear_sink_rate(entr_nonvel_rate, turb_entr, a⁰_inv) =
     (entr_nonvel_rate + turb_entr) * a⁰_inv
@@ -20,13 +20,13 @@ where the factor `1/a⁰` comes from eliminating the environment velocity with
         z, z_sfc, c_R, R_max,
     )
 
-Coefficient [1/m] of the quadratic sink `w |w|` of the updraft vertical velocity:
-the velocity-proportional entrainment `entr_vel_scale / a⁰²` plus, when
-`nh_pressure` is set, the form drag `pressure_drag_coefficient(...) / a⁰`, whose
-updraft radius has the height-growing floor of `plume_radius` at height `z`
-above the surface height `z_sfc`.
-Shared by `sgs_u₃_implicit_tendency!`, `predict_sgs_u₃!`,
-and `update_sgs_u₃_and_ρa_jacobian!`.
+Coefficient [1/m] of the quadratic sink `w |w|` of the updraft vertical velocity
+in the single-draft (`N = 1`) path: the velocity-proportional entrainment
+`entr_vel_scale / a⁰²` plus, when `nh_pressure` is set, the form drag
+`pressure_drag_coefficient(...) / a⁰`, whose updraft radius has the
+height-growing floor of `plume_radius` at height `z` above the surface height
+`z_sfc`. Shared by `sgs_u₃_implicit_tendency!`, `predict_sgs_u₃!`, and
+`update_sgs_u₃_and_ρa_jacobian!` when `N = 1`.
 """
 @inline function u₃_quadratic_sink_rate(
     entr_vel_scale, aʲ, a⁰, a⁰_inv, nh_pressure, α_d, scale_height, a_min, a_max,
@@ -108,6 +108,35 @@ target, where with 1 it moves `ρa` by the target's excess divided by
 @inline ∂ρa_bounds_restoring_rate_∂ρa(ρa, ρʲ, a_max) =
     ifelse(ρa <= 0, one(ρa), zero(ρa)) + ifelse(ρa >= ρʲ * a_max, one(ρa), zero(ρa))
 
+@inline function _ρa_joint_bounds_restoring_rate(ρaʲ, ρʲ, a_tot, ρa_tot, ρ, a_max)
+    FT = typeof(ρaʲ)
+    zero_FT = zero(FT)
+    ρa_pos = max(ρaʲ, zero_FT)
+    ex_a = max(a_tot - a_max, zero_FT) / max(a_tot, floatmin(FT))
+    ex_m = max(ρa_tot - max(ρ, zero_FT) * a_max, zero_FT) / max(ρa_tot, floatmin(FT))
+    return min(ρaʲ, zero_FT) + ρa_pos * max(ex_a, ex_m)
+end
+
+@inline function _∂ρa_joint_bounds_restoring_rate_∂ρa(
+    ρaʲ,
+    ρʲ,
+    a_tot,
+    ρa_tot,
+    ρ,
+    a_max,
+)
+    FT = typeof(ρaʲ)
+    zero_FT = zero(FT)
+    one_FT = one(FT)
+    return ifelse(ρaʲ <= zero_FT, one_FT, zero_FT) +
+           ifelse(
+        (ρaʲ > zero_FT) &
+        ((a_tot >= a_max) | (ρa_tot >= max(ρ, zero_FT) * a_max)),
+        one_FT,
+        zero_FT,
+    )
+end
+
 """
     sgs_u₃_implicit_tendency!(Yₜ, Y, p, t, turbconv_model)
 
@@ -123,6 +152,62 @@ For all other `turbconv_model` subtypes this is a no-op. Mutates `Yₜ` and
 returns `nothing`.
 """
 sgs_u₃_implicit_tendency!(Yₜ, Y, p, t, _) = nothing
+
+@inline _other_drafts_u₃_num(
+    ᶜsgsʲs,
+    ᶠsgsʲs,
+    zero_FT,
+    ::Val{J},
+    ::StaticOneTo{1},
+) where {J} =
+    J == 1 ? (@inline @. lazy(zero_FT * ᶠsgsʲs.:(1).u₃.components.data.:1)) :
+    (
+        @inline @. lazy(
+        ᶠinterp(max(zero_FT, ᶜsgsʲs.:(1).ρa)) * ᶠsgsʲs.:(1).u₃.components.data.:1,
+    )
+    )
+
+@inline function _other_drafts_u₃_num(
+    ᶜsgsʲs,
+    ᶠsgsʲs,
+    zero_FT,
+    ::Val{J},
+    ::StaticOneTo{K},
+) where {J, K}
+    if K == J
+        return _other_drafts_u₃_num(ᶜsgsʲs, ᶠsgsʲs, zero_FT, Val(J), StaticOneTo(K - 1))
+    end
+    term = @inline @. lazy(
+        ᶠinterp(max(zero_FT, ᶜsgsʲs.:($$K).ρa)) * ᶠsgsʲs.:($$K).u₃.components.data.:1,
+    )
+    if K == 2 && J == 1
+        return term
+    end
+    prev = _other_drafts_u₃_num(ᶜsgsʲs, ᶠsgsʲs, zero_FT, Val(J), StaticOneTo(K - 1))
+    return @inline @. lazy(prev + term)
+end
+
+@inline function _other_drafts_u₃_env(
+    ᶜsgsʲs,
+    ᶠsgsʲs,
+    ᶜρ,
+    ::Val{J},
+    a_max,
+    turbconv_model::PrognosticEDMFX{N},
+) where {J, N}
+    FT = eltype(ᶜρ)
+    zero_FT = zero(FT)
+    eps_FT = eps(FT)
+    one_minus_a_max = max(one(a_max) - a_max, eps_FT)
+    N == 1 && return zero_FT
+    ᶠnum = _other_drafts_u₃_num(ᶜsgsʲs, ᶠsgsʲs, zero_FT, Val(J), StaticOneTo(N))
+    ᶜρa0 = @inline @. lazy(ρa⁰(ᶜρ, ᶜsgsʲs, turbconv_model))
+    return @. -(ᶠnum) / max(ᶠinterp(ᶜρa0), one_minus_a_max * max(ᶠinterp(ᶜρ), eps_FT))
+end
+
+@inline function _draft_rel_vel_factor(aʲ, a⁰, a⁰_inv, ::PrognosticEDMFX{N}) where {N}
+    return N == 1 ? a⁰_inv : (a⁰ + aʲ) * a⁰_inv
+end
 
 function sgs_u₃_implicit_tendency!(
     Yₜ,
@@ -145,11 +230,11 @@ function sgs_u₃_implicit_tendency!(
 
     turbconv_params = CAP.turbconv_params(params)
     α_b = CAP.pressure_normalmode_buoy_coeff1(turbconv_params)
-    α_d = CAP.pressure_normalmode_drag_coeff(turbconv_params)
+    α_d_all = CAP.pressure_normalmode_drag_coeff(turbconv_params)
     a_min = CAP.min_area(turbconv_params)
     a_max = CAP.max_area(turbconv_params)
-    c_R = CAP.pressure_drag_plume_radius_slope(turbconv_params)
-    R_max = CAP.pressure_drag_plume_radius_max(turbconv_params)
+    c_R_all = CAP.pressure_drag_plume_radius_slope(turbconv_params)
+    R_max_all = CAP.pressure_drag_plume_radius_max(turbconv_params)
     scale_height = CAP.R_d(params) * CAP.T_surf_ref(params) / CAP.grav(params)
     nh_pressure = p.atmos.edmfx_model.nh_pressure
     ᶜz = Fields.coordinate_field(Y.c).z
@@ -170,29 +255,40 @@ function sgs_u₃_implicit_tendency!(
     ᶠdz = Fields.Δz_field(axes(Y.f))
     n = n_mass_flux_subdomains(turbconv_model)
 
-    for j in 1:n
+    foreach_draft(turbconv_model) do val_j
+        j = _val_int(val_j)
+        α_d = CAP.draft_param(α_d_all, j)
+        c_R = CAP.draft_param(c_R_all, j)
+        R_max = CAP.draft_param(R_max_all, j)
         rates = (
-            ᶜentr_vel_scaleʲs.:($j),
-            ᶜentr_nonvel_rateʲs.:($j), ᶜturb_entrʲs.:($j),
+            _draft_field(ᶜentr_vel_scaleʲs, val_j),
+            _draft_field(ᶜentr_nonvel_rateʲs, val_j),
+            _draft_field(ᶜturb_entrʲs, val_j),
         )
         DataLayouts.foreach_column(
-            Yₜ.f.sgsʲs.:($j).u₃, Y.c.sgsʲs.:($j).ρa, Y.c.sgsʲs,
-            Y.f.sgsʲs.:($j).u₃, ᶜρʲs.:($j), ᶜρʲs, Y.c.ρ, ᶜρ_ref_excess,
-            ᶠgradᵥ_ᶜΦ, ᶠdz, ᶠz, rates, ᶜz, z_sfc,
-        ) do ᶠu₃ₜʲ, ᶜρaʲ, ᶜsgsʲs, ᶠu₃ʲ, ᶜρʲ, ᶜρʲs, ᶜρ, ᶜρ_ref_excess,
+            _draft_field(Yₜ.f.sgsʲs, val_j).u₃,
+            _draft_field(Y.c.sgsʲs, val_j).ρa,
+            Y.c.sgsʲs,
+            Y.f.sgsʲs,
+            _draft_field(Y.f.sgsʲs, val_j).u₃,
+            _draft_field(ᶜρʲs, val_j),
+            ᶜρʲs,
+            Y.c.ρ,
+            ᶜρ_ref_excess,
+            ᶠgradᵥ_ᶜΦ,
+            ᶠdz,
+            ᶠz,
+            rates,
+            ᶜz,
+            z_sfc,
+        ) do ᶠu₃ₜʲ, ᶜρaʲ, ᶜsgsʲs, ᶠsgsʲs, ᶠu₃ʲ, ᶜρʲ, ᶜρʲs, ᶜρ, ᶜρ_ref_excess,
         ᶠgradᵥ_ᶜΦ, ᶠdz, ᶠz, rates, ᶜz, z_sfc
             @inline
             (ᶜentr_vel_scaleʲ, ᶜentr_nonvel_rateʲ, ᶜturb_entrʲ) = rates
             # Clamp a⁰ ∈ [1−a_max, 1] to guard out-of-range ρa during Newton.
+            ᶜaʲ = @. draft_area(ᶜρaʲ, ᶜρʲ)
             ᶜa⁰ = @. clamp(a⁰(ᶜsgsʲs, ᶜρʲs, turbconv_model), 1 - a_max, one_FT)
             ᶜa⁰_inv = @. one_FT / ᶜa⁰
-            ᶜlinear_rate = @. u₃_linear_sink_rate(
-                ᶜentr_nonvel_rateʲ, ᶜturb_entrʲ, ᶜa⁰_inv,
-            )
-            ᶜquadratic_rate = @. u₃_quadratic_sink_rate(
-                ᶜentr_vel_scaleʲ, draft_area(ᶜρaʲ, ᶜρʲ), ᶜa⁰, ᶜa⁰_inv,
-                nh_pressure, α_d, scale_height, a_min, a_max, ᶜz, z_sfc, c_R, R_max,
-            )
             ᶠu₃_data = @. ᶠu₃ʲ.components.data.:1
             # KE advection ∂(w²/2)/∂z: sign-based upwinding — from below for
             # upward flow (u₃ ≥ 0), from above for downward flow.
@@ -215,13 +311,46 @@ function sgs_u₃_implicit_tendency!(
             ᶠbuoyancy = @. -(1 - α_b) *
                ᶠinterp((ᶜρʲ - ᶜρ - ᶜρ_ref_excess) / ᶜρʲ) *
                ᶠgradᵥ_ᶜΦ.components.data.:1
-            ᶠtend = @. (
-                ᶠbuoyancy -
-                ᶠKE_adv_data -
-                ᶠinterp(ᶜlinear_rate) * ᶠu₃_data -
-                ᶠinterp(ᶜquadratic_rate) / ᶠdz * ᶠu₃_data * abs(ᶠu₃_data) -
-                restoring_rate * min(ᶠu₃_data, zero_FT)
-            )
+            ᶠtend = if turbconv_model isa PrognosticEDMFX{1}
+                ᶜlinear_rate = @. u₃_linear_sink_rate(
+                    ᶜentr_nonvel_rateʲ, ᶜturb_entrʲ, ᶜa⁰_inv,
+                )
+                ᶜquadratic_rate = @. u₃_quadratic_sink_rate(
+                    ᶜentr_vel_scaleʲ, ᶜaʲ, ᶜa⁰, ᶜa⁰_inv,
+                    nh_pressure, α_d, scale_height, a_min, a_max, ᶜz, z_sfc, c_R,
+                    R_max,
+                )
+                @. (
+                    ᶠbuoyancy -
+                    ᶠKE_adv_data -
+                    ᶠinterp(ᶜlinear_rate) * ᶠu₃_data -
+                    ᶠinterp(ᶜquadratic_rate) / ᶠdz * ᶠu₃_data * abs(ᶠu₃_data) -
+                    restoring_rate * min(ᶠu₃_data, zero_FT)
+                )
+            else
+                ᶜγʲ = @. _draft_rel_vel_factor(ᶜaʲ, ᶜa⁰, ᶜa⁰_inv, turbconv_model)
+                ᶜlinear_base = @. ᶜentr_nonvel_rateʲ + ᶜturb_entrʲ
+                ᶜdrag_coeff = @. ifelse(
+                    nh_pressure,
+                    pressure_drag_coefficient(
+                        α_d, scale_height, ᶜaʲ, ᶜa⁰, a_min, a_max, ᶜz, z_sfc, c_R,
+                        R_max,
+                    ),
+                    zero_FT,
+                )
+                ᶜquad_base = @. ᶜentr_vel_scaleʲ + ᶜa⁰ * ᶜdrag_coeff
+                ᶠu₃_other = _other_drafts_u₃_env(
+                    ᶜsgsʲs, ᶠsgsʲs, ᶜρ, val_j, a_max, turbconv_model,
+                )
+                ᶠu₃_rel = @. ᶠinterp(ᶜγʲ) * ᶠu₃_data - ᶠu₃_other
+                @. (
+                    ᶠbuoyancy -
+                    ᶠKE_adv_data -
+                    ᶠinterp(ᶜlinear_base) * ᶠu₃_rel -
+                    ᶠinterp(ᶜquad_base) / ᶠdz * ᶠu₃_rel * abs(ᶠu₃_rel) -
+                    restoring_rate * min(ᶠu₃_data, zero_FT)
+                )
+            end
             if !isempty(sponge)
                 (sponge_model, zmax) = sponge
                 @. ᶠtend -= β_rayleigh_u₃(sponge_model, ᶠz, zmax) * ᶠu₃_data
@@ -294,22 +423,37 @@ function sgs_ρa_implicit_tendency!(
 
     ᶜmass_source_rate = p.scratch.ᶜtemp_scalar_5
     n = n_mass_flux_subdomains(turbconv_model)
+    val_n = Val(n)
 
-    for j in 1:n
+    foreach_draft(turbconv_model) do val_j
         nonequilibrium_mp &&
-            updraft_sedimentation_rate!(ᶜmass_source_rate, Y, p, j, dtγ)
+            updraft_sedimentation_rate!(ᶜmass_source_rate, Y, p, val_j, dtγ)
         ᶜr_mass =
             nonequilibrium_mp ? ᶜmass_source_rate :
-            implicit_0m_mp ? p.precomputed.ᶜmp_tendencyʲs.:($j).dq_tot_dt :
+            implicit_0m_mp ? _draft_field(p.precomputed.ᶜmp_tendencyʲs, val_j).dq_tot_dt :
             ()
-        rates = (ᶜentr_vel_scaleʲs.:($j), ᶜentr_nonvel_rateʲs.:($j))
+        rates = (
+            _draft_field(ᶜentr_vel_scaleʲs, val_j),
+            _draft_field(ᶜentr_nonvel_rateʲs, val_j),
+        )
+        sgs_joint =
+            turbconv_model isa PrognosticEDMFX{1} ? () : (Y.c.sgsʲs, ᶜρʲs)
         DataLayouts.foreach_column(
-            Yₜ.c.sgsʲs.:($j).ρa, Y.c.sgsʲs.:($j).ρa,
-            ᶜρʲs.:($j), ᶜρ_diffʲs.:($j), rates, ᶜr_mass,
-            p.precomputed.sfc_mass_flux_sourceʲs.:($j), ᶠgradᵥ_ᶜΦ, ᶜdz,
-            Y.f.sgsʲs.:($j).u₃, Y.c.uₕ, Y.c.ρ,
+            _draft_field(Yₜ.c.sgsʲs, val_j).ρa,
+            _draft_field(Y.c.sgsʲs, val_j).ρa,
+            _draft_field(ᶜρʲs, val_j),
+            _draft_field(ᶜρ_diffʲs, val_j),
+            rates,
+            ᶜr_mass,
+            _draft_field(p.precomputed.sfc_mass_flux_sourceʲs, val_j),
+            ᶠgradᵥ_ᶜΦ,
+            ᶜdz,
+            _draft_field(Y.f.sgsʲs, val_j).u₃,
+            Y.c.uₕ,
+            Y.c.ρ,
+            sgs_joint,
         ) do ᶜρaₜʲ, ᶜρaʲ, ᶜρʲ, ᶜρ_diffʲ, rates, ᶜr_mass_column,
-        mass_flux_source, ᶠgradᵥ_ᶜΦ, ᶜdz, ᶠu₃ʲ, ᶜuₕ, ᶜρ
+        mass_flux_source, ᶠgradᵥ_ᶜΦ, ᶜdz, ᶠu₃ʲ, ᶜuₕ, ᶜρ, sgs_joint
             @inline
             (ᶜentr_vel_scaleʲ, ᶜentr_nonvel_rateʲ) = rates
             ᶜr_massʲ = ᶜr_mass_column === () ? zero_FT : ᶜr_mass_column
@@ -365,10 +509,22 @@ function sgs_ρa_implicit_tendency!(
                 (ᶜexplicit_entr_minus_detr + ᶜr_massʲ) * ᶜρaʲ -
                 ᶜone_minus_prefactor * ᶜadvdivᵥ(ᶠρa_flux) +
                 ᶜsource
-            # Bounds restoring: drag back to [0, ρʲ·a_max] when outside, at
+            # Bounds restoring: drag back to [0, ρʲ·a_max] (and jointly back to
+            # Σ aʲ ≤ a_max, Σ ρaʲ ≤ ρ·a_max for n ≥ 2) when outside, at
             # `restoring_rate`. Not entrainment/detrainment — a numerical
             # stabilizer analogous to the negative-velocity drag on u₃.
-            @. ᶜρaₜʲ -= restoring_rate * ρa_bounds_restoring_rate(ᶜρaʲ, ᶜρʲ, a_max)
+            if turbconv_model isa PrognosticEDMFX{1}
+                @. ᶜρaₜʲ -=
+                    restoring_rate * ρa_bounds_restoring_rate(ᶜρaʲ, ᶜρʲ, a_max)
+            else
+                (ᶜsgsʲs, ᶜρʲs_col) = sgs_joint
+                ᶜa_tot = _col_total_pos_draft_area(ᶜsgsʲs, ᶜρʲs_col, val_n)
+                ᶜρa_tot = _col_total_pos_draft_ρa(ᶜsgsʲs, val_n)
+                @. ᶜρaₜʲ -=
+                    restoring_rate * _ρa_joint_bounds_restoring_rate(
+                        ᶜρaʲ, ᶜρʲ, ᶜa_tot, ᶜρa_tot, ᶜρ, a_max,
+                    )
+            end
         end
     end
     return nothing

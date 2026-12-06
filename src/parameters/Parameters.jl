@@ -111,7 +111,9 @@ Base.broadcastable(param_set::ASQP) = tuple(param_set)
 Base.broadcastable(param_set::ASTP) = tuple(param_set)
 
 """
-    TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: AbstractTurbulenceConvectionParameters
+    TurbulenceConvectionParameters{
+        FT, VFT1, VFT2, VTF3, DP,
+    } <: AbstractTurbulenceConvectionParameters
 
 Parameters of the PROPHET (prognostic EDMF) turbulence and convection scheme.
 
@@ -120,13 +122,19 @@ constructor in `create_parameters.jl` for the mapping from ClimaParams names to
 the fields below. The SGS covariance, quadrature and cloud-fraction closure
 parameters are in `SGSQuadratureParameters`. `FT` is the float type; `VFT1` and `VFT2` are the
 `Tuple` types of the entrainment parameter vectors, and `VTF3` is the `Val`
-type that holds the cloud-fraction parameter vector as a `Tuple`.
+type that holds the cloud-fraction parameter vector as a `Tuple`. `DP` is the
+type of the per-updraft parameters `pressure_normalmode_drag_coeff`,
+`entr_inv_length`, `entr_coeff`, `pressure_drag_plume_radius_slope`, and
+`pressure_drag_plume_radius_max`: `FT` when all five are scalar (shared by all
+updrafts), or `NTuple{N, FT}` (one value per updraft, broadcast uniformly from
+any scalar among the five) when any of them is set as a vector or tuple, which
+`draft_param` indexes.
 
 # Fields
 
   - `max_surface_area`: Maximum combined updraft area fraction at the surface,
     reached in the free-convection limit of the surface mass-flux closure [-].
-  - `max_area`: Maximum area fraction per updraft [-].
+  - `max_area`: Maximum combined updraft area fraction [-].
   - `min_area`: Minimum area fraction per updraft [-].
   - `tke_ed_coeff`: TKE diffusivity coefficient `c_m` of the mixing-length
     closure [-].
@@ -198,6 +206,10 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     surface mass-flux closure [m].
   - `sfc_mass_flux_cap_fraction`: Fraction `α` of the surface scalar flux that
     the updraft may transport, so the environment retains at least `1 - α` [-].
+  - `EDMF_root_partition_fraction`: Fraction `f ∈ [0, 1]` of the surface mass
+    flux of two prognostic updrafts that the first one receives, the second
+    receiving `1 - f`; with more updrafts, each receives an equal share, and
+    with one updraft it is unused (`0` by default) [-].
   - `edmfx_updraft_kh_diffusion_factor`: Multiplier `f_j` on the environmental
     eddy diffusivity `K_h` (and `K_h_h`) applied to updraft vertical and
     horizontal scalar diffusion (`1` by default) [-].
@@ -228,7 +240,7 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     `c_R` [-] and cap `R_max` [m] of the minimum updraft radius
     `min(c_R (z − z_sfc), R_max)` in `plume_radius`; `0` (default) is off.
 """
-@params struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
+@params struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3, DP} <: ATCP
     max_surface_area::FT
     max_area::FT
     min_area::FT
@@ -247,10 +259,10 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     mixing_length_tke_tau_max::FT
     min_updraft_top::FT
     pressure_normalmode_buoy_coeff1::FT
-    pressure_normalmode_drag_coeff::FT
+    pressure_normalmode_drag_coeff::DP
     entr_inv_tau::FT
-    entr_inv_length::FT
-    entr_coeff::FT
+    entr_inv_length::DP
+    entr_coeff::DP
     entr_buoy_coeff::FT
     entr_detr_buoy_inv_tau_max::FT
     entr_detr_limit_inv_tau::FT
@@ -269,6 +281,7 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     sfc_mass_flux_ustar_coeff::FT
     convective_zi::FT
     sfc_mass_flux_cap_fraction::FT
+    EDMF_root_partition_fraction::FT
     edmfx_updraft_kh_diffusion_factor::FT
     edmf_tail_entr_fraction::FT
     edmf_buoyancy_clear_env_weight::FT
@@ -276,9 +289,18 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     entr_subsat_power::FT
     turb_entr_height_scale::FT
     turb_entr_tke_coeff::FT
-    pressure_drag_plume_radius_slope::FT
-    pressure_drag_plume_radius_max::FT
+    pressure_drag_plume_radius_slope::DP
+    pressure_drag_plume_radius_max::DP
 end
+
+"""
+    draft_param(val, j)
+
+Extract the parameter value for updraft `j`. Scalar `Real` parameters broadcast
+uniformly to all drafts; `NTuple` parameters index draft `j`.
+"""
+@inline draft_param(val::Real, ::Integer) = val
+@inline draft_param(val::Union{Tuple, AbstractVector}, j::Integer) = @inbounds val[j]
 
 """
     SGSQuadratureParameters{FT} <: AbstractSGSQuadratureParameters

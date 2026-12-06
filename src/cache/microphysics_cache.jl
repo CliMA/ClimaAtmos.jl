@@ -333,12 +333,13 @@ function set_precipitation_velocities!(
         (@name(q_sno), @name(ρq_sno)),
     )
     DataLayouts.foreach_column(
-        ((ᶜwₗ, ᶜwₗʲs), (ᶜwᵢ, ᶜwᵢʲs), (ᶜwᵣ, ᶜwᵣʲs), (ᶜwₛ, ᶜwₛʲs)), sfc_wₕhₜ,
+        sfc_wₕhₜ, ᶜwₗ, ᶜwₗʲs, ᶜwᵢ, ᶜwᵢʲs, ᶜwᵣ, ᶜwᵣʲs, ᶜwₛ, ᶜwₛʲs,
         Y.c, Y.f, ᶜΦ, ᶜTʲs, ᶜρʲs, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜu⁰,
         ᶜcloud_fraction⁰, ᶜa_p,
-    ) do ᶜw_pairs, sfc_wₕhₜ,
+    ) do sfc_wₕhₜ, ᶜwₗ, ᶜwₗʲs, ᶜwᵢ, ᶜwᵢʲs, ᶜwᵣ, ᶜwᵣʲs, ᶜwₛ, ᶜwₛʲs,
     Yc, Yf, ᶜΦ, ᶜTʲs, ᶜρʲs, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜu⁰,
     ᶜcloud_fraction⁰, ᶜa_p
+        ᶜw_pairs = ((ᶜwₗ, ᶜwₗʲs), (ᶜwᵢ, ᶜwᵢʲs), (ᶜwᵣ, ᶜwᵣʲs), (ᶜwₛ, ᶜwₛʲs))
         # (a register copy of the draft temperatures, which the species below read)
         ᶜTʲs_register = register_copy(ᶜTʲs)
         ᶜρ⁰ = @. max(
@@ -386,7 +387,8 @@ function set_precipitation_velocities!(
             end
             ᶜimplied_env_mass_flux = @. zero(Yc.ρ)
 
-            for j in draft_indices
+            MatrixFields.unrolled_foreach(draft_indices) do j
+                @inline
                 ᶜsgsʲ = Yc.sgsʲs.:($j)
                 ᶜχʲ = MatrixFields.get_field(ᶜsgsʲ, χ_name)
                 ᶜwʲ = ᶜwʲs.:($j)
@@ -575,7 +577,10 @@ function set_precipitation_velocities!(
         )
         @. ᶜwₙₗ = ᶜρa⁰ * ᶜn_lcl⁰ * ᶜw⁰
         ᶜρχ = @. max(zero(Yc.ρ), ᶜρa⁰ * ᶜn_lcl⁰)
-        for j in 1:n_mass_flux_subdomains(turbconv_model)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(turbconv_model)),
+        ) do j
+            @inline
             @. ᶜwₙₗʲs.:($$j) = getindex(
                 CM2.cloud_terminal_velocity(
                     cm2p.warm_rain.seifert_beheng.pdf_c,
@@ -621,7 +626,10 @@ function set_precipitation_velocities!(
         )
         @. ᶜwₗ = ᶜρa⁰ * ᶜq_lcl⁰ * ᶜw⁰
         ᶜρχ = @. max(zero(Yc.ρ), ᶜρa⁰ * ᶜq_lcl⁰)
-        for j in 1:n_mass_flux_subdomains(turbconv_model)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(turbconv_model)),
+        ) do j
+            @inline
             @. ᶜwₗʲs.:($$j) = getindex(
                 CM2.cloud_terminal_velocity(
                     cm2p.warm_rain.seifert_beheng.pdf_c,
@@ -637,11 +645,15 @@ function set_precipitation_velocities!(
         end
         @. ᶜwₗ = ifelse(ᶜρχ > zero_FT, ᶜwₗ / ᶜρχ, zero_FT)
         # contribution of env cloud liquid advection to htot advection
+        ᶜsgs_flux = @. zero(Yc.ρ)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(turbconv_model)),
+        ) do j
+            @inline
+            @. ᶜsgs_flux += Yc.sgsʲs.:($$j).ρa * Yc.sgsʲs.:($$j).q_lcl * ᶜwₗʲs.:($$j)
+        end
         @. ᶜρwₕhₜ =
-            (
-                Yc.ρq_lcl * ᶜwₗ -
-                Yc.sgsʲs.:(1).ρa * Yc.sgsʲs.:(1).q_lcl * ᶜwₗʲs.:(1)
-            ) * (Iₗ(thp, ᶜT⁰) + ᶜΦ + $(Kin(ᶜwₗ, ᶜu⁰)))
+            (Yc.ρq_lcl * ᶜwₗ - ᶜsgs_flux) * (Iₗ(thp, ᶜT⁰) + ᶜΦ + $(Kin(ᶜwₗ, ᶜu⁰)))
     end
 
     ###
@@ -670,7 +682,10 @@ function set_precipitation_velocities!(
         )
         @. ᶜwᵢ = ᶜρa⁰ * ᶜq_icl⁰ * ᶜw⁰
         ᶜρχ = @. max(zero(Yc.ρ), ᶜρa⁰ * ᶜq_icl⁰)
-        for j in 1:n_mass_flux_subdomains(turbconv_model)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(turbconv_model)),
+        ) do j
+            @inline
             @. ᶜwᵢʲs.:($$j) = CMNe.terminal_velocity(
                 cmc.ice,
                 cmc.Ch2022.small_ice,
@@ -682,11 +697,15 @@ function set_precipitation_velocities!(
         end
         @. ᶜwᵢ = ifelse(ᶜρχ > zero_FT, ᶜwᵢ / ᶜρχ, zero_FT)
         # contribution of env cloud ice advection to htot advection
+        ᶜsgs_flux = @. zero(Yc.ρ)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(turbconv_model)),
+        ) do j
+            @inline
+            @. ᶜsgs_flux += Yc.sgsʲs.:($$j).ρa * Yc.sgsʲs.:($$j).q_icl * ᶜwᵢʲs.:($$j)
+        end
         @. ᶜρwₕhₜ +=
-            (
-                Yc.ρq_icl * ᶜwᵢ -
-                Yc.sgsʲs.:(1).ρa * Yc.sgsʲs.:(1).q_icl * ᶜwᵢʲs.:(1)
-            ) * (Iᵢ(thp, ᶜT⁰) + ᶜΦ + $(Kin(ᶜwᵢ, ᶜu⁰)))
+            (Yc.ρq_icl * ᶜwᵢ - ᶜsgs_flux) * (Iᵢ(thp, ᶜT⁰) + ᶜΦ + $(Kin(ᶜwᵢ, ᶜu⁰)))
     end
 
     ###
@@ -716,7 +735,10 @@ function set_precipitation_velocities!(
         )
         @. ᶜwₙᵣ = ᶜρa⁰ * ᶜn_rai⁰ * ᶜw⁰
         ᶜρχ = @. max(zero(Yc.ρ), ᶜρa⁰ * ᶜn_rai⁰)
-        for j in 1:n_mass_flux_subdomains(turbconv_model)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(turbconv_model)),
+        ) do j
+            @inline
             @. ᶜwₙᵣʲs.:($$j) = getindex(
                 CM2.rain_terminal_velocity(
                     cm2p.warm_rain.seifert_beheng,
@@ -762,7 +784,10 @@ function set_precipitation_velocities!(
         )
         @. ᶜwᵣ = ᶜρa⁰ * ᶜq_rai⁰ * ᶜw⁰
         ᶜρχ = @. max(zero(Yc.ρ), ᶜρa⁰ * ᶜq_rai⁰)
-        for j in 1:n_mass_flux_subdomains(turbconv_model)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(turbconv_model)),
+        ) do j
+            @inline
             @. ᶜwᵣʲs.:($$j) = getindex(
                 CM2.rain_terminal_velocity(
                     cm2p.warm_rain.seifert_beheng,
@@ -778,11 +803,15 @@ function set_precipitation_velocities!(
         end
         @. ᶜwᵣ = ifelse(ᶜρχ > zero_FT, ᶜwᵣ / ᶜρχ, zero_FT)
         # contribution of env rain advection to qtot advection
+        ᶜsgs_flux = @. zero(Yc.ρ)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(turbconv_model)),
+        ) do j
+            @inline
+            @. ᶜsgs_flux += Yc.sgsʲs.:($$j).ρa * Yc.sgsʲs.:($$j).q_rai * ᶜwᵣʲs.:($$j)
+        end
         @. ᶜρwₕhₜ +=
-            (
-                Yc.ρq_rai * ᶜwᵣ -
-                Yc.sgsʲs.:(1).ρa * Yc.sgsʲs.:(1).q_rai * ᶜwᵣʲs.:(1)
-            ) * (Iₗ(thp, ᶜT⁰) + ᶜΦ + $(Kin(ᶜwᵣ, ᶜu⁰)))
+            (Yc.ρq_rai * ᶜwᵣ - ᶜsgs_flux) * (Iₗ(thp, ᶜT⁰) + ᶜΦ + $(Kin(ᶜwᵣ, ᶜu⁰)))
     end
 
     ###
@@ -811,7 +840,10 @@ function set_precipitation_velocities!(
         )
         @. ᶜwₛ = ᶜρa⁰ * ᶜq_sno⁰ * ᶜw⁰
         ᶜρχ = @. max(zero(Yc.ρ), ᶜρa⁰ * ᶜq_sno⁰)
-        for j in 1:n_mass_flux_subdomains(turbconv_model)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(turbconv_model)),
+        ) do j
+            @inline
             @. ᶜwₛʲs.:($$j) = CM1.terminal_velocity(
                 cm1p.precip.snow,
                 cm1p.terminal_velocity.snow,
@@ -823,11 +855,15 @@ function set_precipitation_velocities!(
         end
         @. ᶜwₛ = ifelse(ᶜρχ > zero_FT, ᶜwₛ / ᶜρχ, zero_FT)
         # contribution of env snow advection to htot advection
+        ᶜsgs_flux = @. zero(Yc.ρ)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(turbconv_model)),
+        ) do j
+            @inline
+            @. ᶜsgs_flux += Yc.sgsʲs.:($$j).ρa * Yc.sgsʲs.:($$j).q_sno * ᶜwₛʲs.:($$j)
+        end
         @. ᶜρwₕhₜ +=
-            (
-                Yc.ρq_sno * ᶜwₛ -
-                Yc.sgsʲs.:(1).ρa * Yc.sgsʲs.:(1).q_sno * ᶜwₛʲs.:(1)
-            ) * (Iᵢ(thp, ᶜT⁰) + ᶜΦ + $(Kin(ᶜwₛ, ᶜu⁰)))
+            (Yc.ρq_sno * ᶜwₛ - ᶜsgs_flux) * (Iᵢ(thp, ᶜT⁰) + ᶜΦ + $(Kin(ᶜwₛ, ᶜu⁰)))
     end
 
     # Add contributions to energy and total water advection (a column loop: the
@@ -843,7 +879,10 @@ function set_precipitation_velocities!(
         ᶜwᵣʲs,
         ᶜwₛʲs,
     ) do Yc, Yf, ᶜρwₕhₜ, ᶜwₗʲs, ᶜTʲs, ᶜΦ, ᶜwᵢʲs, ᶜwᵣʲs, ᶜwₛʲs
-        for j in 1:n_mass_flux_subdomains(turbconv_model)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(turbconv_model)),
+        ) do j
+            @inline
             ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, Yf.sgsʲs.:($j).u₃)
             @. ᶜρwₕhₜ +=
                 Yc.sgsʲs.:($$j).ρa * (
@@ -991,7 +1030,10 @@ function update_implicit_microphysics_cache!(
     ) do Yc, ᶜmp_tendency⁰, ᶜmp_tendencyʲs, ᶜρ_dq_tot_dt, ᶜρ_de_tot_dt
         @. ᶜρ_dq_tot_dt = ᶜmp_tendency⁰.dq_tot_dt * ρa⁰(Yc.ρ, Yc.sgsʲs, tm)
         @. ᶜρ_de_tot_dt = ᶜρ_dq_tot_dt * ᶜmp_tendency⁰.e_tot_hlpr
-        for j in 1:n_mass_flux_subdomains(tm)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(tm)),
+        ) do j
+            @inline
             ρdq_tot_dtʲ =
                 @inline @. lazy(Yc.sgsʲs.:($$j).ρa * ᶜmp_tendencyʲs.:($$j).dq_tot_dt)
             @. ᶜρ_dq_tot_dt += ρdq_tot_dtʲ
@@ -1141,7 +1183,10 @@ function update_implicit_1m_tendency!(
     DataLayouts.foreach_column(
         Y.c, Y.f, ᶜmp_tendency_implicitʲs, ᶜρʲs, ᶜTʲs, p.core.ᶜΦ, ᶜp,
     ) do Yc, Yf, ᶜmp_tendency_implicitʲs, ᶜρʲs, ᶜTʲs, ᶜΦ, ᶜp
-        for j in 1:n_mass_flux_subdomains(tm)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(tm)),
+        ) do j
+            @inline
             ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, Yf.sgsʲs.:($j).u₃)
             @. ᶜmp_tendency_implicitʲs.:($$j) = microphysics_tendencies_1m(
                 ᶜρʲs.:($$j),
@@ -1635,7 +1680,10 @@ function set_microphysics_tendency_cache!(
     DataLayouts.foreach_point(
         ᶜmp_tendencyʲs, Y.c, ᶜρʲs, ᶜTʲs, ᶜΦ, ᶜp,
     ) do ᶜmp_tendencyʲs, Yc, ᶜρʲs, ᶜTʲs, ᶜΦ, ᶜp
-        for j in 1:n_mass_flux_subdomains(tm)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(tm)),
+        ) do j
+            @inline
             # Point-wise evaluation of microphysics tendencies in the updraft
             @. ᶜmp_tendencyʲs.:($$j) = updraft_tendency(
                 ᶜρʲs.:($$j), ᶜTʲs.:($$j), draft_state(Yc.sgsʲs.:($$j), ᶜΦ, ᶜp), ᶜΦ,
@@ -1674,7 +1722,10 @@ function set_microphysics_tendency_cache!(
     ) do Yc, ᶜmp_tendency⁰, ᶜmp_tendencyʲs, ᶜρ_dq_tot_dt, ᶜρ_de_tot_dt
         @. ᶜρ_dq_tot_dt = ᶜmp_tendency⁰.dq_tot_dt * ρa⁰(Yc.ρ, Yc.sgsʲs, tm)
         @. ᶜρ_de_tot_dt = ᶜρ_dq_tot_dt * ᶜmp_tendency⁰.e_tot_hlpr
-        for j in 1:n_mass_flux_subdomains(tm)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(tm)),
+        ) do j
+            @inline
             @. ᶜρ_dq_tot_dt += ᶜmp_tendencyʲs.:($$j).dq_tot_dt * Yc.sgsʲs.:($$j).ρa
             @. ᶜρ_de_tot_dt +=
                 ᶜmp_tendencyʲs.:($$j).dq_tot_dt * Yc.sgsʲs.:($$j).ρa *
@@ -1763,7 +1814,10 @@ function set_updraft_microphysics_tendency_cache!(
     DataLayouts.foreach_column(
         Y.c, Y.f, ᶜmp_tendencyʲs, ᶜρʲs, ᶜTʲs, p.core.ᶜΦ, ᶜp,
     ) do Yc, Yf, ᶜmp_tendencyʲs, ᶜρʲs, ᶜTʲs, ᶜΦ, ᶜp
-        for j in 1:n_mass_flux_subdomains(tm)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(tm)),
+        ) do j
+            @inline
             ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, Yf.sgsʲs.:($j).u₃)
             @. ᶜmp_tendencyʲs.:($$j) = microphysics_tendencies_1m(
                 ᶜρʲs.:($$j),
@@ -1901,7 +1955,10 @@ function set_microphysics_tendency_cache!(
     DataLayouts.foreach_point(
         ᶜmp_tendencyʲs, Y.c, ᶜρʲs, ᶜTʲs, ᶜΦ, ᶜp,
     ) do ᶜmp_tendencyʲs, Yc, ᶜρʲs, ᶜTʲs, ᶜΦ, ᶜp
-        for j in 1:n_mass_flux_subdomains(tm)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(tm)),
+        ) do j
+            @inline
             ᶜq_tot_nonnegʲ =
                 @. lazy(thermo_q_tot_nonneg(draft_state(Yc.sgsʲs.:($$j), ᶜΦ, ᶜp)))
             # Microphysics
@@ -1923,7 +1980,10 @@ function set_microphysics_tendency_cache!(
         seasalt_mean_radius, sulfate_num,
     ) do ᶜmp_tendencyʲs, Yc, Yf, ᶜρʲs, ᶜTʲs, ᶜΦ, ᶜp, seasalt_num,
     seasalt_mean_radius, sulfate_num
-        for j in 1:n_mass_flux_subdomains(tm)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(tm)),
+        ) do j
+            @inline
             ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, Yf.sgsʲs.:($j).u₃)
             ᶜwʲ = @inline @. lazy(max(0, w_component(WVec(ᶜuʲ))))
             @. ᶜmp_tendencyʲs.:($$j).dn_lcl_dt += aerosol_activation_sources(

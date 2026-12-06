@@ -2212,7 +2212,10 @@ evaluates the draft states from them.
 )
     ᶜρa⁰ = @inline @. lazy(ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model))
     @. ᶜcloud_fraction *= draft_area(ᶜρa⁰, ᶜρ_env)
-    for j in 1:n_mass_flux_subdomains(turbconv_model)
+    MatrixFields.unrolled_foreach(
+        StaticOneTo(n_mass_flux_subdomains(turbconv_model)),
+    ) do j
+        @inline
         ᶜsgsʲ = Yc.sgsʲs.:($j)
         ᶜρʲ = drafts.ᶜρʲs.:($j)
         ᶜstateʲ = @inline @. lazy(draft_state(ᶜsgsʲ, drafts.ᶜΦ, drafts.ᶜp))

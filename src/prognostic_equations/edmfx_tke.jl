@@ -109,21 +109,28 @@ function edmfx_tke_sources!(Yₜ, Y, p)
             # Pressure-drag return-to-isotropy for every updraft, then the
             # entrainment/detrainment shear-mixing source for every updraft
             ᶜa⁰_col = @. a⁰(Yc.sgsʲs, ᶜρʲs, turbconv_model)
-            edmfx_model.nh_pressure && for j in draft_indices
-                ᶜρa_dragʲ = Yc.sgsʲs.:($j).ρa
-                ᶜa_dragʲ = @. draft_area(ᶜρa_dragʲ, ᶜρʲs.:($$j))
-                ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, Yf.sgsʲs.:($j).u₃)
-                ᶜΔw_dragʲ = @. get_physical_w(ᶜuʲ - ᶜu⁰, ᶜlg)
-                ᶜdrag_coeff = @inline @. lazy(
-                    pressure_drag_coefficient(
-                        α_d, scale_height, ᶜa_dragʲ, ᶜa⁰_col, a_min, a_max,
-                        ᶜz, z_sfc, c_R, R_max,
-                    ),
-                )
-                @. Yₜc.ρtke +=
-                    ᶜρa_dragʲ * ᶜa⁰_col * ᶜdrag_coeff * abs(ᶜΔw_dragʲ)^3
+            if edmfx_model.nh_pressure
+                MatrixFields.unrolled_foreach(draft_indices) do j
+                    @inline
+                    α_dʲ = CAP.draft_param(α_d, j)
+                    c_Rʲ = CAP.draft_param(c_R, j)
+                    R_maxʲ = CAP.draft_param(R_max, j)
+                    ᶜρa_dragʲ = Yc.sgsʲs.:($j).ρa
+                    ᶜa_dragʲ = @. draft_area(ᶜρa_dragʲ, ᶜρʲs.:($$j))
+                    ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, Yf.sgsʲs.:($j).u₃)
+                    ᶜΔw_dragʲ = @. get_physical_w(ᶜuʲ - ᶜu⁰, ᶜlg)
+                    ᶜdrag_coeff = @inline @. lazy(
+                        pressure_drag_coefficient(
+                            α_dʲ, scale_height, ᶜa_dragʲ, ᶜa⁰_col, a_min, a_max,
+                            ᶜz, z_sfc, c_Rʲ, R_maxʲ,
+                        ),
+                    )
+                    @. Yₜc.ρtke +=
+                        ᶜρa_dragʲ * ᶜa⁰_col * ᶜdrag_coeff * abs(ᶜΔw_dragʲ)^3
+                end
             end
-            for j in draft_indices
+            MatrixFields.unrolled_foreach(draft_indices) do j
+                @inline
                 ᶜρaʲ = Yc.sgsʲs.:($j).ρa
                 ᶜρʲ = ᶜρʲs.:($j)
                 ᶜaʲ = @. draft_area(ᶜρaʲ, ᶜρʲ)

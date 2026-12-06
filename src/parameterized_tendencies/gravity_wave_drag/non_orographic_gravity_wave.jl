@@ -679,7 +679,8 @@ function compute_beres_convective_heating!(Y, p, ᶜN)
         ᶜQ_conv_sum = @. zero(Yc.ρ)
         ᶜQ_conv_ic_sum = @. zero(Yc.ρ)
         ᶜρa_sum = @. zero(Yc.ρ)
-        for j in draft_indices
+        MatrixFields.unrolled_foreach(draft_indices) do j
+            @inline
             ᶜρaʲ = Yc.sgsʲs.:($j).ρa
             ᶜρʲ = ᶜρʲs.:($j)
             ᶜTʲ = ᶜTʲs.:($j)
@@ -739,16 +740,17 @@ function compute_beres_convective_heating!(Y, p, ᶜN)
         thp = CAP.thermodynamics_params(p.params)
         (; ᶜq_tot_nonnegʲs) = ᶜdraft_thermo_tuples(Y, p)
         gw_Q_conv_ic .= FT(0)
-        for j in 1:n_updrafts
-            ᶜρaʲ = Y.c.sgsʲs.:($j).ρa
-            ᶜρʲ = ᶜρʲs.:($j)
-            ᶜTʲ = ᶜTʲs.:($j)
-            ᶜuʲ = ᶜuʲs.:($j)
-            ᶜq_totʲ = ᶜq_tot_nonnegʲs.:($j)
-            ᶜq_lclʲ = Y.c.sgsʲs.:($j).q_lcl
-            ᶜq_iclʲ = Y.c.sgsʲs.:($j).q_icl
-            ᶜq_raiʲ = Y.c.sgsʲs.:($j).q_rai
-            ᶜq_snoʲ = Y.c.sgsʲs.:($j).q_sno
+        foreach_draft(Val(n_updrafts)) do val_j
+            ᶜsgsʲ = _draft_field(Y.c.sgsʲs, val_j)
+            ᶜρaʲ = ᶜsgsʲ.ρa
+            ᶜρʲ = _draft_field(ᶜρʲs, val_j)
+            ᶜTʲ = _draft_field(ᶜTʲs, val_j)
+            ᶜuʲ = _draft_field(ᶜuʲs, val_j)
+            ᶜq_totʲ = _draft_field(ᶜq_tot_nonnegʲs, val_j)
+            ᶜq_lclʲ = ᶜsgsʲ.q_lcl
+            ᶜq_iclʲ = ᶜsgsʲ.q_icl
+            ᶜq_raiʲ = ᶜsgsʲ.q_rai
+            ᶜq_snoʲ = ᶜsgsʲ.q_sno
             # physical draft vertical velocity [m/s] for the velocity-dependent autoconversion
             ᶜwʲ_air = @. lazy(w_component(WVec(ᶜuʲ)))
             @. gw_Q_conv_ic += ifelse(

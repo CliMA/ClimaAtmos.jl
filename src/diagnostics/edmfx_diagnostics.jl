@@ -2,6 +2,16 @@
 
 # EDMFX diagnostics
 
+# Compile-time unrolled sum over `1:N` prognostic updrafts so `N = 1` returns
+# `f(Val(1))` with zero wrapper overhead and `N > 1` avoids dynamic `Val(j)`
+# dispatch (0 B CPU allocations).
+@inline _sum_over_drafts(f::F, ::Val{1}) where {F} = f(Val(1))
+@inline function _sum_over_drafts(f::F, ::Val{N}) where {F, N}
+    prev = _sum_over_drafts(f, Val(N - 1))
+    curr = f(Val(N))
+    return @. lazy(prev + curr)
+end
+
 ###
 # Updraft area fraction (3d)
 ###
@@ -9,15 +19,20 @@ compute_arup(state, cache, time) =
     compute_arup(state, cache, time, cache.atmos.turbconv_model)
 compute_arup(_, _, _, turbconv_model) = error_diagnostic_variable("arup", turbconv_model)
 
-function compute_arup(state, cache, _, ::PrognosticEDMFX)
-    ᶜρaʲ = (state.c.sgsʲs.:1).ρa
-    ᶜρʲ = cache.precomputed.ᶜρʲs.:1
+@inline function _compute_arup_draft(state, cache, ::Val{j}) where {j}
+    ᶜρaʲ = getproperty(state.c.sgsʲs, j).ρa
+    ᶜρʲ = getproperty(cache.precomputed.ᶜρʲs, j)
     return @. lazy(draft_area(ᶜρaʲ, ᶜρʲ))
+end
+
+function compute_arup(state, cache, _, tm::PrognosticEDMFX)
+    n = n_prognostic_mass_flux_subdomains(tm)
+    return _sum_over_drafts(Vj -> _compute_arup_draft(state, cache, Vj), Val(n))
 end
 
 add_diagnostic_variable!(short_name = "arup", units = "",
     long_name = "Updraft Area Fraction",
-    comments = "Area fraction of the first updraft",
+    comments = "Total updraft area fraction summed across all prognostic updrafts",
     compute = compute_arup,
 )
 
@@ -210,8 +225,8 @@ compute_cdncup(state, _, _, ::NonEquilibriumMicrophysics2M, ::PrognosticEDMFX) =
 add_diagnostic_variable!(short_name = "cdncup", units = "kg^-1",
     long_name = "Updraft Number Mixing Ratio of Cloud Liquid Water",
     comments = """
-    This is calculated as the number of cloud water droplets in the updraft divided by
-    the mass of air (including the water in all phases) in the updraft.
+    This is calculated as the number of cloud water droplets in the first updraft divided by
+    the mass of air (including the water in all phases) in the first updraft.
     """,
     compute = compute_cdncup,
 )
@@ -258,7 +273,10 @@ function compute_prup(state, cache, _,
     (; ᶜmp_tendencyʲs) = cache.precomputed
     ᶜρ_dq_tot_dtʲs = cache.scratch.ᶜtemp_scalar
     @. ᶜρ_dq_tot_dtʲs = 0
-    for j in 1:n_mass_flux_subdomains(turbconv_model)
+    MatrixFields.unrolled_foreach(
+        StaticOneTo(n_mass_flux_subdomains(turbconv_model)),
+    ) do j
+        @inline
         @. ᶜρ_dq_tot_dtʲs +=
             state.c.sgsʲs.:($$j).ρa * ᶜmp_tendencyʲs.:($$j).dq_tot_dt
     end
@@ -317,8 +335,8 @@ compute_ncraup(state, _, _, ::NonEquilibriumMicrophysics2M, ::PrognosticEDMFX) =
 add_diagnostic_variable!(short_name = "ncraup", units = "kg^-1",
     long_name = "Updraft Number Mixing Ratio of Rain",
     comments = """
-    This is calculated as the number of raindrops in the updraft divided by
-    the mass of air (including the water in all phases) in the updraft.
+    This is calculated as the number of raindrops in the first updraft divided by
+    the mass of air (including the water in all phases) in the first updraft.
     """,
     compute = compute_ncraup,
 )
@@ -1000,3 +1018,125 @@ add_diagnostic_variable!(
     comments = "Concentration of passive gas tracer A in the first updraft",
     compute = compute_q_gas_Aup,
 )
+
+###
+# Per-draft (`j ∈ {1, 2}`) updraft state diagnostics, registered with `…up1` /
+# `…up2` suffixes so that `PrognosticEDMFX{N}` runs can diagnose each updraft
+# alongside the unsuffixed variables. Requesting draft `j > N` raises a
+# diagnostic error.
+###
+@inline function _require_updraft_index(
+    short_name::String,
+    tm::PrognosticEDMFX,
+    ::Val{j},
+) where {j}
+    n = n_prognostic_mass_flux_subdomains(tm)
+    j <= n || error_diagnostic_variable(
+        "$short_name requires updraft_number >= $j (got $n)",
+    )
+    return nothing
+end
+
+@inline _updraft_q_lcl(
+    state, cache, ::EquilibriumMicrophysics0M, Vj::Val{j},
+) where {j} = ᶜdraft_thermo_fields(state, cache, Vj).ᶜq_liqʲ
+@inline _updraft_q_lcl(state, _, ::NonEquilibriumMicrophysics, ::Val{j}) where {j} =
+    _draft_field(state.c.sgsʲs, Val(j)).q_lcl
+@inline _updraft_q_icl(
+    state, cache, ::EquilibriumMicrophysics0M, Vj::Val{j},
+) where {j} = ᶜdraft_thermo_fields(state, cache, Vj).ᶜq_iceʲ
+@inline _updraft_q_icl(state, _, ::NonEquilibriumMicrophysics, ::Val{j}) where {j} =
+    _draft_field(state.c.sgsʲs, Val(j)).q_icl
+
+function _register_per_draft_diagnostics!(::Val{j}) where {j}
+    Vj = Val(j)
+    arup_name = "arup$j"
+    waup_name = "waup$j"
+    taup_name = "taup$j"
+    husup_name = "husup$j"
+    clwup_name = "clwup$j"
+    cliup_name = "cliup$j"
+    add_diagnostic_variable!(
+        short_name = arup_name,
+        units = "",
+        long_name = "Updraft $j Area Fraction",
+        comments = "Area fraction aʲ of updraft $j.",
+        compute = (state, cache, _) -> begin
+            tm = cache.atmos.turbconv_model
+            tm isa PrognosticEDMFX || error_diagnostic_variable(arup_name, tm)
+            _require_updraft_index(arup_name, tm, Vj)
+            _compute_arup_draft(state, cache, Vj)
+        end,
+    )
+    add_diagnostic_variable!(
+        short_name = waup_name,
+        units = "m s^-1",
+        long_name = "Updraft $j Upward Air Velocity",
+        comments = "Vertical wind component wʲ of updraft $j.",
+        compute = (state, cache, _) -> begin
+            tm = cache.atmos.turbconv_model
+            tm isa PrognosticEDMFX || error_diagnostic_variable(waup_name, tm)
+            _require_updraft_index(waup_name, tm, Vj)
+            ᶜuʲ = ᶜdraft_velocity(state.c.uₕ, _draft_field(state.f.sgsʲs, Vj).u₃)
+            @. lazy(w_component(WVec($ᶜuʲ)))
+        end,
+    )
+    add_diagnostic_variable!(
+        short_name = taup_name,
+        units = "K",
+        long_name = "Updraft $j Air Temperature",
+        comments = "Temperature Tʲ of updraft $j.",
+        compute = (state, cache, _) -> begin
+            tm = cache.atmos.turbconv_model
+            tm isa PrognosticEDMFX || error_diagnostic_variable(taup_name, tm)
+            _require_updraft_index(taup_name, tm, Vj)
+            _draft_field(cache.precomputed.ᶜTʲs, Vj)
+        end,
+    )
+    add_diagnostic_variable!(
+        short_name = husup_name,
+        units = "kg kg^-1",
+        long_name = "Updraft $j Total Specific Humidity",
+        comments = "Total specific humidity q_totʲ of updraft $j.",
+        compute = (state, cache, _) -> begin
+            mp = cache.atmos.microphysics_model
+            tm = cache.atmos.turbconv_model
+            (mp isa MoistMicrophysics && tm isa PrognosticEDMFX) ||
+                error_diagnostic_variable(husup_name, (mp, tm))
+            _require_updraft_index(husup_name, tm, Vj)
+            ᶜdraft_thermo_fields(state, cache, Vj).ᶜq_tot_nonnegʲ
+        end,
+    )
+    add_diagnostic_variable!(
+        short_name = clwup_name,
+        units = "kg kg^-1",
+        long_name = "Updraft $j Cloud Liquid Specific Humidity",
+        comments = "Cloud liquid specific humidity q_liqʲ of updraft $j.",
+        compute = (state, cache, _) -> begin
+            mp = cache.atmos.microphysics_model
+            tm = cache.atmos.turbconv_model
+            (mp isa MoistMicrophysics && tm isa PrognosticEDMFX) ||
+                error_diagnostic_variable(clwup_name, (mp, tm))
+            _require_updraft_index(clwup_name, tm, Vj)
+            _updraft_q_lcl(state, cache, mp, Vj)
+        end,
+    )
+    add_diagnostic_variable!(
+        short_name = cliup_name,
+        units = "kg kg^-1",
+        long_name = "Updraft $j Cloud Ice Specific Humidity",
+        comments = "Cloud ice specific humidity q_iceʲ of updraft $j.",
+        compute = (state, cache, _) -> begin
+            mp = cache.atmos.microphysics_model
+            tm = cache.atmos.turbconv_model
+            (mp isa MoistMicrophysics && tm isa PrognosticEDMFX) ||
+                error_diagnostic_variable(cliup_name, (mp, tm))
+            _require_updraft_index(cliup_name, tm, Vj)
+            _updraft_q_icl(state, cache, mp, Vj)
+        end,
+    )
+    return nothing
+end
+
+_register_per_draft_diagnostics!(Val(1))
+_register_per_draft_diagnostics!(Val(2))

@@ -224,6 +224,10 @@ function temporary_quantities(
             NTuple{n_mass_flux_subdomains(atmos.turbconv_model), CT12{FT}},
             face_space,
         ), # ᶠω¹²ʲs
+        ᶠtemp_sgsʲs =
+        atmos.turbconv_model isa PrognosticEDMFX &&
+        n_mass_flux_subdomains(atmos.turbconv_model) > 1 ?
+        similar(Y.f.sgsʲs) : nothing, # stage-entering Y.f.sgsʲs snapshot in predict_sgs_u₃!
         ᶜtemp_C123s = Fields.Field(
             NTuple{n_mass_flux_subdomains(atmos.turbconv_model), C123{FT}},
             center_space,

@@ -57,14 +57,25 @@ are the grid mean minus the drafts (`specific_env_value`, `specific_env_mse`).
     c, h_tot, K, Φ, p, turbconv_model, thermo_params, T_min_sgs,
 )
     ρa⁰_val = ρa⁰(c.ρ, c.sgsʲs, turbconv_model)
-    χ⁰(name) = specific_env_value(
-        name, MatrixFields.get_field(c, get_ρχ_name(name)), c.ρ, c.sgsʲs, ρa⁰_val,
-        turbconv_model,
+    q_lcl = specific_env_value(
+        @name(q_lcl), c.ρq_lcl, c.ρ, c.sgsʲs, ρa⁰_val, turbconv_model,
     )
-    q_liq = max(0, χ⁰(@name(q_lcl))) + max(0, χ⁰(@name(q_rai)))
-    q_ice = max(0, χ⁰(@name(q_icl))) + max(0, χ⁰(@name(q_sno)))
+    q_rai = specific_env_value(
+        @name(q_rai), c.ρq_rai, c.ρ, c.sgsʲs, ρa⁰_val, turbconv_model,
+    )
+    q_icl = specific_env_value(
+        @name(q_icl), c.ρq_icl, c.ρ, c.sgsʲs, ρa⁰_val, turbconv_model,
+    )
+    q_sno = specific_env_value(
+        @name(q_sno), c.ρq_sno, c.ρ, c.sgsʲs, ρa⁰_val, turbconv_model,
+    )
+    q_tot = specific_env_value(
+        @name(q_tot), c.ρq_tot, c.ρ, c.sgsʲs, ρa⁰_val, turbconv_model,
+    )
+    q_liq = max(0, q_lcl) + max(0, q_rai)
+    q_ice = max(0, q_icl) + max(0, q_sno)
     # Clamp q_tot ≥ q_cond to ensure non-negative vapor (q_vap = q_tot - q_cond)
-    q_tot_nonneg = max(q_liq + q_ice, χ⁰(@name(q_tot)))
+    q_tot_nonneg = max(q_liq + q_ice, q_tot)
     h = specific_env_mse(c.ρ, c.sgsʲs, h_tot, K, ρa⁰_val, turbconv_model) - Φ
     T = max(
         T_min_sgs,
@@ -263,9 +274,10 @@ end
 Return a lazy center field of the thermodynamic state of EDMFX draft `j`
 (`draft_thermo_state`), from `Y.c.sgsʲs.:(j)` and the precomputed grid-mean `ᶜp`.
 """
-function ᶜdraft_thermo_state(Y, p, j)
+ᶜdraft_thermo_state(Y, p, j::Integer) = ᶜdraft_thermo_state(Y, p, Val(Int(j)))
+function ᶜdraft_thermo_state(Y, p, val_j::Val{J}) where {J}
     draft_state = draft_thermo_state_function(p)
-    ᶜsgsʲ = Y.c.sgsʲs.:($j)
+    ᶜsgsʲ = _draft_field(Y.c.sgsʲs, val_j)
     return @. lazy(draft_state(ᶜsgsʲ, p.core.ᶜΦ, p.precomputed.ᶜp))
 end
 
@@ -291,10 +303,11 @@ fields of the humidities, evaluated pointwise (`ᶜdraft_thermo_state`). The dra
 temperature and density stay cached (`ᶜTʲs`, `ᶜρʲs`): their readers run in the
 heaviest kernels.
 """
-function ᶜdraft_thermo_fields(Y, p, j)
-    ᶜstateʲ = ᶜdraft_thermo_state(Y, p, j)
+ᶜdraft_thermo_fields(Y, p, j::Integer) = ᶜdraft_thermo_fields(Y, p, Val(Int(j)))
+function ᶜdraft_thermo_fields(Y, p, val_j::Val{J}) where {J}
+    ᶜstateʲ = ᶜdraft_thermo_state(Y, p, val_j)
     return (;
-        ᶜTʲ = p.precomputed.ᶜTʲs.:($j),
+        ᶜTʲ = _draft_field(p.precomputed.ᶜTʲs, val_j),
         ᶜq_tot_nonnegʲ = (@. lazy(thermo_q_tot_nonneg(ᶜstateʲ))),
         ᶜq_liqʲ = (@. lazy(thermo_q_liq(ᶜstateʲ))),
         ᶜq_iceʲ = (@. lazy(thermo_q_ice(ᶜstateʲ))),
@@ -311,7 +324,7 @@ draft state from their own inputs (`draft_thermo_state_function`).
 """
 function ᶜdraft_thermo_tuples(Y, p)
     n_val = Val(n_mass_flux_subdomains(p.atmos.turbconv_model))
-    drafts = ntuple(j -> ᶜdraft_thermo_fields(Y, p, j), n_val)
+    drafts = ntuple(j -> ᶜdraft_thermo_fields(Y, p, Val(j)), n_val)
     return (;
         ᶜTʲs = map(draft -> draft.ᶜTʲ, drafts),
         ᶜq_tot_nonnegʲs = map(draft -> draft.ᶜq_tot_nonnegʲ, drafts),
@@ -403,7 +416,8 @@ NVTX.@annotate function set_prognostic_edmf_nonequilibrium_quantities!(Y, p, ᶠ
             grid_mean..., Yc, Yf.u₃, ᶠuₕ³, ᶜΦ, mm, thermo_params, T_min_sgs,
         )
         (_, _, ᶜK, _, _, _, _, ᶜh_tot, ᶜp) = grid_mean
-        for (ᶜTʲ, ᶜρʲ, ᶜsgsʲ) in drafts
+        MatrixFields.unrolled_foreach(drafts) do (ᶜTʲ, ᶜρʲ, ᶜsgsʲ)
+            @inline
             set_draft_temperature_and_density!(
                 ᶜTʲ, ᶜρʲ, ᶜsgsʲ, ᶜΦ, ᶜp, mm, thermo_params, T_min_sgs,
             )
@@ -435,7 +449,8 @@ NVTX.@annotate function set_prognostic_edmf_precomputed_quantities_draft!(Y, p)
         (ᶜTʲs.:($j), ᶜρʲs.:($j), Y.c.sgsʲs.:($j))
     end
     DataLayouts.foreach_column(drafts, p.core.ᶜΦ, ᶜp) do drafts, ᶜΦ, ᶜp
-        for (ᶜTʲ, ᶜρʲ, ᶜsgsʲ) in drafts
+        MatrixFields.unrolled_foreach(drafts) do (ᶜTʲ, ᶜρʲ, ᶜsgsʲ)
+            @inline
             set_draft_temperature_and_density!(
                 ᶜTʲ, ᶜρʲ, ᶜsgsʲ, ᶜΦ, ᶜp, mm, thermo_params, T_min_sgs,
             )
@@ -642,36 +657,44 @@ NVTX.@annotate function set_prognostic_edmf_draft_closures!(Y, p)
     scale_height = CAP.R_d(params) * CAP.T_surf_ref(params) / CAP.grav(params)
     a_min = CAP.min_area(turbconv_params)
     a_max = CAP.max_area(turbconv_params)
-    c_R = CAP.pressure_drag_plume_radius_slope(turbconv_params)
-    R_max = CAP.pressure_drag_plume_radius_max(turbconv_params)
+    c_R_all = CAP.pressure_drag_plume_radius_slope(turbconv_params)
+    R_max_all = CAP.pressure_drag_plume_radius_max(turbconv_params)
+    entr_inv_length_all = CAP.entr_inv_length(turbconv_params)
+    entr_coeff_all = CAP.entr_coeff(turbconv_params)
 
     entr_model = p.atmos.edmfx_model.entr_model
     zero_FT = FT(0)
-    drafts = unrolled_map(StaticOneTo(n)) do j
-        @inline
-        (
-            ᶜentr_vel_scaleʲs.:($j), ᶜentr_nonvel_rateʲs.:($j), ᶜturb_entrʲs.:($j),
-            ᶜρ_diffʲs.:($j), Y.c.sgsʲs.:($j), Y.f.sgsʲs.:($j).u₃, ᶜρʲs.:($j),
-            ᶜTʲs.:($j),
-        )
-    end
     # The entrainment velocity scale, non-velocity entrainment rate, and
-    # turbulent entrainment of each draft in one fused column loop.
-    DataLayouts.foreach_column(
-        drafts, Y.c, ᶜz, z_sfc, ᶜp, ᶜlg, ᶜgradᵥ_ᶠΦ, p.core.ᶜΦ, ᶜT⁰, ᶜq_tot_nonneg⁰,
-        ᶜq_liq⁰, ᶜq_ice⁰, ᶜtke, ᶜρ_ref_excess,
-    ) do drafts, Yc, ᶜz, z_sfc, ᶜp, ᶜlg, ᶜgradᵥ_ᶠΦ, ᶜΦ, ᶜT⁰, ᶜq_tot_nonneg⁰,
-    ᶜq_liq⁰, ᶜq_ice⁰, ᶜtke, ᶜρ_ref_excess
-        for (
-                ᶜentr_vel_scaleʲ,
-                ᶜentr_nonvel_rateʲ,
-                ᶜturb_entrʲ,
-                ᶜρ_diffʲ,
-                ᶜsgsʲ,
-                ᶠu₃ʲ,
-                ᶜρʲ,
-                ᶜTʲ,
-            ) in drafts
+    # turbulent entrainment of each draft, in one column loop per draft, which
+    # keeps the loop arguments and the GPU register use independent of the
+    # number of drafts. Per-draft parameters (`CAP.draft_param`) are selected
+    # on the host.
+    foreach_draft(turbconv_model) do val_j
+        j = _val_int(val_j)
+        entr_inv_lengthʲ = CAP.draft_param(entr_inv_length_all, j)
+        entr_coeffʲ = CAP.draft_param(entr_coeff_all, j)
+        c_R = CAP.draft_param(c_R_all, j)
+        R_max = CAP.draft_param(R_max_all, j)
+        draft_out = (
+            _draft_field(ᶜentr_vel_scaleʲs, val_j),
+            _draft_field(ᶜentr_nonvel_rateʲs, val_j),
+            _draft_field(ᶜturb_entrʲs, val_j),
+            _draft_field(ᶜρ_diffʲs, val_j),
+        )
+        draft_in = (
+            _draft_field(Y.c.sgsʲs, val_j),
+            _draft_field(Y.f.sgsʲs, val_j).u₃,
+            _draft_field(ᶜρʲs, val_j),
+            _draft_field(ᶜTʲs, val_j),
+        )
+        DataLayouts.foreach_column(
+            draft_out, draft_in, Y.c, ᶜz, z_sfc, ᶜp, ᶜlg, ᶜgradᵥ_ᶠΦ, p.core.ᶜΦ,
+            ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜtke, ᶜρ_ref_excess,
+        ) do draft_out, draft_in, Yc, ᶜz, z_sfc, ᶜp, ᶜlg, ᶜgradᵥ_ᶠΦ, ᶜΦ,
+        ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜtke, ᶜρ_ref_excess
+            (ᶜentr_vel_scaleʲ, ᶜentr_nonvel_rateʲ, ᶜturb_entrʲ, ᶜρ_diffʲ) =
+                draft_out
+            (ᶜsgsʲ, ᶠu₃ʲ, ᶜρʲ, ᶜTʲ) = draft_in
 
             # The draft state, which the relative humidities below read
             ᶜstateʲ = @. draft_state(ᶜsgsʲ, ᶜΦ, ᶜp)
@@ -713,6 +736,8 @@ NVTX.@annotate function set_prognostic_edmf_draft_closures!(Y, p)
                 zero_FT,
                 max(ᶜtke, 0),
                 entr_model,
+                entr_inv_lengthʲ,
+                entr_coeffʲ,
             )
             @. ᶜentr_nonvel_rateʲ = entrainment_nonvel_rate(
                 turbconv_params,

@@ -190,7 +190,7 @@ compute_entrainment(ᶜentr_vel_scale, ᶜentr_nonvel_rate, ᶜwʲ) =
     entrainment_velocity_scale(
         thermo_params, turbconv_params, ᶜz, z_sfc, ᶜp, ᶜρ,
         ᶜaʲ, ᶜwʲ, ᶜRHʲ, ᶜbuoyʲ, ᶜw⁰, ᶜRH⁰ʲ, ᶜbuoy⁰, ᶜtke,
-        model_option::AbstractEntrainmentModel,
+        model_option::AbstractEntrainmentModel, [entr_inv_length, entr_coeff],
     )
 
 Velocity-scaling prefactor [1/m] for the model-specific entrainment rate.
@@ -236,6 +236,9 @@ All state arguments are cell-centered.
   - `ᶜbuoy⁰`: Environment buoyancy [m/s²].
   - `ᶜtke`: Turbulent kinetic energy [m²/s²].
   - `model_option`: Entrainment model dispatch tag.
+  - `entr_inv_length`, `entr_coeff`: `InvZEntrainment` coefficients of the
+    updraft, which default to the values of the first updraft
+    (`CAP.draft_param(..., 1)`); `PiGroupsEntrainment` ignores them.
 
 # Returns
 
@@ -257,6 +260,8 @@ function entrainment_velocity_scale(
     ᶜbuoy⁰,
     ᶜtke,
     ::PiGroupsEntrainment,
+    _ = nothing,
+    _ = nothing,
 )
     FT = eltype(thermo_params)
 
@@ -313,10 +318,10 @@ function entrainment_velocity_scale(
     ᶜbuoy⁰,
     ᶜtke,
     ::InvZEntrainment,
+    entr_inv_length = CAP.draft_param(CAP.entr_inv_length(turbconv_params), 1),
+    entr_coeff = CAP.draft_param(CAP.entr_coeff(turbconv_params), 1),
 )
     FT = eltype(thermo_params)
-    entr_inv_length = CAP.entr_inv_length(turbconv_params)
-    entr_coeff = CAP.entr_coeff(turbconv_params)
 
     elev_above_sfc = ᶜz - z_sfc
     # If elevation above surface is not positive, terms like 1/elev_above_sfc
@@ -745,7 +750,10 @@ function edmfx_entr_detr_tendency!(Yₜ, Y, p, t, turbconv_model::PrognosticEDMF
             @inline
             Base.materialize(ᶜspecific_env_value(χ_name, Yc, ᶜρa⁰, turbconv_model))
         end
-        for j in 1:n_mass_flux_subdomains(turbconv_model)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(turbconv_model)),
+        ) do j
+            @inline
             ᶜsgsʲ = Yc.sgsʲs.:($j)
             ᶜsgsʲₜ = Yₜc.sgsʲs.:($j)
             ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, Yf.sgsʲs.:($j).u₃)

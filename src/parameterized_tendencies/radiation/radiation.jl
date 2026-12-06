@@ -605,7 +605,8 @@ function radiation_tendency!(Yₜ, Y, p, t, ::RRTMGPI.AbstractRRTMGPMode)
     ) do Yₜc, ᶠradiation_flux, drafts
         ᶜdiv_flux = @. ᶜdivᵥ(ᶠradiation_flux)
         @. Yₜc.ρe_tot -= ᶜdiv_flux
-        for (ᶜρʲ, ᶜmseʲₜ) in drafts
+        MatrixFields.unrolled_foreach(drafts) do (ᶜρʲ, ᶜmseʲₜ)
+            @inline
             @. ᶜmseʲₜ -= ᶜdiv_flux / ᶜρʲ
         end
     end
@@ -738,9 +739,10 @@ function radiation_tendency!(Yₜ, Y, p, t, radiation_mode::RadiationDYCOMS)
     @. Yₜ.c.ρe_tot -= ᶜdivᵥ(ᶠradiation_flux)
     if turbconv_model isa PrognosticEDMFX
         (; ᶜρʲs) = p.precomputed
-        n = n_mass_flux_subdomains(turbconv_model)
-        for j in 1:n
-            @. Yₜ.c.sgsʲs.:($$j).mse -= ᶜdivᵥ(ᶠradiation_flux) / ᶜρʲs.:($$j)
+        foreach_draft(turbconv_model) do val_j
+            ᶜmseₜʲ = _draft_field(Yₜ.c.sgsʲs, val_j).mse
+            ᶜρʲ = _draft_field(ᶜρʲs, val_j)
+            @. ᶜmseₜʲ -= ᶜdivᵥ(ᶠradiation_flux) / ᶜρʲ
         end
     end
 
@@ -862,10 +864,10 @@ function radiation_tendency!(Yₜ, Y, p, t, radiation_mode::RadiationISDAC)
     (; turbconv_model) = p.atmos
     if turbconv_model isa PrognosticEDMFX
         (; ᶜρʲs) = p.precomputed
-        n = n_mass_flux_subdomains(turbconv_model)
-        for j in 1:n
-            @. Yₜ.c.sgsʲs.:($$j).mse -=
-                ᶜdivᵥ(Geometry.WVector(radiation_flux)) / ᶜρʲs.:($$j)
+        foreach_draft(turbconv_model) do val_j
+            ᶜmseₜʲ = _draft_field(Yₜ.c.sgsʲs, val_j).mse
+            ᶜρʲ = _draft_field(ᶜρʲs, val_j)
+            @. ᶜmseₜʲ -= ᶜdivᵥ(Geometry.WVector(radiation_flux)) / ᶜρʲ
         end
     end
 

@@ -56,26 +56,31 @@ function implicit_microphysics_jacobian_blocks(Y, atmos)
     gs_blocks =
         MatrixFields.has_field(Y, gs_qt_name) ?
         zero_diagonal_blocks(Y, gs_mass_names, (gs_qt_name,)) : ()
-    sgs_qt_name = @name(c.sgsʲs.:(1).q_tot)
     atmos.turbconv_model isa PrognosticEDMFX &&
-    MatrixFields.has_field(Y, sgs_qt_name) || return gs_blocks
-    sgs_mass_names =
-        unrolled_map(sgs_state_name, sedimenting_sgs_mass_names(Y))
-    gs_names_with_updraft = unrolled_filter(
-        name -> MatrixFields.has_field(Y, get_χʲ_name_from_ρχ_name(name)),
-        gs_mass_names,
-    )
-    return (
-        gs_blocks...,
-        zero_diagonal_blocks(Y, sgs_mass_names, (sgs_qt_name,))...,
-        zero_diagonal_blocks(
-            Y,
-            gs_names_with_updraft,
-            (sgs_qt_name, sgs_mass_names...);
-            exclude = (gs_name, sgs_name) ->
-                sgs_name === get_χʲ_name_from_ρχ_name(gs_name),
-        )...,
-    )
+    MatrixFields.has_field(Y, @name(c.sgsʲs.:(1).q_tot)) || return gs_blocks
+    n_sgs = n_mass_flux_subdomains(atmos.turbconv_model)
+    sed_sgs = sedimenting_sgs_mass_names(Y)
+    per_draft = unrolled_map(StaticOneTo(n_sgs)) do j
+        @inline
+        vj = Val(j)
+        sgs_qt_name = sgs_state_name(@name(q_tot), vj)
+        sgs_mass_names = unrolled_map(nm -> sgs_state_name(nm, vj), sed_sgs)
+        gs_names_with_updraft = unrolled_filter(
+            name -> MatrixFields.has_field(Y, get_χʲ_name_from_ρχ_name(name, vj)),
+            gs_mass_names,
+        )
+        return (
+            zero_diagonal_blocks(Y, sgs_mass_names, (sgs_qt_name,))...,
+            zero_diagonal_blocks(
+                Y,
+                gs_names_with_updraft,
+                (sgs_qt_name, sgs_mass_names...);
+                exclude = (gs_name, sgs_name) ->
+                    sgs_name === get_χʲ_name_from_ρχ_name(gs_name, vj),
+            )...,
+        )
+    end
+    return (gs_blocks..., _flatten_tuples(per_draft)...)
 end
 
 """
@@ -114,9 +119,9 @@ of the fixed-`(ρ, ρe_tot, ρq_tot)` saturation point):
 
 Under `PrognosticEDMFX`, the grid-mean tendency `ρa⁰ S⁰(q⁰) + Σⱼ ρaʲ Sʲ(qʲ)`
 with `q⁰ = (ρq − Σⱼ ρaʲ qʲ) / ρa⁰` also couples each grid-mean condensate row
-to the updraft column via `∂Yₜ_ρq / ∂qʲ = ρaʲ (rʲ − r⁰)`, accumulated into
-`(c.ρq_x, c.sgsʲs.:(1).q_x)` so a stiff updraft rate `rʲ` with inactive
-environment `r⁰ = 0` maps `Δρq_x = ρa¹ Δq_x¹` without perturbing `q_x⁰`.
+to every updraft column `j ∈ 1:n` via `∂Yₜ_ρq / ∂qʲ = ρaʲ (rʲ − r⁰)`, accumulated
+into `(c.ρq_x, c.sgsʲs.:(j).q_x)` so a stiff updraft rate `rʲ` with inactive
+environment `r⁰ = 0` maps `Δρq_x = ρaʲ Δq_xʲ` without perturbing `q_x⁰`.
 
 Preconditioner caveats, intentional:
 
@@ -174,19 +179,20 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
     is_edmf = p.atmos.turbconv_model isa PrognosticEDMFX
     has_sgs_mf = is_edmf && p.atmos.edmfx_model.sgs_mass_flux
     if is_edmf && !has_sgs_mf
-        MatrixFields.unrolled_foreach((
-            (has_cond, @name(c.ρq_lcl), @name(c.sgsʲs.:(1).q_lcl)),
-            (has_subl, @name(c.ρq_icl), @name(c.sgsʲs.:(1).q_icl)),
-            (has_evap, @name(c.ρq_rai), @name(c.sgsʲs.:(1).q_rai)),
-            (has_subl_sno, @name(c.ρq_sno), @name(c.sgsʲs.:(1).q_sno)),
-        )) do (active, gs_n, sgs_n)
-            if !active &&
-               MatrixFields.has_field(Y, gs_n) &&
-               MatrixFields.has_field(Y, sgs_n)
-                off_b = matrix[gs_n, sgs_n]
-                @. off_b = TridiagonalMatrixRow(z_FT, z_FT, z_FT)
+        foreach_draft(p.atmos.turbconv_model) do vj
+            MatrixFields.unrolled_foreach((
+                (has_cond, @name(c.ρq_lcl), sgs_state_name(@name(q_lcl), vj)),
+                (has_subl, @name(c.ρq_icl), sgs_state_name(@name(q_icl), vj)),
+                (has_evap, @name(c.ρq_rai), sgs_state_name(@name(q_rai), vj)),
+                (has_subl_sno, @name(c.ρq_sno), sgs_state_name(@name(q_sno), vj)),
+            )) do (active, gs_n, sgs_n)
+                if !active &&
+                   MatrixFields.has_field(Y, gs_n) &&
+                   MatrixFields.has_field(Y, sgs_n)
+                    off_b = matrix[gs_n, sgs_n]
+                    @. off_b = TridiagonalMatrixRow(z_FT, z_FT, z_FT)
+                end
             end
-            return nothing
         end
     end
     gs_qt_name = @name(c.ρq_tot)
@@ -205,30 +211,29 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
             return nothing
         end
     end
-    sgs_mass_names =
-        is_edmf ? unrolled_map(sgs_state_name, sedimenting_sgs_mass_names(Y)) :
-        ()
-    sgs_qt_name = @name(c.sgsʲs.:(1).q_tot)
-    has_sgs_qt = is_edmf && MatrixFields.has_field(Y, sgs_qt_name)
-    if has_sgs_qt && !isempty(sgs_mass_names)
-        MatrixFields.unrolled_foreach((
-            (has_cond, @name(c.ρq_lcl), @name(c.sgsʲs.:(1).q_lcl)),
-            (has_subl, @name(c.ρq_icl), @name(c.sgsʲs.:(1).q_icl)),
-            (has_evap, @name(c.ρq_rai), @name(c.sgsʲs.:(1).q_rai)),
-            (has_subl_sno, @name(c.ρq_sno), @name(c.sgsʲs.:(1).q_sno)),
-        )) do (active, gs_n, sgs_n)
-            if !active && MatrixFields.has_field(Y, sgs_n)
-                @. matrix[sgs_n, sgs_qt_name] = DiagonalMatrixRow(z_FT)
-                if MatrixFields.has_field(Y, gs_n)
-                    @. matrix[gs_n, sgs_qt_name] = DiagonalMatrixRow(z_FT)
-                    MatrixFields.unrolled_foreach(sgs_mass_names) do col_n
-                        col_n === sgs_n && return nothing
-                        @. matrix[gs_n, col_n] = DiagonalMatrixRow(z_FT)
-                        return nothing
+    sed_sgs_local = is_edmf ? sedimenting_sgs_mass_names(Y) : ()
+    has_sgs_qt = is_edmf && MatrixFields.has_field(Y, @name(c.sgsʲs.:(1).q_tot))
+    if has_sgs_qt && !isempty(sed_sgs_local)
+        foreach_draft(p.atmos.turbconv_model) do vj
+            sgs_qt_name = sgs_state_name(@name(q_tot), vj)
+            sgs_mass_names = unrolled_map(nm -> sgs_state_name(nm, vj), sed_sgs_local)
+            MatrixFields.unrolled_foreach((
+                (has_cond, @name(c.ρq_lcl), sgs_state_name(@name(q_lcl), vj)),
+                (has_subl, @name(c.ρq_icl), sgs_state_name(@name(q_icl), vj)),
+                (has_evap, @name(c.ρq_rai), sgs_state_name(@name(q_rai), vj)),
+                (has_subl_sno, @name(c.ρq_sno), sgs_state_name(@name(q_sno), vj)),
+            )) do (active, gs_n, sgs_n)
+                if !active && MatrixFields.has_field(Y, sgs_n)
+                    @. matrix[sgs_n, sgs_qt_name] = DiagonalMatrixRow(z_FT)
+                    if MatrixFields.has_field(Y, gs_n)
+                        @. matrix[gs_n, sgs_qt_name] = DiagonalMatrixRow(z_FT)
+                        MatrixFields.unrolled_foreach(sgs_mass_names) do col_n
+                            col_n === sgs_n && return nothing
+                            @. matrix[gs_n, col_n] = DiagonalMatrixRow(z_FT)
+                        end
                     end
                 end
             end
-            return nothing
         end
     end
     (has_cond || has_subl || has_evap || has_subl_sno) || return nothing
@@ -294,35 +299,41 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
             @. ᶜc⁰ = z_FT
         end
         if is_edmf && MatrixFields.has_field(Y, @name(c.sgsʲs.:(1).q_lcl))
-            (; ᶜρʲs) = p.precomputed
-            χ = @name(c.sgsʲs.:(1).q_lcl)
-            sgsʲ = Y.c.sgsʲs.:(1)
-            ᶜρʲ = ᶜρʲs.:(1)
-            (; ᶜTʲ, ᶜq_tot_nonnegʲ) = ᶜdraft_thermo_fields(Y, p, 1)
-            @. ᶜrʲ =
-                -inv(
-                    _implicit_mp_τ_lcl(
-                        mp_i, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
-                        sgsʲ.q_lcl, sgsʲ.q_icl, sgsʲ.q_rai, sgsʲ.q_sno,
-                    ),
-                )
-            ∂ᶜq_lclʲ_err_∂ᶜq_lclʲ = matrix[χ, χ]
-            @. ∂ᶜq_lclʲ_err_∂ᶜq_lclʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
-            _add_edmf_mp_offdiag!(
-                matrix[@name(c.ρq_lcl), χ], sgsʲ.ρa, ᶜr⁰, ᶜrʲ,
-                dtγ, FT, has_sgs_mf,
-            )
-            if has_sgs_qt
-                @. ᶜcʲ =
-                    -_implicit_mp_lcl_vapor_coupling(
-                        mp_i, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
-                        sgsʲ.q_lcl, sgsʲ.q_icl, sgsʲ.q_rai, sgsʲ.q_sno,
+            let ᶜρʲs = p.precomputed.ᶜρʲs
+                foreach_draft(p.atmos.turbconv_model) do vj
+                    χ = sgs_state_name(@name(q_lcl), vj)
+                    sgs_qt_name = sgs_state_name(@name(q_tot), vj)
+                    sgs_mass_names =
+                        unrolled_map(nm -> sgs_state_name(nm, vj), sed_sgs_local)
+                    sgsʲ = _draft_field(Y.c.sgsʲs, vj)
+                    ᶜρʲ = _draft_field(ᶜρʲs, vj)
+                    (; ᶜTʲ, ᶜq_tot_nonnegʲ) = ᶜdraft_thermo_fields(Y, p, vj)
+                    @. ᶜrʲ =
+                        -inv(
+                            _implicit_mp_τ_lcl(
+                                mp_i, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
+                                sgsʲ.q_lcl, sgsʲ.q_icl, sgsʲ.q_rai, sgsʲ.q_sno,
+                            ),
+                        )
+                    ∂ᶜq_lclʲ_err_∂ᶜq_lclʲ = matrix[χ, χ]
+                    @. ∂ᶜq_lclʲ_err_∂ᶜq_lclʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
+                    _add_edmf_mp_offdiag!(
+                        matrix[@name(c.ρq_lcl), χ], sgsʲ.ρa, ᶜr⁰, ᶜrʲ,
+                        dtγ, FT, has_sgs_mf,
                     )
-                @. matrix[χ, sgs_qt_name] = DiagonalMatrixRow(dtγ * ᶜcʲ)
-                _set_edmf_gs_vapor_coupling_blocks!(
-                    matrix, @name(c.ρq_lcl), χ, sgs_mass_names,
-                    sgsʲ.ρa, ᶜcʲ, ᶜc⁰, dtγ,
-                )
+                    if has_sgs_qt
+                        @. ᶜcʲ =
+                            -_implicit_mp_lcl_vapor_coupling(
+                                mp_i, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
+                                sgsʲ.q_lcl, sgsʲ.q_icl, sgsʲ.q_rai, sgsʲ.q_sno,
+                            )
+                        @. matrix[χ, sgs_qt_name] = DiagonalMatrixRow(dtγ * ᶜcʲ)
+                        _set_edmf_gs_vapor_coupling_blocks!(
+                            matrix, @name(c.ρq_lcl), χ, sgs_qt_name, sgs_mass_names,
+                            sgsʲ.ρa, ᶜcʲ, ᶜc⁰, dtγ,
+                        )
+                    end
+                end
             end
         end
     end
@@ -350,38 +361,46 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
             @. ᶜc⁰ = z_FT
         end
         if is_edmf && MatrixFields.has_field(Y, @name(c.sgsʲs.:(1).q_icl))
-            (; ᶜρʲs, ᶜmp_tendency_implicitʲs) = p.precomputed
-            χ = @name(c.sgsʲs.:(1).q_icl)
-            sgsʲ = Y.c.sgsʲs.:(1)
-            ᶜρʲ = ᶜρʲs.:(1)
-            (; ᶜTʲ, ᶜq_tot_nonnegʲ) = ᶜdraft_thermo_fields(Y, p, 1)
-            ᶜtendʲ = ᶜmp_tendency_implicitʲs.:(1)
-            @. ᶜrʲ =
-                -inv(
-                    _implicit_mp_τ_icl(
-                        mp_i, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
-                        sgsʲ.q_lcl, sgsʲ.q_icl, sgsʲ.q_rai, sgsʲ.q_sno,
-                        ᶜtendʲ.dq_icl_dt,
-                    ),
-                )
-            ∂ᶜq_iclʲ_err_∂ᶜq_iclʲ = matrix[χ, χ]
-            @. ∂ᶜq_iclʲ_err_∂ᶜq_iclʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
-            _add_edmf_mp_offdiag!(
-                matrix[@name(c.ρq_icl), χ], sgsʲ.ρa, ᶜr⁰, ᶜrʲ,
-                dtγ, FT, has_sgs_mf,
-            )
-            if has_sgs_qt
-                @. ᶜcʲ =
-                    -_implicit_mp_icl_vapor_coupling(
-                        mp_i, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
-                        sgsʲ.q_lcl, sgsʲ.q_icl, sgsʲ.q_rai, sgsʲ.q_sno,
-                        ᶜtendʲ.dq_icl_dt,
+            let ᶜρʲs = p.precomputed.ᶜρʲs,
+                ᶜmp_tendency_implicitʲs = p.precomputed.ᶜmp_tendency_implicitʲs
+
+                foreach_draft(p.atmos.turbconv_model) do vj
+                    χ = sgs_state_name(@name(q_icl), vj)
+                    sgs_qt_name = sgs_state_name(@name(q_tot), vj)
+                    sgs_mass_names =
+                        unrolled_map(nm -> sgs_state_name(nm, vj), sed_sgs_local)
+                    sgsʲ = _draft_field(Y.c.sgsʲs, vj)
+                    ᶜρʲ = _draft_field(ᶜρʲs, vj)
+                    (; ᶜTʲ, ᶜq_tot_nonnegʲ) = ᶜdraft_thermo_fields(Y, p, vj)
+                    ᶜtendʲ = _draft_field(ᶜmp_tendency_implicitʲs, vj)
+                    @. ᶜrʲ =
+                        -inv(
+                            _implicit_mp_τ_icl(
+                                mp_i, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
+                                sgsʲ.q_lcl, sgsʲ.q_icl, sgsʲ.q_rai, sgsʲ.q_sno,
+                                ᶜtendʲ.dq_icl_dt,
+                            ),
+                        )
+                    ∂ᶜq_iclʲ_err_∂ᶜq_iclʲ = matrix[χ, χ]
+                    @. ∂ᶜq_iclʲ_err_∂ᶜq_iclʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
+                    _add_edmf_mp_offdiag!(
+                        matrix[@name(c.ρq_icl), χ], sgsʲ.ρa, ᶜr⁰, ᶜrʲ,
+                        dtγ, FT, has_sgs_mf,
                     )
-                @. matrix[χ, sgs_qt_name] = DiagonalMatrixRow(dtγ * ᶜcʲ)
-                _set_edmf_gs_vapor_coupling_blocks!(
-                    matrix, @name(c.ρq_icl), χ, sgs_mass_names,
-                    sgsʲ.ρa, ᶜcʲ, ᶜc⁰, dtγ,
-                )
+                    if has_sgs_qt
+                        @. ᶜcʲ =
+                            -_implicit_mp_icl_vapor_coupling(
+                                mp_i, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
+                                sgsʲ.q_lcl, sgsʲ.q_icl, sgsʲ.q_rai, sgsʲ.q_sno,
+                                ᶜtendʲ.dq_icl_dt,
+                            )
+                        @. matrix[χ, sgs_qt_name] = DiagonalMatrixRow(dtγ * ᶜcʲ)
+                        _set_edmf_gs_vapor_coupling_blocks!(
+                            matrix, @name(c.ρq_icl), χ, sgs_qt_name, sgs_mass_names,
+                            sgsʲ.ρa, ᶜcʲ, ᶜc⁰, dtγ,
+                        )
+                    end
+                end
             end
         end
     end
@@ -404,33 +423,41 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
             @. ᶜc⁰ = z_FT
         end
         if is_edmf && MatrixFields.has_field(Y, @name(c.sgsʲs.:(1).q_rai))
-            (; ᶜTʲs, ᶜρʲs, ᶜmp_tendency_implicitʲs) = p.precomputed
-            χ = @name(c.sgsʲs.:(1).q_rai)
-            sgsʲ = Y.c.sgsʲs.:(1)
-            ᶜρʲ = ᶜρʲs.:(1)
-            ᶜTʲ = ᶜTʲs.:(1)
-            ᶜtendʲ = ᶜmp_tendency_implicitʲs.:(1)
-            @. ᶜrʲ = _implicit_mp_evap_cond_rai(
-                mp_i, ᶜtendʲ.dq_rai_dt, sgsʲ.q_rai,
-                thp, ᶜρʲ, ᶜTʲ,
-            )
-            ∂ᶜq_raiʲ_err_∂ᶜq_raiʲ = matrix[χ, χ]
-            @. ∂ᶜq_raiʲ_err_∂ᶜq_raiʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
-            _add_edmf_mp_offdiag!(
-                matrix[@name(c.ρq_rai), χ], sgsʲ.ρa, ᶜr⁰, ᶜrʲ,
-                dtγ, FT, has_sgs_mf,
-            )
-            if has_sgs_qt
-                @. ᶜcʲ =
-                    -_implicit_mp_rai_vapor_coupling(
+            let ᶜTʲs = p.precomputed.ᶜTʲs, ᶜρʲs = p.precomputed.ᶜρʲs,
+                ᶜmp_tendency_implicitʲs = p.precomputed.ᶜmp_tendency_implicitʲs
+
+                foreach_draft(p.atmos.turbconv_model) do vj
+                    χ = sgs_state_name(@name(q_rai), vj)
+                    sgs_qt_name = sgs_state_name(@name(q_tot), vj)
+                    sgs_mass_names =
+                        unrolled_map(nm -> sgs_state_name(nm, vj), sed_sgs_local)
+                    sgsʲ = _draft_field(Y.c.sgsʲs, vj)
+                    ᶜρʲ = _draft_field(ᶜρʲs, vj)
+                    ᶜTʲ = _draft_field(ᶜTʲs, vj)
+                    ᶜtendʲ = _draft_field(ᶜmp_tendency_implicitʲs, vj)
+                    @. ᶜrʲ = _implicit_mp_evap_cond_rai(
                         mp_i, ᶜtendʲ.dq_rai_dt, sgsʲ.q_rai,
                         thp, ᶜρʲ, ᶜTʲ,
                     )
-                @. matrix[χ, sgs_qt_name] = DiagonalMatrixRow(dtγ * ᶜcʲ)
-                _set_edmf_gs_vapor_coupling_blocks!(
-                    matrix, @name(c.ρq_rai), χ, sgs_mass_names,
-                    sgsʲ.ρa, ᶜcʲ, ᶜc⁰, dtγ,
-                )
+                    ∂ᶜq_raiʲ_err_∂ᶜq_raiʲ = matrix[χ, χ]
+                    @. ∂ᶜq_raiʲ_err_∂ᶜq_raiʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
+                    _add_edmf_mp_offdiag!(
+                        matrix[@name(c.ρq_rai), χ], sgsʲ.ρa, ᶜr⁰, ᶜrʲ,
+                        dtγ, FT, has_sgs_mf,
+                    )
+                    if has_sgs_qt
+                        @. ᶜcʲ =
+                            -_implicit_mp_rai_vapor_coupling(
+                                mp_i, ᶜtendʲ.dq_rai_dt, sgsʲ.q_rai,
+                                thp, ᶜρʲ, ᶜTʲ,
+                            )
+                        @. matrix[χ, sgs_qt_name] = DiagonalMatrixRow(dtγ * ᶜcʲ)
+                        _set_edmf_gs_vapor_coupling_blocks!(
+                            matrix, @name(c.ρq_rai), χ, sgs_qt_name, sgs_mass_names,
+                            sgsʲ.ρa, ᶜcʲ, ᶜc⁰, dtγ,
+                        )
+                    end
+                end
             end
         end
     end
@@ -449,33 +476,41 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
             @. ∂ᶜρq_sno_err_∂ᶜρq_tot = DiagonalMatrixRow(dtγ * ᶜc⁰)
         end
         if is_edmf && MatrixFields.has_field(Y, @name(c.sgsʲs.:(1).q_sno))
-            (; ᶜTʲs, ᶜρʲs, ᶜmp_tendency_implicitʲs) = p.precomputed
-            χ = @name(c.sgsʲs.:(1).q_sno)
-            sgsʲ = Y.c.sgsʲs.:(1)
-            ᶜρʲ = ᶜρʲs.:(1)
-            ᶜTʲ = ᶜTʲs.:(1)
-            ᶜtendʲ = ᶜmp_tendency_implicitʲs.:(1)
-            @. ᶜrʲ = _implicit_mp_subl_dep_sno(
-                mp_i, ᶜtendʲ.dq_sno_dt, sgsʲ.q_sno,
-                thp, ᶜρʲ, ᶜTʲ,
-            )
-            ∂ᶜq_snoʲ_err_∂ᶜq_snoʲ = matrix[χ, χ]
-            @. ∂ᶜq_snoʲ_err_∂ᶜq_snoʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
-            _add_edmf_mp_offdiag!(
-                matrix[@name(c.ρq_sno), χ], sgsʲ.ρa, ᶜr⁰, ᶜrʲ,
-                dtγ, FT, has_sgs_mf,
-            )
-            if has_sgs_qt
-                @. ᶜcʲ =
-                    -_implicit_mp_sno_vapor_coupling(
+            let ᶜTʲs = p.precomputed.ᶜTʲs, ᶜρʲs = p.precomputed.ᶜρʲs,
+                ᶜmp_tendency_implicitʲs = p.precomputed.ᶜmp_tendency_implicitʲs
+
+                foreach_draft(p.atmos.turbconv_model) do vj
+                    χ = sgs_state_name(@name(q_sno), vj)
+                    sgs_qt_name = sgs_state_name(@name(q_tot), vj)
+                    sgs_mass_names =
+                        unrolled_map(nm -> sgs_state_name(nm, vj), sed_sgs_local)
+                    sgsʲ = _draft_field(Y.c.sgsʲs, vj)
+                    ᶜρʲ = _draft_field(ᶜρʲs, vj)
+                    ᶜTʲ = _draft_field(ᶜTʲs, vj)
+                    ᶜtendʲ = _draft_field(ᶜmp_tendency_implicitʲs, vj)
+                    @. ᶜrʲ = _implicit_mp_subl_dep_sno(
                         mp_i, ᶜtendʲ.dq_sno_dt, sgsʲ.q_sno,
                         thp, ᶜρʲ, ᶜTʲ,
                     )
-                @. matrix[χ, sgs_qt_name] = DiagonalMatrixRow(dtγ * ᶜcʲ)
-                _set_edmf_gs_vapor_coupling_blocks!(
-                    matrix, @name(c.ρq_sno), χ, sgs_mass_names,
-                    sgsʲ.ρa, ᶜcʲ, ᶜc⁰, dtγ,
-                )
+                    ∂ᶜq_snoʲ_err_∂ᶜq_snoʲ = matrix[χ, χ]
+                    @. ∂ᶜq_snoʲ_err_∂ᶜq_snoʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
+                    _add_edmf_mp_offdiag!(
+                        matrix[@name(c.ρq_sno), χ], sgsʲ.ρa, ᶜr⁰, ᶜrʲ,
+                        dtγ, FT, has_sgs_mf,
+                    )
+                    if has_sgs_qt
+                        @. ᶜcʲ =
+                            -_implicit_mp_sno_vapor_coupling(
+                                mp_i, ᶜtendʲ.dq_sno_dt, sgsʲ.q_sno,
+                                thp, ᶜρʲ, ᶜTʲ,
+                            )
+                        @. matrix[χ, sgs_qt_name] = DiagonalMatrixRow(dtγ * ᶜcʲ)
+                        _set_edmf_gs_vapor_coupling_blocks!(
+                            matrix, @name(c.ρq_sno), χ, sgs_qt_name, sgs_mass_names,
+                            sgsʲ.ρa, ᶜcʲ, ᶜc⁰, dtγ,
+                        )
+                    end
+                end
             end
         end
     end
@@ -495,9 +530,8 @@ end
 end
 
 @inline function _set_edmf_gs_vapor_coupling_blocks!(
-    matrix, gs_n, sgs_n, sgs_mass_names, ᶜρaʲ, ᶜcʲ, ᶜc⁰, dtγ,
+    matrix, gs_n, sgs_n, qt_name, sgs_mass_names, ᶜρaʲ, ᶜcʲ, ᶜc⁰, dtγ,
 )
-    qt_name = @name(c.sgsʲs.:(1).q_tot)
     @. matrix[gs_n, qt_name] = DiagonalMatrixRow(dtγ * ᶜρaʲ * (ᶜcʲ - ᶜc⁰))
     MatrixFields.unrolled_foreach(sgs_mass_names) do col_n
         @inline

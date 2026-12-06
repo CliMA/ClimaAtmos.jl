@@ -676,6 +676,10 @@ function TurbulenceConvectionParameters(
     parameters = CP.get_parameter_values(toml_dict, name_map, "ClimaAtmos")
     FT = CP.float_type(toml_dict)
     provisional_defaults = (;
+        # Fraction f ∈ [0, 1] of the surface mass flux of PrognosticEDMFX{2}
+        # that the first updraft receives: F_sfc,1 = f F_sfc_tot and
+        # F_sfc,2 = (1 - f) F_sfc_tot.
+        EDMF_root_partition_fraction = FT(0),
         edmfx_updraft_kh_diffusion_factor = FT(1),
         # Tail entrainment (`tail_entrainment_increments`): the dynamical
         # entrainment draws the upper half, in moist static energy, of the
@@ -706,6 +710,12 @@ function TurbulenceConvectionParameters(
         )
     parameters =
         merge(parameters, provisional_defaults, provisional_params, overrides)
+    f_root = parameters.EDMF_root_partition_fraction
+    (isfinite(f_root) && zero(FT) <= f_root <= one(FT)) || throw(
+        ArgumentError(
+            "EDMF_root_partition_fraction must lie in [0, 1]; got $f_root",
+        ),
+    )
     f_tail = parameters.edmf_tail_entr_fraction
     # The entrained air is the mean of a nonempty top fraction of the
     # environment, at most all of it.
@@ -726,6 +736,53 @@ function TurbulenceConvectionParameters(
         ArgumentError("entr_subsat_power must be at least 1; got $entr_subsat_power"),
     )
     parameters = to_tuple(parameters)
+    draft_keys = (
+        :pressure_normalmode_drag_coeff,
+        :entr_inv_length,
+        :entr_coeff,
+        :pressure_drag_plume_radius_slope,
+        :pressure_drag_plume_radius_max,
+    )
+    draft_seq_lengths = Int[]
+    for k in draft_keys
+        v = getproperty(parameters, k)
+        if v isa Union{Tuple, AbstractVector}
+            isempty(v) && throw(
+                ArgumentError(
+                    "Per-draft parameter $k must be non-empty; got length 0",
+                ),
+            )
+            push!(draft_seq_lengths, length(v))
+        elseif !(v isa Real)
+            throw(
+                ArgumentError(
+                    "Per-draft parameter $k must be a Real or sequence; got $(typeof(v))",
+                ),
+            )
+        end
+    end
+    if !isempty(draft_seq_lengths)
+        n_draft = first(draft_seq_lengths)
+        all(==(n_draft), draft_seq_lengths) || throw(
+            ArgumentError(
+                "Per-draft parameters must share equal length; got $draft_seq_lengths",
+            ),
+        )
+        normalized_draft_params = NamedTuple{draft_keys}(
+            ntuple(length(draft_keys)) do i
+                v = getproperty(parameters, draft_keys[i])
+                v isa Union{Tuple, AbstractVector} ?
+                ntuple(j -> FT(v[j]), n_draft) :
+                ntuple(_ -> FT(v), n_draft)
+            end,
+        )
+        parameters = merge(parameters, normalized_draft_params)
+    else
+        normalized_scalars = NamedTuple{draft_keys}(
+            ntuple(i -> FT(getproperty(parameters, draft_keys[i])), length(draft_keys)),
+        )
+        parameters = merge(parameters, normalized_scalars)
+    end
     # Held in the type, which keeps it out of GPU kernel arguments.
     parameters = merge(
         parameters,
@@ -734,7 +791,10 @@ function TurbulenceConvectionParameters(
     VFT1 = typeof(parameters.entr_param_vec)
     VFT2 = typeof(parameters.turb_entr_param_vec)
     VTF3 = typeof(parameters.cloud_fraction_param_vec)
-    CAP.TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3}(; parameters...)
+    DP = typeof(parameters.entr_inv_length)
+    CAP.TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3, DP}(;
+        parameters...,
+    )
 end
 
 """

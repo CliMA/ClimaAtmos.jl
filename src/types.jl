@@ -1494,8 +1494,14 @@ turbconv = ClimaAtmos.PrognosticEDMFX{1, true}(1.0f-5)
 @params struct PrognosticEDMFX{N, TKE, FT} <: AbstractEDMF
     a_half::FT # WARNING: this should never be used outside of `specific`
 end
-PrognosticEDMFX{N, TKE}(a_half::FT) where {N, TKE, FT} =
-    PrognosticEDMFX{N, TKE, FT}(a_half)
+function PrognosticEDMFX{N, TKE}(a_half::FT) where {N, TKE, FT}
+    (N isa Integer && N >= 1) || throw(
+        ArgumentError(
+            "updraft_number must be an integer >= 1 for PrognosticEDMFX; got $N",
+        ),
+    )
+    return PrognosticEDMFX{N, TKE, FT}(a_half)
+end
 
 """
     n_mass_flux_subdomains(turbconv_model)

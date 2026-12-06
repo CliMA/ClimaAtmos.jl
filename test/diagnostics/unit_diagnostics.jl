@@ -324,15 +324,19 @@ edmfx_model = CA.EDMFXModel(;
     scale_blending_method = CA.SmoothMinimumBlending(),
 )
 pedmfx = CA.PrognosticEDMFX{1, false}(tcp.min_area)
+pedmfx2 = CA.PrognosticEDMFX{2, false}(tcp.min_area)
 
 model_0m_pedmfx = (; microphysics_model = CA.EquilibriumMicrophysics0M(),
     turbconv_model = pedmfx, edmfx_model)
 model_1m_pedmfx = (; microphysics_model = CA.NonEquilibriumMicrophysics1M(),
     turbconv_model = pedmfx, edmfx_model)
+model_1m_pedmfx2 = (; microphysics_model = CA.NonEquilibriumMicrophysics1M(),
+    turbconv_model = pedmfx2, edmfx_model)
 # model_2m_pedmfx = (; microphysics_model = CA.NonEquilibriumMicrophysics2M(),
 #     turbconv_model = pedmfx, edmfx_model)
 (Y_0m_pedmfx, p_0m_pedmfx) = build_state_cache(FT, model_0m_pedmfx; grid = column);
 (Y_1m_pedmfx, p_1m_pedmfx) = build_state_cache(FT, model_1m_pedmfx; grid = column);
+(Y_1m_pedmfx2, p_1m_pedmfx2) = build_state_cache(FT, model_1m_pedmfx2; grid = column);
 # (Y_2m_pedmfx, p_2m_pedmfx) = build_state_cache(FT, model_2m_pedmfx; grid = column);
 
 ## Chemistry (passive tracer A) + PrognosticEDMFX
@@ -398,6 +402,7 @@ states = Dict(
     :m0_pedmfx      => (Y_0m_pedmfx,      p_0m_pedmfx),
     :m0_pedmfx_h    => (Y_0m_pedmfx_h,    p_0m_pedmfx_h),
     :m1_pedmfx      => (Y_1m_pedmfx,      p_1m_pedmfx),
+    :m1_pedmfx2     => (Y_1m_pedmfx2,     p_1m_pedmfx2),
     # :m2_pedmfx      => (Y_2m_pedmfx,      p_2m_pedmfx),
     :chem_pedmfx    => (Y_chem_pedmfx,    p_chem_pedmfx),
     :vd             => (Y_vd,             p_vd),
@@ -524,6 +529,12 @@ VALID_CASES = [
     case("q_gas_A",   :chem_pedmfx),
     case("q_gas_Aup", :chem_pedmfx),
 
+    # Per-draft (up1 / up2) updraft state diagnostics
+    cases(
+        ("arup1", "waup1", "taup1", "husup1", "clwup1", "cliup1"),
+        (:m0_pedmfx, :m1_pedmfx, :m1_pedmfx2),
+    )...,
+    cases(("arup2", "waup2", "taup2", "husup2", "clwup2", "cliup2"), :m1_pedmfx2)...,
     # ---------------------------------------------------------------------------
     # microphysics_diagnostics.jl
     # Grid-mean (mp1m_) needs 1M; updraft/environment need 1M + PrognosticEDMFX

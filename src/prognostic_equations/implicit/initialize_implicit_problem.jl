@@ -154,16 +154,16 @@ environment weight of the pairwise form drag, which, at an IMEX/ARK stage,
 becomes an algebraic equation for the new stage value. The environment
 velocity is eliminated with the mass-flux constraint,
 
-    w₀ − w ≈ −w / a⁰,
+    w₀ − wʲ = w_otherʲ − γʲ wʲ,
+    γʲ = (a⁰ + aʲ) / a⁰,   w_otherʲ = -(Σ_{k ≠ j} ρaᵏ⁺ wᵏ) / ρa⁰,
 
-so that each velocity difference brings one factor of `1/a⁰`: the
-velocity-independent entrainment rates (background and turbulent) contribute
-the linear sink
-`E w / a⁰`; the velocity-proportional entrainment rate, which scales with the
-relative velocity `entr_vel_scale · |w − w₀|`, contributes the quadratic sink
-`entr_vel_scale w² / a⁰²`; and the drag contributes the quadratic sink
-`d_c w² / a⁰`, its weight `a⁰` cancelling one of the two factors. After
-rearrangement, the stage equation for face `i` reduces to
+reducing to `w₀ − w ≈ −w / a⁰` (`γ¹ = 1/a⁰`, `w_other = 0`) for a single
+draft. Each relative velocity brings `γʲ wʲ − w_otherʲ`: the linear entrainment
+rate `E_0 = entr_nonvel_rate + turb_entr` contributes the quadratic unknown
+coefficient `E_0 γʲ` and explicit forcing `−E_0 w_otherʲ`, while the
+velocity-proportional entrainment `entr_vel_scale` and form drag `a⁰ d_c` solve
+around `(entr_vel_scale + a⁰ d_c) (γʲ wʲ)²` (dropping cross-terms with `w_otherʲ`
+in the quadratic warm start). After rearrangement, the stage equation for face `i` reduces to
 
     a u₃² + b u₃ + c − (u₃[i−1] / Δz[i−1])² / 2 = 0,
 
@@ -191,7 +191,9 @@ three values per face and divides by none. The quadratic sinks contribute
 `S / Δz` to `a`, with `S` the face value of their rates, and advection
 contributes `1 / 2Δz²`, so `2a Δz² = 1 + 2 S Δz`; with `K₀ = 1 / (1 + 2 S Δz)`,
 `1 / 2a = Δz² K₀` and `K = K₀ (Δz / Δz[i−1])²`. The coefficients of each draft
-are computed in one column loop, which writes `B` and `K` to `p.scratch.ᶠtemp_scalar` and
+are computed in one column loop (reading the other drafts' stage-entering
+velocities from `p.scratch.ᶠtemp_sgsʲs` for `N ≥ 2` so drafts stay
+permutation-symmetric), which writes `B` and `K` to `p.scratch.ᶠtemp_scalar` and
 `ᶠtemp_scalar_2` and overwrites `u₃_old` in `u₃` with `C`; the sweep reads `C`
 at each face before overwriting it with the solution.
 """
@@ -217,11 +219,11 @@ NVTX.@annotate function predict_sgs_u₃!(Y, p, dtγ)
 
     turbconv_params = CAP.turbconv_params(params)
     α_b = CAP.pressure_normalmode_buoy_coeff1(turbconv_params)
-    α_d = CAP.pressure_normalmode_drag_coeff(turbconv_params)
+    α_d_all = CAP.pressure_normalmode_drag_coeff(turbconv_params)
     a_min = CAP.min_area(turbconv_params)
     a_max = CAP.max_area(turbconv_params)
-    c_R = CAP.pressure_drag_plume_radius_slope(turbconv_params)
-    R_max = CAP.pressure_drag_plume_radius_max(turbconv_params)
+    c_R_all = CAP.pressure_drag_plume_radius_slope(turbconv_params)
+    R_max_all = CAP.pressure_drag_plume_radius_max(turbconv_params)
     scale_height = CAP.R_d(params) * CAP.T_surf_ref(params) / CAP.grav(params)
     nh_pressure = p.atmos.edmfx_model.nh_pressure
     (sponge, ᶠz) =
@@ -241,45 +243,61 @@ NVTX.@annotate function predict_sgs_u₃!(Y, p, dtγ)
     ᶠB = p.scratch.ᶠtemp_scalar
     ᶠK = p.scratch.ᶠtemp_scalar_2
 
-    n = n_mass_flux_subdomains(turbconv_model)
-    for j in 1:n
+    ᶠsgsʲs_in = if turbconv_model isa PrognosticEDMFX{1}
+        Y.f.sgsʲs
+    else
+        ᶠsnapshot = p.scratch.ᶠtemp_sgsʲs
+        @. ᶠsnapshot = Y.f.sgsʲs
+        ᶠsnapshot
+    end
+    foreach_draft(turbconv_model) do val_j
+        j = _val_int(val_j)
+        α_d = CAP.draft_param(α_d_all, j)
+        c_R = CAP.draft_param(c_R_all, j)
+        R_max = CAP.draft_param(R_max_all, j)
         rates = (
-            ᶜentr_vel_scaleʲs.:($j),
-            ᶜentr_nonvel_rateʲs.:($j), ᶜturb_entrʲs.:($j),
+            _draft_field(ᶜentr_vel_scaleʲs, val_j),
+            _draft_field(ᶜentr_nonvel_rateʲs, val_j),
+            _draft_field(ᶜturb_entrʲs, val_j),
         )
+        ᶠu₃ʲ_field = _draft_field(Y.f.sgsʲs, val_j).u₃
         DataLayouts.foreach_column(
-            ᶠB, ᶠK, Y.c.sgsʲs.:($j).ρa, ᶜρʲs.:($j), Y.c.sgsʲs, ᶜρʲs,
-            Y.f.sgsʲs.:($j).u₃, rates, ᶜρ_diffʲs.:($j), ᶠgradᵥ_ᶜΦ, ᶠdz,
-            ᶠdz_below, ᶠz, ᶜz, z_sfc,
-        ) do ᶠB, ᶠK, ᶜρaʲ, ᶜρʲ, ᶜsgsʲs, ᶜρʲs, ᶠu₃ʲ, rates, ᶜρ_diffʲ,
+            ᶠB, ᶠK, _draft_field(Y.c.sgsʲs, val_j).ρa, _draft_field(ᶜρʲs, val_j),
+            Y.c.sgsʲs, ᶠsgsʲs_in, ᶜρʲs, Y.c.ρ, ᶠu₃ʲ_field, rates,
+            _draft_field(ᶜρ_diffʲs, val_j), ᶠgradᵥ_ᶜΦ, ᶠdz, ᶠdz_below, ᶠz, ᶜz, z_sfc,
+        ) do ᶠB, ᶠK, ᶜρaʲ, ᶜρʲ, ᶜsgsʲs, ᶠsgsʲs, ᶜρʲs, ᶜρ, ᶠu₃ʲ, rates, ᶜρ_diffʲ,
         ᶠgradᵥ_ᶜΦ, ᶠdz, ᶠdz_below, ᶠz, ᶜz, z_sfc
             @inline
             (ᶜentr_vel_scaleʲ, ᶜentr_nonvel_rateʲ, ᶜturb_entrʲ) = rates
-            # Approximation factor used in w₀ - w ≈ -(1 / a⁰) w (single-updraft
-            # case). Guard against an out-of-range stage-entering ρa.
-            # Clamp a⁰ ∈ [1−a_max, 1].
+            ᶜaʲ = @. draft_area(ᶜρaʲ, ᶜρʲ)
             ᶜa⁰ = @. clamp(a⁰(ᶜsgsʲs, ᶜρʲs, turbconv_model), 1 - a_max, one_FT)
             ᶜa⁰_inv = @. one_FT / ᶜa⁰
 
-            # Implicit entrainment E (w₀ - w) ≈ -E w / a⁰. The velocity-dependent
-            # rate scales with the relative velocity, `entr_vel_scale · |w - w₀|`
-            # ≈ `entr_vel_scale · w / a⁰`, so it contributes a quadratic sink (∝ w²)
-            # with two factors of 1/a⁰; the velocity-independent rates contribute a
-            # linear sink (∝ w) with one. The ρa residual evaluates the same rate
-            # with w₀ ≈ 0 (`compute_entrainment`). `entr_nonvel_rate` is included in
-            # the linear sink, with the assumption that the change in b/w is slow.
-            # Implicit NH pressure drag a⁰ d_c (w - w₀)|w - w₀| ≈ d_c w² / a⁰
-            # contributes a quadratic sink: two factors of 1/a⁰ from the velocity
-            # differences, one cancelled by the environment weight a⁰ of the
-            # pairwise form. The clamp inside the coefficient is idempotent. (The
-            # flag is tested at each point, so that the loop body has one type.)
-            ᶜquadratic_rate = @. u₃_quadratic_sink_rate(
-                ᶜentr_vel_scaleʲ, draft_area(ᶜρaʲ, ᶜρʲ), ᶜa⁰, ᶜa⁰_inv,
-                nh_pressure, α_d, scale_height, a_min, a_max, ᶜz, z_sfc, c_R, R_max,
-            )
-            ᶜlinear_rate = @. u₃_linear_sink_rate(
-                ᶜentr_nonvel_rateʲ, ᶜturb_entrʲ, ᶜa⁰_inv,
-            )
+            ᶜquadratic_rate = if turbconv_model isa PrognosticEDMFX{1}
+                @. u₃_quadratic_sink_rate(
+                    ᶜentr_vel_scaleʲ, ᶜaʲ, ᶜa⁰, ᶜa⁰_inv,
+                    nh_pressure, α_d, scale_height, a_min, a_max, ᶜz, z_sfc, c_R, R_max,
+                )
+            else
+                ᶜγʲ = @. _draft_rel_vel_factor(ᶜaʲ, ᶜa⁰, ᶜa⁰_inv, turbconv_model)
+                @. (
+                       ᶜentr_vel_scaleʲ +
+                       ᶜa⁰ * ifelse(
+                           nh_pressure,
+                           pressure_drag_coefficient(
+                               α_d, scale_height, ᶜaʲ, ᶜa⁰, a_min, a_max, ᶜz, z_sfc,
+                               c_R, R_max,
+                           ),
+                           zero_FT,
+                       )
+                   ) * ᶜγʲ * ᶜγʲ
+            end
+            ᶜlinear_rate = if turbconv_model isa PrognosticEDMFX{1}
+                @. u₃_linear_sink_rate(ᶜentr_nonvel_rateʲ, ᶜturb_entrʲ, ᶜa⁰_inv)
+            else
+                ᶜγʲ = @. _draft_rel_vel_factor(ᶜaʲ, ᶜa⁰, ᶜa⁰_inv, turbconv_model)
+                @. (ᶜentr_nonvel_rateʲ + ᶜturb_entrʲ) * ᶜγʲ
+            end
 
             # Start from the implicit stage term (w - wᵢ) / (γ Δt). The optional
             # Rayleigh sponge adds extra linear damping near the top.
@@ -297,22 +315,31 @@ NVTX.@annotate function predict_sgs_u₃!(Y, p, dtγ)
             ᶠinv_2a = @. ᶠdz^2 * ᶠK_value
             @. ᶠB = ᶠb * ᶠinv_2a
             @. ᶠK = ᶠK_value * (ᶠdz / ᶠdz_below)^2
-            # `C` overwrites the stage-initial velocity `u₃_old` that it is
-            # computed from. The buoyancy reads the cached `ᶜρ_diffʲs` of the
-            # last full cache update, not the draft density `ᶜρʲs` refreshed
-            # at the stage-entering state, which carries the extrapolation
-            # error of the stage; the Newton residual uses the refreshed one.
             ᶠC = ᶠu₃ʲ.components.data.:1
-            @. ᶠC =
-                2 *
-                (
-                    -(ᶠC / dtγ) +
-                    (1 - α_b) * ᶠinterp(ᶜρ_diffʲ) *
-                    ᶠgradᵥ_ᶜΦ.components.data.:1
-                ) * ᶠinv_2a
+            if turbconv_model isa PrognosticEDMFX{1}
+                @. ᶠC =
+                    2 *
+                    (
+                        -(ᶠC / dtγ) +
+                        (1 - α_b) * ᶠinterp(ᶜρ_diffʲ) *
+                        ᶠgradᵥ_ᶜΦ.components.data.:1
+                    ) * ᶠinv_2a
+            else
+                ᶠu₃_other = _other_drafts_u₃_env(
+                    ᶜsgsʲs, ᶠsgsʲs, ᶜρ, val_j, a_max, turbconv_model,
+                )
+                @. ᶠC =
+                    2 *
+                    (
+                        -(ᶠC / dtγ) +
+                        (1 - α_b) * ᶠinterp(ᶜρ_diffʲ) *
+                        ᶠgradᵥ_ᶜΦ.components.data.:1 -
+                        ᶠinterp(ᶜentr_nonvel_rateʲ + ᶜturb_entrʲ) * ᶠu₃_other
+                    ) * ᶠinv_2a
+            end
         end
 
-        ᶠu₃ʲ = Y.f.sgsʲs.:($j).u₃
+        ᶠu₃ʲ = _draft_field(Y.f.sgsʲs, val_j).u₃
         input = @. lazy(tuple(ᶠB, ᶠK, ᶠu₃ʲ.components.data.:1))
         Operators.column_accumulate!(
             ᶠu₃ʲ,
@@ -377,18 +404,24 @@ NVTX.@annotate function predict_sgs_ρa!(Y, p, dtγ)
     ᶜoffset = p.scratch.ᶜtemp_scalar
     ᶜfactor = p.scratch.ᶜtemp_scalar_2
     ᶠu³ʲ = p.scratch.ᶠtemp_CT3
-    for j in 1:n_mass_flux_subdomains(turbconv_model)
+    foreach_draft(turbconv_model) do val_j
+        ᶠu₃ʲ_field = _draft_field(Y.f.sgsʲs, val_j).u₃
+        ᶜρaʲ_field = _draft_field(Y.c.sgsʲs, val_j).ρa
+        ᶜρʲ_field = _draft_field(ᶜρʲs, val_j)
         # The upward velocity: the analytic `u₃` solve plus the upward part of
         # the horizontal wind's component across sloping levels, which the
         # residual upwinds separately (`updraft_ρa_flux`,
         # `updraft_vertical_advection`); a downward part is left to Newton.
-        @. ᶠu³ʲ = CT3(Y.f.sgsʲs.:($$j).u₃) +
+        @. ᶠu³ʲ = CT3(ᶠu₃ʲ_field) +
                   upward_u³($compute_ᶠuₕ³(Y.c.uₕ, Y.c.ρ))
-        rates = (ᶜentr_vel_scaleʲs.:($j), ᶜentr_nonvel_rateʲs.:($j))
+        rates = (
+            _draft_field(ᶜentr_vel_scaleʲs, val_j),
+            _draft_field(ᶜentr_nonvel_rateʲs, val_j),
+        )
         DataLayouts.foreach_column(
-            ᶜoffset, ᶜfactor, Y.c.sgsʲs.:($j).ρa, ᶠu³ʲ, ᶜρʲs.:($j),
-            sfc_mass_flux_sourceʲs.:($j), Y.f.sgsʲs.:($j).u₃, ᶜρ_diffʲs.:($j),
-            rates, ᶠgradᵥ_ᶜΦ,
+            ᶜoffset, ᶜfactor, ᶜρaʲ_field, ᶠu³ʲ, ᶜρʲ_field,
+            _draft_field(sfc_mass_flux_sourceʲs, val_j), ᶠu₃ʲ_field,
+            _draft_field(ᶜρ_diffʲs, val_j), rates, ᶠgradᵥ_ᶜΦ,
         ) do ᶜoffset, ᶜfactor, ᶜρaʲ, ᶠu³ʲ, ᶜρʲ, mass_flux_source, ᶠu₃ʲ,
         ᶜρ_diffʲ, rates, ᶠgradᵥ_ᶜΦ
             @inline
@@ -445,13 +478,32 @@ NVTX.@annotate function predict_sgs_ρa!(Y, p, dtγ)
             @. ᶜfactor =
                 ᶜzero_first_cell(ᶜprefactor * ᶜbottom_bias(ᶠJu³⁺) / ᶜJ) / ᶜfactor
         end
-        input = @. lazy(tuple(ᶜoffset, ᶜfactor, ᶜρʲs.:($$j)))
+        input = @. lazy(tuple(ᶜoffset, ᶜfactor, ᶜρʲ_field))
         Operators.column_accumulate!(
-            Y.c.sgsʲs.:($j).ρa,
+            ᶜρaʲ_field,
             input;
             init = zero_FT,
         ) do ρa_prev, (offset, factor, ρʲ)
             return clamp(offset + factor * ρa_prev, zero(ρa_prev), a_max * ρʲ)
+        end
+    end
+    # For n ≥ 2, jointly rescale predicted ρaʲ so the Newton initial guess
+    # starts with Σⱼ aʲ ≤ a_max and Σⱼ ρaʲ ≤ ρ·a_max (ρa⁰ > 0).
+    if !(turbconv_model isa PrognosticEDMFX{1})
+        n = n_mass_flux_subdomains(turbconv_model)
+        val_n = Val(n)
+        draft_indices = StaticOneTo(n)
+        DataLayouts.foreach_column(Y.c, ᶜρʲs) do Yc, ᶜρʲs_col
+            ᶜa_sum = _col_total_draft_area(Yc.sgsʲs, ᶜρʲs_col, val_n)
+            ᶜρa_sum = _col_total_draft_ρa(Yc.sgsʲs, val_n)
+            ᶜs_ρa = @. min(
+                _joint_draft_scale(ᶜa_sum, a_max, val_n),
+                _joint_draft_scale(ᶜρa_sum, max(zero_FT, Yc.ρ) * a_max, val_n),
+            )
+            MatrixFields.unrolled_foreach(draft_indices) do j
+                @inline
+                @. Yc.sgsʲs.:($$j).ρa *= ᶜs_ρa
+            end
         end
     end
     return nothing
@@ -493,14 +545,18 @@ function predict_sgs_tracers!(Y, p, dtγ)
     ϵ = ϵ_numerics(FT)
     ᶠlg = Fields.local_geometry_field(Y.f)
     ᶜratio = p.scratch.ᶜtemp_scalar
-    for j in 1:n_mass_flux_subdomains(turbconv_model)
-        ᶜsgsʲ = Y.c.sgsʲs.:($j)
-        ᶜSʲ = ᶜmp_tendency_implicitʲs.:($j)
-        ᶜwʲ = @. lazy(ᶜinterp(get_physical_w(Y.f.sgsʲs.:($$j).u₃, ᶠlg)))
+    foreach_draft(turbconv_model) do val_j
+        ᶜsgsʲ = _draft_field(Y.c.sgsʲs, val_j)
+        ᶜSʲ = _draft_field(ᶜmp_tendency_implicitʲs, val_j)
+        ᶜρʲ = _draft_field(ᶜρʲs, val_j)
+        ᶜq_tot_nonnegʲ = _draft_field(ᶜq_tot_nonnegʲs, val_j)
+        ᶜTʲ = _draft_field(ᶜTʲs, val_j)
+        ᶠu₃ʲ = _draft_field(Y.f.sgsʲs, val_j).u₃
+        ᶜwʲ = @. lazy(ᶜinterp(get_physical_w(ᶠu₃ʲ, ᶠlg)))
         @. ᶜSʲ = microphysics_tendencies_1m(
-            ᶜρʲs.:($$j), ᶜq_tot_nonnegʲs.:($$j),
+            ᶜρʲ, ᶜq_tot_nonnegʲ,
             ᶜsgsʲ.q_lcl, ᶜsgsʲ.q_icl, ᶜsgsʲ.q_rai, ᶜsgsʲ.q_sno,
-            ᶜTʲs.:($$j), ᶜwʲ, cmp_i, thp, FT(dtγ), nsubs,
+            ᶜTʲ, ᶜwʲ, cmp_i, thp, FT(dtγ), nsubs,
         )
         ᶜq_lcl = @. lazy(max(zero(FT), ᶜsgsʲ.q_lcl + dtγ * ᶜSʲ.dq_lcl_dt))
         ᶜq_icl = @. lazy(max(zero(FT), ᶜsgsʲ.q_icl + dtγ * ᶜSʲ.dq_icl_dt))
@@ -574,27 +630,33 @@ NVTX.@annotate function _sweep_sgs_updraft_tracers!(Y, p, dtγ)
     (; dt) = p
     tail_fields = tail_entrainment_fields(p, f_tail)
     χ_names = (@name(mse), @name(q_tot), sgs_tracer_names(Y)...)
-    for j in 1:n_mass_flux_subdomains(turbconv_model)
+    foreach_draft(turbconv_model) do val_j
+        j = _val_int(val_j)
+        ᶜsgsʲ_field = _draft_field(Y.c.sgsʲs, val_j)
+        ᶠu₃ʲ_field = _draft_field(Y.f.sgsʲs, val_j).u₃
         # The upward velocity: the analytic `u₃` solve plus the upward part of
         # the horizontal wind's component across sloping levels, which the
         # residual upwinds separately (`updraft_ρa_flux`,
         # `updraft_vertical_advection`); a downward part is left to Newton.
-        @. ᶠu³ʲ = CT3(Y.f.sgsʲs.:($$j).u₃) +
+        @. ᶠu³ʲ = CT3(ᶠu₃ʲ_field) +
                   upward_u³($compute_ᶠuₕ³(Y.c.uₕ, Y.c.ρ))
         rates = (
-            ᶜentr_vel_scaleʲs.:($j), ᶜentr_nonvel_rateʲs.:($j), ᶜturb_entrʲs.:($j),
+            _draft_field(ᶜentr_vel_scaleʲs, val_j),
+            _draft_field(ᶜentr_nonvel_rateʲs, val_j),
+            _draft_field(ᶜturb_entrʲs, val_j),
         )
         sfc = (
-            sfc_mass_flux_sourceʲs.:($j), sfc_mse_buoyantʲs.:($j),
-            sfc_q_tot_buoyantʲs.:($j),
+            _draft_field(sfc_mass_flux_sourceʲs, val_j),
+            _draft_field(sfc_mse_buoyantʲs, val_j),
+            _draft_field(sfc_q_tot_buoyantʲs, val_j),
         )
         # Without a tendency cache (dry), a placeholder that
         # `cached_mp_rate` ignores.
         ᶜmp_tendencyʲ =
-            isnothing(ᶜmp_tendencyʲs) ? zero_FT : ᶜmp_tendencyʲs.:($j)
+            isnothing(ᶜmp_tendencyʲs) ? zero_FT : _draft_field(ᶜmp_tendencyʲs, val_j)
         DataLayouts.foreach_column(
-            Y.c.sgsʲs.:($j), Y.c, ᶜsnapshot, ᶜsnapshot.:($j).ρa,
-            Y.f.sgsʲs.:($j).u₃, ᶠu³ʲ, ᶜρʲs.:($j), ᶜadvection_factor, ᶜK, ᶜh_tot,
+            ᶜsgsʲ_field, Y.c, ᶜsnapshot, _draft_field(ᶜsnapshot, val_j).ρa,
+            ᶠu₃ʲ_field, ᶠu³ʲ, _draft_field(ᶜρʲs, val_j), ᶜadvection_factor, ᶜK, ᶜh_tot,
             rates, sfc, tail_fields, ᶜmp_tendencyʲ,
         ) do ᶜsgsʲ, Yc, ᶜsnapshot, ᶜρaʲ_old, ᶠu₃ʲ, ᶠu³ʲ, ᶜρʲ, ᶜadvection_factor,
         ᶜK, ᶜh_tot, rates, (mass_flux_source, mse_sfc, q_tot_sfc), tail_fields,
@@ -733,7 +795,7 @@ NVTX.@annotate function _sweep_sgs_updraft_tracers!(Y, p, dtγ)
                 )
         end
         MatrixFields.unrolled_foreach(χ_names) do χ_name
-            ᶜχʲ = MatrixFields.get_field(Y.c.sgsʲs.:($j), χ_name)
+            ᶜχʲ = MatrixFields.get_field(ᶜsgsʲ_field, χ_name)
             input = @. lazy(tuple(ᶜχʲ, ᶜadvection_factor))
             Operators.column_accumulate!(ᶜχʲ, input; init = zero_FT) do χ_prev, (b, a)
                 return b + a * χ_prev

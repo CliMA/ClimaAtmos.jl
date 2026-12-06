@@ -88,9 +88,9 @@ tendencies localized to the surface-adjacent cell by
   - `Yₜ.c.ρq_tot` and, with the same increment, `Yₜ.c.ρ`, from
     `sfc_conditions.ρ_flux_q_tot`. All other grid-mean tracers are given a zero
     surface flux here.
-  - For `PrognosticEDMFX` (assuming a single updraft), the corresponding `mse` and
-    tracer tendencies of `Yₜ.c.sgsʲs.:(1)`, obtained by dividing the grid-mean
-    boundary tendency by the updraft density.
+  - For `PrognosticEDMFX`, the corresponding `mse` and `q_tot` tendencies of each
+    draft `Yₜ.c.sgsʲs.:(j)`, obtained by dividing the grid-mean boundary
+    tendency by that draft's density `ᶜρʲ`.
 
 Signs follow the flux convention of the boundary-tendency helpers: each term is
 subtracted from `Yₜ`, so an upward (surface-to-atmosphere) flux is an atmospheric
@@ -117,29 +117,38 @@ function surface_flux_tendency!(Yₜ, Y, p, t)
             sfc_conditions.ρ_flux_q_tot,
         ) : nothing
     is_edmf = turbconv_model isa PrognosticEDMFX
+    draft_indices =
+        is_edmf ? StaticOneTo(n_mass_flux_subdomains(turbconv_model)) :
+        StaticOneTo(0)
 
     DataLayouts.foreach_column(
         Yₜ.c,
         btt_h,
         something(btt_uₕ, ()),
         something(btt_q, ()),
-        is_edmf ? p.precomputed.ᶜρʲs.:(1) : (),
-    ) do Yₜc, btt_h, btt_uₕ, btt_q, ᶜρʲ
+        is_edmf ? p.precomputed.ᶜρʲs : (),
+    ) do Yₜc, btt_h, btt_uₕ, btt_q, ᶜρʲs
         if btt_uₕ !== ()
             @. Yₜc.uₕ -= btt_uₕ
         end
         # Each boundary tendency is evaluated once, into registers.
         ᶜbtt_h = Base.materialize(btt_h)
         @. Yₜc.ρe_tot -= ᶜbtt_h
-        if ᶜρʲ !== ()
-            @. Yₜc.sgsʲs.:(1).mse -= specific(ᶜbtt_h, ᶜρʲ)
+        if ᶜρʲs !== ()
+            MatrixFields.unrolled_foreach(draft_indices) do j
+                @inline
+                @. Yₜc.sgsʲs.:($$j).mse -= specific(ᶜbtt_h, ᶜρʲs.:($$j))
+            end
         end
         if btt_q !== ()
             ᶜbtt_q = Base.materialize(btt_q)
             @. Yₜc.ρq_tot -= ᶜbtt_q
             @. Yₜc.ρ -= ᶜbtt_q
-            if ᶜρʲ !== ()
-                @. Yₜc.sgsʲs.:(1).q_tot -= specific(ᶜbtt_q, ᶜρʲ)
+            if ᶜρʲs !== ()
+                MatrixFields.unrolled_foreach(draft_indices) do j
+                    @inline
+                    @. Yₜc.sgsʲs.:($$j).q_tot -= specific(ᶜbtt_q, ᶜρʲs.:($$j))
+                end
             end
         end
         return nothing

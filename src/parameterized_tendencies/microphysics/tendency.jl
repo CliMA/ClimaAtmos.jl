@@ -117,7 +117,10 @@ function microphysics_tendency!(Yₜ, Y, p, t,
         @. Yₜc.ρ += ρ_dq_tot_dt⁰
         @. Yₜc.ρe_tot += ρ_dq_tot_dt⁰ * ᶜmp_tendency⁰.e_tot_hlpr
         # Updraft contribution to...
-        for j in 1:n_mass_flux_subdomains(turbconv_model)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(turbconv_model)),
+        ) do j
+            @inline
             # ... grid mean tendency ...
             @. Yₜc.ρq_tot += Yc.sgsʲs.:($$j).ρa * ᶜmp_tendencyʲs.:($$j).dq_tot_dt
             @. Yₜc.ρ += Yc.sgsʲs.:($$j).ρa * ᶜmp_tendencyʲs.:($$j).dq_tot_dt
@@ -240,7 +243,8 @@ function microphysics_tendency!(
         @. Yₜc.ρq_sno =
             add_sgs_tendencies(Yₜc.ρq_sno, sgs_args_imp..., @name(dq_sno_dt))
 
-        for j in draft_indices
+        MatrixFields.unrolled_foreach(draft_indices) do j
+            @inline
             ᶜmpʲ = ᶜmp_tendencyʲs.:($j)
             ᶜmp_impʲ = ᶜmp_tendency_implicitʲs.:($j)
             ᶜsgsʲₜ = Yₜc.sgsʲs.:($j)
@@ -310,7 +314,10 @@ function microphysics_tendency!(Yₜ, Y, p, t,
         @. Yₜc.ρn_rai += ᶜρa⁰ * ᶜmp_tendency⁰.dn_rai_dt
         @. Yₜc.ρq_icl += ᶜρa⁰ * ᶜmp_tendency⁰.dq_ice_dt
         # Contribution from updraft microphysics to grid mean and updraft tendency
-        for j in 1:n_mass_flux_subdomains(turbconv_model)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(turbconv_model)),
+        ) do j
+            @inline
             @. Yₜc.ρq_lcl += Yc.sgsʲs.:($$j).ρa * ᶜmp_tendencyʲs.:($$j).dq_lcl_dt
             @. Yₜc.ρn_lcl += Yc.sgsʲs.:($$j).ρa * ᶜmp_tendencyʲs.:($$j).dn_lcl_dt
             @. Yₜc.ρq_rai += Yc.sgsʲs.:($$j).ρa * ᶜmp_tendencyʲs.:($$j).dq_rai_dt

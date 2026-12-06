@@ -351,13 +351,6 @@ NVTX.@annotate function apply_hyperdiffusion_tendency!(Yₜ, Y, p, t)
     ᶜJ = Fields.local_geometry_field(Y.c).J
     point_type = eltype(Fields.coordinate_field(Y.c))
     (; ᶜ∇²u, ᶜ∇²T, ᶜ∇²Φ) = p.hyperdiff
-    if is_edmf
-        (; ᶜ∇²uʲs, ᶜ∇²Tʲs, ᶜ∇²q_tot_effʲs) = p.hyperdiff
-        # Shares `ᶜscratchʲs` with `ᶜq_tot_hyperdiffʲs` in
-        # `apply_tracer_hyperdiffusion_tendency!`.
-        ᶜcpʲs = p.hyperdiff.ᶜscratchʲs
-        ᶜh_eff_minus_h_dʲs = p.hyperdiff.ᶜscratch_2ʲs
-    end
     if diffuse_tke
         (; ᶜ∇²tke) = p.hyperdiff
     end
@@ -378,7 +371,12 @@ NVTX.@annotate function apply_hyperdiffusion_tendency!(Yₜ, Y, p, t)
     ᶜq_water = ᶜdiffusing_water_phases(Y, p)
     drafts =
         is_edmf ?
-        (; ᶜcpʲs, ᶜh_eff_minus_h_dʲs, p.precomputed.ᶜTʲs, p.precomputed.ᶜp) : (;)
+        (;
+            ᶜcpʲs = p.hyperdiff.ᶜscratchʲs,
+            ᶜh_eff_minus_h_dʲs = p.hyperdiff.ᶜscratch_2ʲs,
+            p.precomputed.ᶜTʲs,
+            p.precomputed.ᶜp,
+        ) : (;)
     draft_state = draft_thermo_state_function(p)
     DataLayouts.foreach_column(
         Yₜ.c.uₕ, ᶜcp, ᶜh_eff_plus_Φ, ᶜ∇⁴u, Y.c, ᶜT, ᶜΦ, drafts,
@@ -402,7 +400,6 @@ NVTX.@annotate function apply_hyperdiffusion_tendency!(Yₜ, Y, p, t)
                 drafts.ᶜh_eff_minus_h_dʲs.:($j), thermo_params, drafts.ᶜTʲs.:($j),
                 ᶜq_waterʲ,
             )
-            return nothing
         end
         return nothing
     end
@@ -422,21 +419,34 @@ NVTX.@annotate function apply_hyperdiffusion_tendency!(Yₜ, Y, p, t)
     if (turbconv_model isa AbstractEDMF) && diffuse_tke
         @. Yₜ.c.ρtke -= ν₄_vorticity * wdivₕ(ᶜρ * gradₕ(ᶜ∇²tke))
     end
-    for j in 1:n
-        if point_type <: Geometry.Abstract3DPoint
-            # Only the C3 component of ∇⁴uⱼ contributes to Yₜ.f.u₃ⱼ, so drop the
-            # grad-div term (its C3 is zero).
-            ᶜ∇⁴uⱼ = @. ᶜ∇²uʲs.:($$j) =
-                -C123(wcurlₕ(C123(curlₕ(ᶜ∇²uʲs.:($$j)))))
-            @. Yₜ.f.sgsʲs.:($$j).u₃ -=
-                ν₄_vorticity * ᶠwinterp(ᶜJ * ᶜρ, C3(ᶜ∇⁴uⱼ))
+    if is_edmf
+        # Shares `ᶜscratchʲs` with `ᶜq_tot_hyperdiffʲs` in
+        # `apply_tracer_hyperdiffusion_tendency!`.
+        let (; ᶜ∇²uʲs, ᶜ∇²Tʲs, ᶜ∇²q_tot_effʲs) = p.hyperdiff,
+            ᶜcpʲs = p.hyperdiff.ᶜscratchʲs, ᶜh_eff_minus_h_dʲs = p.hyperdiff.ᶜscratch_2ʲs
+
+            foreach_draft(turbconv_model) do val_j
+                if point_type <: Geometry.Abstract3DPoint
+                    # Only the C3 component of ∇⁴uⱼ contributes to Yₜ.f.u₃ⱼ, so drop the
+                    # grad-div term (its C3 is zero).
+                    ᶜ∇²uʲ = _draft_field(ᶜ∇²uʲs, val_j)
+                    ᶜ∇⁴uⱼ = @. ᶜ∇²uʲ = -C123(wcurlₕ(C123(curlₕ(ᶜ∇²uʲ))))
+                    ᶠu₃ₜʲ = _draft_field(Yₜ.f.sgsʲs, val_j).u₃
+                    @. ᶠu₃ₜʲ -= ν₄_vorticity * ᶠwinterp(ᶜJ * ᶜρ, C3(ᶜ∇⁴uⱼ))
+                end
+                ᶜmseₜʲ = _draft_field(Yₜ.c.sgsʲs, val_j).mse
+                ᶜcpʲ = _draft_field(ᶜcpʲs, val_j)
+                ᶜ∇²Tʲ = _draft_field(ᶜ∇²Tʲs, val_j)
+                ᶜh_eff_minus_h_dʲ = _draft_field(ᶜh_eff_minus_h_dʲs, val_j)
+                ᶜ∇²q_tot_effʲ = _draft_field(ᶜ∇²q_tot_effʲs, val_j)
+                @. ᶜmseₜʲ -=
+                    ν₄_scalar * (
+                        wdivₕ(ᶜcpʲ * gradₕ(ᶜ∇²Tʲ)) +
+                        wdivₕ(gradₕ(ᶜ∇²Φ)) +
+                        wdivₕ(ᶜh_eff_minus_h_dʲ * gradₕ(ᶜ∇²q_tot_effʲ))
+                    )
+            end
         end
-        @. Yₜ.c.sgsʲs.:($$j).mse -=
-            ν₄_scalar * (
-                wdivₕ(ᶜcpʲs.:($$j) * gradₕ(ᶜ∇²Tʲs.:($$j))) +
-                wdivₕ(gradₕ(ᶜ∇²Φ)) +
-                wdivₕ(ᶜh_eff_minus_h_dʲs.:($$j) * gradₕ(ᶜ∇²q_tot_effʲs.:($$j)))
-            )
     end
     return nothing
 end
@@ -518,13 +528,15 @@ NVTX.@annotate function apply_tracer_hyperdiffusion_tendency!(Yₜ, Y, p, t)
         (; ᶜ∇²q_tot_eff) = p.hyperdiff
         @. ᶜρq_tot_hyperdiff = ν₄_scalar * wdivₕ(Y.c.ρ * gradₕ(ᶜ∇²q_tot_eff))
     end
+    # Shares `ᶜscratchʲs` with `ᶜcpʲs` in `apply_hyperdiffusion_tendency!`.
+    ᶜq_tot_hyperdiffʲs = is_edmf ? p.hyperdiff.ᶜscratchʲs : ()
     if is_edmf
-        (; ᶜ∇²q_tot_effʲs) = p.hyperdiff
-        # Shares `ᶜscratchʲs` with `ᶜcpʲs` in `apply_hyperdiffusion_tendency!`.
-        ᶜq_tot_hyperdiffʲs = p.hyperdiff.ᶜscratchʲs
-        for j in 1:n
-            @. ᶜq_tot_hyperdiffʲs.:($$j) =
-                ν₄_scalar * wdivₕ(gradₕ(ᶜ∇²q_tot_effʲs.:($$j)))
+        let (; ᶜ∇²q_tot_effʲs) = p.hyperdiff
+            foreach_draft(turbconv_model) do val_j
+                ᶜq_tot_hyperdiffʲ = _draft_field(ᶜq_tot_hyperdiffʲs, val_j)
+                ᶜ∇²q_tot_effʲ = _draft_field(ᶜ∇²q_tot_effʲs, val_j)
+                @. ᶜq_tot_hyperdiffʲ = ν₄_scalar * wdivₕ(gradₕ(ᶜ∇²q_tot_effʲ))
+            end
         end
     end
     gs_species = present_species(
@@ -543,7 +555,7 @@ NVTX.@annotate function apply_tracer_hyperdiffusion_tendency!(Yₜ, Y, p, t)
 
     if has_q_tot || n > 0
         DataLayouts.foreach_column(
-            Yₜ.c, Y.c, ᶜρq_tot_hyperdiff, is_edmf ? ᶜq_tot_hyperdiffʲs : (),
+            Yₜ.c, Y.c, ᶜρq_tot_hyperdiff, ᶜq_tot_hyperdiffʲs,
         ) do Yₜc, Yc, ᶜρq_tot_hd, ᶜq_tot_hdʲs
             if MatrixFields.has_field(Yc, @name(ρq_tot))
                 @. Yₜc.ρq_tot -= ᶜρq_tot_hd
@@ -574,7 +586,6 @@ NVTX.@annotate function apply_tracer_hyperdiffusion_tendency!(Yₜ, Y, p, t)
                     ᶜsgsʲₜ, ᶜsgsʲ, sgs_species, ᶜq_tot_effʲ, ᶜq_totʲ_hd,
                     zero_FT, one_FT, ϵ_FT,
                 )
-                return nothing
             end
             return nothing
         end
@@ -653,9 +664,10 @@ function passive_tracer_hyperdiffusion_tendency!(Yₜ, Y, p, ν₄_scalar, n)
     (; ᶜ∇²sgs_tracerʲs) = p.hyperdiff
     unrolled_foreach(sgs_names) do χ_name
         ᶜ∇²χʲs = MatrixFields.get_field(ᶜ∇²sgs_tracerʲs, χ_name)
-        for j in 1:n
-            ᶜχʲₜ = MatrixFields.get_field(Yₜ.c.sgsʲs.:($j), χ_name)
-            @. ᶜχʲₜ -= ν₄_scalar * wdivₕ(gradₕ(ᶜ∇²χʲs.:($$j)))
+        foreach_draft(p.atmos.turbconv_model) do val_j
+            ᶜχʲₜ = MatrixFields.get_field(_draft_field(Yₜ.c.sgsʲs, val_j), χ_name)
+            ᶜ∇²χʲ = _draft_field(ᶜ∇²χʲs, val_j)
+            @. ᶜχʲₜ -= ν₄_scalar * wdivₕ(gradₕ(ᶜ∇²χʲ))
         end
     end
     return nothing

@@ -255,7 +255,6 @@ function precomputed_quantities(Y, atmos)
     SCT = SurfaceConditions.surface_conditions_type(atmos, FT)
     n = n_mass_flux_subdomains(atmos.turbconv_model)
     n_prog = n_prognostic_mass_flux_subdomains(atmos.turbconv_model)
-    @assert !(atmos.turbconv_model isa PrognosticEDMFX) || n_prog == 1
     gs_quantities = (;
         # precipitation energy flux per unit mass in the bottom cell
         sfc_wₕhₜ = similar(Fields.level(Y.c, 1), FT),
@@ -611,8 +610,11 @@ function set_velocity_at_surface!(Y, ᶠuₕ³, turbconv_model)
     sfc_u₃ = Fields.level(Y.f.u₃.components.data.:1, half)
     sfc_u₃ .= surface_velocity(Y.f.u₃, ᶠuₕ³)
     if turbconv_model isa PrognosticEDMFX
-        for j in 1:n_mass_flux_subdomains(turbconv_model)
-            sfc_u₃ʲ = Fields.level(Y.f.sgsʲs.:($j).u₃.components.data.:1, half)
+        foreach_draft(turbconv_model) do val_j
+            sfc_u₃ʲ = Fields.level(
+                _draft_field(Y.f.sgsʲs, val_j).u₃.components.data.:1,
+                half,
+            )
             @. sfc_u₃ʲ = sfc_u₃
         end
     end
@@ -666,9 +668,9 @@ function set_velocity_at_top!(Y, ᶠuₕ³, turbconv_model)
     )
     top_u₃ .= top_velocity(Y.f.u₃, ᶠuₕ³)
     if turbconv_model isa PrognosticEDMFX
-        for j in 1:n_mass_flux_subdomains(turbconv_model)
+        foreach_draft(turbconv_model) do val_j
             top_u₃ʲ = Fields.level(
-                Y.f.sgsʲs.:($j).u₃.components.data.:1,
+                _draft_field(Y.f.sgsʲs, val_j).u₃.components.data.:1,
                 Spaces.nlevels(axes(Y.c)) + half,
             )
             @. top_u₃ʲ = top_u₃
@@ -813,9 +815,11 @@ grid mean. Mutates `ᶜK` and returns `nothing`.
     through the subdomain densities. See the comment at that call site.
 """
 function add_sgs_ᶜK!(ᶜK, Y, ᶜρa⁰, ᶠu₃⁰, turbconv_model)
+    draft_indices = StaticOneTo(n_mass_flux_subdomains(turbconv_model))
     DataLayouts.foreach_column(Y.c, Y.f, ᶜK, ᶜρa⁰, ᶠu₃⁰) do Yc, Yf, ᶜK, ᶜρa⁰, ᶠu₃⁰
         @. ᶜK += ᶜρa⁰ * ᶜinterp(dot(ᶠu₃⁰ - Yf.u₃, CT3(ᶠu₃⁰ - Yf.u₃))) / 2 / Yc.ρ
-        for j in 1:n_mass_flux_subdomains(turbconv_model)
+        MatrixFields.unrolled_foreach(draft_indices) do j
+            @inline
             ᶜρaʲ = Yc.sgsʲs.:($j).ρa
             ᶠu₃ʲ = Yf.sgsʲs.:($j).u₃
             @. ᶜK +=
