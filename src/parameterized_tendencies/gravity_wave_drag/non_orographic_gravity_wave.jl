@@ -175,6 +175,7 @@ function non_orographic_gravity_wave_cache(Y, gw::NonOrographicGravityWave)
 
         nc = Int(floor(FT(2 * cmax / dc + 1)))
         c = ntuple(n -> FT((n - 1) * dc - cmax), Val(nc))
+        c_grid = _as_c_grid(c, (; gw_cmax = cmax, gw_dc = dc), Val(nc), FT)
         source_ρ_z_u_v_level =
             similar(Fields.level(Y.c.ρ, 1), Tuple{FT, FT, FT, FT, FT})
         ᶜlevel = similar(Y.c.ρ, FT)
@@ -188,6 +189,7 @@ function non_orographic_gravity_wave_cache(Y, gw::NonOrographicGravityWave)
             gw_Bw = Bw .* ones(FT, axes(Fields.level(Y.c.ρ, 1))),
             gw_Bn = Bn .* ones(FT, axes(Fields.level(Y.c.ρ, 1))),
             gw_c = c,
+            gw_c_grid = c_grid,
             gw_dc = dc,
             gw_cmax = cmax,
             gw_cw = cw .* ones(FT, axes(Fields.level(Y.c.ρ, 1))),
@@ -218,6 +220,7 @@ function non_orographic_gravity_wave_cache(Y, gw::NonOrographicGravityWave)
 
         nc = Int(floor(FT(2 * cmax / dc + 1)))
         c = ntuple(n -> FT((n - 1) * dc - cmax), Val(nc))
+        c_grid = _as_c_grid(c, (; gw_cmax = cmax, gw_dc = dc), Val(nc), FT)
 
         ᶜlocal_geometry = Fields.local_geometry_field(Fields.level(Y.c, 1))
         lat = ᶜlocal_geometry.coordinates.lat
@@ -264,6 +267,7 @@ function non_orographic_gravity_wave_cache(Y, gw::NonOrographicGravityWave)
             gw_Bw = gw_Bw,
             gw_Bn = gw_Bn,
             gw_c = c,
+            gw_c_grid = c_grid,
             gw_cw = gw_cw,
             gw_cn = gw_cn,
             gw_dc = dc,
@@ -324,10 +328,11 @@ Steps, in order:
     `vforcing` via `postprocess_and_accumulate!`.
  5. Sanitize the forcing with `limit_gravity_wave_forcing!`.
 
-Reads `p.precomputed.ᶜT`, `ᶜq_tot_nonneg`, `ᶜq_liq`, `ᶜq_ice`, and (on a sphere) `ᶜp`, and
-clobbers `p.scratch.ᶜtemp_scalar` through `ᶜtemp_scalar_6` and `temp_field_level`.
-Described in [alexander1999](@cite) and [beres2004](@cite); see the *Non-orographic
-Gravity Waves* page for the derivations.
+Reads `p.precomputed.ᶜT`, `ᶜq_tot_nonneg`, `ᶜq_liq`, `ᶜq_ice`, and (on a sphere)
+`ᶜp`, and clobbers `p.scratch.ᶜtemp_scalar` through `ᶜtemp_scalar_3`,
+`ᶜtemp_scalar_6`, and `temp_field_level`.
+Described in [alexander1999](@cite) and [beres2004](@cite); see the
+*Non-orographic Gravity Waves* page for the derivations.
 """
 non_orographic_gravity_wave_compute_tendency!(Y, p, ::Nothing) = nothing
 
@@ -643,7 +648,6 @@ function compute_beres_convective_heating!(Y, p, ᶜN)
         gw_Q_conv_ic,
         gw_a_cover,
         gw_reduce_result,
-        gw_c,
         gw_ncval,
         gw_halfsine,
         gw_launch_flux,
@@ -960,26 +964,55 @@ function compute_beres_convective_heating!(Y, p, ᶜN)
     # both in the zonal (gw_u_heat) direction. The launched spectrum is the same
     # for every horizontal wavenumber (the `ink` loop in the kernel), so one
     # evaluation captures it — no `ink` sum needed here.
-    let beres = gw_beres_source, cgrid = gw_c, ncv = gw_ncval
-        flux_mag(active, u_src, Q0, h, N) =
-            _beres_launch_summary(beres, active, cgrid, u_src, Q0, h, N, ncv)[1]
-        centroid(active, u_src, Q0, h, N) = begin
-            (s0, s1) =
-                _beres_launch_summary(beres, active, cgrid, u_src, Q0, h, N, ncv)
-            ifelse(s0 > eps(typeof(s0)), s1 / s0, zero(s0))
-        end
-        @. gw_launch_flux = ifelse(
-            gw_beres_active > FT(0.5),
-            gw_a_cover *
-            flux_mag(gw_beres_active, gw_u_heat, gw_Q0, gw_h_heat, gw_N_source),
-            FT(0),
-        )
-        @. gw_c_centroid = ifelse(
-            gw_beres_active > FT(0.5),
-            centroid(gw_beres_active, gw_u_heat, gw_Q0, gw_h_heat, gw_N_source),
-            FT(0),
-        )
+    cgrid = _resolve_c_grid(p.non_orographic_gravity_wave, gw_ncval, FT)
+    _compute_beres_launch_diagnostics!(
+        gw_launch_flux,
+        gw_c_centroid,
+        gw_beres_active,
+        gw_a_cover,
+        gw_u_heat,
+        gw_Q0,
+        gw_h_heat,
+        gw_N_source,
+        gw_beres_source,
+        cgrid,
+        gw_ncval,
+    )
+end
+
+function _compute_beres_launch_diagnostics!(
+    gw_launch_flux,
+    gw_c_centroid,
+    gw_beres_active,
+    gw_a_cover,
+    gw_u_heat,
+    gw_Q0,
+    gw_h_heat,
+    gw_N_source,
+    beres,
+    cgrid,
+    ncv,
+)
+    FT = eltype(gw_launch_flux)
+    flux_mag(active, u_src, Q0, h, N) =
+        _beres_launch_summary(beres, active, cgrid, u_src, Q0, h, N, ncv)[1]
+    centroid(active, u_src, Q0, h, N) = begin
+        (s0, s1) =
+            _beres_launch_summary(beres, active, cgrid, u_src, Q0, h, N, ncv)
+        ifelse(s0 > eps(typeof(s0)), s1 / s0, zero(s0))
     end
+    @. gw_launch_flux = ifelse(
+        gw_beres_active > FT(0.5),
+        gw_a_cover *
+        flux_mag(gw_beres_active, gw_u_heat, gw_Q0, gw_h_heat, gw_N_source),
+        FT(0),
+    )
+    @. gw_c_centroid = ifelse(
+        gw_beres_active > FT(0.5),
+        centroid(gw_beres_active, gw_u_heat, gw_Q0, gw_h_heat, gw_N_source),
+        FT(0),
+    )
+    return nothing
 end
 
 """
@@ -1009,40 +1042,46 @@ function non_orographic_gravity_wave_apply_tendency!(
 end
 
 """
-    non_orographic_gravity_wave_forcing(ᶜu, ᶜv, ᶜbf, ᶜρ, ᶜz, ᶜlevel, source_level,
-                                        damp_level, ᶜρ_source, ᶜu_source, ᶜv_source,
-                                        uforcing, vforcing, gw_ncval, u_waveforcing,
+    non_orographic_gravity_wave_forcing(ᶜu, ᶜv, ᶜbf, ᶜρ, ᶜz, ᶜlevel,
+                                        source_level, damp_level, ᶜρ_source,
+                                        ᶜu_source, ᶜv_source, uforcing,
+                                        vforcing, gw_ncval, u_waveforcing,
                                         v_waveforcing, p)
 
-Accumulate the gravity wave drag from every source and wavenumber band into the forcings.
+Accumulate the gravity wave drag from every source and wavenumber band into the
+forcings.
 
-Mutates `uforcing` and `vforcing`, in m/s², adding to whatever they already hold, so callers
-zero them first) along with the working fields `u_waveforcing`/`v_waveforcing`, and returns
-`nothing`. Called from `non_orographic_gravity_wave_compute_tendency!`.
+Adds the drag [m/s²] to `uforcing`/`vforcing` (callers zero them first),
+overwrites `u_waveforcing`/`v_waveforcing`, and returns `nothing`. Called from
+`non_orographic_gravity_wave_compute_tendency!`.
 
-The kernel needs level `k+1` values alongside level `k`, which a ClimaCore column operator
-cannot index directly, so `ᶜρ`, `ᶜu`, `ᶜv`, `ᶜbf`, and `ᶜz` are first shifted down one
-level by `field_shiftlevel_up!` into scratch fields. The extrapolated values used at the
-top are geometric for ρ (`ρ_end²/ρ_end₋₁`), linear for `u`, `v`, and `z`, and a copy of the
-top level for the buoyancy frequency.
+Per horizontal wavenumber band `ink` (`gw_nk` bands, one by default), a shared
+column preparation pass (`NOGWColumnPrepSweep`) evaluates the reflection
+frequency `ω_r` and breaking-threshold factors `fac` from adjacent levels `k`
+and `k + 1`, using geometric extrapolation at the top for `ρ`
+(`ρ_end²/ρ_end₋₁`), linear extrapolation for `z`, and a copy of the top level
+for `N` (winds are extrapolated linearly inside the propagation sweep). The AD99
+background source is marched upward for the zonal and meridional directions via
+`waveforcing_column_accumulate!` and deposited by `postprocess_and_accumulate!`;
+when a Beres source is configured, the same pair of calls runs for it. Both
+sources share `_march_nogw_bin!` and differ only in the launch spectrum, launch
+level, and intermittency factor.
 
-Per horizontal wavenumber band `ink` (`gw_nk` bands, one by default) the AD99 background
-source is marched upward for the zonal and meridional directions and deposited by
-`postprocess_and_accumulate!`; when a Beres source is configured, the same pair of calls is
-repeated for it. Both sources use the same kernel
-`waveforcing_column_accumulate!` and differ only in the launch spectrum, the launch level,
-and the intermittency factor.
+Requires at least two vertical levels (`level_end >= 2`), throwing an
+`ArgumentError` otherwise.
 
 # Arguments
 
   - `ᶜu`, `ᶜv`: Physical horizontal wind components at cell centers [m/s].
   - `ᶜbf`: Buoyancy frequency `N` at cell centers [1/s].
-  - `ᶜρ`, `ᶜz`, `ᶜlevel`: Density [kg/m³], height [m], and 1-based level index [-].
+  - `ᶜρ`, `ᶜz`, `ᶜlevel`: Density [kg/m³], height [m], and 1-based level
+    index [-].
   - `source_level`, `damp_level`: AD99 launch and damping level indices [-].
   - `ᶜρ_source`, `ᶜu_source`, `ᶜv_source`: AD99 launch-level density and winds.
   - `gw_ncval`: `Val(nc)` with `nc` the number of phase-speed bins.
   - `p`: Cache; the NOGW cache supplies the source parameters and
-    `p.scratch.ᶜtemp_scalar` through `ᶜtemp_scalar_6` and `temp_field_level` are clobbered.
+    `p.scratch.ᶜtemp_scalar` through `ᶜtemp_scalar_3`, `ᶜtemp_scalar_6`, and
+    `temp_field_level` are clobbered.
 """
 function non_orographic_gravity_wave_forcing(
     ᶜu,
@@ -1063,12 +1102,11 @@ function non_orographic_gravity_wave_forcing(
     v_waveforcing,
     p,
 ) where {nc}
-    # unpack parameters
+    p_nogw = p.non_orographic_gravity_wave
     (;
         gw_source_ampl,
         gw_Bw,
         gw_Bn,
-        gw_c,
         gw_cw,
         gw_cn,
         gw_flag,
@@ -1076,53 +1114,18 @@ function non_orographic_gravity_wave_forcing(
         gw_nk,
         gw_temp_surface,
         gw_beres_source,
-    ) = p.non_orographic_gravity_wave
+    ) = p_nogw
 
-    # Temporary scratch fields for shifting levels up
-    ᶜρ_p1 = p.scratch.ᶜtemp_scalar
-    ᶜz_p1 = p.scratch.ᶜtemp_scalar_2
-    ᶜu_p1 = p.scratch.ᶜtemp_scalar_3
-    ᶜv_p1 = p.scratch.ᶜtemp_scalar_4
-    ᶜbf_p1 = p.scratch.ᶜtemp_scalar_5
+    FT = eltype(ᶜρ)
+    c_grid = _resolve_c_grid(p_nogw, gw_ncval, FT)
+    level_end = Spaces.nlevels(axes(ᶜρ))
+    _check_min_levels(level_end)
 
-    FT = eltype(ᶜρ) # Define the floating point type
-
-    # Using interpolate operator, generate the field of ρ,u,v,z with on level shifted up.
-    # Fields.level with differing level indices do not share the same space and cannot be
-    # combined in broadcast operations.
-    ρ_endlevel = Fields.level(ᶜρ, Spaces.nlevels(axes(ᶜρ)))
-    ρ_endlevel_m1 = Fields.level(ᶜρ, Spaces.nlevels(axes(ᶜρ)) - 1)
-    Fields.field_values(gw_temp_surface) .=
-        Fields.field_values(ρ_endlevel) .* Fields.field_values(ρ_endlevel) ./
-        Fields.field_values(ρ_endlevel_m1)
-    field_shiftlevel_up!(ᶜρ, ᶜρ_p1, gw_temp_surface)
-
-    u_endlevel = Fields.level(ᶜu, Spaces.nlevels(axes(ᶜu)))
-    u_endlevel_m1 = Fields.level(ᶜu, Spaces.nlevels(axes(ᶜu)) - 1)
-    Fields.field_values(gw_temp_surface) .=
-        FT(2) .* Fields.field_values(u_endlevel) .-
-        Fields.field_values(u_endlevel_m1)
-    field_shiftlevel_up!(ᶜu, ᶜu_p1, gw_temp_surface)
-
-    v_endlevel = Fields.level(ᶜv, Spaces.nlevels(axes(ᶜv)))
-    v_endlevel_m1 = Fields.level(ᶜv, Spaces.nlevels(axes(ᶜv)) - 1)
-    Fields.field_values(gw_temp_surface) .=
-        FT(2) .* Fields.field_values(v_endlevel) .-
-        Fields.field_values(v_endlevel_m1)
-    field_shiftlevel_up!(ᶜv, ᶜv_p1, gw_temp_surface)
-
-    field_shiftlevel_up!(
-        ᶜbf,
-        ᶜbf_p1,
-        Fields.level(ᶜbf, Spaces.nlevels(axes(ᶜbf))),
-    )
-
-    z_endlevel = Fields.level(ᶜz, Spaces.nlevels(axes(ᶜz)))
-    z_endlevel_m1 = Fields.level(ᶜz, Spaces.nlevels(axes(ᶜz)) - 1)
-    Fields.field_values(gw_temp_surface) .=
-        FT(2) .* Fields.field_values(z_endlevel) .-
-        Fields.field_values(z_endlevel_m1)
-    field_shiftlevel_up!(ᶜz, ᶜz_p1, gw_temp_surface)
+    # Shared per-band column scratch for reflection frequency `ω_r` and breaking
+    # factors `fac` (computed once per `ink` across both azimuths and sources).
+    ᶜω_r = p.scratch.ᶜtemp_scalar
+    ᶜfac_ad99 = p.scratch.ᶜtemp_scalar_2
+    ᶜfac_beres = p.scratch.ᶜtemp_scalar_3
 
     # The kernel returns the flux each layer loses. It is turned into a drag by dividing by
     # the mean mass of the two cells on either side of the layer, `m = ρ·J/ΔA` (`ΔA`: the
@@ -1145,14 +1148,6 @@ function non_orographic_gravity_wave_forcing(
         @. ᶜratio *= ΔA_bottom
     end
 
-    mask_u = StaticBitVector{nc}(_ -> true)
-    mask_v = StaticBitVector{nc}(_ -> true)
-    # We use StaticBitVector here because the unrolled_reduce function in Julia can
-    # cause memory allocation issues when the mask has more than 32 elements.
-    # StaticBitVector stores 8 boolean values in a UInt8, allowing efficient storage
-    # for up to 256 gravity wave break data.
-    level_end = Spaces.nlevels(axes(ᶜρ))
-
     # The escaped flux is spread over the damping layer as a uniform acceleration, so it is
     # divided by the layer's mass `M_R`, measured as in the column integrals.
     gw_deposit_scale = p.scratch.temp_field_level
@@ -1161,129 +1156,74 @@ function non_orographic_gravity_wave_forcing(
     Fields.field_values(gw_deposit_scale) .=
         inv.(Fields.field_values(gw_deposit_scale))
 
-    # Collect the per-column fields each source mode needs into a broadcasted
-    # tuple. Both modes share the same 7 fields in slots 1–7; slots 8–16 hold the
-    # 9 fields specific to that mode (AD99 source vs. Beres convective source).
-    #
-    # Shared slots 1–7: u/v_kp1, bf_kp1, ρ_k, ρ_kp1, z_kp1, z_k, level.
-    # AD99 slots 8–16: u/v_source, ρ_source, source_level, Bw, Bn, cw, cn, flag,
-    #   source_ampl.
-    # Beres slots 8–16: beres_active, Q0, h, u/v_heat, N_source, beres_source_level,
-    #   beres_ρ_source, beres_u/v_source, a_cover.
-    input_u_ad99 = @. lazy(
-        tuple(
-            ᶜu_p1,
-            ᶜbf_p1,
-            ᶜρ,
-            ᶜρ_p1,
-            ᶜz_p1,
-            ᶜz,
-            ᶜlevel,
-            ᶜu_source,
-            ᶜρ_source,
-            source_level,
-            gw_Bw,
-            gw_Bn,
-            gw_cw,
-            gw_cn,
-            gw_flag,
-            gw_source_ampl,
-        ),
+    ad99_fields_common = (;
+        ρ_source = _field_or_empty(ᶜρ_source),
+        source_level = _field_or_empty(source_level),
+        Bw = _field_or_empty(gw_Bw),
+        Bn = _field_or_empty(gw_Bn),
+        cw = _field_or_empty(gw_cw),
+        cn = _field_or_empty(gw_cn),
+        flag = _field_or_empty(gw_flag),
+        source_ampl = _field_or_empty(gw_source_ampl),
     )
-    input_v_ad99 = @. lazy(
-        tuple(
-            ᶜv_p1,
-            ᶜbf_p1,
-            ᶜρ,
-            ᶜρ_p1,
-            ᶜz_p1,
-            ᶜz,
-            ᶜlevel,
-            ᶜv_source,
-            ᶜρ_source,
-            source_level,
-            gw_Bw,
-            gw_Bn,
-            gw_cw,
-            gw_cn,
-            gw_flag,
-            gw_source_ampl,
-        ),
+    ad99_scalars = (;
+        ρ_source = _scalar_or_nothing(ᶜρ_source, FT),
+        source_level = _level_scalar_or_nothing(source_level),
+        Bw = _scalar_or_nothing(gw_Bw, FT),
+        Bn = _scalar_or_nothing(gw_Bn, FT),
+        cw = _scalar_or_nothing(gw_cw, FT),
+        cn = _scalar_or_nothing(gw_cn, FT),
+        flag = _scalar_or_nothing(gw_flag, FT),
+        source_ampl = _scalar_or_nothing(gw_source_ampl, FT),
     )
-    # Beres per-column inputs are built only when the convective source is
-    # configured
-    input_u_beres = nothing
-    input_v_beres = nothing
-    if !isnothing(gw_beres_source)
-        (;
-            gw_beres_active,
-            gw_Q0,
-            gw_h_heat,
-            gw_u_heat,
-            gw_v_heat,
-            gw_N_source,
-            gw_a_cover,
-            beres_source_ρ_z_u_v_level,
-        ) = p.non_orographic_gravity_wave
-        # Beres launch-level state (per-column).
-        beres_ρ_source = beres_source_ρ_z_u_v_level.:1
-        beres_u_source = beres_source_ρ_z_u_v_level.:3
-        beres_v_source = beres_source_ρ_z_u_v_level.:4
-        beres_source_level = beres_source_ρ_z_u_v_level.:5
-        input_u_beres = @. lazy(
-            tuple(
-                ᶜu_p1,
-                ᶜbf_p1,
-                ᶜρ,
-                ᶜρ_p1,
-                ᶜz_p1,
-                ᶜz,
-                ᶜlevel,
-                gw_beres_active,
-                gw_Q0,
-                gw_h_heat,
-                gw_u_heat,
-                gw_N_source,
-                beres_source_level,
-                beres_ρ_source,
-                beres_u_source,
-                gw_a_cover,
-            ),
-        )
-        input_v_beres = @. lazy(
-            tuple(
-                ᶜv_p1,
-                ᶜbf_p1,
-                ᶜρ,
-                ᶜρ_p1,
-                ᶜz_p1,
-                ᶜz,
-                ᶜlevel,
-                gw_beres_active,
-                gw_Q0,
-                gw_h_heat,
-                gw_v_heat,
-                gw_N_source,
-                beres_source_level,
-                beres_ρ_source,
-                beres_v_source,
-                gw_a_cover,
-            ),
-        )
-    end
+    ad99_src_u = (; u_source = Fields.field_values(ᶜu_source), ad99_fields_common...)
+    ad99_src_v = (; u_source = Fields.field_values(ᶜv_source), ad99_fields_common...)
 
-    # loop over all wave lengths
     for ink in 1:gw_nk
+        kwv = 2 * FT(π) / (30 * FT(10)^ink * 1000)
+
+        _launch_nogw_prep!(
+            ᶜω_r,
+            ᶜfac_ad99,
+            ᶜfac_beres,
+            ᶜρ,
+            ᶜz,
+            ᶜbf,
+            ᶜρ_source,
+            kwv,
+            level_end,
+            gw_beres_source,
+            p_nogw,
+        )
+
         # --- AD99 background source (always active) ---
         waveforcing_column_accumulate!(
-            u_waveforcing, mask_u, input_u_ad99,
-            gw_c, gw_c0, gw_nk, ink, level_end,
-            gw_ncval, nothing, Val(:ad99),
+            u_waveforcing,
+            ᶜu,
+            ᶜω_r,
+            ᶜfac_ad99,
+            ad99_src_u,
+            ad99_scalars,
+            c_grid,
+            FT(gw_c0),
+            kwv,
+            gw_nk,
+            level_end,
+            gw_ncval,
         )
         waveforcing_column_accumulate!(
-            v_waveforcing, mask_v, input_v_ad99,
-            gw_c, gw_c0, gw_nk, ink, level_end,
-            gw_ncval, nothing, Val(:ad99),
+            v_waveforcing,
+            ᶜv,
+            ᶜω_r,
+            ᶜfac_ad99,
+            ad99_src_v,
+            ad99_scalars,
+            c_grid,
+            FT(gw_c0),
+            kwv,
+            gw_nk,
+            level_end,
+            gw_ncval,
         )
         postprocess_and_accumulate!(
             uforcing, vforcing, u_waveforcing, v_waveforcing,
@@ -1292,23 +1232,27 @@ function non_orographic_gravity_wave_forcing(
         )
 
         # --- Beres convective source (when configured) ---
-        if !isnothing(gw_beres_source)
-            waveforcing_column_accumulate!(
-                u_waveforcing, mask_u, input_u_beres,
-                gw_c, gw_c0, gw_nk, ink, level_end,
-                gw_ncval, gw_beres_source, Val(:beres),
-            )
-            waveforcing_column_accumulate!(
-                v_waveforcing, mask_v, input_v_beres,
-                gw_c, gw_c0, gw_nk, ink, level_end,
-                gw_ncval, gw_beres_source, Val(:beres),
-            )
-            postprocess_and_accumulate!(
-                uforcing, vforcing, u_waveforcing, v_waveforcing,
-                damp_level, ᶜlevel, level_end, gw_deposit_scale,
-                ᶜlayer_ratio,
-            )
-        end
+        _launch_beres_waveforcing!(
+            uforcing,
+            vforcing,
+            u_waveforcing,
+            v_waveforcing,
+            ᶜu,
+            ᶜv,
+            ᶜω_r,
+            ᶜfac_beres,
+            damp_level,
+            ᶜlevel,
+            level_end,
+            gw_deposit_scale,
+            ᶜlayer_ratio,
+            c_grid,
+            kwv,
+            gw_nk,
+            gw_ncval,
+            gw_beres_source,
+            p_nogw,
+        )
     end
     return nothing
 end
@@ -1378,59 +1322,6 @@ function postprocess_and_accumulate!(
 end
 
 """
-    compute_ad99_spectrum(c, u_source, Bw, Bn, cw, cn, c0, flag, gw_ncval)
-
-Return the AD99 launch spectrum for one column, as an `NTuple{nc}` of `B₀(c)` [m²/s²].
-
-A thin named wrapper around the AD99 method of `wave_source`, so that
-`waveforcing_column_accumulate!` selects between the two source spectra by name rather than
-by argument-count dispatch.
-"""
-compute_ad99_spectrum(c, u_source, Bw, Bn, cw, cn, c0, flag, gw_ncval) =
-    wave_source(c, u_source, Bw, Bn, cw, cn, c0, flag, gw_ncval)
-
-"""
-    compute_beres_spectrum(beres::BeresSourceParams, beres_active_val, c, u_heat_val,
-                           Q0_val, h_val, N_val, gw_ncval)
-    compute_beres_spectrum(::Nothing, beres_active_val, c, u_heat_val, Q0_val, h_val,
-                           N_val, gw_ncval)
-
-Return the Beres launch spectrum for one column, as an `NTuple{nc}` of `B₀(c)` [m³/s³].
-
-Delegates to the `BeresSourceParams` method of `wave_source` when the column is convecting
-(`beres_active_val > 0.5`), and returns all zeros otherwise.
-
-The `::Nothing` method covers the AD99-only configuration. It is never reached at runtime,
-because the caller skips the Beres branch entirely in that case, but it must exist so both
-branches of the `MODE` dispatch in `waveforcing_column_accumulate!` compile on the GPU.
-"""
-function compute_beres_spectrum(
-    beres::BeresSourceParams,
-    beres_active_val,
-    c,
-    u_heat_val,
-    Q0_val,
-    h_val,
-    N_val,
-    gw_ncval::Val{nc},
-) where {nc}
-    FT1 = typeof(Q0_val)
-    if beres_active_val > FT1(0.5)
-        wave_source(c, u_heat_val, Q0_val, h_val, N_val, beres, gw_ncval)
-    else
-        # No Beres contribution for non-convecting columns
-        ntuple(_ -> FT1(0), Val(nc))
-    end
-end
-
-function compute_beres_spectrum(
-    ::Nothing, beres_active_val, c, u_heat_val, Q0_val, h_val, N_val,
-    gw_ncval::Val{nc},
-) where {nc}
-    ntuple(_ -> typeof(Q0_val)(0), Val(nc))
-end
-
-"""
     _beres_launch_summary(beres, active, c, u_heat, Q0, h, N, gw_ncval) -> (s0, s1)
 
 Summarize the launched Beres spectrum of one column into two scalars.
@@ -1445,7 +1336,7 @@ Called from `compute_beres_convective_heating!` to fill the `gw_launch_flux` and
 `gw_c_centroid` diagnostics.
 """
 @inline function _beres_launch_summary(
-    beres,
+    beres::BeresSourceParams,
     active,
     c,
     u_heat,
@@ -1455,227 +1346,756 @@ Called from `compute_beres_convective_heating!` to fill the `gw_launch_flux` and
     gw_ncval::Val{nc},
 ) where {nc}
     FT1 = typeof(Q0)
-    B0 = compute_beres_spectrum(beres, active, c, u_heat, Q0, h, N, gw_ncval)
-    s0 = FT1(0)
-    s1 = FT1(0)
-    for n in 1:nc
-        b = abs(B0[n])
+    if !(active > FT1(0.5))
+        return (zero(FT1), zero(FT1))
+    end
+    bc = _beres_column_constants(c, u_heat, Q0, h, N, beres, gw_ncval)
+    s0 = zero(FT1)
+    s1 = zero(FT1)
+    @inbounds for n in 1:nc
+        c_n = c[n]
+        b = abs(_beres_spectrum_bin(c_n, n, u_heat, h, N, bc))
         s0 += b
-        s1 += c[n] * b
+        s1 += c_n * b
     end
     return (s0, s1)
 end
 
+@inline _field_or_empty(x::Fields.Field) = Fields.field_values(x)
+@inline _field_or_empty(_) = ()
+
+@inline _scalar_or_nothing(::Fields.Field, ::Type) = nothing
+@inline _scalar_or_nothing(x, ::Type{FT}) where {FT} = FT(x)
+
+@inline _level_scalar_or_nothing(::Fields.Field) = nothing
+@inline _level_scalar_or_nothing(x) = x
+
+@inline _col_scalar(col_val, ::Nothing) = @inbounds col_val[]
+@inline _col_scalar(_, s) = s
+
 """
-    waveforcing_column_accumulate!(waveforcing, mask, input, c, c0, nk, ink, level_end,
-                                   gw_ncval, beres_source, source_mode::Val{MODE})
+    UniformPhaseSpeeds{nc, FT}
 
-March one source spectrum up each column and write the momentum flux each layer gives up.
+Compact `isbits` representation of a uniform `nc`-bin phase-speed grid whose
+entries are computed on the fly as `c[n] = FT(n - 1) * dc - cmax`.
+"""
+struct UniformPhaseSpeeds{nc, FT}
+    cmax::FT
+    dc::FT
+end
 
-Mutates `waveforcing` [Pa]; the return value is unused. This is the kernel shared by both
-sources; `MODE` is `:ad99` or `:beres` and selects the launch spectrum, the launch level,
-and the intermittency factor at compile time.
+@inline Base.length(::UniformPhaseSpeeds{nc}) where {nc} = nc
+@inline Base.getindex(g::UniformPhaseSpeeds{nc, FT}, n::Int) where {nc, FT} =
+    FT(n - 1) * g.dc - g.cmax
 
-At the bottom level the launch spectrum `B₀(c)` is evaluated once (by
-`compute_ad99_spectrum` or `compute_beres_spectrum`) and then carried upward by the column
-accumulator together with a `StaticBitVector` mask of the phase-speed bins still
-propagating. At each level at or above `source_level`, every unmasked bin is tested in
-order and removed from the mask when it fails:
+@inline _as_c_tuple(c::NTuple{nc, FT}, ::Val{nc}, ::Type{FT}) where {nc, FT} = c
+@inline _as_c_tuple(c, ::Val{nc}, ::Type{FT}) where {nc, FT} =
+    ntuple(i -> FT(c[i]), Val(nc))
+
+"""
+    _try_uniform_phase_speeds(c, cmax::FT, dc::FT, ::Val{nc})
+
+Return `UniformPhaseSpeeds{nc, FT}(cmax, dc)` when every bin `n in 1:nc`
+matches `FT(c[n])` bitwise (`===`), or `nothing` otherwise.
+"""
+@inline function _try_uniform_phase_speeds(
+    c,
+    cmax::FT,
+    dc::FT,
+    ::Val{nc},
+) where {nc, FT}
+    g = UniformPhaseSpeeds{nc, FT}(cmax, dc)
+    @inbounds for n in 1:nc
+        g[n] === FT(c[n]) || return nothing
+    end
+    return g
+end
+
+"""
+    _as_c_grid(c, p_nogw, ::Val{nc}, ::Type{FT})
+
+Convert phase-speed grid `c` into `UniformPhaseSpeeds{nc, FT}` when its bins
+match a uniform grid bitwise (checking `(p_nogw.gw_cmax, p_nogw.gw_dc)` first
+when present, then inferring `(cmax, dc)` from the endpoints), or an
+`NTuple{nc, FT}` otherwise.
+"""
+@inline function _as_c_grid(c, p_nogw, ::Val{nc}, ::Type{FT}) where {nc, FT}
+    if nc >= 2
+        if hasproperty(p_nogw, :gw_cmax) && hasproperty(p_nogw, :gw_dc)
+            g = _try_uniform_phase_speeds(
+                c,
+                FT(p_nogw.gw_cmax),
+                FT(p_nogw.gw_dc),
+                Val(nc),
+            )
+            !isnothing(g) && return g
+        end
+        cmax = -FT(c[1])
+        dc = (FT(c[nc]) - FT(c[1])) / FT(nc - 1)
+        g = _try_uniform_phase_speeds(c, cmax, dc, Val(nc))
+        !isnothing(g) && return g
+    end
+    return _as_c_tuple(c, Val(nc), FT)
+end
+
+"""
+    _resolve_c_grid(p_nogw, ::Val{nc}, ::Type{FT})
+
+Return the pre-resolved phase-speed grid `p_nogw.gw_c_grid` when present on
+the cache, falling back to `_as_c_grid` for custom caches that supply only
+`gw_c`.
+"""
+@inline function _resolve_c_grid(p_nogw, ::Val{nc}, ::Type{FT}) where {nc, FT}
+    if hasproperty(p_nogw, :gw_c_grid)
+        return p_nogw.gw_c_grid
+    end
+    return _as_c_grid(p_nogw.gw_c, p_nogw, Val(nc), FT)
+end
+
+@inline function _check_min_levels(level_end::Int)
+    level_end >= 2 || throw(
+        ArgumentError(
+            "NOGW column sweeps require at least 2 vertical levels, " *
+            "got level_end = $level_end",
+        ),
+    )
+    return nothing
+end
+
+# Convert a launch-level index (integer or float) to the first integer level k
+# in 1:nz with FT(k) >= source_level_eff; NaN and values above nz return nz + 1
+# (no launch).
+@inline _nogw_k_start(source_level_eff::Integer, nz::Int) =
+    max(1, Int(source_level_eff))
+@inline function _nogw_k_start(
+    source_level_eff::FT,
+    nz::Int,
+) where {FT <: AbstractFloat}
+    if !(source_level_eff <= FT(nz))
+        return nz + 1
+    elseif source_level_eff <= one(FT)
+        return 1
+    else
+        return unsafe_trunc(Int, ceil(source_level_eff))
+    end
+end
+
+"""
+    NOGWColumnPrepSweep{HasBeres, FT, R1} <: ColumnSweep
+
+Column sweep that precomputes the per-level reflection frequency `ω_r` and
+breaking-threshold factors `fac` for one horizontal wavenumber `kwv` from
+adjacent levels `k` and `k + 1` with top-level extrapolation.
+"""
+struct NOGWColumnPrepSweep{HasBeres, FT, R1} <: ColumnSweep
+    kwv::FT
+    nz::Int
+    ρ_src_ad99_s::R1
+end
+
+@inline function (sw::NOGWColumnPrepSweep{HasBeres, FT})(
+    out,
+    cols,
+    src,
+) where {HasBeres, FT}
+    nz = sw.nz
+    kwv = sw.kwv
+    k2 = kwv * kwv
+    ρ_col = cols.ρ
+    z_col = cols.z
+    bf_col = cols.bf
+    ω_r_col = out.ω_r
+    fac_ad99_col = out.fac_ad99
+    ρ_src_ad99 = _col_scalar(src.ρ_src_ad99, sw.ρ_src_ad99_s)
+    beres_is_active =
+        HasBeres ? (@inbounds src.beres_active[] > FT(0.5)) : false
+    ρ_src_beres = HasBeres ? (@inbounds src.ρ_src_beres[]) : zero(FT)
+    @inbounds begin
+        ρ_k = ρ_col[1]
+        z_k = z_col[1]
+        for k in 1:nz
+            if k < nz
+                ρ_kp1 = ρ_col[k + 1]
+                z_kp1 = z_col[k + 1]
+                bf_kp1 = bf_col[k + 1]
+            else
+                ρ_nzm1 = ρ_col[nz - 1]
+                z_nzm1 = z_col[nz - 1]
+                ρ_kp1 = (ρ_k * ρ_k) / ρ_nzm1
+                z_kp1 = FT(2) * z_k - z_nzm1
+                bf_kp1 = bf_col[nz]
+            end
+            Hb = (z_kp1 - z_k) / log(ρ_k / ρ_kp1)
+            alp2 = FT(0.25) / (Hb * Hb)
+            ω_r_col[k] = sqrt((bf_kp1 * bf_kp1 * k2) / (k2 + alp2))
+            fac_ad99_col[k] = FT(0.5) * (ρ_kp1 / ρ_src_ad99) * kwv / bf_kp1
+            if HasBeres && beres_is_active
+                out.fac_beres[k] =
+                    FT(0.5) * (ρ_kp1 / ρ_src_beres) * kwv / bf_kp1
+            end
+            ρ_k = ρ_kp1
+            z_k = z_kp1
+        end
+    end
+end
+
+@inline _beres_prep_out(::Nothing, _) = ()
+@inline _beres_prep_out(::BeresSourceParams, ᶜfac_beres) =
+    Fields.field_values(ᶜfac_beres)
+
+@inline _beres_prep_src(::Nothing, _) = (; ρ_src_beres = (), beres_active = ())
+@inline _beres_prep_src(::BeresSourceParams, p_nogw) = (;
+    ρ_src_beres = Fields.field_values(p_nogw.beres_source_ρ_z_u_v_level.:1),
+    beres_active = Fields.field_values(p_nogw.gw_beres_active),
+)
+
+"""
+    _launch_nogw_prep!(ᶜω_r, ᶜfac_ad99, ᶜfac_beres, ᶜρ, ᶜz, ᶜbf, ᶜρ_source,
+                       kwv, level_end, beres_source, p_nogw)
+
+Launch `NOGWColumnPrepSweep` over columns to populate `ᶜω_r`, `ᶜfac_ad99`, and
+(when `beres_source isa BeresSourceParams`) `ᶜfac_beres` for wavenumber `kwv`.
+"""
+# `where {FT}` binds `kwv` and the sweep struct to one float type so Float32
+# kernels cannot silently promote scalars to Float64.
+function _launch_nogw_prep!(
+    ᶜω_r,
+    ᶜfac_ad99,
+    ᶜfac_beres,
+    ᶜρ,
+    ᶜz,
+    ᶜbf,
+    ᶜρ_source,
+    kwv::FT,
+    level_end::Int,
+    beres_source,
+    p_nogw,
+) where {FT}
+    _check_min_levels(level_end)
+    has_beres = beres_source isa BeresSourceParams
+    ρ_src_s = _scalar_or_nothing(ᶜρ_source, FT)
+    sw = NOGWColumnPrepSweep{has_beres, FT, typeof(ρ_src_s)}(
+        kwv,
+        level_end,
+        ρ_src_s,
+    )
+    out = (;
+        ω_r = Fields.field_values(ᶜω_r),
+        fac_ad99 = Fields.field_values(ᶜfac_ad99),
+        fac_beres = _beres_prep_out(beres_source, ᶜfac_beres),
+    )
+    cols = (;
+        ρ = Fields.field_values(ᶜρ),
+        z = Fields.field_values(ᶜz),
+        bf = Fields.field_values(ᶜbf),
+    )
+    src = (;
+        ρ_src_ad99 = _field_or_empty(ᶜρ_source),
+        _beres_prep_src(beres_source, p_nogw)...,
+    )
+    DataLayouts.foreach_column(sw, out, cols, src; shmem = Val(:none))
+    return nothing
+end
+
+# March one phase-speed bin `c_n` with launch flux `B0_n` upward from `k_start`
+# to `nz`, depositing `B0_n` into `wf_col[k]` at its critical, breaking, or top
+# escape level, or dropping it without deposit on total internal reflection.
+# `where {FT}` binds scalar inputs to one float type as a Float64-promotion
+# guard. Data-dependent `break` exits stop tracing a bin once it absorbs,
+# reflects, or breaks, avoiding wasted upper-column reads.
+@inline function _march_nogw_bin!(
+    wf_col,
+    u_col,
+    ω_r_col,
+    fac_col,
+    u_top_extrap::FT,
+    u_source_eff::FT,
+    c_n::FT,
+    B0_n::FT,
+    kwv::FT,
+    k_start::Int,
+    nz::Int,
+) where {FT}
+    c_hat0 = c_n - u_source_eff
+    @inbounds for k in k_start:nz
+        u_kp1 = k < nz ? u_col[k + 1] : u_top_extrap
+        c_hat = c_n - u_kp1
+        # The phase speed matches the wind at this level: this is the wave's
+        # critical level, so it is absorbed in the layer below and deposits its
+        # flux there, like the sign-change test below (which is skipped here
+        # because the reflection test needs `c_hat ≠ 0`).
+        if c_hat == zero(FT)
+            wf_col[k] += B0_n
+            break
+        else
+            # Criterion for total internal reflection: wave is removed without
+            # depositing flux.
+            test = abs(c_hat) * kwv - ω_r_col[k]
+            if test >= zero(FT)
+                break
+            else
+                if k == nz
+                    # All momentum flux escaping across the model top is stored
+                    # at the top level so `gw_deposit` conserves momentum.
+                    wf_col[k] += B0_n
+                    break
+                else
+                    # Check saturation breaking (`Foc >= 0`) or sign change of
+                    # intrinsic phase speed (`c_hat0 * c_hat <= 0`).
+                    Foc = B0_n / (c_hat)^3 - fac_col[k]
+                    if Foc >= zero(FT) || (c_hat0 * c_hat <= zero(FT))
+                        wf_col[k] += B0_n
+                        break
+                    end
+                end
+            end
+        end
+    end
+end
+
+"""
+    NOGWAD99WaveforcingSweep{nc, FT, C, ...} <: ColumnSweep
+
+Column sweep that marches the AD99 non-orographic gravity wave spectrum upward
+one phase-speed bin at a time (`n = 1:nc`, `k = k_start:nz`); deposits into
+each level accumulate in ascending `n`.
+"""
+struct NOGWAD99WaveforcingSweep{nc, FT, C, RS, SL, BW, BN, CW, CN, FL, SA} <:
+       ColumnSweep
+    c::C
+    c0::FT
+    kwv::FT
+    nk::Int
+    nz::Int
+    ρ_source_s::RS
+    source_level_s::SL
+    Bw_s::BW
+    Bn_s::BN
+    cw_s::CW
+    cn_s::CN
+    flag_s::FL
+    source_ampl_s::SA
+end
+
+@inline function (sw::NOGWAD99WaveforcingSweep{nc, FT})(
+    wf_col,
+    u_col,
+    ω_r_col,
+    fac_col,
+    src,
+) where {nc, FT}
+    nz = sw.nz
+    @inbounds for k in 1:nz
+        wf_col[k] = zero(FT)
+    end
+    source_level_eff = _col_scalar(src.source_level, sw.source_level_s)
+    k_start = _nogw_k_start(source_level_eff, nz)
+    if k_start <= nz
+        u_source_eff = @inbounds src.u_source[]
+        ρ_source_eff = _col_scalar(src.ρ_source, sw.ρ_source_s)
+        Bw = _col_scalar(src.Bw, sw.Bw_s)
+        Bn = _col_scalar(src.Bn, sw.Bn_s)
+        cw = _col_scalar(src.cw, sw.cw_s)
+        cn = _col_scalar(src.cn, sw.cn_s)
+        flag = _col_scalar(src.flag, sw.flag_s)
+        source_ampl = _col_scalar(src.source_ampl, sw.source_ampl_s)
+        u_top_extrap = @inbounds FT(2) * u_col[nz] - u_col[nz - 1]
+
+        Bsum = zero(FT)
+        @inbounds for n in 1:nc
+            c_n = sw.c[n]
+            B0_n = _ad99_spectrum_bin(
+                c_n,
+                u_source_eff,
+                Bw,
+                Bn,
+                cw,
+                cn,
+                sw.c0,
+                flag,
+            )
+            Bsum += abs(B0_n)
+            # Skip zero-amplitude bins to avoid marching empty bins upward.
+            B0_n == zero(FT) && continue
+            _march_nogw_bin!(
+                wf_col,
+                u_col,
+                ω_r_col,
+                fac_col,
+                u_top_extrap,
+                u_source_eff,
+                c_n,
+                B0_n,
+                sw.kwv,
+                k_start,
+                nz,
+            )
+        end
+
+        intermittency = calc_intermitency(ρ_source_eff, source_ampl, sw.nk, Bsum)
+        @inbounds for k in k_start:nz
+            wf_col[k] = (ρ_source_eff * wf_col[k]) * intermittency
+        end
+    end
+end
+
+"""
+    NOGWBeresWaveforcingSweep{nc, FT, C, BS} <: ColumnSweep
+
+Column sweep that marches the Beres convective gravity wave spectrum upward one
+phase-speed bin at a time (`n = 1:nc`, `k = k_start:nz`). Non-convecting
+columns (`!(beres_active > 0.5)`) zero `wf_col` and return.
+"""
+struct NOGWBeresWaveforcingSweep{nc, FT, C, BS} <: ColumnSweep
+    c::C
+    beres_source::BS
+    kwv::FT
+    nk::Int
+    nz::Int
+end
+
+@inline function (sw::NOGWBeresWaveforcingSweep{nc, FT})(
+    wf_col,
+    u_col,
+    ω_r_col,
+    fac_col,
+    src,
+) where {nc, FT}
+    nz = sw.nz
+    @inbounds for k in 1:nz
+        wf_col[k] = zero(FT)
+    end
+    beres_active = @inbounds src.beres_active[]
+    # Skip spectrum quadrature and marching on non-convecting columns.
+    if !(beres_active > FT(0.5))
+        return
+    end
+    source_level_eff = @inbounds src.source_level[]
+    k_start = _nogw_k_start(source_level_eff, nz)
+    if k_start <= nz
+        Q0 = @inbounds src.Q0[]
+        h = @inbounds src.h_heat[]
+        u_heat = @inbounds src.u_heat[]
+        N_source = @inbounds src.N_source[]
+        ρ_source_eff = @inbounds src.ρ_source[]
+        u_source_eff = @inbounds src.u_source[]
+        a_cover = @inbounds src.a_cover[]
+        u_top_extrap = @inbounds FT(2) * u_col[nz] - u_col[nz - 1]
+
+        bc = _beres_column_constants(
+            sw.c,
+            u_heat,
+            Q0,
+            h,
+            N_source,
+            sw.beres_source,
+            Val(nc),
+        )
+        @inbounds for n in 1:nc
+            c_n = sw.c[n]
+            B0_n = _beres_spectrum_bin(c_n, n, u_heat, h, N_source, bc)
+            # Skip zero-amplitude bins to avoid marching empty bins upward.
+            B0_n == zero(FT) && continue
+            _march_nogw_bin!(
+                wf_col,
+                u_col,
+                ω_r_col,
+                fac_col,
+                u_top_extrap,
+                u_source_eff,
+                c_n,
+                B0_n,
+                sw.kwv,
+                k_start,
+                nz,
+            )
+        end
+
+        intermittency = a_cover / (ρ_source_eff * FT(sw.nk))
+        @inbounds for k in k_start:nz
+            wf_col[k] = (ρ_source_eff * wf_col[k]) * intermittency
+        end
+    end
+end
+
+"""
+    waveforcing_column_accumulate!(waveforcing, ᶜu, ᶜω_r, ᶜfac, src_fields,
+                                   src_scalars, c, c0, kwv, nk, level_end,
+                                   gw_ncval)
+    waveforcing_column_accumulate!(waveforcing, ᶜu, ᶜω_r, ᶜfac, src_fields,
+                                   c, beres_source, kwv, nk, level_end,
+                                   gw_ncval)
+
+March one source spectrum up each column and write the momentum flux each layer
+gives up.
+
+Mutates `waveforcing` [Pa]; the return value is unused. Each phase-speed bin
+`c[n]` (`n = 1:nc`) is evaluated as a scalar `B₀(cₙ)` and marched upward from
+`k_start` (first level `k ≥ source_level`) to `level_end` via
+`_march_nogw_bin!`, testing at each level in order:
 
  1. Critical level, `ĉ = c[n] - u = 0`.
- 2. Total internal reflection, `|ĉ|·k ≥ ω_r` with `ω_r² = N²k²/(k² + 1/(4Hb²))` and `Hb`
-    the local density scale height.
- 3. Breaking, `B₀[n]/ĉ³ ≥ ½(ρ_{k+1}/ρ_source)·k/N`, or a sign change of `ĉ` relative to its
-    launch-level value (critical-level absorption).
+ 2. Total internal reflection, `|ĉ|·k ≥ ω_r` with
+    `ω_r² = N²k²/(k² + 1/(4Hb²))` and `Hb` the local density scale height.
+ 3. Breaking, `B₀[n]/ĉ³ ≥ ½(ρ_{k+1}/ρ_source)·k/N`, or a sign change of `ĉ`
+    relative to its launch-level value (critical-level absorption).
 
-A bin removed by test 1 or 3 adds its `B₀[n]` to the layer's flux sum `fm`; a reflected
-bin (test 2) is removed without depositing anything, which is the only way the kernel
-discards launched flux. At the top level every surviving bin is removed and deposited
-there, so the flux escaping the model top is available to `gw_deposit`.
+A bin removed by test 1 or 3 adds its `B₀[n]` to `waveforcing[k]` in ascending
+`n` order; a reflected bin (test 2) is removed without depositing flux, which
+is the only way the kernel discards launched flux. At the top level every
+surviving bin is deposited there, so the flux escaping the model top is
+available to `gw_deposit`.
 
-No test is applied at the launch level itself: the first one uses the level above it, so a
-bin already unstable at launch deposits into the layer between the launch level and the
-next level. This departs from [alexander1999](@cite), whose Eq. (22) instead removes such
-waves from the launch spectrum; the *Non-orographic Gravity Waves* page gives the reasons.
+No test is applied at the launch level itself: the first test uses the level
+above it, so a bin already unstable at launch deposits into the layer between
+the launch level and the next level. This departs from [alexander1999](@cite),
+whose Eq. (22) removes such waves from the launch spectrum; the
+*Non-orographic Gravity Waves* page gives the reasons.
 
-The flux each layer gives up is then
-`ρ_source·fm·ε`, zero below the launch level, where the
-intermittency `ε` is `calc_intermitency` for AD99 and the convective coverage
-`a_cover/(ρ_source·nk)` for Beres.
+The flux each layer gives up is `ρ_source·waveforcing[k]·ε`, zero below the
+launch level, where the intermittency `ε` is `calc_intermitency` for AD99 and
+the convective coverage `a_cover/(ρ_source·nk)` for Beres. Inactive Beres
+columns (`!(beres_active > 0.5)`) zero `waveforcing` and exit before evaluating
+the spectrum.
 
 # Arguments
 
-  - `waveforcing`: Output momentum flux given up by each layer [Pa]; overwritten.
-  - `mask`: Initial `StaticBitVector{nc}` of active phase-speed bins. A bit vector is used
-    because `unrolled_reduce` over a plain tuple mask allocates past 32 elements.
-  - `input`: Broadcasted 16-slot tuple field. Slots 1-7 are shared
-    (`u_{k+1}`, `N_{k+1}`, `ρ_k`, `ρ_{k+1}`, `z_{k+1}`, `z_k`, level index); slots 8-16 hold
-    the AD99 source fields or the Beres source fields, read by index under the `MODE` guard
-    so each specialization stays at 16 fields.
-  - `c`, `c0`: Phase-speed grid and its AD99 center [m/s].
-  - `nk`, `ink`: Number of horizontal wavenumber bands and the current band [-]. The
-    wavelength of band `ink` is `30·10^ink` km.
-  - `level_end`: Index of the topmost level [-].
-  - `beres_source`: `BeresSourceParams` or `nothing`.
+  - `waveforcing`: Output 3D center field overwritten with per-layer flux [Pa].
+  - `ᶜu`: Physical horizontal wind component along this azimuth [m/s].
+  - `ᶜω_r`: Precomputed reflection frequency `ω_r` [1/s].
+  - `ᶜfac`: Precomputed breaking-threshold factor `fac` [s/m²].
+  - `src_fields`: `NamedTuple` of 2D field data layouts (or `()` where the
+    matching `src_scalars` entry gives a uniform scalar). For AD99, `u_source`
+    is a 2D field data layout and every other key pairs with `src_scalars`; for
+    Beres, every key (`u_heat`, `u_source`, `beres_active`, `Q0`, `h_heat`,
+    `N_source`, `source_level`, `ρ_source`, `a_cover`) is a 2D field data
+    layout.
+  - `src_scalars`: AD99 `NamedTuple` pairing each optional source parameter
+    with `nothing` (read from `src_fields`) or a uniform scalar.
+  - `c`: Phase-speed grid (`UniformPhaseSpeeds{nc, FT}` or `NTuple{nc, FT}`)
+    [m/s].
+  - `c0`, `beres_source`: AD99 peak phase speed [m/s] or `BeresSourceParams`.
+  - `kwv`: Horizontal wavenumber [1/m].
+  - `nk`: Number of horizontal wavenumber bands [-].
+  - `level_end`: Number of vertical levels (`>= 2`; throws `ArgumentError`
+    otherwise).
+  - `gw_ncval`: `Val(nc)` with `nc` the number of phase-speed bins.
 
-Described in [alexander1999](@cite) and [beres2004](@cite); see the *Non-orographic Gravity
-Waves* page.
+Described in [alexander1999](@cite) and [beres2004](@cite); see the
+*Non-orographic Gravity Waves* page.
 """
+# `where {FT}` binds scalar inputs to one float type as a Float64-promotion
+# guard in Float32 kernels.
 function waveforcing_column_accumulate!(
     waveforcing,
-    mask,
-    input,
-    c,
-    c0,
-    nk,
-    ink,
+    ᶜu,
+    ᶜω_r,
+    ᶜfac,
+    src_fields,
+    src_scalars,
+    c::C,
+    c0::FT,
+    kwv::FT,
+    nk::Int,
+    level_end::Int,
+    ::Val{nc},
+) where {nc, FT, C}
+    _check_min_levels(level_end)
+    sw = NOGWAD99WaveforcingSweep{
+        nc,
+        FT,
+        C,
+        typeof(src_scalars.ρ_source),
+        typeof(src_scalars.source_level),
+        typeof(src_scalars.Bw),
+        typeof(src_scalars.Bn),
+        typeof(src_scalars.cw),
+        typeof(src_scalars.cn),
+        typeof(src_scalars.flag),
+        typeof(src_scalars.source_ampl),
+    }(
+        c,
+        c0,
+        kwv,
+        nk,
+        level_end,
+        src_scalars.ρ_source,
+        src_scalars.source_level,
+        src_scalars.Bw,
+        src_scalars.Bn,
+        src_scalars.cw,
+        src_scalars.cn,
+        src_scalars.flag,
+        src_scalars.source_ampl,
+    )
+    DataLayouts.foreach_column(
+        sw,
+        Fields.field_values(waveforcing),
+        Fields.field_values(ᶜu),
+        Fields.field_values(ᶜω_r),
+        Fields.field_values(ᶜfac),
+        src_fields;
+        shmem = Val(:none),
+    )
+    return nothing
+end
+
+# `where {FT}` binds `kwv` and the sweep struct to one float type as a
+# Float64-promotion guard in Float32 kernels.
+function waveforcing_column_accumulate!(
+    waveforcing,
+    ᶜu,
+    ᶜω_r,
+    ᶜfac,
+    src_fields,
+    c::C,
+    beres_source::BeresSourceParams,
+    kwv::FT,
+    nk::Int,
+    level_end::Int,
+    ::Val{nc},
+) where {nc, FT, C}
+    _check_min_levels(level_end)
+    sw = NOGWBeresWaveforcingSweep{nc, FT, C, typeof(beres_source)}(
+        c,
+        beres_source,
+        kwv,
+        nk,
+        level_end,
+    )
+    DataLayouts.foreach_column(
+        sw,
+        Fields.field_values(waveforcing),
+        Fields.field_values(ᶜu),
+        Fields.field_values(ᶜω_r),
+        Fields.field_values(ᶜfac),
+        src_fields;
+        shmem = Val(:none),
+    )
+    return nothing
+end
+
+"""
+    _launch_beres_waveforcing!(uforcing, vforcing, u_waveforcing, v_waveforcing,
+                               ᶜu, ᶜv, ᶜω_r, ᶜfac_beres, damp_level, ᶜlevel,
+                               level_end, gw_deposit_scale, ᶜlayer_ratio,
+                               c_grid, kwv, gw_nk, gw_ncval, beres_source,
+                               p_nogw)
+
+Run the zonal and meridional Beres waveforcing sweeps and accumulate their drag
+into `uforcing` and `vforcing` via `postprocess_and_accumulate!`. The
+`::Nothing` method is a no-op.
+"""
+_launch_beres_waveforcing!(
+    uforcing,
+    vforcing,
+    u_waveforcing,
+    v_waveforcing,
+    ᶜu,
+    ᶜv,
+    ᶜω_r,
+    ᶜfac_beres,
+    damp_level,
+    ᶜlevel,
     level_end,
-    gw_ncval::Val{nc},
-    beres_source,
-    source_mode::Val{MODE},
-) where {nc, MODE}
-    FT = eltype(waveforcing)
-    kwv = 2 * FT(π) / (30 * FT(10)^ink * 1000) # wave number of gravity waves
-    # Here we use column_accumulate function to pass the variable B0 and mask through different levels, and calculate waveforcing at each level.
-    Operators.column_accumulate!(
-        waveforcing,
-        input;
-        init = (FT(0.0), mask, FT(NaN), ntuple(i -> FT(NaN), Val(nc))),
-        transform = first,
-    ) do (wave_forcing, mask, Bsum_or_NaN, B0_or_NaNs), inp
-        # Inputs are read by index, not destructured: the two source modes share
-        # only slots 1–7; slots 8–16 hold different fields per mode. Selecting the
-        # mode-specific fields under the compile-time `MODE` guard caps each
-        # specialization's parameter tuple at 16 fields.
-        #
-        # The source launch level differs by mode: AD99 uses a fixed level
-        # (pressure-based on the sphere, height-based in a column); Beres launches
-        # at the top of the convective heating envelope (gw_ztop), set per column
-        # in compute_tendency!.
-        u_kp1 = inp[1]
-        bf_kp1 = inp[2]
-        ρ_k = inp[3]
-        ρ_kp1 = inp[4]
-        z_kp1 = inp[5]
-        z_k = inp[6]
-        level = inp[7]
-        FT1 = typeof(u_kp1)
-        # Slots 8–16 hold AD99 source fields or Beres convective fields. These locals are captured by the inner `unrolled_reduce` closure, so we select them with a single-assignment ternary.
-        # Unused fields get a `zero(FT1)` dummy so the dead branch still typechecks.
-        u_source_eff = MODE == :ad99 ? inp[8] : inp[15]
-        ρ_source_eff = MODE == :ad99 ? inp[9] : inp[14]
-        source_level_eff = MODE == :ad99 ? inp[10] : inp[13]
-        Bw = MODE == :ad99 ? inp[11] : zero(FT1)
-        Bn = MODE == :ad99 ? inp[12] : zero(FT1)
-        cw = MODE == :ad99 ? inp[13] : zero(FT1)
-        cn = MODE == :ad99 ? inp[14] : zero(FT1)
-        flag = MODE == :ad99 ? inp[15] : zero(FT1)
-        source_ampl = MODE == :ad99 ? inp[16] : zero(FT1)
-        beres_active_val = MODE == :ad99 ? zero(FT1) : inp[8]
-        Q0_val = MODE == :ad99 ? zero(FT1) : inp[9]
-        h_val = MODE == :ad99 ? zero(FT1) : inp[10]
-        u_heat_val = MODE == :ad99 ? zero(FT1) : inp[11]
-        N_val = MODE == :ad99 ? zero(FT1) : inp[12]
-        beres_a_cover = MODE == :ad99 ? zero(FT1) : inp[16]
+    gw_deposit_scale,
+    ᶜlayer_ratio,
+    c_grid,
+    kwv,
+    gw_nk,
+    gw_ncval,
+    ::Nothing,
+    p_nogw,
+) = nothing
 
-        k2 = kwv * kwv
-
-        fac = FT1(0.5) * (ρ_kp1 / ρ_source_eff) * kwv / bf_kp1
-        Hb = (z_kp1 - z_k) / log(ρ_k / ρ_kp1) # density scale height
-        alp2 = FT1(0.25) / (Hb * Hb)
-        ω_r = sqrt((bf_kp1 * bf_kp1 * k2) / (k2 + alp2)) # omc: (critical frequency that marks total internal reflection)
-
-        # calculate momentum flux carried by gravity waves with different phase speeds.
-        B0, Bsum = if level == 1
-            mask = StaticBitVector{nc}(_ -> true)
-            B1 = if MODE == :ad99
-                compute_ad99_spectrum(
-                    c, u_source_eff, Bw, Bn, cw, cn, c0, flag, gw_ncval,
-                )
-            else # MODE == :beres
-                compute_beres_spectrum(
-                    beres_source, beres_active_val,
-                    c, u_heat_val, Q0_val, h_val, N_val, gw_ncval,
-                )
-            end
-            Bsum1 = sum(abs, B1)
-            B1, Bsum1
-        else
-            B0_or_NaNs, Bsum_or_NaN
-        end
-
-        if level >= source_level_eff
-            # check break condition for each gravity waves and calculate momentum flux of breaking gravity waves at each level
-            # We use the unrolled_reduce function here because it performs better for parallel execution on the GPU, avoiding type instabilities.
-            # However, we need to prevent it from being inlined on the CPU to avoid large compilation times for several test cases in CI.
-            # Note that @noinline has no effect on the GPU, which requires all kernel code to be inlined.
-            (mask, fm) = @noinline unrolled_reduce(
-                StaticOneTo(nc),
-                (mask, FT1(0.0)),
-            ) do (mask, fm), (n)
-                if (mask[n]) == true
-                    c_hat = c[n] - u_kp1 # c0mu
-                    # The phase speed matches the wind at this level: this is the wave's
-                    # critical level, so it is absorbed in the layer below and deposits
-                    # its flux there, like the sign-change test further down (which is
-                    # skipped here because the reflection test needs `c_hat ≠ 0`).
-                    if c_hat == 0.0
-                        mask = Base.setindex(mask, false, n)
-                        fm = fm + B0[n]
-                    else
-                        c_hat0 = c[n] - u_source_eff
-                        # define the criterion which determines if wave is reflected at this level (test).
-                        test = abs(c_hat) * kwv - ω_r
-                        if test >= 0.0
-                            # wave has undergone total internal reflection. remove it from the propagating set.
-                            mask = Base.setindex(mask, false, n)
-                        else
-                            if level == level_end
-                                # this is added in MiMA implementation:
-                                # all momentum flux that escapes across the model top
-                                # is deposited to the extra level being added so that
-                                # momentum flux is conserved
-                                mask = Base.setindex(mask, false, n)
-                                fm = fm + B0[n]
-                            else
-                                # if wave is not reflected at this level, determine if it is
-                                # breaking at this level (Foc >= 0), or if wave speed relative to
-                                # windspeed has changed sign from its value at the source level
-                                # (c_hat0[n] * c_hat <= 0). if it is above the source level and is
-                                # breaking, then add its momentum flux to the accumulated sum at
-                                # this level.
-                                # set mask=0.0 to remove phase speed band c[n] from the set of active
-                                # waves moving upwards to the next level.
-                                Foc = B0[n] / (c_hat)^3 - fac
-                                if Foc >= 0.0 || (c_hat0 * c_hat <= 0.0)
-                                    mask = Base.setindex(mask, false, n)
-                                    fm = fm + B0[n]
-                                end
-                            end
-                        end # (test >= 0.0)
-
-                    end #(c_hat == 0.0)
-                end # mask = 0
-                return (mask, fm)
-            end
-
-            # compute the gravity wave momentum flux forcing
-            # obtained across the entire wave spectrum at this level.
-            eps = if MODE == :ad99
-                calc_intermitency(ρ_source_eff, source_ampl, nk, FT1(Bsum))
-            else # MODE == :beres
-                beres_a_cover / (ρ_source_eff * FT1(nk))
-            end
-            # The momentum flux the layer gives up [Pa]; `postprocess_and_accumulate!`
-            # divides it by the layer's mass.
-            wave_forcing = ρ_source_eff * FT1(fm) * eps
-        end
-        # Below the launch level the block is skipped and `wave_forcing` passes
-        # through unchanged from the level below. It starts at the `FT(0)` from
-        # `init` at level 1, so every level below the launch level returns zero.
-        return (wave_forcing, mask, Bsum, B0)
-
-    end
+function _launch_beres_waveforcing!(
+    uforcing,
+    vforcing,
+    u_waveforcing,
+    v_waveforcing,
+    ᶜu,
+    ᶜv,
+    ᶜω_r,
+    ᶜfac_beres,
+    damp_level,
+    ᶜlevel,
+    level_end,
+    gw_deposit_scale,
+    ᶜlayer_ratio,
+    c_grid,
+    kwv,
+    gw_nk,
+    gw_ncval,
+    beres_source::BeresSourceParams,
+    p_nogw,
+)
+    (;
+        gw_beres_active,
+        gw_Q0,
+        gw_h_heat,
+        gw_u_heat,
+        gw_v_heat,
+        gw_N_source,
+        gw_a_cover,
+        beres_source_ρ_z_u_v_level,
+    ) = p_nogw
+    beres_common = (;
+        beres_active = Fields.field_values(gw_beres_active),
+        Q0 = Fields.field_values(gw_Q0),
+        h_heat = Fields.field_values(gw_h_heat),
+        N_source = Fields.field_values(gw_N_source),
+        source_level = Fields.field_values(beres_source_ρ_z_u_v_level.:5),
+        ρ_source = Fields.field_values(beres_source_ρ_z_u_v_level.:1),
+        a_cover = Fields.field_values(gw_a_cover),
+    )
+    beres_src_u = (;
+        u_heat = Fields.field_values(gw_u_heat),
+        u_source = Fields.field_values(beres_source_ρ_z_u_v_level.:3),
+        beres_common...,
+    )
+    beres_src_v = (;
+        u_heat = Fields.field_values(gw_v_heat),
+        u_source = Fields.field_values(beres_source_ρ_z_u_v_level.:4),
+        beres_common...,
+    )
+    waveforcing_column_accumulate!(
+        u_waveforcing,
+        ᶜu,
+        ᶜω_r,
+        ᶜfac_beres,
+        beres_src_u,
+        c_grid,
+        beres_source,
+        kwv,
+        gw_nk,
+        level_end,
+        gw_ncval,
+    )
+    waveforcing_column_accumulate!(
+        v_waveforcing,
+        ᶜv,
+        ᶜω_r,
+        ᶜfac_beres,
+        beres_src_v,
+        c_grid,
+        beres_source,
+        kwv,
+        gw_nk,
+        level_end,
+        gw_ncval,
+    )
+    postprocess_and_accumulate!(
+        uforcing,
+        vforcing,
+        u_waveforcing,
+        v_waveforcing,
+        damp_level,
+        ᶜlevel,
+        level_end,
+        gw_deposit_scale,
+        ᶜlayer_ratio,
+    )
+    return nothing
 end
 
 """
@@ -1688,8 +2108,8 @@ time; `ε` rescales it so the long-term mean flux matches the prescribed, latitu
 source amplitude `source_ampl` [kg/m/s²]. Assumes a constant phase-speed spacing `Δc`, so
 the spacing cancels between `source_ampl` and `Bsum` and does not appear here.
 
-Called from `waveforcing_column_accumulate!` in `:ad99` mode; the Beres mode uses the
-convective coverage instead.
+Called from `NOGWAD99WaveforcingSweep`; the Beres sweep uses the convective
+coverage.
 """
 function calc_intermitency(ρ_source_level, source_ampl, nk, Bsum)
     return (source_ampl / ρ_source_level / nk) / Bsum
@@ -1757,11 +2177,10 @@ end
 
 Shift a center-valued field down one level so that level `k` holds the level `k+1` value.
 
-Mutates `ᶜshifted_field`, setting `ᶜshifted_field[k] = ᶜexample_field[k+1]` for interior
-levels and `Boundary_value` at the topmost level. This is how
-`non_orographic_gravity_wave_forcing` gives the kernel access to level `k+1`, which
-ClimaCore column operators cannot index directly; the shift is a round trip to the faces
-using top-biased interpolation in both directions.
+Mutates `ᶜshifted_field`, setting `ᶜshifted_field[k] = ᶜexample_field[k+1]` for
+interior levels and `Boundary_value` at the topmost level. Used by
+`non_orographic_gravity_wave_forcing` for `ᶜlayer_ratio`; the shift is a round
+trip to the faces using top-biased interpolation in both directions.
 """
 function field_shiftlevel_up!(ᶜexample_field, ᶜshifted_field, Boundary_value)
     T1 = Operators.TopBiasedC2F(; top = Operators.SetValue(Boundary_value))
@@ -1770,9 +2189,35 @@ function field_shiftlevel_up!(ᶜexample_field, ᶜshifted_field, Boundary_value
 end
 
 """
+    _ad99_spectrum_bin(c_n, u_source, Bw, Bn, cw, cn, c0, flag)
+
+Return one bin `B₀(c_n)` [m²/s²] of the AD99 launch spectrum.
+
+Evaluates the wide and narrow Gaussians in either the ground-relative
+(`flag = 1`) or wind-relative (`flag = 0`) frame, signed by
+`sign(c_n - u_source)`. Skips the narrow-Gaussian `exp` when `Bn == 0`,
+requiring `cn != 0 && isfinite(cn)` so singular or non-finite `cn` values
+evaluate the full expression.
+"""
+@inline function _ad99_spectrum_bin(c_n, u_source, Bw, Bn, cw, cn, c0, flag)
+    FT = typeof(c_n)
+    c_rel = c_n * flag + (c_n - u_source) * (1 - flag) - c0
+    wide = Bw * exp(-log(2.0f0) * (c_rel / cw)^2)
+    # Skip the narrow-Gaussian `exp` in the tropics (`Bn == 0`) while keeping
+    # singular/non-finite `cn` semantics identical to the full product.
+    narrow =
+        (Bn == zero(FT) && cn != zero(FT) && isfinite(cn)) ? zero(FT) :
+        Bn * exp(-log(2.0f0) * (c_rel / cn)^2)
+    return sign(c_n - u_source) * (wide + narrow)
+end
+
+"""
     wave_source(c, u_source, Bw, Bn, cw, cn, c0, flag, gw_ncval)
 
 Return the AD99 launch spectrum `B₀(c)` as an `NTuple{nc}` [m²/s²].
+
+Used for diagnostics and unit tests; the column sweep evaluates
+`_ad99_spectrum_bin` one bin at a time.
 
 The spectrum is the sum of a wide and a narrow Gaussian in phase speed, each of half-width
 at half-maximum `cw` and `cn` and peak amplitude `Bw` and `Bn` at `c0`, multiplied by
@@ -1802,23 +2247,7 @@ function wave_source(
     gw_ncval::Val{nc},
 ) where {nc}
     ntuple(
-        n ->
-            sign((c[n] - u_source)) * (
-                Bw * exp(
-                    -log(2.0f0) *
-                    (
-                        (c[n] * flag + (c[n] - u_source) * (1 - flag) - c0) /
-                        cw
-                    )^2,
-                ) +
-                Bn * exp(
-                    -log(2.0f0) *
-                    (
-                        (c[n] * flag + (c[n] - u_source) * (1 - flag) - c0) /
-                        cn
-                    )^2,
-                )
-            ),
+        n -> _ad99_spectrum_bin(c[n], u_source, Bw, Bn, cw, cn, c0, flag),
         Val(nc),
     )
 end
@@ -1852,97 +2281,106 @@ normalized `sin(πx)/(πx)` and would be wrong.
 end
 
 """
-    _beres_spectrum_single_h(c_n, c_hat, h, u_heat, N2, N_source, Q0_sq, σ_x_sq,
-                             ν_min, dν, n_groups, boole_w)
+    _beres_spectrum_single_h(c_n, h, u_heat, N2, N_source, Q0_half_σx2, σ_x_sq,
+                             inv_sqrt2pi, ν_min, dν, n_ν, w_end, w_odd, w_mid)
 
-Return the unsigned launched momentum flux of one phase-speed bin and one heating depth.
+Return the unsigned launched momentum flux of one phase-speed bin and one
+heating depth.
 
 The Beres spectral density is integrated over ground-relative frequency
-`ν ∈ [ν_min, ν_max]` at fixed phase speed `c_n`, using composite Boole's rule over
-`n_groups` panels of five nodes with weights `boole_w` and node spacing `dν`. The caller
+`ν ∈ [ν_min, ν_max]` at fixed phase speed `c_n`, using composite Boole's rule
+over the `n_ν` unique quadrature nodes with pre-scaled panel weights
+`(w_end, w_odd, w_mid)` and spacing `dν`. Shared interior panel boundaries are
+evaluated once and accumulated with `w_end` once per adjoining panel. The caller
 applies the sign and the scale factor.
 
 Each node contributes the product of
 
-  - the horizontal heating spectrum `Q0²·G_k² = Q0²·(σ_x²/2)·exp(−k²σ_x²/2)`, with
-    `k = ν/c_n`;
-  - the squared vertical half-sine response `R² = V_hs_sq(m, h)·m²/(N² − ν̂²)²`, with `m`
-    from `m² = k²(N²/ν̂² − 1)`;
-  - the propagation factor `√(N² − ν̂²)/|ν̂|` and the normalization `1/√(2π)`; and
+  - the horizontal heating spectrum `Q0²·G_k² = Q0²·(σ_x²/2)·exp(−k²σ_x²/2)`,
+    with `k = ν/c_n`;
+  - the squared vertical half-sine response
+    `R² = V_hs_sq(m, h)·m²/(N² − ν̂²)²`, with `m` from `m² = k²(N²/ν̂² − 1)`;
+  - the propagation factor `√(N² − ν̂²)/|ν̂|` and the normalization `1/√(2π)`;
+    and
   - the `ν → c` Jacobian `ν/c_n²`,
 
-where `ν̂ = ν − k·u_heat` is the intrinsic frequency. Nodes that are evanescent or singular
-(`|ν̂| < 1e-4·N_source`, `|ν̂| ≥ N_source`, or `m² ≤ 0`) contribute zero.
+where `ν̂ = ν − k·u_heat` is the intrinsic frequency. Nodes that are evanescent
+or singular (`|ν̂| < 1e-4·N_source`, `|ν̂| ≥ N_source`, or `m² ≤ 0`) contribute
+zero. Because `BeresSourceParams` enforces `0 ≤ ν_min < ν_max`, `|ν̂|` is
+monotone increasing in `ν`, so the loop exits once `|ν̂| ≥ N_source`.
 
-# Notes
-
-`c_hat` is accepted for symmetry with the caller's bookkeeping but is not read; the
-integrand depends on the intrinsic frequency `ν̂`, not on the intrinsic phase speed.
-
-Described in [beres2004](@cite) Eqs. 23 and 29-30; see the *Non-orographic Gravity Waves*
-page.
+Described in [beres2004](@cite) Eqs. 23 and 29-30; see the *Non-orographic
+Gravity Waves* page.
 """
 @inline function _beres_spectrum_single_h(
     c_n,
-    c_hat,
     h,
     u_heat,
     N2,
     N_source,
-    Q0_sq,
+    Q0_half_σx2,
     σ_x_sq,
+    inv_sqrt2pi,
     ν_min,
     dν,
-    n_groups,
-    boole_w,
+    n_ν,
+    w_end,
+    w_odd,
+    w_mid,
 )
     FT = typeof(c_n)
-    π_val = FT(π)
-    integral = FT(0)
+    integral = zero(FT)
+    ν_hat_min = FT(1e-4) * N_source
+    c_n_sq = c_n^2
 
-    for g in 1:n_groups
-        for j in 1:5
-            idx = (g - 1) * 4 + j
-            ν_j = ν_min + FT(idx - 1) * dν
+    for idx in 1:n_ν
+        ν_j = ν_min + FT(idx - 1) * dν
 
-            k = ν_j / c_n
-            ν_hat = ν_j - k * u_heat
+        k = ν_j / c_n
+        ν_hat = ν_j - k * u_heat
+        abs_ν_hat = abs(ν_hat)
 
-            ν_hat_min = FT(1e-4) * N_source
-            if abs(ν_hat) < ν_hat_min
-                continue
-            end
-            if abs(ν_hat) >= N_source
-                continue
-            end
+        if abs_ν_hat < ν_hat_min
+            continue
+        end
+        # `0 <= ν_min < ν_max` makes `|ν̂| = ν * |1 - u_heat / c_n|` monotone
+        # increasing, so all remaining nodes are evanescent.
+        if abs_ν_hat >= N_source
+            break
+        end
 
-            m_sq = k^2 * (N2 / ν_hat^2 - FT(1))
-            if m_sq <= FT(0)
-                continue
-            end
+        m_sq = k^2 * (N2 / ν_hat^2 - one(FT))
+        if m_sq <= zero(FT)
+            continue
+        end
 
-            m = sqrt(m_sq)
+        m = sqrt(m_sq)
+        N2_minus_νhat2 = N2 - ν_hat^2
 
-            N2_minus_νhat2 = N2 - ν_hat^2
+        # Squared half-sine vertical shape factor, shared with the steady
+        # path via V_hs_sq: R² = V_hs_sq·m²/(N²−ν̂²)². Only R² is needed (the
+        # sign of R is squared away in B_sq).
+        R_sq = V_hs_sq(m, h) * m^2 / N2_minus_νhat2^2
 
-            # Squared half-sine vertical shape factor, shared with the steady
-            # path via V_hs_sq: R² = V_hs_sq·m²/(N²−ν̂²)². Only R² is needed (the
-            # sign of R is squared away in B_sq).
-            R_sq = V_hs_sq(m, h) * m^2 / N2_minus_νhat2^2
+        Q0Gk_sq = Q0_half_σx2 * exp(-k^2 * σ_x_sq / FT(2))
+        B_sq = Q0Gk_sq * R_sq
 
-            Q0Gk_sq =
-                Q0_sq * σ_x_sq / FT(2) * exp(-k^2 * σ_x_sq / FT(2))
-            B_sq = Q0Gk_sq * R_sq
+        propagation_factor = sqrt(N2_minus_νhat2) / abs_ν_hat
+        F_kν = inv_sqrt2pi * propagation_factor * B_sq
 
-            propagation_factor = sqrt(N2_minus_νhat2) / abs(ν_hat)
-            F_kν =
-                FT(1) / sqrt(FT(2) * π_val) * propagation_factor * B_sq
+        jacobian = ν_j / c_n_sq
+        f_val = F_kν * jacobian
 
-            jacobian = ν_j / c_n^2
-            f_val = F_kν * jacobian
-
-            w = boole_w[j] * FT(2) * dν / FT(45)
-            integral = integral + w * f_val
+        rem4 = (idx - 1) & 3
+        if idx == 1 || idx == n_ν
+            integral = integral + w_end * f_val
+        elseif rem4 == 0
+            term = w_end * f_val
+            integral = (integral + term) + term
+        elseif rem4 == 2
+            integral = integral + w_mid * f_val
+        else
+            integral = integral + w_odd * f_val
         end
     end
     return integral
@@ -2052,46 +2490,20 @@ Described in [beres2004](@cite) Eqs. 31-34; see the *Non-orographic Gravity Wave
 end
 
 """
-    wave_source(c, u_heat, Q0, h, N_source, beres::BeresSourceParams, gw_ncval)
+    _beres_column_constants(c, u_heat, Q0, h, N_source, beres, ::Val{nc})
 
-Return the Beres convective launch spectrum `B₀(c)` as an `NTuple{nc}` [m³/s³].
-
-Dispatch on `BeresSourceParams` distinguishes this from the AD99 Gaussian method above;
-both return a spectrum in the same units, so the propagation kernel treats them alike.
-
-For each phase-speed bin, `_beres_spectrum_single_h` integrates the spectral density over
-frequency, and the result is signed by `sgn(ĉ)` with `ĉ = c - u_heat` the intrinsic phase
-speed, then multiplied by `beres_scale_factor`. Bins with `|ĉ| < 1e-6` or `|c| < 1e-6` m/s
-are set to zero, the latter because the `ν → c` change of variables is singular there.
-When `n_h_avg > 1`, the integral is averaged over `n_h_avg` heating depths spanning
-`h ± Δh_frac·h`, which smooths the `mh = π` resonance.
-
-The steady (ν = 0) component from `_beres_steady_flux` is added to the `c ≈ 0` bin, which
-the transient spectrum leaves empty. It is included only when `beres_steady_source` is set
-and the phase-speed grid has an exact `c ≈ 0` bin; on a grid without one, adding it would
-corrupt a nonzero bin, so it is dropped instead.
-
-# Arguments
-
-  - `c`: Phase-speed grid [m/s].
-  - `u_heat`: Mass-weighted mean wind in the heating layer, for this azimuth [m/s].
-  - `Q0`: Half-sine heating amplitude [K/s].
-  - `h`: Heating depth [m].
-  - `N_source`: Mean buoyancy frequency in the heating layer [1/s].
-  - `beres`: Source parameters.
-  - `gw_ncval`: `Val(nc)` with `nc` the number of phase-speed bins.
-
-Described in [beres2004](@cite) Eqs. 23 and 29-30; see the *Non-orographic Gravity Waves*
-page.
+Precompute the phase-speed-independent quadrature weights, heating-amplitude
+factors, and steady (ν = 0) flux used across all `nc` bins of one column by
+`_beres_spectrum_bin`.
 """
-function wave_source(
+@inline function _beres_column_constants(
     c,
     u_heat,
     Q0,
     h,
     N_source,
     beres::BeresSourceParams,
-    gw_ncval::Val{nc},
+    ::Val{nc},
 ) where {nc}
     (;
         σ_x,
@@ -2108,19 +2520,20 @@ function wave_source(
     FT = typeof(u_heat)
     scale_factor = FT(beres_scale_factor)
 
-    boole_w = (FT(7), FT(32), FT(12), FT(32), FT(7))
     dν = (ν_max - ν_min) / FT(n_ν - 1)
-    n_groups = (n_ν - 1) ÷ 4
+    w_end = FT(7) * FT(2) * dν / FT(45)
+    w_odd = FT(32) * FT(2) * dν / FT(45)
+    w_mid = FT(12) * FT(2) * dν / FT(45)
+    inv_sqrt2pi = FT(1) / sqrt(FT(2) * FT(π))
 
     N2 = N_source^2
     σ_x_sq = σ_x^2
     Q0_sq = Q0^2
+    Q0_half_σx2 = Q0_sq * σ_x_sq / FT(2)
 
-    # Steady (ν=0) contribution: a ground-stationary wave that lands in the c≈0 bin (kept empty by the transient spectrum, so no double-counting).
-
-    # It deposits only when
-    #    (a) the steady source is enabled — true by default, and
-    #    (b) an exact c=0 bin exists. Without a c=0 bin, `clamp` would corrupt a nonzero bin, so we zero the steady flux instead.
+    # Steady (ν = 0) contribution: a ground-stationary wave that lands in the
+    # c ≈ 0 bin (kept empty by the transient spectrum, so no double-counting).
+    # It deposits only when enabled and an exact c = 0 bin exists.
     dc = c[2] - c[1]
     cmax = -c[1]
     n_zero = clamp(round(Int, cmax / dc) + 1, 1, nc)
@@ -2139,46 +2552,145 @@ function wave_source(
             FT(beres_L_system),
             FT(beres_steady_dc_frac),
             ν_min,
-        ) : FT(0)
+        ) : zero(FT)
 
-    ntuple(
-        n -> begin
-            c_n = c[n]
-            c_hat = c_n - u_heat
+    return (;
+        scale_factor,
+        ν_min,
+        dν,
+        n_ν,
+        w_end,
+        w_odd,
+        w_mid,
+        inv_sqrt2pi,
+        N2,
+        σ_x_sq,
+        Q0_half_σx2,
+        n_h_avg,
+        Δh_frac,
+        n_zero,
+        steady_flux,
+    )
+end
 
-            val = if abs(c_hat) < FT(1e-6) || abs(c_n) < FT(1e-6)
-                FT(0)
-            else
-                if n_h_avg <= 1
-                    # Single h value (no averaging)
-                    result = _beres_spectrum_single_h(
-                        c_n, c_hat, h, u_heat, N2, N_source,
-                        Q0_sq, σ_x_sq, ν_min, dν, n_groups, boole_w,
-                    )
-                else
-                    # Average over n_h_avg values of h in [h - Δh, h + Δh]
-                    # per Beres (2004) Section 2, Figure 4
-                    Δh = Δh_frac * h
-                    h_min = h - Δh
-                    h_max = h + Δh
-                    dh = (h_max - h_min) / FT(n_h_avg - 1)
-                    result = FT(0)
-                    for ih in 1:n_h_avg
-                        h_i = h_min + FT(ih - 1) * dh
-                        result += _beres_spectrum_single_h(
-                            c_n, c_hat, h_i, u_heat, N2, N_source,
-                            Q0_sq, σ_x_sq, ν_min, dν, n_groups, boole_w,
-                        )
-                    end
-                    result = result / FT(n_h_avg)
-                end
+"""
+    _beres_spectrum_bin(c_n, n, u_heat, h, N_source, bc)
 
-                sign(c_hat) * scale_factor * result
+Return one bin `B₀(c_n)` [m³/s³] of the Beres convective launch spectrum from
+the precomputed column constants `bc`, optionally averaging over `bc.n_h_avg`
+heating depths and adding the steady (ν = 0) flux at `n == bc.n_zero`.
+"""
+@inline function _beres_spectrum_bin(c_n, n, u_heat, h, N_source, bc)
+    FT = typeof(c_n)
+    c_hat = c_n - u_heat
+
+    val = if abs(c_hat) < FT(1e-6) || abs(c_n) < FT(1e-6)
+        zero(FT)
+    else
+        if bc.n_h_avg <= 1
+            # Single h value (no averaging)
+            result = _beres_spectrum_single_h(
+                c_n,
+                h,
+                u_heat,
+                bc.N2,
+                N_source,
+                bc.Q0_half_σx2,
+                bc.σ_x_sq,
+                bc.inv_sqrt2pi,
+                bc.ν_min,
+                bc.dν,
+                bc.n_ν,
+                bc.w_end,
+                bc.w_odd,
+                bc.w_mid,
+            )
+        else
+            # Average over n_h_avg values of h in [h - Δh, h + Δh]
+            # per Beres (2004) Section 2, Figure 4
+            Δh = bc.Δh_frac * h
+            h_min = h - Δh
+            h_max = h + Δh
+            dh = (h_max - h_min) / FT(bc.n_h_avg - 1)
+            result = zero(FT)
+            for ih in 1:(bc.n_h_avg)
+                h_i = h_min + FT(ih - 1) * dh
+                result += _beres_spectrum_single_h(
+                    c_n,
+                    h_i,
+                    u_heat,
+                    bc.N2,
+                    N_source,
+                    bc.Q0_half_σx2,
+                    bc.σ_x_sq,
+                    bc.inv_sqrt2pi,
+                    bc.ν_min,
+                    bc.dν,
+                    bc.n_ν,
+                    bc.w_end,
+                    bc.w_odd,
+                    bc.w_mid,
+                )
             end
+            result = result / FT(bc.n_h_avg)
+        end
 
-            # Deposit the steady (ν=0) flux into the c≈0 bin only.
-            val + steady_flux * FT(n == n_zero)
-        end,
+        sign(c_hat) * bc.scale_factor * result
+    end
+
+    # Deposit the steady (ν=0) flux into the c≈0 bin only.
+    return val + bc.steady_flux * FT(n == bc.n_zero)
+end
+
+"""
+    wave_source(c, u_heat, Q0, h, N_source, beres::BeresSourceParams, gw_ncval)
+
+Return the Beres convective launch spectrum `B₀(c)` as an `NTuple{nc}` [m³/s³].
+
+Used for diagnostics and unit tests; the column sweep evaluates
+`_beres_spectrum_bin` one bin at a time. Dispatch on `BeresSourceParams`
+distinguishes this from the AD99 Gaussian method above; both return a spectrum
+in the same units, so the propagation kernel treats them alike.
+
+For each phase-speed bin, `_beres_spectrum_single_h` integrates the spectral
+density over frequency, and the result is signed by `sgn(ĉ)` with
+`ĉ = c - u_heat` the intrinsic phase speed, then multiplied by
+`beres_scale_factor`. Bins with `|ĉ| < 1e-6` or `|c| < 1e-6` m/s are set to
+zero, the latter because the `ν → c` change of variables is singular there.
+When `n_h_avg > 1`, the integral is averaged over `n_h_avg` heating depths
+spanning `h ± Δh_frac·h`, which smooths the `mh = π` resonance.
+
+The steady (ν = 0) component from `_beres_steady_flux` is added to the `c ≈ 0`
+bin, which the transient spectrum leaves empty. It is included only when
+`beres_steady_source` is set and the phase-speed grid has an exact `c ≈ 0` bin;
+on a grid without one, adding it would corrupt a nonzero bin, so it is dropped.
+
+# Arguments
+
+  - `c`: Phase-speed grid [m/s].
+  - `u_heat`: Mass-weighted mean wind in the heating layer, for this azimuth
+    [m/s].
+  - `Q0`: Half-sine heating amplitude [K/s].
+  - `h`: Heating depth [m].
+  - `N_source`: Mean buoyancy frequency in the heating layer [1/s].
+  - `beres`: Source parameters.
+  - `gw_ncval`: `Val(nc)` with `nc` the number of phase-speed bins.
+
+Described in [beres2004](@cite) Eqs. 23 and 29-30; see the *Non-orographic
+Gravity Waves* page.
+"""
+function wave_source(
+    c,
+    u_heat,
+    Q0,
+    h,
+    N_source,
+    beres::BeresSourceParams,
+    gw_ncval::Val{nc},
+) where {nc}
+    bc = _beres_column_constants(c, u_heat, Q0, h, N_source, beres, gw_ncval)
+    return ntuple(
+        n -> _beres_spectrum_bin(c[n], n, u_heat, h, N_source, bc),
         Val(nc),
     )
 end

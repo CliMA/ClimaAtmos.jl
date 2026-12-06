@@ -14,7 +14,12 @@
 # ============================================================================
 
 using Test
+import Adapt
 import ClimaAtmos as CA
+import ClimaComms
+import ClimaCore
+import ClimaCore.Fields as Fields
+import ClimaCore.Spaces as Spaces
 import Thermodynamics as TD
 import ClimaParams as CP
 import CloudMicrophysics.Parameters as CMP
@@ -252,23 +257,40 @@ const _beres_steady_horizontal_const = CA._beres_steady_horizontal_const
         end
     end
 
-    @testset "Invalid n_ν rejected" begin
-        @test_throws ErrorException BeresSourceParams{FT}(;
+    @testset "Invalid n_ν and frequency bounds rejected" begin
+        valid_kw = (;
             Q0_threshold = FT(1e-4),
             beres_scale_factor = FT(1.0),
             σ_x = FT(4000.0),
             ν_min = FT(2π / (120 * 60)),
             ν_max = FT(2π / (10 * 60)),
-            n_ν = 6,
+            n_ν = 9,
+        )
+        for bad_n in (6, 10, 1, -3)
+            @test_throws ErrorException BeresSourceParams{FT}(;
+                valid_kw...,
+                n_ν = bad_n,
+            )
+        end
+        @test_throws ErrorException BeresSourceParams{FT}(;
+            valid_kw...,
+            ν_min = FT(-1e-4),
         )
         @test_throws ErrorException BeresSourceParams{FT}(;
-            Q0_threshold = FT(1e-4),
-            beres_scale_factor = FT(1.0),
-            σ_x = FT(4000.0),
-            ν_min = FT(2π / (120 * 60)),
-            ν_max = FT(2π / (10 * 60)),
-            n_ν = 10,
+            valid_kw...,
+            ν_min = valid_kw.ν_max,
         )
+        @test_throws ErrorException BeresSourceParams{FT}(;
+            valid_kw...,
+            ν_min = FT(2) * valid_kw.ν_max,
+        )
+        @test_throws ErrorException BeresSourceParams{FT}(;
+            valid_kw...,
+            ν_min = FT(NaN),
+        )
+        # Boundary case ν_min == 0 < ν_max is valid.
+        bsp_zero = BeresSourceParams{FT}(; valid_kw..., ν_min = FT(0))
+        @test bsp_zero.ν_min == FT(0)
     end
 
     @testset "Sign convention: sgn(ĉ) consistent with propagator" begin
@@ -943,4 +965,340 @@ end
         n_ν = 9,
     )
     @test bsp.heating_latent == false
+end
+
+struct _TestIsbitsSweep <: CA.ColumnSweep
+    a::Float32
+end
+
+struct _TestNonIsbitsSweep <: CA.ColumnSweep
+    a::Vector{Float32}
+end
+
+# Panel-by-panel Boole's rule reference for `_beres_spectrum_single_h`.
+function _ref_beres_spectrum_single_h(
+    c_n::FT,
+    h::FT,
+    u_heat::FT,
+    N2::FT,
+    N_source::FT,
+    Q0_half_σx2::FT,
+    σ_x_sq::FT,
+    inv_sqrt2pi::FT,
+    ν_min::FT,
+    dν::FT,
+    n_ν::Int,
+    w_end::FT,
+    w_odd::FT,
+    w_mid::FT,
+) where {FT}
+    integral = zero(FT)
+    ν_hat_min = FT(1e-4) * N_source
+    c_n_sq = c_n^2
+    weights = (w_end, w_odd, w_mid, w_odd, w_end)
+    n_panels = div(n_ν - 1, 4)
+    for p in 0:(n_panels - 1)
+        for ip in 0:4
+            idx = 4 * p + ip + 1
+            ν_j = ν_min + FT(idx - 1) * dν
+            k = ν_j / c_n
+            ν_hat = ν_j - k * u_heat
+            abs_ν_hat = abs(ν_hat)
+            if abs_ν_hat < ν_hat_min || abs_ν_hat >= N_source
+                continue
+            end
+            m_sq = k^2 * (N2 / ν_hat^2 - one(FT))
+            if m_sq <= zero(FT)
+                continue
+            end
+            m = sqrt(m_sq)
+            N2_minus_νhat2 = N2 - ν_hat^2
+            R_sq = V_hs_sq(m, h) * m^2 / N2_minus_νhat2^2
+            Q0Gk_sq = Q0_half_σx2 * exp(-k^2 * σ_x_sq / FT(2))
+            B_sq = Q0Gk_sq * R_sq
+            propagation_factor = sqrt(N2_minus_νhat2) / abs_ν_hat
+            F_kν = inv_sqrt2pi * propagation_factor * B_sq
+            f_val = F_kν * (ν_j / c_n_sq)
+            integral = integral + weights[ip + 1] * f_val
+        end
+    end
+    return integral
+end
+
+@testset "NOGW GPU kernel helpers and guards" begin
+    @testset "UniformPhaseSpeeds and _as_c_grid" begin
+        for FT in (Float32, Float64)
+            cmax = FT(100.0)
+            dc = FT(0.8)
+            nc = Int(floor(FT(2 * cmax / dc + 1)))
+            c = ntuple(n -> FT((n - 1) * dc - cmax), Val(nc))
+
+            g = CA._as_c_grid(c, (; gw_cmax = cmax, gw_dc = dc), Val(nc), FT)
+            @test g isa CA.UniformPhaseSpeeds{nc, FT}
+            @test length(g) == nc
+            @test all(n -> g[n] === c[n], 1:nc)
+
+            # _resolve_c_grid returns pre-resolved gw_c_grid without rebuild.
+            @test CA._resolve_c_grid((; gw_c_grid = g), Val(nc), FT) === g
+            g_fb = CA._resolve_c_grid(
+                (; gw_c = c, gw_cmax = cmax, gw_dc = dc),
+                Val(nc),
+                FT,
+            )
+            @test g_fb === g
+
+            # Non-uniform tuple and Vector fall back to NTuple{nc, FT}.
+            c_nonunif = (FT(-10), FT(-4), FT(0), FT(5), FT(10))
+            g_nu = CA._as_c_grid(c_nonunif, (;), Val(5), FT)
+            @test g_nu isa NTuple{5, FT}
+            @test g_nu === c_nonunif
+
+            c_vec_nu = collect(c_nonunif)
+            g_vnu = CA._as_c_grid(c_vec_nu, (;), Val(5), FT)
+            @test g_vnu isa NTuple{5, FT}
+            @test all(n -> g_vnu[n] === c_nonunif[n], 1:5)
+
+            # Uniform Vector without gw_cmax/gw_dc recovers UniformPhaseSpeeds.
+            c_vec_u = FT[-4, -2, 0, 2, 4]
+            g_vu = CA._as_c_grid(c_vec_u, (;), Val(5), FT)
+            @test g_vu isa CA.UniformPhaseSpeeds{5, FT}
+            @test all(n -> g_vu[n] === c_vec_u[n], 1:5)
+        end
+    end
+
+    @testset "ColumnSweep Adapt isbits guard" begin
+        sw_ok = _TestIsbitsSweep(1.0f0)
+        @test Adapt.adapt(nothing, sw_ok) === sw_ok
+        sw_bad = _TestNonIsbitsSweep(Float32[1.0f0])
+        @test_throws ArgumentError Adapt.adapt(nothing, sw_bad)
+    end
+
+    @testset "_nogw_k_start edge cases" begin
+        nz = 10
+        for FT in (Float32, Float64)
+            @test CA._nogw_k_start(FT(NaN), nz) == nz + 1
+            @test CA._nogw_k_start(FT(Inf), nz) == nz + 1
+            @test CA._nogw_k_start(FT(-Inf), nz) == 1
+            @test CA._nogw_k_start(FT(0), nz) == 1
+            @test CA._nogw_k_start(FT(-3.5), nz) == 1
+            @test CA._nogw_k_start(FT(1), nz) == 1
+            @test CA._nogw_k_start(FT(3.2), nz) == 4
+            @test CA._nogw_k_start(FT(10), nz) == 10
+            @test CA._nogw_k_start(FT(10.1), nz) == nz + 1
+        end
+        @test CA._nogw_k_start(0, nz) == 1
+        @test CA._nogw_k_start(-5, nz) == 1
+        @test CA._nogw_k_start(1, nz) == 1
+        @test CA._nogw_k_start(4, nz) == 4
+        @test CA._nogw_k_start(11, nz) == 11
+    end
+
+    @testset "Beres inactive early exit with stale scratch" begin
+        FT = Float32
+        nz = 5
+        z_faces = FT[0, 1000, 2000, 3000, 4000, 5000]
+        domain = ClimaCore.Domains.IntervalDomain(
+            ClimaCore.Geometry.ZPoint(z_faces[1]),
+            ClimaCore.Geometry.ZPoint(z_faces[end]);
+            boundary_names = (:bottom, :top),
+        )
+        mesh = ClimaCore.Meshes.IntervalMesh(
+            domain,
+            ClimaCore.Geometry.ZPoint.(z_faces),
+        )
+        fspace = Spaces.FaceFiniteDifferenceSpace(
+            ClimaComms.CPUSingleThreaded(),
+            mesh,
+        )
+        cspace = Spaces.CenterFiniteDifferenceSpace(fspace)
+
+        u_waveforcing = fill!(Fields.Field(FT, cspace), FT(999))
+        ᶜu = fill!(Fields.Field(FT, cspace), FT(10))
+        ᶜω_r = fill!(Fields.Field(FT, cspace), FT(1e-3))
+        # Stale non-zero / NaN scratch must not leak into inactive output.
+        ᶜfac_beres = fill!(Fields.Field(FT, cspace), FT(NaN))
+
+        lvl(val) = fill!(Fields.level(Fields.Field(FT, cspace), 1), FT(val))
+        src_fields = (;
+            u_heat = Fields.field_values(lvl(5)),
+            u_source = Fields.field_values(lvl(10)),
+            beres_active = Fields.field_values(lvl(0)),
+            Q0 = Fields.field_values(lvl(1e-3)),
+            h_heat = Fields.field_values(lvl(5000)),
+            N_source = Fields.field_values(lvl(0.01)),
+            source_level = Fields.field_values(lvl(2)),
+            ρ_source = Fields.field_values(lvl(0)),
+            a_cover = Fields.field_values(lvl(0.1)),
+        )
+        beres_p = BeresSourceParams{FT}(;
+            Q0_threshold = FT(1e-4),
+            beres_scale_factor = FT(1),
+            σ_x = FT(4000),
+            ν_min = FT(2π / (120 * 60)),
+            ν_max = FT(2π / (10 * 60)),
+            n_ν = 9,
+        )
+        c_grid = CA.UniformPhaseSpeeds{11, FT}(FT(50), FT(10))
+
+        CA.waveforcing_column_accumulate!(
+            u_waveforcing,
+            ᶜu,
+            ᶜω_r,
+            ᶜfac_beres,
+            src_fields,
+            c_grid,
+            beres_p,
+            FT(1e-4),
+            1,
+            nz,
+            Val(11),
+        )
+        @test all(iszero, parent(u_waveforcing))
+
+        # Guard against single-level columns (`level_end < 2`).
+        @test_throws ArgumentError CA.waveforcing_column_accumulate!(
+            u_waveforcing,
+            ᶜu,
+            ᶜω_r,
+            ᶜfac_beres,
+            src_fields,
+            c_grid,
+            beres_p,
+            FT(1e-4),
+            1,
+            1,
+            Val(11),
+        )
+    end
+
+    @testset "_beres_spectrum_single_h matches panel-by-panel Boole" begin
+        for FT in (Float32, Float64)
+            N_source = FT(0.012)
+            N2 = N_source^2
+            h = FT(6000)
+            σ_x = FT(4000)
+            σ_x_sq = σ_x^2
+            Q0 = FT(1e-3)
+            Q0_half_σx2 = Q0^2 * σ_x_sq / FT(2)
+            inv_sqrt2pi = FT(1) / sqrt(FT(2) * FT(π))
+            ν_min = FT(2π / (120 * 60))
+            ν_max = FT(2π / (10 * 60))
+
+            for n_ν in (5, 9, 13)
+                dν = (ν_max - ν_min) / FT(n_ν - 1)
+                w_end = FT(7) * FT(2) * dν / FT(45)
+                w_odd = FT(32) * FT(2) * dν / FT(45)
+                w_mid = FT(12) * FT(2) * dν / FT(45)
+
+                # Includes u_heat / c_n > 1 (with mid-loop break) and < 0.
+                cases = (
+                    (FT(20), FT(0)),
+                    (FT(20), FT(10)),
+                    (FT(10), FT(20)),
+                    (FT(4), FT(25)),
+                    (FT(-12), FT(8)),
+                    (FT(10), FT(10.0005)),
+                )
+                for (c_n, u_heat) in cases
+                    got = CA._beres_spectrum_single_h(
+                        c_n,
+                        h,
+                        u_heat,
+                        N2,
+                        N_source,
+                        Q0_half_σx2,
+                        σ_x_sq,
+                        inv_sqrt2pi,
+                        ν_min,
+                        dν,
+                        n_ν,
+                        w_end,
+                        w_odd,
+                        w_mid,
+                    )
+                    ref = _ref_beres_spectrum_single_h(
+                        c_n,
+                        h,
+                        u_heat,
+                        N2,
+                        N_source,
+                        Q0_half_σx2,
+                        σ_x_sq,
+                        inv_sqrt2pi,
+                        ν_min,
+                        dν,
+                        n_ν,
+                        w_end,
+                        w_odd,
+                        w_mid,
+                    )
+                    @test got == ref
+                end
+            end
+        end
+    end
+
+    @testset "_ad99_spectrum_bin narrow-Gaussian cn guards" begin
+        for FT in (Float32, Float64)
+            Bw = FT(0.4)
+            Bn = FT(0)
+            cw = FT(35)
+            c0 = FT(0)
+            flag = FT(1)
+            u_src = FT(5)
+
+            # Finite cn with Bn == 0 skips narrow Gaussian.
+            expected_10 =
+                sign(FT(10) - u_src) *
+                (Bw * exp(-log(2.0f0) * (FT(10) / cw)^2))
+            @test CA._ad99_spectrum_bin(
+                FT(10),
+                u_src,
+                Bw,
+                Bn,
+                cw,
+                FT(5),
+                c0,
+                flag,
+            ) === expected_10
+
+            # cn == 0 with c_rel == 0 evaluates 0/0 = NaN.
+            @test isnan(
+                CA._ad99_spectrum_bin(
+                    FT(0),
+                    u_src,
+                    Bw,
+                    Bn,
+                    cw,
+                    FT(0),
+                    c0,
+                    flag,
+                ),
+            )
+
+            # cn == 0 with c_rel != 0 evaluates exp(-Inf) == 0.
+            @test CA._ad99_spectrum_bin(
+                FT(10),
+                u_src,
+                Bw,
+                Bn,
+                cw,
+                FT(0),
+                c0,
+                flag,
+            ) === expected_10
+
+            # cn == Inf with finite c_rel evaluates exp(0) == 1, Bn * 1 == 0.
+            @test CA._ad99_spectrum_bin(
+                FT(10),
+                u_src,
+                Bw,
+                Bn,
+                cw,
+                FT(Inf),
+                c0,
+                flag,
+            ) === expected_10
+        end
+    end
 end

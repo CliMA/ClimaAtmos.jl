@@ -61,3 +61,21 @@ macro any_reltype(obj, ets, warn = true)
         warn = $(esc(warn)),
     ))
 end
+
+"""
+    ColumnSweep <: Function
+
+Supertype for `isbits` column-sweep functors passed to
+`DataLayouts.foreach_column`. Its `Adapt.adapt_structure` method overrides
+`Adapt`'s `Function` closure walker and checks `isbits(sw)` on the host.
+"""
+abstract type ColumnSweep <: Function end
+
+function Adapt.adapt_structure(_to, sw::ColumnSweep)
+    isbits(sw) || throw(
+        ArgumentError(
+            "$(typeof(sw)) <: ColumnSweep must be isbits for GPU execution",
+        ),
+    )
+    return sw
+end

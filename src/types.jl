@@ -1028,11 +1028,18 @@ Base.@kwdef struct BeresSourceParams{FT}
 
     function BeresSourceParams{FT}(args...) where {FT}
         obj = new{FT}(args...)
-        if (obj.n_ν - 1) % 4 != 0
+        if obj.n_ν < 5 || (obj.n_ν - 1) % 4 != 0
             error(
-                "BeresSourceParams: n_ν must satisfy (n_ν - 1) % 4 == 0 " *
-                "(i.e. n_ν ∈ {5, 9, 13, ...}) for composite Boole's rule, " *
-                "got n_ν = $(obj.n_ν)",
+                "BeresSourceParams: n_ν must satisfy n_ν >= 5 and " *
+                "(n_ν - 1) % 4 == 0 (i.e. n_ν ∈ {5, 9, 13, ...}) for " *
+                "composite Boole's rule, got n_ν = $(obj.n_ν)",
+            )
+        end
+        if !(zero(FT) <= obj.ν_min < obj.ν_max)
+            error(
+                "BeresSourceParams: frequencies must satisfy " *
+                "0 <= ν_min < ν_max, got ν_min = $(obj.ν_min), " *
+                "ν_max = $(obj.ν_max)",
             )
         end
         return obj

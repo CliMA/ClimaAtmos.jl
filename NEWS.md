@@ -3,6 +3,16 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-🚀performance] Optimize non-orographic gravity wave (AD99/Beres) GPU
+  kernels by inverting column sweeps to register-resident `(n, k)` loops
+  (`NOGWAD99WaveforcingSweep`, `NOGWBeresWaveforcingSweep`), replacing the
+  materialized phase-speed `NTuple` with `UniformPhaseSpeeds` on uniform grids,
+  fusing column preparation into `NOGWColumnPrepSweep`, and early-exiting
+  inactive Beres columns. `BeresSourceParams` enforces `n_ν >= 5` and
+  `0 <= ν_min < ν_max` at construction. On inactive Beres columns with no launch
+  level (`ρ_source == 0`), the early exit yields zero Beres drag and leaves AD99
+  drag intact in that column (avoiding `a_cover / 0` `NaN` limiting); finite
+  active columns are unchanged.
 
 0.43.2
 ------
