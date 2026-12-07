@@ -288,7 +288,7 @@ end
 Compute the full tendency explicitly, by adding the tendencies of
 `remaining_tendency!` to those of `implicit_tendency!`. The upwinding
 reconstruction for `e_tot - Φ`, `q_tot`, and the sedimenting condensates is
-applied directly inside `implicit_tendency!` via `energy_humidity_upwinding`.
+applied directly inside `implicit_tendency!` via `grid_mean_upwinding`.
 
 Experimental timestepping mode used by `args_integrator` when `prescribed_flow` is
 set, where the flow is imposed and implicit treatment of sound waves is

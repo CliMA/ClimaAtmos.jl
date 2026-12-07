@@ -9,15 +9,34 @@
 Apply the divergence of the vertical SGS mass fluxes of the PROPHET scheme
 (`EDMFX` in code) to the grid-mean prognostic variables.
 
-For each subdomain `k` (updrafts `j` and environment `0`), the flux is the
-difference-form vertical transport `ρᵏaᵏ (u³ᵏ - u³)(χᵏ - χ)` of a specific
-scalar `χ` relative to the grid mean, reconstructed with the
-`edmfx_sgsflux_upwinding` scheme; it vanishes identically when `χᵏ = χ`.
-Tendencies are applied to `Yₜ.c.ρe_tot` (with `χʲ = mseʲ + Kʲ` for the
-updrafts), `Yₜ.c.ρq_tot`, and every auto-discovered SGS tracer (microphysics
-species and passive tracers). The `q_tot` flux also increments `Yₜ.c.ρ`,
-since SGS moisture transport moves (moist) air mass, mirroring the
-diffusive-flux treatment. Vertical SGS momentum fluxes are not yet included.
+The SGS flux of a specific scalar `χ` is the transport by the subdomains minus
+the resolved transport of the grid-mean advection,
+
+    F = Σⱼ ρ̂aʲ u³ʲ χ̂ʲ + (ρ̂ u³ - Σⱼ ρ̂aʲ u³ʲ) χ̂⁰ - ρ̂ u³ χ̂
+      = Σⱼ ρ̂aʲ u³ʲ (χ̂ʲ - χ̂⁰) + ρ̂ u³ (χ̂⁰ - χ̂),
+
+so that the grid-mean advection plus the SGS flux is exactly the sum of the
+draft fluxes `ρ̂aʲ u³ʲ χ̂ʲ` and the environment flux, and a scalar carried by the
+drafts alone stays out of the environment. Here `ρ̂ = ᶠinterp(ρ J) / J` is the
+face density of the grid-mean advection, `ρ̂aʲ u³ʲ` is the mass flux of the
+draft continuity equation (`updraft_ρa_fluxes`), and the face values are
+reconstructed with each subdomain's velocity: `χ̂ʲ` with the
+`edmfx_upwinding` scheme, separately for the two parts of the draft
+mass flux (the draft's own velocity and the horizontal wind's component across
+sloping levels), as in the draft advection, and the environment value `χ̂⁰` and the
+grid-mean value `χ̂` with the scheme of the grid-mean advection,
+`grid_mean_upwinding`, so that the flux
+vanishes, and the grid mean keeps the accuracy of its scheme, as the drafts
+vanish.
+
+Tendencies are applied to `Yₜ.c.ρe_tot`, `Yₜ.c.ρq_tot`, and every
+auto-discovered SGS tracer (microphysics species and passive tracers). For
+energy, the reconstructed scalar is `h - Φ - p/ρ` in each subdomain
+(`h = mse + K`) and `e_tot - Φ` for the grid mean, which the grid-mean advection
+reconstructs while keeping `Φ` and `p` central, so the central parts cancel. The
+`q_tot` flux also increments `Yₜ.c.ρ`, since SGS moisture transport moves
+(moist) air mass, mirroring the diffusive-flux treatment. Vertical SGS momentum
+fluxes are not yet included.
 
 The `PrognosticEDMFX` method is gated on `p.atmos.edmfx_model.sgs_mass_flux`;
 the generic method is a no-op. Mutates `Yₜ.c`; returns `nothing`. See the
@@ -32,129 +51,189 @@ function edmfx_sgs_mass_flux_tendency!(
     t,
     turbconv_model::PrognosticEDMFX,
 )
+    p.atmos.edmfx_model.sgs_mass_flux || return nothing
 
     n = n_mass_flux_subdomains(turbconv_model)
-    (; edmfx_sgsflux_upwinding) = p.atmos.numerics
-    (; ᶜp, ᶠu³) = p.precomputed
-    (; ᶜρʲs) = p.precomputed
-    (; ᶠu³⁰, ᶜK⁰) = p.precomputed
-    (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
-    (; dt) = p
+    (; edmfx_upwinding, grid_mean_upwinding) = p.atmos.numerics
+    (; ᶠu³, ᶠu³⁰, ᶜK⁰, ᶜp) = p.precomputed
+    (; ᶜΦ) = p.core
 
-    thermo_params = CAP.thermodynamics_params(p.params)
-    eps_FT = eps(eltype(thermo_params))
-    ᶜρ⁰ = @. lazy(
-        max(
-            eps_FT,
-            TD.air_density(
-                thermo_params,
-                ᶜT⁰,
-                ᶜp,
-                ᶜq_tot_nonneg⁰,
-                ᶜq_liq⁰,
-                ᶜq_ice⁰,
-            ),
-        ),
-    )
-    ᶜρa⁰ = @. lazy(ρa⁰(Y.c.ρ, Y.c.sgsʲs, turbconv_model))
-
-    if p.atmos.edmfx_model.sgs_mass_flux
-        # Fluxes of enthalpy, total water, and the SGS tracers, as one fused
-        # column loop per draft and one for the environment: the flux
-        # velocity `ᶠu³_diff` and the flux variable `ᶜa_scalar` of each
-        # quantity are loop temporaries (registers on GPUs) rather than scratch
-        # fields, and all quantities of a subdomain share one kernel.
-        # TODO: Isolate assembly of flux term pattern to a function and
-        # reuse (both in prognostic and diagnostic EDMFX)
-        # [best after removal of precomputed quantities]
-        (; ᶜh_tot) = p.precomputed
-        χ_names = sgs_tracer_names(Y)
-        ρχ_names = unrolled_map(get_ρχ_name, χ_names)
-
-        # Drafts
-        for j in 1:n
-            DataLayouts.foreach_column(
-                Yₜ.c, Y.c, ᶜρʲs.:($j), ᶠu³, Y.f.sgsʲs.:($j).u₃, ᶜh_tot,
-                Y.c.sgsʲs.:($j),
-            ) do Yₜc, Yc, ᶜρʲ, ᶠu³, ᶠu₃ʲ, ᶜh_tot, ᶜsgsʲ
-                ᶜχʲs = unrolled_map(name -> MatrixFields.get_field(ᶜsgsʲ, name), χ_names)
-                ᶜaʲ = @. draft_area(ᶜsgsʲ.ρa, ᶜρʲ)
-                ᶠu³ʲ = compute_ᶠu³(Yc.uₕ, Yc.ρ, ᶠu₃ʲ)
-                ᶜKʲ = compute_kinetic(Yc.uₕ, ᶠu₃ʲ)
-                add_sgs_mass_flux_tendencies!(
-                    Yₜc, Yc, ᶜρʲ, ᶠu³, ᶠu³ʲ, ᶜKʲ, ᶜh_tot, ᶜsgsʲ.mse, ᶜsgsʲ.q_tot,
-                    ᶜaʲ, ᶜχʲs, ρχ_names, dt, edmfx_sgsflux_upwinding,
-                )
-            end
-        end
-
-        # Environment
-        ᶜmse⁰ = ᶜspecific_env_mse(Y, p)
-        ᶜq_tot⁰ = ᶜspecific_env_value(@name(q_tot), Y, p)
-        ᶜχ⁰s = unrolled_map(χ_name -> ᶜspecific_env_value(χ_name, Y, p), χ_names)
+    # Fluxes of energy, total water, and the SGS tracers, as one fused column
+    # loop per draft: the face mass flux and the face values of each quantity
+    # are loop temporaries (registers on GPUs) rather than scratch fields, and
+    # all quantities of a draft share one kernel. The environment values enter
+    # every draft loop, and the resolved-transport term, which does not depend
+    # on the draft, is added only in the loop of the first draft.
+    χ_names = sgs_tracer_names(Y)
+    ρχ_names = unrolled_map(get_ρχ_name, χ_names)
+    ᶜmse⁰ = ᶜspecific_env_mse(Y, p)
+    ᶜq_tot⁰ = ᶜspecific_env_value(@name(q_tot), Y, p)
+    ᶜχ⁰s = unrolled_map(χ_name -> ᶜspecific_env_value(χ_name, Y, p), χ_names)
+    function add_draft_tendencies!(j, with_resolved)
         DataLayouts.foreach_column(
-            Yₜ.c, Y.c, ᶜρ⁰, ᶜρa⁰, ᶠu³, ᶠu³⁰, ᶜK⁰, ᶜh_tot, ᶜmse⁰, ᶜq_tot⁰, ᶜχ⁰s,
-        ) do Yₜc, Yc, ᶜρ⁰, ᶜρa⁰, ᶠu³, ᶠu³⁰, ᶜK⁰, ᶜh_tot, ᶜmse⁰, ᶜq_tot⁰, ᶜχ⁰s
-            ᶜa⁰ = @. draft_area(ᶜρa⁰, ᶜρ⁰)
+            Yₜ.c, Y.c, ᶠu³, Y.f.sgsʲs.:($j).u₃, ᶠu³⁰, ᶜK⁰, ᶜmse⁰, ᶜq_tot⁰,
+            ᶜχ⁰s, Y.c.sgsʲs.:($j), ᶜp, ᶜΦ,
+        ) do Yₜc, Yc, ᶠu³, ᶠu₃ʲ, ᶠu³⁰, ᶜK⁰, ᶜmse⁰, ᶜq_tot⁰, ᶜχ⁰s, ᶜsgsʲ, ᶜp, ᶜΦ
+            ᶜχʲs = unrolled_map(name -> MatrixFields.get_field(ᶜsgsʲ, name), χ_names)
+            ᶜKʲ = compute_kinetic(Yc.uₕ, ᶠu₃ʲ)
             add_sgs_mass_flux_tendencies!(
-                Yₜc, Yc, ᶜρ⁰, ᶠu³, ᶠu³⁰, ᶜK⁰, ᶜh_tot, ᶜmse⁰, ᶜq_tot⁰,
-                ᶜa⁰, ᶜχ⁰s, ρχ_names, dt, edmfx_sgsflux_upwinding,
+                Yₜc, Yc, ᶠu³, ᶠu₃ʲ, ᶠu³⁰, ᶜsgsʲ.ρa, ᶜsgsʲ.mse, ᶜKʲ, ᶜmse⁰, ᶜK⁰,
+                ᶜsgsʲ.q_tot, ᶜq_tot⁰, ᶜχʲs, ᶜχ⁰s, ρχ_names, ᶜp, ᶜΦ,
+                with_resolved, edmfx_upwinding, grid_mean_upwinding,
             )
         end
+    end
+    add_draft_tendencies!(1, Val(true))
+    for j in 2:n
+        add_draft_tendencies!(j, Val(false))
     end
     return nothing
 end
 
 """
-    add_sgs_mass_flux_tendencies!(Yₜc, Yc, ᶜρ, ᶠu³, ᶠu³_sub, ᶜK_sub, ᶜh_tot, ᶜmse_sub,
-                                  ᶜq_tot_sub, ᶜa, ᶜχ_subs, ρχ_names, dt, upwinding)
+    add_sgs_mass_flux_tendencies!(Yₜc, Yc, ᶠu³, ᶠu₃ʲ, ᶠu³⁰, ᶜρaʲ, ᶜmseʲ, ᶜKʲ,
+                                  ᶜmse⁰, ᶜK⁰, ᶜq_totʲ, ᶜq_tot⁰, ᶜχʲs, ᶜχ⁰s,
+                                  ρχ_names, ᶜp, ᶜΦ, with_resolved,
+                                  draft_upwinding, gm_upwinding)
 
-Add the SGS mass-flux tendencies of one subdomain (a draft or the environment)
-to the grid-mean `ρe_tot`, `ρq_tot`, `ρ`, and the SGS tracers `ρχ_names` of one
-column. The subdomain is described by its density `ᶜρ`, velocity `ᶠu³_sub`,
-kinetic energy `ᶜK_sub`, moist static energy `ᶜmse_sub`, total specific humidity
-`ᶜq_tot_sub`, area fraction `ᶜa`, and tracer values `ᶜχ_subs` (one per name in
-`ρχ_names`); `ᶠu³` and `ᶜh_tot` are the grid-mean velocity and total specific
-enthalpy. Called inside the fused column loops of
+Add the SGS mass-flux tendencies of one draft to the grid-mean `ρe_tot`,
+`ρq_tot`, `ρ`, and the SGS tracers `ρχ_names` of one column: the draft term
+`F (χ̂ʲ - χ̂⁰)`, with `F` the mass flux of the draft continuity
+(`updraft_ρa_fluxes`, of the draft velocity `ᶠu₃ʲ` and the horizontal wind's
+component across sloping levels), plus,
+with `with_resolved = Val(true)`, the resolved-transport term `ρ̂ u³ (χ̂⁰ - χ̂)`
+(see `edmfx_sgs_mass_flux_tendency!`). The draft values (suffix `ʲ`) are
+reconstructed with `draft_upwinding`, separately for the two parts of `F` with
+their velocities, as in the draft advection, and the environment
+values (suffix `⁰`, with the environment velocity `ᶠu³⁰`) and grid-mean values
+with `gm_upwinding`. Called inside the fused column loops of
 `edmfx_sgs_mass_flux_tendency!`.
 """
 @inline function add_sgs_mass_flux_tendencies!(
     Yₜc,
     Yc,
-    ᶜρ,
     ᶠu³,
-    ᶠu³_sub,
-    ᶜK_sub,
-    ᶜh_tot,
-    ᶜmse_sub,
-    ᶜq_tot_sub,
-    ᶜa,
-    ᶜχ_subs,
+    ᶠu₃ʲ,
+    ᶠu³⁰,
+    ᶜρaʲ,
+    ᶜmseʲ,
+    ᶜKʲ,
+    ᶜmse⁰,
+    ᶜK⁰,
+    ᶜq_totʲ,
+    ᶜq_tot⁰,
+    ᶜχʲs,
+    ᶜχ⁰s,
     ρχ_names,
-    dt,
-    upwinding,
+    ᶜp,
+    ᶜΦ,
+    with_resolved,
+    draft_upwinding,
+    gm_upwinding,
 )
-    ᶜJ = Fields.local_geometry_field(axes(ᶜρ)).J
+    ᶜJ = Fields.local_geometry_field(axes(Yc.ρ)).J
     ᶠJ = Fields.local_geometry_field(axes(ᶠu³)).J
-    ᶠρ = @. ᶠinterp(ᶜρ * ᶜJ) / ᶠJ # shared by every transport
-    ᶠu³_diff = @. ᶠu³_sub - ᶠu³
-    ᶜa_scalar = @. (ᶜmse_sub + ᶜK_sub - ᶜh_tot) * ᶜa
-    add_vertical_transport!(Yₜc.ρe_tot, ᶠρ, ᶠu³_diff, ᶜa_scalar, dt, upwinding)
+    # The two parts of the draft mass flux, each with the velocity that orients
+    # the draft face values it carries.
+    ᶠuₕ³ = compute_ᶠuₕ³(Yc.uₕ, Yc.ρ)
+    (ᶠflux_draft, ᶠflux_wind) = updraft_ρa_fluxes(ᶠu₃ʲ, ᶠuₕ³, ᶜρaʲ)
+    ᶠdraft_fluxes = (
+        (ᶠflux_draft, (@. lazy(upward_u³(CT3(ᶠu₃ʲ))))),
+        (ᶠflux_wind, ᶠuₕ³),
+    )
+    ᶠresolved_flux =
+        with_resolved isa Val{true} ? (@. lazy(ᶠinterp(Yc.ρ * ᶜJ) / ᶠJ * ᶠu³)) :
+        nothing
+    # Energy, with `Φ` and `p` central (see `add_energy_transport!`)
+    ᶜp_over_ρ_plus_Φ = @. lazy(ᶜp / Yc.ρ + ᶜΦ)
+    ᶜsʲ = @. lazy(ᶜmseʲ + ᶜKʲ - ᶜp_over_ρ_plus_Φ)
+    ᶜs⁰ = @. lazy(ᶜmse⁰ + ᶜK⁰ - ᶜp_over_ρ_plus_Φ)
+    ᶜs = @. lazy(specific(Yc.ρe_tot, Yc.ρ) - ᶜΦ)
+    add_sgs_mass_flux_transport!(
+        Yₜc.ρe_tot, ᶠdraft_fluxes, ᶠresolved_flux, ᶠu³⁰, ᶠu³,
+        ᶜsʲ, ᶜs⁰, ᶜs, draft_upwinding, gm_upwinding,
+    )
     if MatrixFields.has_field(Yc, @name(ρq_tot))
-        ᶜa_scalar_q = @. (ᶜq_tot_sub - specific(Yc.ρq_tot, Yc.ρ)) * ᶜa
-        add_vertical_transport!(Yₜc.ρq_tot, ᶠρ, ᶠu³_diff, ᶜa_scalar_q, dt, upwinding)
+        ᶜq_tot = @. lazy(specific(Yc.ρq_tot, Yc.ρ))
+        add_sgs_mass_flux_transport!(
+            Yₜc.ρq_tot, ᶠdraft_fluxes, ᶠresolved_flux, ᶠu³⁰, ᶠu³,
+            ᶜq_totʲ, ᶜq_tot⁰, ᶜq_tot, draft_upwinding, gm_upwinding,
+        )
         # Effect of SGS water flux on (moist) air mass
-        add_vertical_transport!(Yₜc.ρ, ᶠρ, ᶠu³_diff, ᶜa_scalar_q, dt, upwinding)
+        add_sgs_mass_flux_transport!(
+            Yₜc.ρ, ᶠdraft_fluxes, ᶠresolved_flux, ᶠu³⁰, ᶠu³,
+            ᶜq_totʲ, ᶜq_tot⁰, ᶜq_tot, draft_upwinding, gm_upwinding,
+        )
     end
-    MatrixFields.unrolled_foreach(map(tuple, ρχ_names, ᶜχ_subs)) do (ρχ_name, ᶜχ_sub)
+    MatrixFields.unrolled_foreach(
+        map(tuple, ρχ_names, ᶜχʲs, ᶜχ⁰s),
+    ) do (ρχ_name, ᶜχʲ, ᶜχ⁰)
         @inline
         ᶜρχ = MatrixFields.get_field(Yc, ρχ_name)
         ᶜρχₜ = MatrixFields.get_field(Yₜc, ρχ_name)
-        ᶜa_scalar_χ = @. (ᶜχ_sub - specific(ᶜρχ, Yc.ρ)) * ᶜa
-        add_vertical_transport!(ᶜρχₜ, ᶠρ, ᶠu³_diff, ᶜa_scalar_χ, dt, upwinding)
+        ᶜχ = @. lazy(specific(ᶜρχ, Yc.ρ))
+        add_sgs_mass_flux_transport!(
+            ᶜρχₜ, ᶠdraft_fluxes, ᶠresolved_flux, ᶠu³⁰, ᶠu³,
+            ᶜχʲ, ᶜχ⁰, ᶜχ, draft_upwinding, gm_upwinding,
+        )
     end
     return nothing
 end
+
+# Add `-∂ᵥ(Σₖ Fₖ (χ̂ʲₖ - χ̂⁰) + ρ̂ u³ (χ̂⁰ - χ̂))` to `ᶜρχₜ`, where `ᶠdraft_fluxes`
+# holds the parts `Fₖ` of the draft mass flux with the velocities that orient
+# their draft face values `χ̂ʲₖ`, and the environment and grid-mean values take
+# the scheme of the grid-mean advection; without the resolved term when
+# `ᶠresolved_flux` is `nothing`. Inlined, since it runs inside loop bodies.
+@inline function add_sgs_mass_flux_transport!(
+    ᶜρχₜ, ᶠdraft_fluxes, ᶠresolved_flux, ᶠu³⁰, ᶠu³, ᶜχʲ, ᶜχ⁰, ᶜχ,
+    draft_upwinding, gm_upwinding,
+)
+    ((ᶠflux_draft, ᶠu³_draft), (ᶠflux_wind, ᶠuₕ³)) = ᶠdraft_fluxes
+    ᶠχʲ_draft = sgs_face_value(ᶠu³_draft, ᶜχʲ, draft_upwinding)
+    ᶠχʲ_wind = sgs_face_value(ᶠuₕ³, ᶜχʲ, draft_upwinding)
+    ᶠχ⁰ = sgs_face_value(ᶠu³⁰, ᶜχ⁰, gm_upwinding)
+    ᶠdraft_term = @. lazy(
+        ᶠflux_draft * (ᶠχʲ_draft - ᶠχ⁰) + ᶠflux_wind * (ᶠχʲ_wind - ᶠχ⁰),
+    )
+    if isnothing(ᶠresolved_flux)
+        @. ᶜρχₜ -= ᶜadvdivᵥ(ᶠdraft_term)
+    else
+        ᶠχ = sgs_face_value(ᶠu³, ᶜχ, gm_upwinding)
+        @. ᶜρχₜ -= ᶜadvdivᵥ(ᶠdraft_term + ᶠresolved_flux * (ᶠχ⁰ - ᶠχ))
+    end
+    return nothing
+end
+
+"""
+    sgs_face_value(ᶠu³, ᶜχ, upwinding)
+
+Return a lazy face field with the value of the center scalar `ᶜχ` reconstructed
+on faces for transport by the velocity `ᶠu³`: the central interpolant for
+`Val(:none)`, and otherwise the upwind-biased reconstruction of
+`vertical_transport` (`Val(:first_order)`, `Val(:third_order)`, or
+`Val(:vanleer_limiter)`, the latter without its Courant-number factor). Only the
+direction of `ᶠu³` matters; a zero velocity is treated as upward.
+"""
+@inline sgs_face_value(ᶠu³, ᶜχ, ::Val{:none}) = @. lazy(ᶠinterp(ᶜχ))
+@inline sgs_face_value(ᶠu³, ᶜχ, ::Val{:first_order}) =
+    @. lazy(upwind_face_value(ᶠupwind1(unit_u³(ᶠu³), ᶜχ), ᶠu³))
+@inline sgs_face_value(ᶠu³, ᶜχ, ::Val{:third_order}) =
+    @. lazy(upwind_face_value(ᶠupwind3(unit_u³(ᶠu³), ᶜχ), ᶠu³))
+@inline function sgs_face_value(ᶠu³, ᶜχ, ::Val{:vanleer_limiter})
+    FT = Spaces.undertype(axes(ᶠu³))
+    return @. lazy(
+        upwind_face_value(ᶠlin_vanleer(unit_u³(ᶠu³), ᶜχ, $(zero(FT))), ᶠu³),
+    )
+end
+
+# The unit contravariant velocity `±1` in the direction of `u³` (upward for a
+# zero velocity), and the face value `χ̂` recovered from the upwind product
+# `±χ̂` with it.
+@inline unit_u³(u³) = CT3(u³_sign(u³))
+@inline u³_sign(u³) =
+    u³_component(u³) >= 0 ? one(u³_component(u³)) : -one(u³_component(u³))
+@inline upwind_face_value(unit_product, u³) = u³_component(unit_product) * u³_sign(u³)
 
 """
     ᶜenv_diffusing_water(Y, p)

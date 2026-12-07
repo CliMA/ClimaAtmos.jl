@@ -1,9 +1,21 @@
-[EDMF_max_surface_area]
-value = 0
-
-[EDMF_min_area]
-value = 1.0e-3
-description = "Minimum area fraction per updraft. Parameter not described in the literature."
-
+# Switch off every process that changes the updraft area other than advection,
+# and every exchange between the updraft and the environment.
 [entr_coeff]
 value = 0
+
+[turb_entr_param_vec]
+value = [0.0, 1e5, 0.0]
+
+[detr_buoy_coeff]
+value = 0
+
+[detr_massflux_vertdiv_coeff]
+value = 0
+
+# The upper area limiter would otherwise detrain part of a converging updraft
+# mass flux (the leading edge of the updraft).
+[max_area_limiter_power]
+value = 0
+
+[EDMF_max_surface_area]
+value = 0.0

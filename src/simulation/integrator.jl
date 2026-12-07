@@ -295,29 +295,6 @@ function args_integrator(Y, p, tspan, ode_algo, callback,
     verbose = false,
 )
     (; atmos) = p
-    if !(atmos.microphysics_model isa DryModel)
-        (; energy_humidity_upwinding, tracer_upwinding) = atmos.numerics
-        if !isempty(sedimenting_tracer_names(Y)) &&
-           energy_humidity_upwinding != tracer_upwinding
-            @info(
-                "Sedimenting microphysics species follow \
-                 `energy_humidity_upwinding` ($(energy_humidity_upwinding)); \
-                 `tracer_upwinding` ($(tracer_upwinding)) applies to the \
-                 passive tracers."
-            )
-        end
-        (; edmfx_mse_humidity_upwinding, edmfx_tracer_upwinding) = atmos.numerics
-        if atmos.turbconv_model isa PrognosticEDMFX &&
-           !isempty(sedimenting_sgs_tracer_names(Y)) &&
-           edmfx_mse_humidity_upwinding != edmfx_tracer_upwinding
-            @info(
-                "Updraft microphysics species follow \
-                 `edmfx_mse_humidity_upwinding` ($(edmfx_mse_humidity_upwinding)); \
-                 `edmfx_tracer_upwinding` ($(edmfx_tracer_upwinding)) applies \
-                 to the passive updraft tracers."
-            )
-        end
-    end
     @timed_log verbose "Built tendency function" begin
         if isnothing(prescribed_flow)
 
