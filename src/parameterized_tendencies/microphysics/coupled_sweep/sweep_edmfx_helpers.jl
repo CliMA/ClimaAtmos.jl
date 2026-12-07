@@ -335,7 +335,10 @@ subdomains. The condensate species change by the subdomain increments
 the environment value leaves out stays in place; when that share or the zero
 floor leaves `sum(ρq_new)` above `max(0, ρqt_new)`, the excess is returned to
 vapor from cloud condensate (liquid and ice proportionally), then snow, then
-rain. The cell energy left after
+rain. `ρq_keep` is the fraction of each species that stays condensate (one
+where the cap is inactive); the 2-moment sweep scales the number
+concentrations by it, and the diagnostic grid-mean fall speeds weight the
+subdomain contents by it. The cell energy left after
 the fluxes `F_in` enter and the updraft flux leaves, minus the updraft energy
 `ρe1_post`, belongs to the environment; `_donor_post_mp_temperature_and_energy_out`
 turns it into the environment temperature `T0_post` and the outgoing
@@ -390,6 +393,7 @@ kinetic-energy fluxes `hΦ_1`, `K_1` (and `hΦ_0`, `K_0` in `F_in`).
     # excess from cloud, snow, and rain while leaving `ρ_new`, `ρqt_new`,
     # `ρq0_new`, and energy unchanged.
     ρqt_cap = max(z, ρqt_new)
+    ρq_keep = ones(SA.SVector{4, FT})
     if sum(ρq_new) > ρqt_cap
         rem = ρqt_cap
 
@@ -405,6 +409,20 @@ kinetic-energy fluxes `hΦ_1`, `K_1` (and `hΦ_0`, `K_0` in `F_in`).
             ρq_cld_sum > floatmin(FT),
             keep_cld / max(ρq_cld_sum, floatmin(FT)),
             z,
+        )
+        ρq_keep = SA.SVector{4, FT}(
+            ifelse(keep_cld < ρq_cld_sum, scale_cld, one(FT)),
+            ifelse(keep_cld < ρq_cld_sum, scale_cld, one(FT)),
+            ifelse(
+                ρq_rai_adj < ρq_new[3],
+                ρq_rai_adj / max(ρq_new[3], floatmin(FT)),
+                one(FT),
+            ),
+            ifelse(
+                ρq_sno_adj < ρq_new[4],
+                ρq_sno_adj / max(ρq_new[4], floatmin(FT)),
+                one(FT),
+            ),
         )
         ρq_new = SA.SVector{4, FT}(
             ifelse(keep_cld < ρq_cld_sum, ρq_new[1] * scale_cld, ρq_new[1]),
@@ -438,6 +456,7 @@ kinetic-energy fluxes `hΦ_1`, `K_1` (and `hΦ_0`, `K_0` in `F_in`).
     )
     ρe_new = ρe_rem - (dt / V_k) * F_e_out_0
     return (;
-        ρ_new, ρqt_new, ρq_new, ρe_new, T0_post, F_e_out_0, F_K_out_0, F_e_out_1,
+        ρ_new, ρqt_new, ρq_new, ρq_keep, ρe_new, T0_post, F_e_out_0, F_K_out_0,
+        F_e_out_1,
     )
 end

@@ -79,9 +79,3 @@ Called from `microphysics_tendencies_0m`.
 @inline function apply_0m_tendency_limit(dq_tot_dt, q_tot, dt)
     return limit_sink(dq_tot_dt, q_tot, dt)
 end
-
-# ============================================================================
-# 1M Tendency Limiting
-# ============================================================================
-# For 1M microphysics we use average bulk tendencies over dt from CloudMicrophysics
-# which preserves positivity of specific humidities.

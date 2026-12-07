@@ -68,7 +68,7 @@ changes are needed when adding a new tracer:
 | Entrainment/detrainment mixing                  | `column_physics_step.jl`     | `unrolled_foreach(sgs_tracer_names(Y))`               |
 | SGS mass flux (draft + environment → grid mean) | `column_physics_step.jl`     | `unrolled_foreach(sgs_tracer_names(Y))`               |
 | SGS diffusive flux (grid mean)                  | `column_physics_step.jl`     | `unrolled_foreach(sgs_tracer_names(Y))`               |
-| Grid-mean vertical transport                    | `vertical_transport_step.jl` | `_unpack_vt_yc(Y.c)`                                  |
+| Grid-mean vertical transport                    | `vertical_transport_step.jl` | `_unpack_vt_yc(Y)`                                    |
 | SGS hyperdiffusion                              | `hyperdiffusion.jl`          | `unrolled_foreach(hyperdiffused_sgs_tracer_names(Y))` |
 | Updraft constraint enforcement                  | `mass_flux_closures.jl`      | `for χ_name in sgs_tracer_names(Y)`                   |
 | Rayleigh sponge damping                         | `remaining_tendency.jl`      | `for χ_name in sgs_tracer_names(Y)`                   |

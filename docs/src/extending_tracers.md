@@ -65,10 +65,11 @@ over `sgs_tracer_names(Y)`.
 
 A tracer that **sediments** requires edits: add it to
 `gs_sedimenting_tracer_candidates`/`sgs_sedimenting_tracer_candidates` in
-`tracer_processes.jl`, to the species lists of `_vt_cond_names` and
-`_unpack_vt_yc` in `vertical_transport_step.jl`, and to the coupled
-microphysics sweep (`coupled_microphysics_sweep.jl`), which integrates
-sedimentation together with the microphysical sources.
+`tracer_processes.jl` (and to `gs_sedimenting_mass_candidates` when it is a
+condensate mass, which the post-ARK vertical transport reads through
+`sedimenting_mass_names`), and to the coupled microphysics sweep
+(`coupled_microphysics_sweep.jl`), which integrates sedimentation together
+with the microphysical sources.
 
 ## Operations that remain manual
 

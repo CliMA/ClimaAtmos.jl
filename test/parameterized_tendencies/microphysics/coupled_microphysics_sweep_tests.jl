@@ -3250,6 +3250,8 @@ type = "float"
             # Case 2: larger excess exhausts cloud condensate and snow, then
             # trims rain (`ρq_new[3]`).
             # Case 3: negative `ρqt_new` zeroes all four condensate species.
+            # Case 4: total water above the condensate leaves every species
+            # as the subdomain increments set it.
             cases = (
                 (;
                     ρqt_old = FT(6.0e-3),
@@ -3257,6 +3259,7 @@ type = "float"
                     q0_env = SA.SVector{4, FT}(5e-4, 2.5e-4, 5e-4, 1e-4),
                     q0_ode = SA.SVector{4, FT}(3.0e-3, 1.5e-3, 5e-4, 1e-4),
                     expect_cloud_ratio = true,
+                    capped = true,
                 ),
                 (;
                     ρqt_old = FT(2.5e-3),
@@ -3264,6 +3267,7 @@ type = "float"
                     q0_env = SA.SVector{4, FT}(1e-4, 1e-4, 2e-4, 1e-4),
                     q0_ode = SA.SVector{4, FT}(6e-4, 3e-4, 5e-4, 2e-4),
                     expect_cloud_ratio = false,
+                    capped = true,
                 ),
                 (;
                     ρqt_old = FT(-1e-4),
@@ -3271,6 +3275,15 @@ type = "float"
                     q0_env = SA.SVector{4, FT}(1e-4, 1e-4, 1e-4, 1e-4),
                     q0_ode = SA.SVector{4, FT}(2e-4, 2e-4, 1e-4, 1e-4),
                     expect_cloud_ratio = false,
+                    capped = true,
+                ),
+                (;
+                    ρqt_old = FT(2.0e-2),
+                    ρq_gs_pos = SA.SVector{4, FT}(2.0e-3, 1.0e-3, 1.5e-3, 0.5e-3),
+                    q0_env = SA.SVector{4, FT}(5e-4, 2.5e-4, 5e-4, 1e-4),
+                    q0_ode = SA.SVector{4, FT}(3.0e-3, 1.5e-3, 5e-4, 1e-4),
+                    expect_cloud_ratio = false,
+                    capped = false,
                 ),
             )
 
@@ -3317,11 +3330,20 @@ type = "float"
                     c.ρq_gs_pos .+ ρa0_old .* (c.q0_ode .- c.q0_env) .+
                     ρa1_old .* (q1_ode .- q1_0),
                 )
+                if !c.capped
+                    @test sum(ρq_raw) <= out.ρqt_new
+                    @test out.ρq_new == ρq_raw
+                    @test all(isone, out.ρq_keep)
+                    continue
+                end
                 @test sum(ρq_raw) > max(zero(FT), out.ρqt_new)
 
                 scale = max(abs(c.ρqt_old), sum(ρq_raw), floatmin(FT))
                 tol = 16 * eps(FT) * scale
                 @test all(>=(zero(FT)), out.ρq_new)
+                # `ρq_keep` is the fraction of each species that stays condensate.
+                @test all(k -> zero(FT) <= k <= one(FT), out.ρq_keep)
+                @test all(isapprox.(out.ρq_new, ρq_raw .* out.ρq_keep; atol = tol))
                 @test sum(out.ρq_new) <= max(zero(FT), out.ρqt_new) + tol
                 if out.ρqt_new <= zero(FT)
                     @test all(iszero, out.ρq_new)
@@ -3333,6 +3355,8 @@ type = "float"
                     )
                     @test out.ρq_new[3] == ρq_raw[3]
                     @test out.ρq_new[4] == ρq_raw[4]
+                    @test out.ρq_keep[1] == out.ρq_keep[2] < one(FT)
+                    @test isone(out.ρq_keep[3]) && isone(out.ρq_keep[4])
                 else
                     @test out.ρq_new[1] == zero(FT) &&
                           out.ρq_new[2] == zero(FT) &&
@@ -3387,6 +3411,28 @@ type = "float"
                 @test out.F_K_out_0 == FK0_ref
             end
         end
+    end
+
+    @testset "2M EDMFX: numbers follow the masses under the grid-mean vapor cap" begin
+        FT = Float64
+        cspace, fspace = _make_column_spaces(FT; z_max = FT(4000), nz = 16)
+        Y, p = _build_synthetic_2m_state(cspace, fspace; with_edmfx = true)
+        # Without grid-mean total water, the cap returns all condensate of a
+        # cell to vapor unless sedimentation from above supplies water.
+        @. Y.c.ρq_tot = FT(0)
+        ρn_lcl_before = _arr(Y.c.ρn_lcl)
+        ρn_rai_before = _arr(Y.c.ρn_rai)
+        CA.step_coupled_microphysics_sedimentation!(Y, p, FT(120); dt_sub_2m = FT(30))
+        ρq_lcl, ρq_rai = _arr(Y.c.ρq_lcl), _arr(Y.c.ρq_rai)
+        ρn_lcl, ρn_rai = _arr(Y.c.ρn_lcl), _arr(Y.c.ρn_rai)
+        @test all(isfinite, ρn_lcl) && all(isfinite, ρn_rai)
+        @test all(>=(0), ρn_lcl) && all(>=(0), ρn_rai)
+        @test any(@. ρq_lcl == 0 && ρn_lcl_before > 0)
+        @test any(@. ρq_rai == 0 && ρn_rai_before > 0)
+        @test all(@. ρq_lcl > 0 || ρn_lcl == 0)
+        @test all(@. ρq_rai > 0 || ρn_rai == 0)
+        @test all(isfinite, _arr(p.precomputed.ᶜwₙₗ))
+        @test all(isfinite, _arr(p.precomputed.ᶜwₙᵣ))
     end
 
     if ClimaComms.device() isa ClimaComms.CUDADevice

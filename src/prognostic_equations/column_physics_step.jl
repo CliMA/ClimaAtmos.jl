@@ -184,6 +184,39 @@ function accumulate_substep_mean_surface_fluxes!(p, m, n_sub)
 end
 
 """
+    save_surface_scalar_flux_demand!(p, n_sub)
+
+Before the first of `n_sub > 1` substeps, store the standalone surface moisture
+and enthalpy fluxes of `p.precomputed.sfc_conditions` in `p.scratch`. A substep
+overwrites them with the fluxes it realizes, which
+`_cap_standalone_sfc_moisture_flux!` limits by the water of the bottom cell;
+`restore_surface_scalar_flux_demand!` resets them for the next substep.
+"""
+function save_surface_scalar_flux_demand!(p, n_sub)
+    (n_sub > 1 && _accumulates_surface_scalar_fluxes(p)) || return nothing
+    (; sfc_conditions) = p.precomputed
+    p.scratch.temp_sfc_q_demand_level .= sfc_conditions.ρ_flux_q_tot
+    p.scratch.temp_sfc_h_demand_level .= sfc_conditions.ρ_flux_h_tot
+    return nothing
+end
+
+"""
+    restore_surface_scalar_flux_demand!(p)
+
+Between two substeps, reset the standalone surface moisture and enthalpy fluxes
+of `p.precomputed.sfc_conditions` to the values that
+`save_surface_scalar_flux_demand!` stored, so that every substep limits the
+flux of the start of the step by the water its own bottom cell holds.
+"""
+function restore_surface_scalar_flux_demand!(p)
+    _accumulates_surface_scalar_fluxes(p) || return nothing
+    (; sfc_conditions) = p.precomputed
+    sfc_conditions.ρ_flux_q_tot .= p.scratch.temp_sfc_q_demand_level
+    sfc_conditions.ρ_flux_h_tot .= p.scratch.temp_sfc_h_demand_level
+    return nothing
+end
+
+"""
     refresh_closures_between_substeps!(Y, p, t)
 
 Between two `PrognosticEDMFX` column-physics substeps, apply the physical
@@ -191,7 +224,7 @@ constraints to the state and refresh the cache fields the next substep reads:
 thermodynamics, the slab ocean surface temperature, the EDMF explicit and draft
 closures, the SGS covariances and cloud fraction, the eddy diffusivities, and
 the mixing length. The surface conditions keep the values of the start of the
-step.
+step (`restore_surface_scalar_flux_demand!` for the scalar fluxes).
 """
 function refresh_closures_between_substeps!(Y, p, t)
     enforce_physical_constraints!(Y, p, t, p.atmos)
@@ -238,7 +271,8 @@ refresh.
 `PrognosticEDMFX` takes `column_physics_substeps` equal substeps of at most
 `p.atmos.numerics.dt_physics_substep`, refreshing the closures between them
 (`refresh_closures_between_substeps!`) and storing the step means of the
-realized surface stress and bottom precipitation fluxes in `p.precomputed`
+realized surface stress, standalone surface moisture and enthalpy fluxes, and
+bottom precipitation fluxes in `p.precomputed`
 (`accumulate_substep_mean_surface_fluxes!`). All other models take one step.
 Under `DryModel`, the microphysics operators are skipped and the surface
 precipitation fluxes stay zero.
@@ -259,6 +293,7 @@ function step_column_physics!(
     n_sub = column_physics_substeps(turbconv_model, numerics, FT(Δt))
     Δt_sub = FT(Δt) / FT(n_sub)
 
+    save_surface_scalar_flux_demand!(p, n_sub)
     for m in 1:n_sub
         # EDMF two-stream transport (`PrognosticEDMFX`): updraft momentum,
         # area, and scalars, grid-mean scalars and momentum, with surface
@@ -319,7 +354,10 @@ function step_column_physics!(
         end
 
         accumulate_substep_mean_surface_fluxes!(p, m, n_sub)
-        m < n_sub && refresh_closures_between_substeps!(Y, p, t)
+        if m < n_sub
+            restore_surface_scalar_flux_demand!(p)
+            refresh_closures_between_substeps!(Y, p, t)
+        end
     end
 
     # Thermodynamics of the final state, for the post-step constraints.

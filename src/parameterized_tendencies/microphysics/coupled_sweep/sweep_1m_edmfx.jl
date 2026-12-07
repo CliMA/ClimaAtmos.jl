@@ -150,8 +150,10 @@ end
         ρqt_old = ρqt_fv[k]
 
         # Fast exit for dry, condensate-free cells with no inflow from above:
-        # avoids geometry/velocity transforms, post-step thermo inversions, and
-        # 17 unchanged state writes per level.
+        # the prognostic state stays as it is, and the cached subdomain
+        # temperatures and densities keep the values of the pre-microphysics
+        # refresh, which skips the geometry and velocity transforms and the
+        # post-step thermodynamic inversions.
         if (ρql_k == z) &
            (ρqi_k == z) &
            (ρqr_k == z) &
@@ -533,7 +535,10 @@ end
         F_mass_out_0 = q0_out .* scale_0
 
         # Grid-mean extensive updates and total energy conservation.
-        (; ρ_new, ρqt_new, ρq_new, ρe_new, T0_post, F_e_out_0, F_K_out_0, F_e_out_1) =
+        (;
+            ρ_new, ρqt_new, ρq_new, ρq_keep, ρe_new, T0_post, F_e_out_0, F_K_out_0,
+            F_e_out_1,
+        ) =
             _sweep_grid_mean_update(
                 tps,
                 ρ_old,
@@ -580,8 +585,11 @@ end
         ρqs_fv[k] = ρq_new[4]
         ρe_fv[k] = ρe_new
 
-        # Mass-weighted grid-mean terminal velocities for diagnostics.
-        ρw_gs = (q0_ode .* w0_k) .* ρa0_old + (q1_ode .* w1_k) .* ρa1_old
+        # Mass-weighted grid-mean terminal velocities for diagnostics; `ρq_keep`
+        # scales the subdomain contents to the condensate that the vapor cap
+        # of the grid-mean update leaves.
+        ρw_gs =
+            ((q0_ode .* w0_k) .* ρa0_old + (q1_ode .* w1_k) .* ρa1_old) .* ρq_keep
         wl_fv[k] = if ρq_new[1] > ϵ_numerics(FT)
             ρw_gs[1] / ρq_new[1]
         else

@@ -42,7 +42,9 @@ These hold values that are used within a single function but cannot be computed
 on the fly. Most entries hold no persistent state and may be overwritten by any
 function, so a caller must never assume them unchanged across a call. The
 exceptions that persist across ARK stages or within a step are `post_step`,
-`ᶠstage_entry_χ_e` and `stage_entry_χ_e_mask`, `ᶠF̃`, and `coupled_1m_compact`.
+`ᶠstage_entry_χ_e` and `stage_entry_χ_e_mask`, `ᶠF̃`, `coupled_1m_compact`, and
+the `temp_sfc_*` levels, which hold surface fluxes across the column-physics
+substeps.
 Using scratch (or lazy broadcasting) is how tendencies and cache setters avoid
 allocating `Field`s in the hot path.
 
@@ -90,6 +92,14 @@ function temporary_quantities(
                            Fields.level(Fields.Field(C3{FT}, face_space), half) : (),
         temp_sfc_h_level = atmos.turbconv_model isa PrognosticEDMFX ?
                            Fields.level(Fields.Field(C3{FT}, face_space), half) : (),
+        # Surface moisture and enthalpy fluxes of the start of a step, which
+        # each column-physics substep caps anew.
+        temp_sfc_q_demand_level = atmos.turbconv_model isa PrognosticEDMFX ?
+                                  Fields.level(Fields.Field(C3{FT}, face_space), half) :
+                                  (),
+        temp_sfc_h_demand_level = atmos.turbconv_model isa PrognosticEDMFX ?
+                                  Fields.level(Fields.Field(C3{FT}, face_space), half) :
+                                  (),
         coupled_1m_compact =
         let ρ_data = Fields.field_values(Y.c.ρ)
             if (ClimaComms.device(Y.c) isa ClimaComms.CUDADevice) &&

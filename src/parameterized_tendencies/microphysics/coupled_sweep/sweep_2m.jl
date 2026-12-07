@@ -929,7 +929,10 @@ end
             F_mass_out_0 = step0.q_out .* scale_0
             F_n_out_0 = step0.n_out .* scale_0
 
-            (; ρ_new, ρqt_new, ρq_new, ρe_new, T0_post, F_e_out_0, F_K_out_0, F_e_out_1) =
+            (;
+                ρ_new, ρqt_new, ρq_new, ρq_keep, ρe_new, T0_post, F_e_out_0,
+                F_K_out_0, F_e_out_1,
+            ) =
                 _sweep_grid_mean_update(
                     tps,
                     ρ_old,
@@ -967,12 +970,17 @@ end
                     dt,
                 )
             T0_fv[k] = T0_post
-            # The floor removes round-off of a fully depleted pool.
-            ρn_new = max.(
-                zero(FT),
-                ρn_gs_pos .+ ρa0_old .* (n0_new .- n0) .+
-                ρa1_old .* (n1_new .- n1),
-            )
+            # Cloud liquid and rain numbers keep the fraction of their mass
+            # that the vapor cap of the grid-mean update leaves, which
+            # preserves the mean particle mass. The floor removes round-off
+            # of a fully depleted pool.
+            ρn_keep = SA.SVector{2, FT}(ρq_keep[1], ρq_keep[3])
+            ρn_new =
+                max.(
+                    zero(FT),
+                    ρn_gs_pos .+ ρa0_old .* (n0_new .- n0) .+
+                    ρa1_old .* (n1_new .- n1),
+                ) .* ρn_keep
 
             col.ρ_fv[k] = ρ_new
             col.ρqt_fv[k] = ρqt_new
@@ -984,11 +992,22 @@ end
             col.ρnr_fv[k] = ρn_new[2]
             col.ρe_fv[k] = ρe_new
 
+            # The kept fractions scale the subdomain contents to the capped
+            # grid-mean contents, so each fall speed stays a weighted mean
+            # of the subdomain speeds.
             w_gs = _grid_mean_fall_speed.(
-                ρa0_old .* q0_new, w0, ρa1_old .* q1_new, w1, ρq_new,
+                ρa0_old .* q0_new .* ρq_keep,
+                w0,
+                ρa1_old .* q1_new .* ρq_keep,
+                w1,
+                ρq_new,
             )
             wn_gs = _grid_mean_fall_speed.(
-                ρa0_old .* n0_new, wn0, ρa1_old .* n1_new, wn1, ρn_new,
+                ρa0_old .* n0_new .* ρn_keep,
+                wn0,
+                ρa1_old .* n1_new .* ρn_keep,
+                wn1,
+                ρn_new,
             )
             col.wl_fv[k] = w_gs[1]
             col.wi_fv[k] = w_gs[2]

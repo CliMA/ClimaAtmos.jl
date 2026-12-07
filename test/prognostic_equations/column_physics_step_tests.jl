@@ -1483,7 +1483,6 @@ _surface_area(ᶠlg) = ᶠlg.J * parent(ᶠlg.∂ξ∂x)[end]
             ρa1_prev = p_bl.scratch.ᶜtemp_scalar_3,
             ρa0_new = p_bl.scratch.ᶜtemp_scalar_4,
             E_col = p_bl.scratch.ᶜtemp_scalar_5,
-            D_col = p_bl.scratch.ᶜtemp_scalar_6,
             empty_reg = p_bl.scratch.ᶜtemp_scalar_7,
             JF1 = p_bl.scratch.ᶠtemp_scalar,
             JF1_rel = p_bl.scratch.ᶠtemp_scalar_2,
@@ -3155,13 +3154,50 @@ _surface_area(ᶠlg) = ᶠlg.J * parent(ᶠlg.∂ξ∂x)[end]
         @test w_ed_after ≈ w_ed_before rtol = 1e-12
         @test e_ed_after ≈ e_ed_before rtol = 1e-12
 
-        # Multi-substep EDMFX averages realized surface moisture/enthalpy fluxes
-        # with zero CPU allocations.
+        # Multi-substep EDMFX: every substep caps the flux of the start of the
+        # step by the water of its own bottom cell. Mixing from above refills
+        # the bottom cell between the substeps, so the second substep passes
+        # more water to the surface than the cap of the first, and the step
+        # mean of the flux lies between the start-of-step flux and that cap.
+        _sfc_flux_q(p) = vec(
+            Array(parent(p.precomputed.sfc_conditions.ρ_flux_q_tot.components.data.:1)),
+        )[1]
+        _sfc_flux_h(p) = vec(
+            Array(parent(p.precomputed.sfc_conditions.ρ_flux_h_tot.components.data.:1)),
+        )[1]
+        qt_ed = Array(parent(Y.c.ρq_tot))
+        qt_ed[1] = Array(parent(Y.c.ρ))[1] * FT(1e-5)
+        copyto!(parent(Y.c.ρq_tot), qt_ed)
+        @. Y.c.sgsʲs.:(1).q_tot = Y.c.ρq_tot / Y.c.ρ
+        CA.set_precomputed_quantities!(Y, p, FT(0))
+        @. p.precomputed.sfc_conditions.ρ_flux_q_tot = CA.C3(fq_old)
+        @. p.precomputed.sfc_conditions.ρ_flux_h_tot = CA.C3(fh_old)
+        fq_cap_first =
+            -(J_1_ed * Array(parent(Y.c.ρq_tot))[1]) / (Δt_s * sfc_factor_ed)
+        @test fq_old < fq_cap_first
+        w_sub_before =
+            _col_sum(Y.c.ρq_tot, ᶜJ_ed) + vec(Array(parent(Y.sfc.water)))[1] * A_sfc_ed
         CA.step_column_physics!(Y, p, FT(0), FT(2) * Δt_s)
         @test all(isfinite, Array(parent(Y.c.ρq_tot)))
+        @test fq_old <= _sfc_flux_q(p) < fq_cap_first
+        w_sub_after =
+            _col_sum(Y.c.ρq_tot, ᶜJ_ed) + vec(Array(parent(Y.sfc.water)))[1] * A_sfc_ed
+        @test w_sub_after ≈ w_sub_before rtol = 1e-12
+
+        # The start-of-step fluxes survive a substep that overwrites them.
+        @. p.precomputed.sfc_conditions.ρ_flux_q_tot = CA.C3(fq_old)
+        @. p.precomputed.sfc_conditions.ρ_flux_h_tot = CA.C3(fh_old)
+        CA.save_surface_scalar_flux_demand!(p, 2)
+        @. p.precomputed.sfc_conditions.ρ_flux_q_tot = CA.C3(FT(0))
+        @. p.precomputed.sfc_conditions.ρ_flux_h_tot = CA.C3(FT(0))
+        CA.restore_surface_scalar_flux_demand!(p)
+        @test _sfc_flux_q(p) == fq_old
+        @test _sfc_flux_h(p) == fh_old
         if _is_cpu(Y.c)
             @test _alloc_check(CA.accumulate_substep_mean_surface_fluxes!, p, 1, 2) == 0
             @test _alloc_check(CA.accumulate_substep_mean_surface_fluxes!, p, 2, 2) == 0
+            @test _alloc_check(CA.save_surface_scalar_flux_demand!, p, 2) == 0
+            @test _alloc_check(CA.restore_surface_scalar_flux_demand!, p) == 0
         end
 
         # 4) Coupled (`flux_scheme = nothing`): surface fluxes stay strictly unmodified

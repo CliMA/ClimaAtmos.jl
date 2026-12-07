@@ -69,8 +69,9 @@ function (sw::EDMFUpdraftPicardSweep{
 
     nz = Spaces.nlevels(axes(Yc_col.ρ))
 
-    # Inter-sweep outputs written once at exit for `EDMFTwoStreamScalarSweep`
-    # and extra-scalar sweeps; all intra-sweep buffers live in thread-local
+    # Inter-sweep outputs for `EDMFTwoStreamScalarSweep` and the extra-scalar
+    # sweeps: the entry area densities are written with the entry state, the
+    # others once at exit. All intra-sweep buffers live in thread-local
     # `MVector`s (warp-coalesced local memory on GPUs).
     g_ρa1_in = Fields.field_values(scratch_col.ρa1_in)
     g_ρa0_in = Fields.field_values(scratch_col.ρa0_in)

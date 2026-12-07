@@ -2,7 +2,7 @@
 # Conditional-moment node rule for the 1M SGS microphysics
 # ============================================================================
 #
-# With the Gaussian closure every quantity the 1M evaluator reads at a node is
+# With the Gaussian closure every quantity the 1M cell step reads at a node is
 # a function of one random variable, the centred saturation excess
 # S′ ~ N(0, σ_S²), and of the temperature regressed on it. Three thresholds
 # partition S′:
