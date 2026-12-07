@@ -93,8 +93,7 @@ end
 
 Build the `AtmosNumerics` group from the numerics config keys.
 
-Reads the upwinding schemes (`energy_humidity_upwinding`, `tracer_upwinding`,
-`edmfx_mse_humidity_upwinding`, `edmfx_sgsflux_upwinding`, `edmfx_tracer_upwinding`, each
+Reads the upwinding schemes (`grid_mean_upwinding` and `edmfx_upwinding`, each
 converted to a `Symbol`), the `apply_sem_quasimonotone_limiter`,
 `test_dycore_consistency`, and `reproducible_restart` switches, `implicit_diffusion`
 (which selects `Implicit` or `Explicit` diffusion), and the hyperdiffusion model from
@@ -107,12 +106,8 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
     test_dycore_consistency = parsed_args["test_dycore_consistency"]::Bool
     reproducible_restart = parsed_args["reproducible_restart"]::Bool
 
-    energy_humidity_upwinding = Symbol(parsed_args["energy_humidity_upwinding"])
-    tracer_upwinding = Symbol(parsed_args["tracer_upwinding"])
-
-    edmfx_mse_humidity_upwinding = Symbol(parsed_args["edmfx_mse_humidity_upwinding"])
-    edmfx_sgsflux_upwinding = Symbol(parsed_args["edmfx_sgsflux_upwinding"])
-    edmfx_tracer_upwinding = Symbol(parsed_args["edmfx_tracer_upwinding"])
+    grid_mean_upwinding = Symbol(parsed_args["grid_mean_upwinding"])
+    edmfx_upwinding = Symbol(parsed_args["edmfx_upwinding"])
 
     limiter =
         parsed_args["apply_sem_quasimonotone_limiter"] ? QuasiMonotoneLimiter() : nothing
@@ -122,11 +117,8 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
     hyperdiff = get_hyperdiffusion_model(parsed_args, FT)
 
     numerics = AtmosNumerics(;
-        energy_humidity_upwinding,
-        tracer_upwinding,
-        edmfx_mse_humidity_upwinding,
-        edmfx_sgsflux_upwinding,
-        edmfx_tracer_upwinding,
+        grid_mean_upwinding,
+        edmfx_upwinding,
         limiter,
         test_dycore_consistency,
         reproducible_restart,
@@ -151,7 +143,7 @@ values map to same-named types in `Setups`:
   - Idealized profiles: `"DecayingProfile"`, `"IsothermalProfile"`,
     `"ConstantBuoyancyFrequencyProfile"`, `"DryDensityCurrentProfile"`,
     `"RisingThermalBubbleProfile"`, `"MoistAdiabaticProfileEDMFX"`, `"SimplePlume"`,
-    `"PrecipitatingColumn"`, `"ShipwayHill2012"`.
+    `"UpdraftTracerAdvection"`, `"PrecipitatingColumn"`, `"ShipwayHill2012"`.
   - Baroclinic waves: `"DryBaroclinicWave"`, `"MoistBaroclinicWave"`,
     `"MoistBaroclinicWaveWithEDMF"`, which read `perturb_initstate` and `deep_atmosphere`.
   - LES/SCM cases: `"Bomex"`, `"Rico"`, `"Soares"`, `"GATE_III"`, `"DYCOMS_RF01"`,
@@ -303,6 +295,8 @@ function get_setup_type(parsed_args, thermo_params)
         return Setups.SimplePlume(;
             prognostic_tke = parsed_args["prognostic_tke"],
         )
+    elseif ic_name == "UpdraftTracerAdvection"
+        return Setups.UpdraftTracerAdvection()
     elseif ic_name in ("RCEMIPIProfile_295", "RCEMIPIProfile_300", "RCEMIPIProfile_305",
         "RCEMIPIIProfile_295", "RCEMIPIIProfile_300", "RCEMIPIIProfile_305")
         return getproperty(Setups, Symbol(ic_name))()

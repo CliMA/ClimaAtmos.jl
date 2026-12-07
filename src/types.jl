@@ -1868,18 +1868,13 @@ symbols or strings.
 
 # Fields
 
-  - `energy_humidity_upwinding`: Upwinding for the vertical advection of
-    `ρe_tot` (`e_tot - Φ`, with central geopotential and pressure work),
-    `ρq_tot`, and the sedimenting microphysics species
-    (`sedimenting_tracer_names`).
-  - `tracer_upwinding`: Upwinding for the explicit vertical advection of passive
-    non-water grid-scale tracers (`passive_gs_tracer_names`; `ρtke` uses
+  - `grid_mean_upwinding`: Upwinding for the vertical advection of the
+    grid-mean scalars: `ρe_tot` (`e_tot - Φ`, with central geopotential and
+    pressure work), `ρq_tot`, and the sedimenting microphysics species, in the
+    Newton residual, and the passive non-water tracers, explicitly (`ρtke` uses
     implicit first-order upwind advection in the Newton residual).
-  - `edmfx_mse_humidity_upwinding`: Upwinding for the EDMF subdomain `mse`,
-    `q_tot`, and sedimenting microphysics species (`sedimenting_sgs_tracer_names`).
-  - `edmfx_sgsflux_upwinding`: Upwinding for the EDMF subgrid-scale mass flux.
-  - `edmfx_tracer_upwinding`: Upwinding for the passive EDMF subdomain tracers
-    (`passive_sgs_tracer_names`).
+  - `edmfx_upwinding`: Upwinding for the vertical advection of the EDMF draft
+    scalars and for the draft values in the EDMF subgrid-scale mass flux.
   - `test_dycore_consistency`: Whether to fill the cache with `NaN`s before each
     tendency evaluation, so that any quantity the dycore reads without first
     setting it shows up as a `NaN`.
@@ -1897,13 +1892,10 @@ symbols or strings.
     a `Tuple` of `Symbol`s naming the tracers that the vertical water borrowing
     limiter applies to.
 """
-struct AtmosNumerics{EN_UP, TR_UP, ED_UP, SG_UP, ED_TR_UP, LIM, DM, HD, VWB}
-    # Enable specific upwinding schemes for specific equations
-    energy_humidity_upwinding::EN_UP
-    tracer_upwinding::TR_UP
-    edmfx_mse_humidity_upwinding::ED_UP
-    edmfx_sgsflux_upwinding::SG_UP
-    edmfx_tracer_upwinding::ED_TR_UP
+struct AtmosNumerics{GM_UP, ED_UP, LIM, DM, HD, VWB}
+    # Upwinding schemes of the grid mean and of the EDMF drafts
+    grid_mean_upwinding::GM_UP
+    edmfx_upwinding::ED_UP
     # Add NaNs to certain equations to track down problems
     test_dycore_consistency::Bool
     # Whether the simulation is reproducible when restarting from a restart file
@@ -1921,11 +1913,8 @@ Base.broadcastable(x::AtmosNumerics) = tuple(x)
 
 """
     AtmosNumerics(;
-        energy_humidity_upwinding = :vanleer_limiter,
-        tracer_upwinding = :vanleer_limiter,
-        edmfx_mse_humidity_upwinding = :first_order,
-        edmfx_sgsflux_upwinding = :none,
-        edmfx_tracer_upwinding = :first_order,
+        grid_mean_upwinding = :vanleer_limiter,
+        edmfx_upwinding = :first_order,
         test_dycore_consistency = false,
         reproducible_restart = false,
         limiter = nothing,
@@ -1939,26 +1928,21 @@ types for compile-time dispatch.
 
 # Keyword Arguments
 
-  - `energy_humidity_upwinding = :vanleer_limiter`: Upwinding for `ρe_tot`,
-    `ρq_tot`, and the sedimenting microphysics species in vertical advection.
-    Valid values are `:none`, `:first_order`, `:third_order`, and
+  - `grid_mean_upwinding = :vanleer_limiter`: Upwinding for the vertical
+    advection of `ρe_tot`, `ρq_tot`, the sedimenting microphysics species, and
+    the passive non-water tracers (`ρtke` uses implicit first-order upwinding
+    directly in the Newton residual). Valid values are `:none`, `:first_order`, `:third_order`, and
     `:vanleer_limiter`, given as a `Symbol`, a `String`, or an already-wrapped
     `Val`. `:first_order` gives positive first-order transport of `e_tot - Φ`,
     `q_tot`, and the sedimenting species with the leading diffusivity of
     backward-Euler upwind; `:third_order` is linear and unlimited (not positive
     or monotone on discontinuities); `:none` leaves their vertical advection
-    central. The reconstruction is applied in the Newton residual of the
-    implicit stage.
-  - `tracer_upwinding = :vanleer_limiter`: Upwinding for the passive non-water
-    grid-scale tracers (`ρtke` uses implicit first-order upwinding directly in
-    the Newton residual), same valid values.
-  - `edmfx_mse_humidity_upwinding = :first_order`: Upwinding for the EDMF
-    subdomain `mse`, `q_tot`, and sedimenting microphysics species; `:none` or
-    `:first_order`.
-  - `edmfx_sgsflux_upwinding = :none`: Upwinding for the EDMF subgrid-scale mass
-    flux.
-  - `edmfx_tracer_upwinding = :first_order`: Upwinding for the passive EDMF
-    subdomain tracers; `:none` or `:first_order`.
+    central. For energy, total water, and the sedimenting species, the
+    reconstruction is applied in the Newton residual of the implicit stage; the
+    passive tracers are advected explicitly.
+  - `edmfx_upwinding = :first_order`: Upwinding for the vertical advection of
+    the EDMF draft scalars and for the draft values in the EDMF subgrid-scale
+    mass flux; `:none` or `:first_order`.
   - `test_dycore_consistency = false`: Pass `true` to fill the cache with `NaN`s.
   - `reproducible_restart = false`: Pass `true` for reproducible restarts.
   - `limiter = nothing`: Pass `QuasiMonotoneLimiter()` to limit horizontal tracer
@@ -1973,15 +1957,13 @@ An unrecognized keyword, such as a misspelled option, raises a `MethodError`.
 # Examples
 
 ```julia
-numerics = ClimaAtmos.AtmosNumerics(; tracer_upwinding = :third_order, hyperdiff = nothing)
+numerics =
+    ClimaAtmos.AtmosNumerics(; grid_mean_upwinding = :third_order, hyperdiff = nothing)
 ```
 """
 function AtmosNumerics(;
-    energy_humidity_upwinding = :vanleer_limiter,
-    tracer_upwinding = :vanleer_limiter,
-    edmfx_mse_humidity_upwinding = :first_order,
-    edmfx_sgsflux_upwinding = :none,
-    edmfx_tracer_upwinding = :first_order,
+    grid_mean_upwinding = :vanleer_limiter,
+    edmfx_upwinding = :first_order,
     test_dycore_consistency = false,
     reproducible_restart = false,
     limiter = nothing,
@@ -1997,20 +1979,13 @@ function AtmosNumerics(;
     parse_upwinding(x::Union{Symbol, String}) = Val(Symbol(x))
     parse_upwinding(x::Val) = x
     # The updraft advection and its Jacobian are first-order upwind or central.
-    for (name, value) in (
-        ("edmfx_mse_humidity_upwinding", edmfx_mse_humidity_upwinding),
-        ("edmfx_tracer_upwinding", edmfx_tracer_upwinding),
-    )
-        parse_upwinding(value) in (Val(:none), Val(:first_order)) ||
-            error("`$name` must be `none` or `first_order`; got `$value`.")
-    end
+    parse_upwinding(edmfx_upwinding) in (Val(:none), Val(:first_order)) ||
+        error("`edmfx_upwinding` must be `none` or `first_order`; got \
+               `$edmfx_upwinding`.")
 
     return AtmosNumerics(
-        parse_upwinding(energy_humidity_upwinding),
-        parse_upwinding(tracer_upwinding),
-        parse_upwinding(edmfx_mse_humidity_upwinding),
-        parse_upwinding(edmfx_sgsflux_upwinding),
-        parse_upwinding(edmfx_tracer_upwinding),
+        parse_upwinding(grid_mean_upwinding),
+        parse_upwinding(edmfx_upwinding),
         test_dycore_consistency,
         reproducible_restart,
         limiter,

@@ -37,6 +37,11 @@ const IGNORED = Set([
 
 # Note that isequal(-0.0, 0.0) is false
 same(x::Number, y::Number) = x == y || (isnan(x) && isnan(y))
+# Columns of single- and multi-column spaces are stored with different layouts,
+# and ClimaCore's `+` reductions (e.g., column integrals) sum in a
+# layout-dependent order, so they agree only up to roundoff.
+same(x::AbstractFloat, y::AbstractFloat) =
+    x == y || (isnan(x) && isnan(y)) || abs(x - y) <= 4 * eps(max(abs(x), abs(y)))
 same(x, y) = isequal(x, y)
 same(x::AbstractArray, y::AbstractArray) =
     size(x) == size(y) && all(splat(same), zip(x, y))

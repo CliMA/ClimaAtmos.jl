@@ -60,11 +60,11 @@ end
 
 @testset "`AtmosNumerics` upwinding validation" begin
     num = CA.AtmosNumerics(;
-        energy_humidity_upwinding = :first_order,
-        edmfx_mse_humidity_upwinding = :none,
+        grid_mean_upwinding = :first_order,
+        edmfx_upwinding = :none,
     )
-    @test num.energy_humidity_upwinding === Val(:first_order)
-    @test num.edmfx_mse_humidity_upwinding === Val(:none)
+    @test num.grid_mean_upwinding === Val(:first_order)
+    @test num.edmfx_upwinding === Val(:none)
 
     # Removed keys are rejected as unrecognized keywords.
     @test_throws MethodError CA.AtmosNumerics(;
@@ -76,9 +76,14 @@ end
 
     # Updraft reconstructions accept only `:none` and `:first_order`.
     @test_throws ErrorException CA.AtmosNumerics(;
-        edmfx_mse_humidity_upwinding = :vanleer_limiter,
+        edmfx_upwinding = :vanleer_limiter,
     )
-    @test_throws ErrorException CA.AtmosNumerics(;
-        edmfx_tracer_upwinding = :third_order,
+    @test_throws ErrorException CA.AtmosNumerics(; edmfx_upwinding = :third_order)
+    # The merged keys are rejected as unrecognized keywords.
+    @test_throws MethodError CA.AtmosNumerics(;
+        energy_humidity_upwinding = :first_order,
+    )
+    @test_throws MethodError CA.AtmosNumerics(;
+        edmfx_sgsflux_upwinding = :first_order,
     )
 end

@@ -17,8 +17,7 @@ smagorinsky_lilly: "UV_W"  # horizontal + vertical
 # implicit_diffusion: true
 
 # Upwinding mode
-tracer_upwinding: vanleer_limiter  # is default (alt: `first_order`)
-energy_humidity_upwinding: vanleer_limiter  # is default (alt: `first_order`)
+grid_mean_upwinding: vanleer_limiter  # is default (alt: `first_order`)
 
 reproducibility_test: true
 

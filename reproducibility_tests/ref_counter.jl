@@ -1,4 +1,4 @@
-491
+492
 
 # **README**
 #
@@ -32,6 +32,13 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+492
+- Rewrite the PROPHET SGS mass flux as the transport by the subdomains minus
+  the resolved transport of the grid-mean advection, with upwinded draft and
+  environment reconstructions (and matching Jacobian blocks), and advect the
+  draft scalars vertically by the draft mass flux. Changes the output of every
+  `PrognosticEDMFX` job.
+
 491
 - Upgrades to CloudMicrophysics v0.51.1, which bounds the 1M cloud ice terminal
   velocity (Buildkite Manifest update for the v0.43.2 release).

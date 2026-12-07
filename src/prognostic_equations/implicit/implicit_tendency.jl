@@ -26,7 +26,7 @@ configurations dispatch the SGS tendencies to no-ops.
 
 The linearization of this tendency is the Jacobian ``∂Yₜ/∂Y`` computed by the
 [`JacobianAlgorithm`](@ref) subtypes; the residual applies the
-`energy_humidity_upwinding` reconstruction for the vertical transport of
+`grid_mean_upwinding` reconstruction for the vertical transport of
 `e_tot - Φ`, `q_tot`, and the non-equilibrium microphysics tracers (keeping
 `Φ` and pressure-work fluxes central), and first-order upwind for `ρtke`
 (sharing its tridiagonal `(ρtke, ρtke)` block with eddy diffusion and TKE
@@ -202,28 +202,82 @@ vertical_advection(ᶠu³, ᶜχ, ::Val{:first_order}) =
 
 """
     updraft_vertical_advection(ᶠu₃ʲ, ᶠuₕ³, ᶜχ, upwinding)
+    updraft_ρa_fluxes(ᶠu₃ʲ, ᶠuₕ³, ᶜρaʲ)
     updraft_ρa_flux(ᶠu₃ʲ, ᶠuₕ³, ᶜρaʲ)
 
 The vertical advection of an updraft scalar `ᶜχ` (advective form, with the
-`upwinding` of `vertical_advection`) and the first-order upwind face flux of the
-updraft `ᶜρaʲ`, with the two parts of the contravariant updraft velocity
-upwinded separately: the draft's own vertical velocity `CT3(ᶠu₃ʲ)` and the
-component `ᶠuₕ³` of the horizontal wind across sloping coordinate surfaces.
-Since `u₃ʲ ≥ 0`, the part that depends on the Newton unknown `u₃ʲ` is always
-upwinded from below, which the Jacobian assumes; the side the horizontal part
-is upwinded from is fixed within the implicit stage, since `uₕ` is not a Newton
-unknown. Where the two parts have the same sign, the sum is the upwind scheme
-for the full velocity; where they have opposite signs, each part is upwinded
-from its own side.
+`upwinding` of `vertical_advection`), and the first-order upwind face mass flux
+`F = F_draft + F_wind` of the updraft, as the pair `(F_draft, F_wind)` and as
+their sum. The two parts of the contravariant updraft velocity are upwinded
+separately: the draft's own vertical velocity `CT3(ᶠu₃ʲ)` and the component
+`ᶠuₕ³` of the horizontal wind across sloping coordinate surfaces. The draft's
+own velocity enters as its upward part `max(0, u₃ʲ)`, so the part that depends
+on the Newton unknown `u₃ʲ` is always upwinded from below, and the mass flux
+carries the non-negative part `max(ρaʲ, 0)` of the upwinded `ρaʲ`: a Newton
+iterate can overshoot to `u₃ʲ < 0` where the draft is stagnant, or to
+`ρaʲ < 0` below a nearly empty cell, and a downward or negative flux into a
+nearly empty cell is amplified by its inverse draft mass in
+`updraft_mass_flux_advection`. The draft continuity, the draft scalar
+advection, and the grid-mean SGS mass flux (`edmfx_sgs_mass_flux_tendency!`)
+all transport with this flux, so they stay consistent at every Newton iterate;
+in flux form, the clipping conserves the draft mass. The side the horizontal
+part is upwinded from is fixed within the implicit stage, since `uₕ` is not a
+Newton unknown. Where the two parts have the same sign, the sum is the upwind
+scheme for the full velocity; where they have opposite signs, each part is
+upwinded from its own side.
 """
 function updraft_vertical_advection(ᶠu₃ʲ, ᶠuₕ³, ᶜχ, upwinding)
-    ᶠu³_draft = @. lazy(CT3(ᶠu₃ʲ))
+    ᶠu³_draft = @. lazy(upward_u³(CT3(ᶠu₃ʲ)))
     ᶜadvection_draft = vertical_advection(ᶠu³_draft, ᶜχ, upwinding)
     ᶜadvection_wind = vertical_advection(ᶠuₕ³, ᶜχ, upwinding)
     return @. lazy(ᶜadvection_draft + ᶜadvection_wind)
 end
-updraft_ρa_flux(ᶠu₃ʲ, ᶠuₕ³, ᶜρaʲ) =
-    @inline @. lazy(ᶠupwind1(CT3(ᶠu₃ʲ), ᶜρaʲ) + ᶠupwind1(ᶠuₕ³, ᶜρaʲ))
+@inline function updraft_ρa_fluxes(ᶠu₃ʲ, ᶠuₕ³, ᶜρaʲ)
+    ᶜρaʲ⁺ = @. lazy(max(zero(ᶜρaʲ), ᶜρaʲ))
+    ᶠflux_draft = @. lazy(ᶠupwind1(upward_u³(CT3(ᶠu₃ʲ)), ᶜρaʲ⁺))
+    ᶠflux_wind = @. lazy(ᶠupwind1(ᶠuₕ³, ᶜρaʲ⁺))
+    return (ᶠflux_draft, ᶠflux_wind)
+end
+@inline function updraft_ρa_flux(ᶠu₃ʲ, ᶠuₕ³, ᶜρaʲ)
+    (ᶠflux_draft, ᶠflux_wind) = updraft_ρa_fluxes(ᶠu₃ʲ, ᶠuₕ³, ᶜρaʲ)
+    return @. lazy(ᶠflux_draft + ᶠflux_wind)
+end
+
+"""
+    updraft_mass_flux_advection(ᶠu₃ʲ, ᶠuₕ³, ᶜρaʲ, ᶜρʲ, ᶜχ, upwinding, turbconv_model)
+
+The vertical advection of an updraft scalar `ᶜχ` by the updraft mass flux,
+`(-∂ᵥ(F χ̂) + χ ∂ᵥF) / ρaʲ`, where `F` is the updraft mass flux of
+`updraft_ρa_fluxes` and `χ̂` the face value of `upwinding` (the draft and
+horizontal-wind parts reconstructed separately, as in
+`updraft_vertical_advection`). Combined with the continuity tendency `-∂ᵥF`, it
+changes the updraft content `ρaʲ χ` by `-∂ᵥ(F χ̂)`, the flux the grid mean
+receives from the SGS mass flux, so the updraft content stays consistent with
+the grid mean in continuous time.
+
+The division by `ρaʲ` uses the regularization of `specific`, as for the updraft
+sedimentation: with `w = sgs_weight_function(ρaʲ / ρʲ, a_half)`, the result is
+`w (-∂ᵥ(F χ̂) + χ ∂ᵥF) / ρaʲ + (1 - w) V`, where `V` is the velocity-form
+advection of `updraft_vertical_advection`, so the advection goes smoothly to
+the velocity form where the updraft is thin.
+"""
+@inline function updraft_mass_flux_advection(
+    ᶠu₃ʲ, ᶠuₕ³, ᶜρaʲ, ᶜρʲ, ᶜχ, upwinding, turbconv_model,
+)
+    (ᶠρa_flux_draft, ᶠρa_flux_wind) = updraft_ρa_fluxes(ᶠu₃ʲ, ᶠuₕ³, ᶜρaʲ)
+    ᶜmass_advection_draft = vertical_advection(ᶠρa_flux_draft, ᶜχ, upwinding)
+    ᶜmass_advection_wind = vertical_advection(ᶠρa_flux_wind, ᶜχ, upwinding)
+    ᶜvelocity_advection = updraft_vertical_advection(ᶠu₃ʲ, ᶠuₕ³, ᶜχ, upwinding)
+    return @. lazy(
+        specific(
+            ᶜmass_advection_draft + ᶜmass_advection_wind,
+            ᶜρaʲ,
+            ᶜρʲ * ᶜvelocity_advection,
+            ᶜρʲ,
+            turbconv_model,
+        ),
+    )
+end
 
 # The contravariant component of a `CT3` value, and its upward part
 # `max(0, u³)`, pointwise.
@@ -297,11 +351,11 @@ Adds, in order:
     top and bottom boundaries (consistent with the state filter that zeroes `ᶠu³`
     there and with the `ᶜadvdivᵥ_matrix()` used in the manual Jacobian).
   - Vertical transport of energy (and `q_tot` when present) to
-    `Yₜ.c.ρe_tot` (and `Yₜ.c.ρq_tot`), applying `energy_humidity_upwinding` to
+    `Yₜ.c.ρe_tot` (and `Yₜ.c.ρq_tot`), applying `grid_mean_upwinding` to
     `e_tot - Φ` while keeping `Φ` and pressure-work fluxes central
     (`add_energy_transport!`).
   - Vertical transport of the non-equilibrium microphysics tracers with the
-    `energy_humidity_upwinding` scheme and the grid-mean velocity `ᶠu³`, plus
+    `grid_mean_upwinding` scheme and the grid-mean velocity `ᶠu³`, plus
     vertical transport of the microphysics tracers with their terminal velocities
     using downward (`ᶠtop_bias`) biasing and a free-outflow bottom boundary
     (`ᶜprecipdivᵥ`), and the water sedimentation contributions to `ρ`, `ρe_tot`,
@@ -328,7 +382,7 @@ function implicit_vertical_advection_tendency!(Yₜ, Y, p, t)
     (; ᶠu³, ᶜp, ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice) = p.precomputed
     thermo_params = CAP.thermodynamics_params(params)
     cp_d = CAP.cp_d(params)
-    (; energy_humidity_upwinding) = p.atmos.numerics
+    (; grid_mean_upwinding) = p.atmos.numerics
 
     # Non-equilibrium microphysics tracers are advected implicitly both by the
     # grid-mean vertical velocity (zero boundary flux) and by their sedimentation
@@ -372,12 +426,12 @@ function implicit_vertical_advection_tendency!(Yₜ, Y, p, t)
             ᶜΦ,
             ᶜp,
             dt_zero,
-            energy_humidity_upwinding,
+            grid_mean_upwinding,
         )
         if MatrixFields.has_field(Yc, @name(ρq_tot))
             ᶜq_tot = @. lazy(specific(Yc.ρq_tot, Yc.ρ))
             add_vertical_transport!(
-                Yₜc.ρq_tot, ᶠρ, ᶠu³, ᶜq_tot, dt_zero, energy_humidity_upwinding,
+                Yₜc.ρq_tot, ᶠρ, ᶠu³, ᶜq_tot, dt_zero, grid_mean_upwinding,
             )
         end
 
@@ -388,7 +442,7 @@ function implicit_vertical_advection_tendency!(Yₜ, Y, p, t)
             ᶜρχ = MatrixFields.get_field(Yc, ρχ_name)
             ᶜρχₜ = MatrixFields.get_field(Yₜc, ρχ_name)
             ᶜχ = @. lazy(specific(ᶜρχ, Yc.ρ))
-            add_vertical_transport!(ᶜρχₜ, ᶠρ, ᶠu³, ᶜχ, dt_zero, energy_humidity_upwinding)
+            add_vertical_transport!(ᶜρχₜ, ᶠρ, ᶠu³, ᶜχ, dt_zero, grid_mean_upwinding)
             @. ᶜρχₜ -= ᶜprecipdivᵥ(
                 CT3(ᶠ∂ξ³∂x³ * (ᶠρ * ᶠtop_bias(-(ᶜw) * specific_nonneg(ᶜρχ, Yc.ρ)))),
             )

@@ -25,7 +25,7 @@ The entrainment that scales with `|w|` and the buoyancy detrainment are turned
 off, because the Jacobian treats their rates as frozen.
 =#
 using Test
-using LinearAlgebra: I
+using LinearAlgebra: I, Diagonal
 import ClimaComms
 ClimaComms.@import_required_backends
 import ClimaAtmos as CA
@@ -58,6 +58,10 @@ config = CA.AtmosConfig(
         "edmfx_entr_model" => "Generalized",
         "edmfx_detr_model" => "Generalized",
         "edmfx_sgs_mass_flux" => true,
+        # The SGS-flux Jacobian takes the environment face values as first-order
+        # upwind, so the residual uses the same scheme for the comparison with
+        # finite differences.
+        "grid_mean_upwinding" => "first_order",
         "edmfx_sgs_diffusive_flux" => false,
         "edmfx_nh_pressure" => false,
         "implicit_microphysics" => false,
@@ -346,12 +350,20 @@ end
         Y, p, t, dtγ, (ρa, mse, q_tot, ρe_tot, ρq_tot), u₃,
     )
     @test relative_error(dense_block(matrix[ρa, u₃]), ∂ρa) < 1e-8
-    @test relative_error(dense_block(matrix[q_tot, u₃]), ∂q_tot) < 1e-8
+    # The draft scalar blocks are the derivative of the velocity form: the
+    # residual's mass-flux form, whose upward transport into cell `i` crosses
+    # its bottom face only, scaled by `ρa[i] / ρa[i - 1]`.
+    ᶜρaʲ = column(Y.c.sgsʲs.:(1).ρa)
+    velocity_form =
+        Diagonal([i == 1 ? 1.0 : ᶜρaʲ[i] / ᶜρaʲ[i - 1] for i in eachindex(ᶜρaʲ)])
+    @test maximum(abs, diagonal(velocity_form) .- 1) > 1e-2
+    @test relative_error(dense_block(matrix[q_tot, u₃]), velocity_form * ∂q_tot) <
+          1e-8
     # Approximate blocks, which agree to within 1%: the `(mse, u₃)` block and
     # the SGS mass-flux blocks of the grid mean (whose `ρe_tot` rows omit the
     # dependence of the draft kinetic energy on `u₃`). The tolerance catches
     # a wrong upwinding, sign, or area factor.
-    @test relative_error(dense_block(matrix[mse, u₃]), ∂mse) < 1e-2
+    @test relative_error(dense_block(matrix[mse, u₃]), velocity_form * ∂mse) < 1e-2
     @test relative_error(dense_block(matrix[ρe_tot, u₃]), ∂ρe_tot) < 1e-2
     @test relative_error(dense_block(matrix[ρq_tot, u₃]), ∂ρq_tot) < 1e-2
 
@@ -639,4 +651,50 @@ end
         )
     end
     @test advection ≈ expected_advection rtol = 1e-10
+end
+
+@testset "Draft scalar advection of a Newton iterate with negative velocity or mass" begin
+    set_ascending_draft!(Y, p, t)
+    ᶠu₃ʲ = Y.f.sgsʲs.:(1).u₃
+    ᶜmseʲ = Y.c.sgsʲs.:(1).mse
+    ᶜρaʲ = Y.c.sgsʲs.:(1).ρa
+    ᶜρʲ = p.precomputed.ᶜρʲs.:(1)
+    ᶠuₕ³ = @. CA.CT3(CA.WVec(zero(ᶠz)), ᶠlg)
+    # Only the upward part of the draft velocity transports draft scalars.
+    ᶠu₃ʲ_down = @. -(ᶠu₃ʲ)
+    @test any(<(0), column(@. CA.u³_component(CA.CT3(ᶠu₃ʲ_down))))
+    @test all(
+        iszero,
+        column(
+            CA.updraft_vertical_advection(ᶠu₃ʲ_down, ᶠuₕ³, ᶜmseʲ, Val(:first_order)),
+        ),
+    )
+    # A cell with negative draft mass transports no draft scalar into its
+    # neighbors: the advection is that of the draft with those cells empty.
+    ᶜnegative = @. sin(FT(7π) * ᶜz / z_top) < 0
+    ᶜρaʲ_mixed = @. ifelse(ᶜnegative, -(ᶜρaʲ), ᶜρaʲ)
+    ᶜρaʲ_empty = @. ifelse(ᶜnegative, zero(ᶜρaʲ), ᶜρaʲ)
+    @test any(column(ᶜnegative)) && !all(column(ᶜnegative))
+    advection(ᶜρa) = column(
+        CA.updraft_mass_flux_advection(
+            ᶠu₃ʲ, ᶠuₕ³, ᶜρa, ᶜρʲ, ᶜmseʲ, Val(:first_order), p.atmos.turbconv_model,
+        ),
+    )
+    @test advection(ᶜρaʲ_mixed) == advection(ᶜρaʲ_empty)
+    # The draft continuity moves draft mass with the same flux.
+    function ρa_flux(ᶠu₃, ᶜρa)
+        ᶠflux = CA.updraft_ρa_flux(ᶠu₃, ᶠuₕ³, ᶜρa)
+        return column(@. CA.u³_component(ᶠflux))
+    end
+    @test all(iszero, ρa_flux(ᶠu₃ʲ_down, ᶜρaʲ))
+    @test ρa_flux(ᶠu₃ʲ, ᶜρaʲ_mixed) == ρa_flux(ᶠu₃ʲ, ᶜρaʲ_empty)
+    # Neither does the Jacobian of the draft scalar advection with respect to
+    # a downward draft velocity.
+    alg = CA.ManualSparseJacobian(; approximate_solve_iters = 1)
+    matrix = CA.jacobian_cache(alg, Y, p.atmos).matrix.matrix
+    @. ᶠu₃ʲ = -(ᶠu₃ʲ)
+    CA.update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
+    for χ in (@name(c.sgsʲs.:(1).mse), @name(c.sgsʲs.:(1).q_tot))
+        @test all(iszero, dense_block(matrix[χ, @name(f.sgsʲs.:(1).u₃)]))
+    end
 end

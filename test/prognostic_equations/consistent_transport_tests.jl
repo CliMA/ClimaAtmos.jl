@@ -1,10 +1,10 @@
 #=
 Consistency of the implicit vertical transport of energy, total water, and
 condensates. Upwinding of `e_tot - Φ`, `q_tot`, and sedimenting condensates via
-`energy_humidity_upwinding` is applied directly in the Newton residual by
+`grid_mean_upwinding` is applied directly in the Newton residual by
 `add_energy_transport!` and `add_vertical_transport!`. Checks:
 - Affine consistency of `implicit_vertical_advection_tendency!` with
-  `energy_humidity_upwinding` in the residual.
+  `grid_mean_upwinding` in the residual.
 - Jacobian blocks for the scalar and velocity transport.
 - ρtke first-order upwind residual and Jacobian.
 =#
@@ -55,7 +55,7 @@ column_config(; dt = "10secs", kwargs...) = CA.AtmosConfig(
     z_f = Fields.coordinate_field(Y.f).z
     n_levels = Spaces.nlevels(axes(Y.c))
     z_max = Spaces.z_max(axes(Y.f))
-    @test p.atmos.numerics.energy_humidity_upwinding == Val(:vanleer_limiter)
+    @test p.atmos.numerics.grid_mean_upwinding == Val(:vanleer_limiter)
 
     # Zero sedimentation velocities and pressure so the material transport
     # alone is under test.
@@ -92,7 +92,7 @@ column_config(; dt = "10secs", kwargs...) = CA.AtmosConfig(
     )
 
     # `implicit_vertical_advection_tendency!` always uses the upwinding mode
-    # from `p.atmos.numerics.energy_humidity_upwinding`, which is `Val(:vanleer_limiter)`
+    # from `p.atmos.numerics.grid_mean_upwinding`, which is `Val(:vanleer_limiter)`
     # for the column config above. Van Leer commutes with affine combinations only when
     # all transported profiles share one shape `ψ(z)` with coefficients of one sign
     # (the limiter then sees the same relative reconstruction for every component).
@@ -243,7 +243,7 @@ end
     ᶜv = @. sin(z_c / FT(700)) + FT(0.5)
     # update_sedimentation_jacobian! initializes ρe_tot and ρq_tot diagonal blocks
     # to -I. The advection mismatch with the residual (which uses
-    # energy_humidity_upwinding) is corrected by Newton iterations; the central
+    # grid_mean_upwinding) is corrected by Newton iterations; the central
     # -I diagonal keeps the acoustic Schur complement preconditioner consistent.
     for (row_sym, col_sym) in (
         (:ρq_tot, :ρq_tot),
