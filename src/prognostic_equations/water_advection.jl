@@ -97,8 +97,9 @@ function vertical_advection_of_water_tendency!(Yₜ, Y, p, t)
     # so that it equals the sum of the updraft and environment energy fluxes;
     # see `updraft_precip_energy_flux` and `environment_precip_energy_flux`.
     if p.atmos.turbconv_model isa PrognosticEDMFX
-        (; ᶜρʲs, ᶜTʲs, ᶜuʲs) = p.precomputed
-        (; ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜu⁰) = p.precomputed
+        (; ᶜρʲs, ᶜTʲs, ᶜp) = p.precomputed
+        (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
+        ᶜu⁰ = ᶜenv_velocity(Y, p)
 
         # TODO the following code works for only one updraft
         sgs_microphysics_tracers = unrolled_filter(
@@ -125,9 +126,9 @@ function vertical_advection_of_water_tendency!(Yₜ, Y, p, t)
         # velocities are loop temporaries.
         eps_FT = eps(eltype(thp))
         DataLayouts.foreach_column(
-            Yₜ.c, Y.c, ᶜJ, ᶠJ, ᶜT, ᶜu, ᶜρʲs.:(1), ᶜTʲs.:(1), ᶜuʲs.:(1),
+            Yₜ.c, Y.c, ᶜJ, ᶠJ, ᶜT, ᶜu, ᶜρʲs.:(1), ᶜTʲs.:(1), Y.f.sgsʲs.:(1).u₃,
             ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜu⁰, ᶠ∂ξ³∂x³, ᶜw_pairs,
-        ) do Yₜc, Yc, ᶜJ, ᶠJ, ᶜT, ᶜu, ᶜρʲ, ᶜTʲ, ᶜuʲ,
+        ) do Yₜc, Yc, ᶜJ, ᶠJ, ᶜT, ᶜu, ᶜρʲ, ᶜTʲ, ᶠu₃ʲ,
         ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜu⁰, ᶠ∂ξ³∂x³, ᶜw_pairs
             ᶜρ⁰ = @. max(
                 eps_FT,
@@ -138,6 +139,7 @@ function vertical_advection_of_water_tendency!(Yₜ, Y, p, t)
             ᶜρaʲ = Yc.sgsʲs.:(1).ρa
             # The velocities are converted once for every species.
             ᶜuvw = @. Geometry.UVWVector(ᶜu)
+            ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, ᶠu₃ʲ)
             ᶜuvwʲ = @. Geometry.UVWVector(ᶜuʲ)
             ᶜuvw⁰ = @. Geometry.UVWVector(ᶜu⁰)
             MatrixFields.unrolled_foreach(
@@ -320,19 +322,38 @@ function set_sfc_sgs_precip_energy_flux!(dest, Y, p, ::PrognosticEDMFX, gm)
         ),
     )
     isempty(sgs_species) && return nothing
-    (; ᶜρʲs, ᶜTʲs, ᶜuʲs) = p.precomputed
-    (; ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜu⁰) = p.precomputed
+    (; ᶜρʲs, ᶜTʲs, ᶜp) = p.precomputed
+    (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
+    ᶜu⁰ = ᶜenv_velocity(Y, p)
     (; sfc_lev, J_ratio, int_T, int_uvw) = gm
     thp = CAP.thermodynamics_params(p.params)
 
     int_ρʲ = sfc_lev(ᶜρʲs.:(1))
     int_Tʲ = sfc_lev(ᶜTʲs.:(1))
+    # Draft velocity at level 1 (`ᶜdraft_velocity`): the horizontal velocity plus
+    # the mean of the draft `u₃` on the two faces around the cell, with all three
+    # level fields placed on the space whose metric converts the result to UVW.
+    ᶠu₃ʲ = Y.f.sgsʲs.:(1).u₃
+    on_space(x, space) = Fields.Field(Fields.field_values(x), space)
+    int_uₕ_and_u₃ʲ(space) = (
+        on_space(Fields.level(Y.c.uₕ, 1), space),
+        on_space(Fields.level(ᶠu₃ʲ, Fields.half), space),
+        on_space(Fields.level(ᶠu₃ʲ, 1 + Fields.half), space),
+    )
     int_uvwʲ = if hasproperty(p.scratch, :c_lev1_uvwʲ)
-        @. p.scratch.c_lev1_uvwʲ =
-            Geometry.UVWVector($(Fields.level(ᶜuʲs.:(1), 1)))
-        Fields.Field(Fields.field_values(p.scratch.c_lev1_uvwʲ), axes(dest))
+        (; c_lev1_uvwʲ) = p.scratch
+        (int_uₕ, int_u₃ʲ⁻, int_u₃ʲ⁺) = int_uₕ_and_u₃ʲ(axes(c_lev1_uvwʲ))
+        @. c_lev1_uvwʲ = Geometry.UVWVector(
+            C123(int_uₕ) + (C123(int_u₃ʲ⁻) + C123(int_u₃ʲ⁺)) / 2,
+        )
+        on_space(c_lev1_uvwʲ, axes(dest))
     else
-        @. lazy(Geometry.UVWVector($(sfc_lev(ᶜuʲs.:(1)))))
+        (int_uₕ, int_u₃ʲ⁻, int_u₃ʲ⁺) = int_uₕ_and_u₃ʲ(axes(dest))
+        @. lazy(
+            Geometry.UVWVector(
+                C123(int_uₕ) + (C123(int_u₃ʲ⁻) + C123(int_u₃ʲ⁺)) / 2,
+            ),
+        )
     end
     int_T⁰ = sfc_lev(ᶜT⁰)
     int_uvw⁰ = if hasproperty(p.scratch, :c_lev1_uvw⁰)

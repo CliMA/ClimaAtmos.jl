@@ -32,6 +32,7 @@ import Insolation.Parameters as IP
 import Thermodynamics as TD
 import CloudMicrophysics as CM
 import SurfaceFluxes as SF
+import StaticArrays as SA
 
 """
     DEFAULT_PARAMS_FILEPATH
@@ -114,8 +115,9 @@ Parameters of the PROPHET (prognostic EDMF) turbulence and convection scheme.
 All values come from ClimaParams; see the `TurbulenceConvectionParameters`
 constructor in `create_parameters.jl` for the mapping from ClimaParams names to
 the fields below. The SGS covariance, quadrature and cloud-fraction closure
-parameters are in `SGSQuadratureParameters`. `FT` is the float type; `VFT1`, `VFT2`, and `VTF3` are the
-`SVector` types of the three data-driven parameter vectors.
+parameters are in `SGSQuadratureParameters`. `FT` is the float type; `VFT1` and `VFT2` are the
+`SVector` types of the entrainment parameter vectors, and `VTF3` is the `Val`
+type that holds the cloud-fraction parameter vector as a `Tuple`.
 
 # Fields
 
@@ -185,7 +187,8 @@ parameters are in `SGSQuadratureParameters`. `FT` is the float type; `VFT1`, `VF
   - `min_area_limiter_power`: Exponent of the minimum-area limiter [-].
   - `max_area_limiter_power`: Exponent of the maximum-area limiter [-].
   - `cloud_fraction_param_vec`: Data-driven cloud-fraction parameter vector,
-    held as a `Val` type parameter and read through its accessor [-].
+    held as a `Tuple` in a `Val` type parameter and read through its accessor,
+    which returns an `SVector` [-].
   - `sfc_mass_flux_ustar_coeff`: Coefficient `c_u` weighting the
     friction-velocity contribution in the surface mass-flux blend [-].
   - `convective_zi`: Prescribed convective boundary-layer depth `z_i` used in the
@@ -384,8 +387,9 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     and lower bound `α_min` of the updraft rule of the variance fidelity
     (`sgs_variance_fidelity_model: updraft`),
     `α = clamp(c_u q_c,up / σ_S, α_min, 1 / (1 − w_eq))`, blended in by the
-    cloud cover and area-limiter factor of the updrafts
-    (`updraft_variance_fidelity`). `α_min` is a provisional floor that keeps
+    cloud cover and area-limiter factor of the updrafts times the liquid
+    fraction `λ_env` and the non-equilibrium fraction `f_neq` of the
+    environment condensate (`updraft_variance_fidelity`). `α_min` is a provisional floor that keeps
     the environment condensate from spreading uniformly over the cell [-].
   - `cloud_fraction_sigma_abs`: Absolute floor `σ_abs` on the cloud-fraction
     width (`_sgs_augmented_sigma`) and on the updraft cover width
@@ -839,7 +843,8 @@ for fn in fieldnames(TCPS)
     fn == :cloud_fraction_param_vec && continue
     @eval $(fn)(ps::ATCP) = ps.$(fn)
 end
-cloud_fraction_param_vec(ps::ATCP) = val_parameter(ps.cloud_fraction_param_vec)
+cloud_fraction_param_vec(ps::ATCP) =
+    SA.SVector(val_parameter(ps.cloud_fraction_param_vec))
 val_parameter(::Val{x}) where {x} = x
 
 # Forward SGS quadrature parameters in the same way.

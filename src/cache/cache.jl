@@ -29,7 +29,7 @@ carries the fluxes of the last completed step (see
     the Coriolis fields `ᶜf³`/`ᶠf¹²`, and the surface unit basis vector.
   - `sfc_setup`: Surface boundary overrides, used by `update_surface_conditions!`
     and the coupler.
-  - `ghost_buffer`: Center and face ghost buffers used by DSS.
+  - `ghost_buffer`: The DSS buffer for the center and face fields of the state.
   - `precomputed`: Quantities updated by `set_precomputed_quantities!`.
   - `scratch`: Preallocated temporary fields with no persistent state.
   - `hyperdiff`: Hyperdiffusion quantities for grid-scale and subgrid-scale
@@ -258,9 +258,7 @@ function build_cache(
 
     (; ᶜf³, ᶠf¹²) = compute_coriolis(ᶜcoord, ᶠcoord, params)
 
-    ghost_buffer =
-        !do_dss(axes(Y.c)) ? (;) :
-        (; c = Spaces.create_dss_buffer(Y.c), f = Spaces.create_dss_buffer(Y.f))
+    ghost_buffer = do_dss(axes(Y.c)) ? Spaces.create_dss_buffer(Y.c, Y.f) : (;)
 
     net_energy_flux_toa = [Geometry.WVector(FT(0))]
     net_energy_flux_sfc = [Geometry.WVector(FT(0))]

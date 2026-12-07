@@ -36,8 +36,9 @@ function edmfx_sgs_mass_flux_tendency!(
     n = n_mass_flux_subdomains(turbconv_model)
     (; edmfx_sgsflux_upwinding) = p.atmos.numerics
     (; ᶜp, ᶠu³) = p.precomputed
-    (; ᶠu³ʲs, ᶜKʲs, ᶜρʲs) = p.precomputed
-    (; ᶠu³⁰, ᶜK⁰, ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = p.precomputed
+    (; ᶜρʲs) = p.precomputed
+    (; ᶠu³⁰, ᶜK⁰) = p.precomputed
+    (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
     (; dt) = p
 
     thermo_params = CAP.thermodynamics_params(p.params)
@@ -73,11 +74,13 @@ function edmfx_sgs_mass_flux_tendency!(
         # Drafts
         for j in 1:n
             DataLayouts.foreach_column(
-                Yₜ.c, Y.c, ᶜρʲs.:($j), ᶠu³, ᶠu³ʲs.:($j), ᶜKʲs.:($j), ᶜh_tot,
+                Yₜ.c, Y.c, ᶜρʲs.:($j), ᶠu³, Y.f.sgsʲs.:($j).u₃, ᶜh_tot,
                 Y.c.sgsʲs.:($j),
-            ) do Yₜc, Yc, ᶜρʲ, ᶠu³, ᶠu³ʲ, ᶜKʲ, ᶜh_tot, ᶜsgsʲ
+            ) do Yₜc, Yc, ᶜρʲ, ᶠu³, ᶠu₃ʲ, ᶜh_tot, ᶜsgsʲ
                 ᶜχʲs = unrolled_map(name -> MatrixFields.get_field(ᶜsgsʲ, name), χ_names)
                 ᶜaʲ = @. draft_area(ᶜsgsʲ.ρa, ᶜρʲ)
+                ᶠu³ʲ = compute_ᶠu³(Yc.uₕ, Yc.ρ, ᶠu₃ʲ)
+                ᶜKʲ = compute_kinetic(Yc.uₕ, ᶠu₃ʲ)
                 add_sgs_mass_flux_tendencies!(
                     Yₜc, Yc, ᶜρʲ, ᶠu³, ᶠu³ʲ, ᶜKʲ, ᶜh_tot, ᶜsgsʲ.mse, ᶜsgsʲ.q_tot,
                     ᶜaʲ, ᶜχʲs, ρχ_names, dt, edmfx_sgsflux_upwinding,
@@ -161,12 +164,12 @@ of the EDMFX environment (the subdomain counterpart of
 `ᶜdiffusing_water_phases`). With non-equilibrium microphysics,
 `q_tot_eff⁰ = q_tot⁰ - q_rai⁰ - q_sno⁰` and the suspended cloud species are the
 diagnosed environment specific humidities; with an equilibrium scheme,
-`q_tot_eff⁰ = q_tot⁰` and the cloud species are the cached diagnostic `ᶜq_liq⁰`
-and `ᶜq_ice⁰`.
+`q_tot_eff⁰ = q_tot⁰` and the cloud species are the diagnosed `ᶜq_liq⁰` and
+`ᶜq_ice⁰` (`ᶜenv_thermo_fields`).
 """
 function ᶜenv_diffusing_water(Y, p)
     (; turbconv_model, microphysics_model) = p.atmos
-    (; ᶜq_liq⁰, ᶜq_ice⁰) = p.precomputed
+    (; ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
     ᶜρa⁰ = @. lazy(ρa⁰(Y.c.ρ, Y.c.sgsʲs, turbconv_model))
     nonequil_val = Val(microphysics_model isa NonEquilibriumMicrophysics)
     return env_diffusing_water(
@@ -197,10 +200,11 @@ Return `(q_tot_effʲ, q_lclʲ, q_iclʲ)`, the diffusing total, liquid, and ice w
 of updraft `j`. With non-equilibrium microphysics,
 `q_tot_effʲ = q_totʲ - q_raiʲ - q_snoʲ` and the suspended cloud species are read
 from `Y.c.sgsʲs.:(j)`; with an equilibrium scheme, `q_tot_effʲ = q_totʲ` and the
-cloud species are the cached diagnostic `ᶜq_liqʲs.:(j)` and `ᶜq_iceʲs.:(j)`.
+cloud species are the diagnosed `ᶜq_liqʲs.:(j)` and `ᶜq_iceʲs.:(j)`
+(`ᶜdraft_thermo_tuples`).
 """
 function ᶜupdraft_diffusing_water(Y, p, ::Val{j}) where {j}
-    (; ᶜq_liqʲs, ᶜq_iceʲs) = p.precomputed
+    (; ᶜq_liqʲs, ᶜq_iceʲs) = ᶜdraft_thermo_tuples(Y, p)
     nonequil_val = Val(p.atmos.microphysics_model isa NonEquilibriumMicrophysics)
     return updraft_diffusing_water(
         Y.c.sgsʲs.:($j), ᶜq_liqʲs.:($j), ᶜq_iceʲs.:($j), nonequil_val,
@@ -391,7 +395,9 @@ function edmfx_sgs_diffusive_flux_tendency!(
             ϵ_FT = eps(FT)
             nonequil_val = Val(microphysics_model isa NonEquilibriumMicrophysics)
             thermo_params = CAP.thermodynamics_params(p.params)
-            (; ᶜT⁰, ᶜTʲs, ᶜq_liq⁰, ᶜq_ice⁰, ᶜq_liqʲs, ᶜq_iceʲs) = p.precomputed
+            (; ᶜT⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
+            (; ᶜTʲs) = p.precomputed
+            draft_state = draft_thermo_state_function(p)
             # The blended cloud-species flux needs the closures of the 1M scheme.
             blend = Val(blended_cloud_species_flux(Y, p))
             blend_fields =
@@ -400,9 +406,9 @@ function edmfx_sgs_diffusive_flux_tendency!(
             blend_params = blend isa Val{true} ? cloud_species_blend_params(p) : nothing
             χ_pairs = edmfx_diffused_scalars(Y)
             DataLayouts.foreach_column(
-                Yₜ.c, Y.c, ᶠK_h, p.core.ᶜΦ, ᶜT⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜTʲs, ᶜq_liqʲs,
-                ᶜq_iceʲs, blend_fields,
-            ) do Yₜc, Yc, ᶠK_h, ᶜΦ, ᶜT⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜTʲs, ᶜq_liqʲs, ᶜq_iceʲs,
+                Yₜ.c, Y.c, ᶠK_h, p.core.ᶜΦ, ᶜT⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜTʲs,
+                p.precomputed.ᶜp, blend_fields,
+            ) do Yₜc, Yc, ᶠK_h, ᶜΦ, ᶜT⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜTʲs, ᶜp_gm,
             blend_fields
                 # Environment: each scalar down its environmental gradient, or its
                 # grid-mean gradient if the updrafts do not carry it
@@ -474,12 +480,16 @@ function edmfx_sgs_diffusive_flux_tendency!(
                     ᶜTʲ = register_copy(ᶜTʲs.:($j))
                     ᶠwʲ = ᶠupdraft_diffusion_weight!(nothing, ᶜsgsʲ.ρa, ᶠK_h, f_j)
                     ᶜinv_ρaʲ = @. 1 / max(ᶜsgsʲ.ρa, ϵ_FT)
+                    ᶜstateʲ = @inline @. lazy(draft_state(ᶜsgsʲ, ᶜΦ, ᶜp_gm))
                     ᶜq_waterʲ =
                         !(microphysics_model isa DryModel) ?
                         unrolled_map(
                             register_copy,
                             updraft_diffusing_water(
-                                ᶜsgsʲ, ᶜq_liqʲs.:($j), ᶜq_iceʲs.:($j), nonequil_val,
+                                ᶜsgsʲ,
+                                (@inline @. lazy(thermo_q_liq(ᶜstateʲ))),
+                                (@inline @. lazy(thermo_q_ice(ᶜstateʲ))),
+                                nonequil_val,
                             ),
                         ) : nothing
                     add_sensible_heat_diffusionᵥ!(
@@ -703,7 +713,10 @@ function edmfx_sgs_horizontal_diffusive_flux_tendency!(
     is_dg_horizontal(axes(Y.c)) &&
         return dg_edmfx_sgs_horizontal_diffusive_flux_tendency!(Yₜ, Y, p, turbconv_model)
     (; microphysics_model) = p.atmos
-    (; ᶜK_u_h, ᶜK_h_h, ᶜu, ᶠu) = p.precomputed
+    (; ᶜK_u_h, ᶜK_h_h, ᶜu) = p.precomputed
+    # (materialized: the slab loop below applies horizontal operators to it)
+    ᶠu = p.scratch.ᶠtemp_CT123
+    ᶠu .= compute_ᶠu(Y, p)
     thermo_params = CAP.thermodynamics_params(p.params)
 
     # The full strain rate `S` is the sum of the strain rates of the vertical
@@ -751,12 +764,16 @@ function edmfx_sgs_horizontal_diffusive_flux_tendency!(
     f_j = CAP.edmfx_updraft_kh_diffusion_factor(turbconv_params)
     χ_pairs = edmfx_diffused_scalars(Y)
     ρχ_names = self_diffused_tracer_names(Y, false)
-    thermo_fields =
-        turbconv_model isa PrognosticEDMFX ?
+    thermo_fields = if turbconv_model isa PrognosticEDMFX
+        ᶜenv_fields = ᶜenv_thermo_fields(Y, p)
         (
-            p.precomputed.ᶜT⁰, p.precomputed.ᶜq_liq⁰, p.precomputed.ᶜq_ice⁰,
-            p.precomputed.ᶜTʲs, p.precomputed.ᶜq_liqʲs, p.precomputed.ᶜq_iceʲs,
-        ) : (p.precomputed.ᶜT, p.precomputed.ᶜq_liq, p.precomputed.ᶜq_ice)
+            ᶜenv_fields.ᶜT⁰, ᶜenv_fields.ᶜq_liq⁰, ᶜenv_fields.ᶜq_ice⁰,
+            p.precomputed.ᶜTʲs, p.precomputed.ᶜp,
+        )
+    else
+        (p.precomputed.ᶜT, p.precomputed.ᶜq_liq, p.precomputed.ᶜq_ice)
+    end
+    draft_state = draft_thermo_state_function(p)
     DataLayouts.foreach_slab(
         Yₜ.c, Y.c, ᶜK_h_h, ᶜK_u_h, ᶜu, ᶜΔu, p.core.ᶜΦ, thermo_fields;
         shmem = Val(:medium),
@@ -766,7 +783,7 @@ function edmfx_sgs_horizontal_diffusive_flux_tendency!(
             # `edmfx_diffused_scalars`. The grid-mean tendencies accumulate the subdomain
             # fluxes in the order of separate broadcasts, and are stored after
             # all of them are computed.
-            (ᶜT⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜTʲs, ᶜq_liqʲs, ᶜq_iceʲs) = thermo_fields
+            (ᶜT⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜTʲs, ᶜp_gm) = thermo_fields
             a_ε = horizontal_draft_area_floor(eltype(ᶜK_h_h))
             nonequil_val = Val(microphysics_model isa NonEquilibriumMicrophysics)
             draft_indices = StaticOneTo(n_mass_flux_subdomains(turbconv_model))
@@ -826,12 +843,13 @@ function edmfx_sgs_horizontal_diffusive_flux_tendency!(
                     )
                 ᶜinv_ρaʲ = @. 1 / max(ᶜsgsʲ.ρa, a_ε * Yc.ρ)
                 ᶜTʲ = register_copy(ᶜTʲs.:($j))
+                ᶜstateʲ = @inline @. lazy(draft_state(ᶜsgsʲ, ᶜΦ, ᶜp_gm))
                 ᶜq_waterʲ =
                     !(microphysics_model isa DryModel) ?
                     updraft_diffusing_water(
                         ᶜsgsʲ,
-                        ᶜq_liqʲs.:($j),
-                        ᶜq_iceʲs.:($j),
+                        (@inline @. lazy(thermo_q_liq(ᶜstateʲ))),
+                        (@inline @. lazy(thermo_q_ice(ᶜstateʲ))),
                         nonequil_val,
                     ) :
                     nothing
@@ -923,7 +941,9 @@ Cartesian velocity components.
 """
 function dg_edmfx_sgs_horizontal_diffusive_flux_tendency!(Yₜ, Y, p, turbconv_model)
     turbconv_params = CAP.turbconv_params(p.params)
-    (; ᶜK_u_h, ᶜK_h_h, ᶜu, ᶠu) = p.precomputed
+    (; ᶜK_u_h, ᶜK_h_h, ᶜu) = p.precomputed
+    ᶠu = p.scratch.ᶠtemp_CT123
+    ᶠu .= compute_ᶠu(Y, p)
     ᶜρ = Y.c.ρ
 
     n = n_mass_flux_subdomains(turbconv_model)

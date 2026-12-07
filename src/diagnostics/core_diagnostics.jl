@@ -81,7 +81,7 @@ add_diagnostic_variable!(short_name = "wa", units = "m s^-1",
     long_name = "Upward Air Velocity",
     standard_name = "upward_air_velocity",
     comments = "Vertical wind component",
-    compute = (_, cache, _) -> @.(lazy(w_component(WVec(cache.precomputed.ᶠu)))),
+    compute = (state, cache, _) -> @.(lazy(w_component(WVec($(compute_ᶠu(state, cache)))))),
 )
 
 ###
@@ -1079,15 +1079,15 @@ add_diagnostic_variable!(short_name = "vaerror", units = "m s^-1",
     compute = (_, cache, _) -> compute_vaerror(cache),
 )
 
-compute_waerror(cache) = @. lazy(
-    w_component(UVW(cache.precomputed.ᶠu)) -
+compute_waerror(state, cache) = @. lazy(
+    w_component(UVW($(compute_ᶠu(state, cache)))) -
     w_component(cache.steady_state_velocity.ᶠu),
 )
 
 add_diagnostic_variable!(short_name = "waerror", units = "m s^-1",
     long_name = "Error of Upward Air Velocity",
     comments = "Error of steady-state vertical wind component",
-    compute = (_, cache, _) -> compute_waerror(cache),
+    compute = (state, cache, _) -> compute_waerror(state, cache),
 )
 
 ###
@@ -1146,43 +1146,101 @@ add_diagnostic_variable!(short_name = "cape", units = "J kg^-1",
 ###
 # Mean sea level pressure (2d)
 ###
+"""
+    mean_sea_level_pressure(p_sfc, p_L, T_L, z_sfc, grav, R_d)
+
+Return the mean sea level pressure [Pa], reduced from the surface pressure
+`p_sfc` [Pa] at surface altitude `z_sfc` [m] with the method of the ECMWF IFS
+(FULL-POS routines CTSTAR and PPPMER), which gives the ERA5 `msl` field.
+
+`p_L` [Pa] and `T_L` [K] are the pressure and temperature of the lowest model
+level, `grav` [m/s²] the gravitational acceleration, and `R_d` [J/kg/K] the gas
+constant of dry air.
+
+Below the surface, the reduction assumes a fictitious air column whose
+temperature increases downward with lapse rate `Γ`:
+
+ 1. The surface temperature is extrapolated from the lowest level with the
+    standard lapse rate `Γₛ = 6.5 K/km`,
+    `T_sfc = T_L (1 + Γₛ R_d / grav (p_sfc / p_L - 1))`, and the sea-level
+    temperature is `T_msl = T_sfc + Γₛ z_sfc`.
+ 2. To avoid too low pressures over warm terrain, if `T_msl > 290.5 K`, `Γ` is
+    reduced so that `T_msl = 290.5 K`, or, if `T_sfc > 290.5 K` too, `Γ = 0`
+    and `T_sfc` is replaced by `(290.5 K + T_sfc) / 2`. To avoid too high
+    pressures over cold terrain, if `T_sfc < 255 K`, `T_sfc` is replaced by
+    `(255 K + T_sfc) / 2`. Otherwise, `Γ = Γₛ`.
+ 3. With `x = Γ z_sfc / T_sfc`,
+    `p_msl = p_sfc exp(grav z_sfc / (R_d T_sfc) (1 - x/2 + x²/3))`, where the
+    bracket is the series of `log(1 + x) / x`, the hypsometric equation for a
+    constant lapse rate, that remains finite at `Γ = 0`.
+
+Where `|z_sfc| < 10⁻⁴ m`, `p_msl = p_sfc`.
+
+As in the IFS, the column below the surface is dry air at temperature `T`, so
+`mslp` compares directly with ERA5. The virtual temperature (the moist gas
+constant) would be more consistent with the hydrostatic balance of the model;
+it differs by less than about 1 hPa, the most over warm, humid, elevated
+terrain.
+
+See Trenberth, Berry, and Buja (1993), NCAR Tech. Note NCAR/TN-396+STR,
+and IFS Documentation CY23r4, Part VI, Section 2.4.3.
+"""
+function mean_sea_level_pressure(p_sfc, p_L, T_L, z_sfc, grav, R_d)
+    FT = typeof(p_sfc)
+    Γₛ = FT(6.5e-3)
+    T_warm = FT(290.5)
+    T_cold = FT(255)
+
+    T_sfc = T_L * (1 + Γₛ * R_d / grav * (p_sfc / p_L - 1))
+    T_msl = T_sfc + Γₛ * z_sfc
+    if T_msl > T_warm && T_sfc <= T_warm
+        # z_sfc > 0 here, since T_msl > T_sfc
+        Γ = (T_warm - T_sfc) / z_sfc
+    elseif T_msl > T_warm
+        Γ = zero(FT)
+        T_sfc = (T_warm + T_sfc) / 2
+    else
+        Γ = Γₛ
+        T_sfc = ifelse(T_sfc < T_cold, (T_cold + T_sfc) / 2, T_sfc)
+    end
+
+    x = Γ * z_sfc / T_sfc
+    p_msl = p_sfc * exp(grav * z_sfc / (R_d * T_sfc) * (1 - x / 2 + x^2 / 3))
+    return ifelse(abs(z_sfc) < FT(1e-4), p_sfc, p_msl)
+end
+
 function compute_mslp(state, cache, _)
-    (; ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice, ᶜp, ᶜT) = cache.precomputed
-    tps = CAP.thermodynamics_params(cache.params)
-    g = TD.Parameters.grav(tps)
-    q_tot_safe_level = Fields.level(ᶜq_tot_nonneg, 1)
-    q_liq_level = Fields.level(ᶜq_liq, 1)
-    q_ice_level = Fields.level(ᶜq_ice, 1)
-    R_m_surf = lazy.(TD.gas_constant_air.(tps, q_tot_safe_level, q_liq_level, q_ice_level))
+    (; ᶜp, ᶜT) = cache.precomputed
+    thermo_params = CAP.thermodynamics_params(cache.params)
+    grav = TD.Parameters.grav(thermo_params)
+    R_d = TD.Parameters.R_d(thermo_params)
 
-    p_level = Fields.level(ᶜp, 1)
-    t_level = Fields.level(ᶜT, 1)
-    z_level = Fields.level(Fields.coordinate_field(state.c.ρ).z, 1)
+    p_L = Fields.level(ᶜp, 1)
+    T_L = Fields.level(ᶜT, 1)
+    ρ_L = Fields.level(state.c.ρ, 1)
+    z_L = Fields.level(Fields.coordinate_field(state.c).z, 1)
+    # The surface face level and the lowest center level are different spaces
+    # with the same layout, so move the surface altitude onto the center level.
+    ᶠz_sfc = Fields.level(Fields.coordinate_field(state.f).z, half)
+    z_sfc = Fields.Field(Fields.field_values(ᶠz_sfc), axes(p_L))
 
-    # Reduce to mean sea level using hypsometric formulation with lapse rate adjustment
-    # Using constant lapse rate Γ = 6.5 K/km, with virtual temperature
-    # represented via R_m_surf. This reduces biases over
-    # very cold or very warm high-topography regions.
-    FT = Spaces.undertype(Fields.axes(state.c.ρ))
-    Γ = FT(6.5e-3) # K m^-1
-
-    #   p_msl = p_z0 * [1 + Γ * z / T_z0]^( g / (R_m Γ))
-    # where:
-    #   - p_z0 pressure at the lowest model level
-    #   - T_z0 air temperature at the lowest model level
-    #   - R_m moist-air gas constant at the surface (R_m_surf), which
-    #     accounts for virtual-temperature effects in the exponent
-    #   - Γ constant lapse rate (6.5 K/km here)
-
-    return @. lazy(p_level * (1 + Γ * z_level / t_level)^(g / Γ / R_m_surf))
+    # The model keeps no surface pressure, so integrate hydrostatically over the
+    # half cell between the lowest level and the surface.
+    return @. lazy(
+        mean_sea_level_pressure(
+            p_L + ρ_L * grav * (z_L - z_sfc), p_L, T_L, z_sfc, grav, R_d,
+        ),
+    )
 end
 
 add_diagnostic_variable!(short_name = "mslp", units = "Pa",
     long_name = "Mean Sea Level Pressure",
-    standard_name = "mean_sea_level_pressure",
-    comments = """
-    Mean sea level pressure computed using a lapse-rate-dependent hypsometric reduction
-    (ERA-style; Γ=6.5 K/km with virtual temperature via moist gas constant).""",
+    standard_name = "air_pressure_at_mean_sea_level",
+    comments = "Surface pressure reduced to mean sea level with the ECMWF IFS \
+                method (as in ERA5): the temperature of the lowest model level \
+                is extrapolated to the surface and down to sea level with a \
+                lapse rate of 6.5 K/km, limited over warm (290.5 K) and cold \
+                (255 K) terrain",
     compute = compute_mslp,
 )
 

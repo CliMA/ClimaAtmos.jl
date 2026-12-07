@@ -1912,7 +1912,6 @@ symbols or strings.
   - `dg_vi_interface_flux`: variables of the vector-invariant DG face penalties.
   - `dg_tracer_penalty`: rate of the DG tracer jump penalties.
   - `dg_fddg_vertical`: vertical momentum transport of the flux-form DG dynamics.
-  - `dg_vertical_cross_term`: horizontal-velocity part of the DG vertical mass flux.
   - `vertical_water_borrowing_species`: `nothing` (all tracers), `()` (none), or
     a `Tuple` of `Symbol`s naming the tracers that the vertical water borrowing
     limiter applies to.
@@ -1935,7 +1934,6 @@ struct AtmosNumerics{
     DGVIF,
     DGTP,
     DGFV,
-    DGVC,
     VWB,
 }
     # Enable specific upwinding schemes for specific equations
@@ -1993,10 +1991,6 @@ struct AtmosNumerics{
     # flux times the interpolated Cartesian velocity for uₕ, and the vertical
     # velocity in flux form on the dual grid).
     dg_fddg_vertical::DGFV
-    # Horizontal-velocity part of the vertical mass flux on DG horizontal
-    # spaces: Val(:gcl) (free-stream-preserving commutator form) or Val(:kpep)
-    # (ᶠwinterp(ρJ, CT3(uₕ)), the cross term of the kinetic energy).
-    dg_vertical_cross_term::DGVC
     # Tracers the vertical water borrowing limiter applies to:
     # `nothing` (all tracers), `()` (none), or a Tuple of Symbols
     vertical_water_borrowing_species::VWB
@@ -2058,7 +2052,6 @@ types for compile-time dispatch.
   - `dg_vi_interface_flux = :rusanov`: `:rusanov`, `:rusanov_moist`, or `:es`.
   - `dg_tracer_penalty = :acoustic`: `:acoustic` or `:advective`.
   - `dg_fddg_vertical = :vi`: `:vi` or `:full_flux`.
-  - `dg_vertical_cross_term = :gcl`: `:gcl` or `:kpep`.
 
 An unrecognized keyword, such as a misspelled option, raises a `MethodError`.
 
@@ -2092,7 +2085,6 @@ function AtmosNumerics(;
     dg_vi_interface_flux = :rusanov,
     dg_tracer_penalty = :acoustic,
     dg_fddg_vertical = :vi,
-    dg_vertical_cross_term = :gcl,
     vertical_water_borrowing_species = nothing,
     kwargs...,
 )
@@ -2128,7 +2120,6 @@ function AtmosNumerics(;
         Val(Symbol(dg_vi_interface_flux)),
         Val(Symbol(dg_tracer_penalty)),
         Val(Symbol(dg_fddg_vertical)),
-        Val(Symbol(dg_vertical_cross_term)),
         vertical_water_borrowing_species,
     )
 end
@@ -2351,9 +2342,12 @@ Closure for the variance fidelity `α` of the condensate reconstruction
   - `EquilibriumVarianceFidelity` (`"equilibrium"`, default):
     `α = α_Da · α_eq` (`sgs_variance_fidelity`).
   - `UpdraftVarianceFidelity` (`"updraft"`): with `PrognosticEDMFX` and
-    non-equilibrium microphysics, `α` is set from the condensate of the cloudy
-    updrafts where they are active (`updraft_variance_fidelity`), and is
-    `α_Da · α_eq` elsewhere. Other configurations ignore it.
+    non-equilibrium microphysics, the rule `α σ_S = c_u q_c,up` from the
+    condensate of the cloudy updrafts is blended into `α_Da · α_eq` with the
+    weight of the updrafts' cloud cover and area-limiter factor times the
+    liquid fraction `λ_env` and the non-equilibrium fraction `f_neq` of the
+    environment condensate (`updraft_variance_fidelity`); `α = α_Da · α_eq`
+    where the weight is zero. Other configurations ignore it.
 """
 abstract type AbstractVarianceFidelityModel end
 struct EquilibriumVarianceFidelity <: AbstractVarianceFidelityModel end

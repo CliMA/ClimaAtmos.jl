@@ -502,10 +502,7 @@ import Thermodynamics as TD
                 # lower faces are neutral (0), face 2+half has a strong jump.
                 Fields.level(ᶠ∂θli∂z, 2 + Fields.half) .= FT(0.02)
                 Fields.level(ᶠ∂qt∂z, 2 + Fields.half) .= FT(-1e-5)
-                ᶜgrad_θ = Fields.zeros(CA.Geometry.Covariant3Vector{FT}, cspace)
-                ᶜgrad_q = Fields.zeros(CA.Geometry.Covariant3Vector{FT}, cspace)
-                CA.ᶜVanLeer_gradient!(ᶜgrad_θ, ᶠ∂θli∂z)
-                CA.ᶜVanLeer_gradient!(ᶜgrad_q, ᶠ∂qt∂z)
+                ᶜgrad_θ = Base.materialize(CA.ᶜVanLeer_gradient(ᶠ∂θli∂z))
                 # Van Leer harmonic mean vanishes in cell 2 because its lower face is 0:
                 @test Array(parent(Fields.level(ᶜgrad_θ, 2)))[1] == FT(0)
                 # Face-maximum dry N² in cell 2 and cell 3 sees the full inversion jump:
@@ -781,6 +778,23 @@ import Thermodynamics as TD
                 @test f_neq(FT(1e-4), FT(0), FT(-Inf)) == FT(1)
                 @test f_neq(FT(0), FT(0), FT(-Inf)) == FT(0)
                 @test f_neq(FT(1e-4), FT(0)) isa FT
+                # The two-argument method takes the equilibrium condensate
+                # directly; the four-argument one evaluates it at `λ_eq`.
+                @test CA.env_detrained_condensate_fraction(2 * q_eq, q_eq) ==
+                      f_neq(2 * q_eq, FT(0))
+                @test CA.env_detrained_condensate_fraction(FT(0), FT(0)) == FT(0)
+                # Below the truncation (`μ_S ≤ −s c σ_S`) the equilibrium
+                # condensate of the closures vanishes, so all condensate is in
+                # excess, while the untruncated Gaussian keeps a tail.
+                c = FT(3)
+                mu_cu = -2 * c * sigma_S
+                q_eq_cu = CA.equilibrium_condensate(
+                    mu_cu, sigma_S, FT(0), FT(0), c,
+                )
+                @test q_eq_cu == FT(0)
+                @test CA.truncated_gaussian_condensate(mu_cu, sigma_S) > FT(0)
+                @test CA.env_detrained_condensate_fraction(FT(1e-9), q_eq_cu) ==
+                      FT(1)
 
                 # Mean upward velocity of two drafts: a descending draft adds
                 # area and no velocity, and the area floor takes the mean to

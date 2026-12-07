@@ -25,15 +25,15 @@ computed iterates. Otherwise, the second Picard iterate is retained.
 For reproducible restart, the initial cloud fraction is first recomputed using
 `GridScaleCloud()` so that the starting iterate is deterministic.
 
-Note: Vertical gradients (`ᶜgradᵥ_q_tot`, `ᶜgradᵥ_θ_liq_ice`) are always computed
+Note: Vertical gradients (`ᶠ∂qt∂z`, `ᶠ∂θli∂z`) are always computed
 from grid-mean variables. Ideally PrognosticEDMFX would use environmental
 gradients since the covariances represent sub-grid fluctuations within the
 environment, but this is a current approximation.
 """
 function set_covariance_cache_and_cloud_fraction!(Y, p)
     (; cloud_model, microphysics_model, turbconv_model) = p.atmos
-    (; ᶜgradᵥ_q_tot, ᶜgradᵥ_θ_liq_ice, ᶜcloud_fraction) = p.precomputed
-    (; ᶜbuoygrad, ᶜbg_coeffs, ᶜq_tot_nonneg) = p.precomputed
+    (; ᶜcloud_fraction) = p.precomputed
+    (; ᶜbuoygrad, ᶜq_tot_nonneg) = p.precomputed
     thermo_params = CAP.thermodynamics_params(p.params)
 
     # Materialize the pointwise buoyancy-gradient chain-rule coefficients,
@@ -49,7 +49,7 @@ function set_covariance_cache_and_cloud_fraction!(Y, p)
     # they depend only on `(ᶜq_tot_nonneg, ᶜθ_li)`, which are fixed during
     # Picard. The invariants of `hgrad_invariant!` for q_tot and θ_li and the
     # cross invariant of `hgrad_cross_invariant!` for (θ_li, q_tot) are computed
-    # in one slab loop and then DSSed. The slab loop requests the shared memory
+    # in one slab loop and then DSSed with one halo exchange. The slab loop requests the shared memory
     # of the `:medium` level, which its lumped restrictions need, so that it is
     # not first compiled without it.
     if uses_hgrad
@@ -67,12 +67,9 @@ function set_covariance_cache_and_cloud_fraction!(Y, p)
             @. ᶜinv_θ = lumpedₕ(norm_sqr(ᶜ∇θ))
             @. ᶜinv_θq = lumpedₕ(dot(Geometry.Contravariant12Vector(ᶜ∇θ), ᶜ∇q))
         end
-        buf = p.scratch.ᶜscalar_dss_buffer
-        if buf !== nothing
-            Spaces.weighted_dss!(ᶜinv_q, buf)
-            Spaces.weighted_dss!(ᶜinv_θ, buf)
-            Spaces.weighted_dss!(ᶜinv_θq, buf)
-        end
+        buffer = p.scratch.ᶜinvariants_dss_buffer
+        isnothing(buffer) ||
+            Spaces.weighted_dss!((ᶜinv_q, ᶜinv_θ, ᶜinv_θq) => buffer)
     end
 
     if p.atmos.numerics.reproducible_restart
@@ -110,15 +107,8 @@ function set_covariance_cache_and_cloud_fraction!(Y, p)
     picard_step!(Val(false))
     picard_step!(Val(true))
 
-    # TODO: Under `AbstractEDMF`, write `ᶜbuoygrad` and `ᶜl_mix` in one column loop.
     if !uses_covariances(p.atmos)
-        ᶜlg = Fields.local_geometry_field(Y.c)
-        @. ᶜbuoygrad = blended_N²(
-            ᶜbg_coeffs,
-            ᶜcloud_fraction,
-            projected_vector_data(C3, ᶜgradᵥ_θ_liq_ice, ᶜlg),
-            projected_vector_data(C3, ᶜgradᵥ_q_tot, ᶜlg),
-        )
+        @. ᶜbuoygrad = $(ᶜbuoyancy_gradient(p))
     end
 
     # Final post-Aitken covariance, then, for the 1M and 2M schemes, the SGS
@@ -404,7 +394,7 @@ quadratic term is centred so that the mean of `S` is `μ_S`; its variance
 end
 
 """
-    hgrad_invariant!(ᶜinv, ᶜψ, p)
+    hgrad_invariant!(ᶜinv, ᶜψ, dss_buffer)
 
 Write the element-scale horizontal-gradient invariant `|∇_h ψ|²` of the center field `ᶜψ`
 into `ᶜinv`: the invariant of the nodal spectral-element gradient, replaced within each
@@ -412,28 +402,27 @@ element by its lumped GLL{2} restriction (`lumpedₕ`, ClimaCore's `LumpedRestri
 one fused broadcast. The nodal invariant is systematically too large at the element-boundary
 nodes and too small inside once `ψ` has structure near the element scale; the restriction removes
 that node-position bias while conserving each element's WJ-weighted integral of the invariant.
-One weighted DSS then makes the result continuous across elements. On a space that
-needs no DSS (single column) the restriction is a no-op and the nodal invariant is used.
+One weighted DSS with `dss_buffer`, a buffer of `Spaces.create_dss_buffer(ᶜinv)`, then
+makes the result continuous across elements. On a space that needs no DSS (single column),
+pass `nothing` for `dss_buffer`; the restriction is a no-op and the nodal invariant is used.
 """
-function hgrad_invariant!(ᶜinv, ᶜψ, p)
+function hgrad_invariant!(ᶜinv, ᶜψ, dss_buffer)
     @. ᶜinv = lumpedₕ(norm_sqr(gradₕ(ᶜψ)))
-    buf = p.scratch.ᶜscalar_dss_buffer
-    buf === nothing || Spaces.weighted_dss!(ᶜinv, buf)
+    isnothing(dss_buffer) || Spaces.weighted_dss!(ᶜinv, dss_buffer)
     return nothing
 end
 
 """
-    hgrad_cross_invariant!(ᶜinv, ᶜψ1, ᶜψ2, p)
+    hgrad_cross_invariant!(ᶜinv, ᶜψ1, ᶜψ2, dss_buffer)
 
 Write the horizontal-gradient cross invariant `∇_h ψ1 · ∇_h ψ2` into `ᶜinv`, with the
 same gradient estimate and element filter as `hgrad_invariant!`: the nodal
 cross invariant, replaced within each element by its lumped GLL{2} restriction, then one
-weighted DSS (skipped on a space that needs no DSS).
+weighted DSS with `dss_buffer` (skipped when `dss_buffer` is `nothing`).
 """
-function hgrad_cross_invariant!(ᶜinv, ᶜψ1, ᶜψ2, p)
+function hgrad_cross_invariant!(ᶜinv, ᶜψ1, ᶜψ2, dss_buffer)
     @. ᶜinv = lumpedₕ(dot(Geometry.Contravariant12Vector(gradₕ(ᶜψ1)), gradₕ(ᶜψ2)))
-    buf = p.scratch.ᶜscalar_dss_buffer
-    buf === nothing || Spaces.weighted_dss!(ᶜinv, buf)
+    isnothing(dss_buffer) || Spaces.weighted_dss!(ᶜinv, dss_buffer)
     return nothing
 end
 
@@ -562,8 +551,8 @@ Each column is evaluated in one fused loop (`_set_covariance_cache_loop!`):
     otherwise. Without TKE, `TKE = 0` and `l_mix = 1 m`, so the Damköhler
     factor is 1; under 0M microphysics, `ᶜα = 1 / A`.
     With `sgs_variance_fidelity_model: updraft` (PrognosticEDMFX,
-    non-equilibrium microphysics), `ᶜα` is then replaced by the updraft rule
-    with the same `σ_S` (`set_updraft_variance_fidelity!`).
+    non-equilibrium microphysics), the updraft rule with the same `σ_S` is then
+    blended into `ᶜα` (`set_updraft_variance_fidelity!`).
 
 Scratch: the caller fills `ᶜtemp_scalar_5`, `temp_data`, and `ᶜtemp_scalar_6`
 with the moisture, potential-temperature, and cross invariants.
@@ -586,8 +575,6 @@ function set_covariance_cache!(
         ᶜT′T′,
         ᶜq′q′,
         ᶜcorr_Tq,
-        ᶜgradᵥ_q_tot,
-        ᶜgradᵥ_θ_liq_ice,
         ᶠ∂θli∂z,
         ᶠ∂qt∂z,
         ᶜbuoygrad,
@@ -697,8 +684,7 @@ function set_covariance_cache!(
     _set_covariance_cache_loop!(
         Y, thermo_params,
         ᶜbuoygrad, ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜT′q′, ᶜcorr_Tq, ᶜα, ᶜdisp_S,
-        ᶜbg_coeffs, ᶜcloud_fraction, ᶜgradᵥ_θ_liq_ice, ᶜgradᵥ_q_tot,
-        ᶠ∂θli∂z, ᶠ∂qt∂z,
+        ᶜbg_coeffs, ᶜcloud_fraction, ᶠ∂θli∂z, ᶠ∂qt∂z,
         ᶜenv_pack, ᶜinv_pack,
         ᶜlg, ᶜΔz, z_sfc, ᶜΔ_f,
         sfc_conditions, ᶜstrain_rate_norm,
@@ -717,19 +703,28 @@ function set_covariance_cache!(
     has_α && set_updraft_variance_fidelity!(
         p.atmos.sgs_variance_fidelity_model, turbconv_model,
         p.atmos.microphysics_model,
-        Y, p, thermo_params, ᶜα, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜρ_env, ᶜT_mean, w_eq,
+        Y, p, thermo_params, ᶜα, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜρ_env, ᶜT_mean,
+        ᶜq_lcl, ᶜq_icl, w_eq, ᶜq_mean, ᶜq_precip,
     )
     return nothing
 end
 
 """
-    set_updraft_variance_fidelity!(fidelity_model, turbconv_model, microphysics_model, Y, p, thermo_params, ᶜα, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜρ_env, ᶜT_mean, w_eq)
+    set_updraft_variance_fidelity!(
+        fidelity_model, turbconv_model, microphysics_model,
+        Y, p, thermo_params, ᶜα, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜρ_env, ᶜT_mean,
+        ᶜq_lcl, ᶜq_icl, w_eq, ᶜq_mean, ᶜq_precip,
+    )
 
 With `UpdraftVarianceFidelity`, `PrognosticEDMFX` and non-equilibrium
 microphysics, blend the updraft rule (`updraft_variance_fidelity`) into the
 equilibrium variance fidelity `ᶜα`, with `σ_S` the linearized width
-(`_sgs_linear_sigma_S`) at the environment state `(ᶜρ_env, ᶜT_mean)`.
-Otherwise do nothing.
+(`_sgs_linear_sigma_S`) at the environment state `(ᶜρ_env, ᶜT_mean)`, the
+liquid fraction `λ_env` of the environment condensate `(ᶜq_lcl, ᶜq_icl)`, and
+its non-equilibrium fraction `f_neq` (`env_detrained_condensate_fraction`)
+against the equilibrium condensate `equilibrium_condensate` at the mean
+saturation excess `μ_S = q_tot − q_precip − q_sat`, the same one as the
+equilibrium rule and the environment autoconversion. Otherwise do nothing.
 """
 set_updraft_variance_fidelity!(
     fidelity_model,
@@ -741,7 +736,8 @@ set_updraft_variance_fidelity!(
 function set_updraft_variance_fidelity!(
     ::UpdraftVarianceFidelity, ::PrognosticEDMFX,
     microphysics_model::NonEquilibriumMicrophysics,
-    Y, p, thermo_params, ᶜα, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜρ_env, ᶜT_mean, w_eq,
+    Y, p, thermo_params, ᶜα, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜρ_env, ᶜT_mean,
+    ᶜq_lcl, ᶜq_icl, w_eq, ᶜq_mean, ᶜq_precip,
 )
     FT = eltype(p.params)
     c_u = FT(CAP.sgs_fidelity_updraft_coeff(p.params))
@@ -749,23 +745,66 @@ function set_updraft_variance_fidelity!(
     α_max = inv(one(FT) - FT(w_eq))  # `Inf` for `w_eq = 1`
     σ_abs = FT(CAP.cloud_fraction_sigma_abs(p.params))
     turbconv_params = CAP.turbconv_params(p.params)
-    (; ᶜρʲs, ᶜTʲs, ᶜq_tot_nonnegʲs, ᶜq_liqʲs, ᶜq_iceʲs) = p.precomputed
+    (; ᶜρʲs) = p.precomputed
+    ᶜstateʲs = ᶜdraft_thermo_states(Y, p)
     ᶜsigma_S = @. lazy(
         _sgs_linear_sigma_S(thermo_params, ᶜρ_env, ᶜT_mean, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq),
     )
-    @. ᶜα = updraft_variance_fidelity(
-        ᶜα, Y.c.sgsʲs, ᶜρʲs, ᶜTʲs, ᶜq_tot_nonnegʲs, ᶜq_liqʲs, ᶜq_iceʲs,
+    ᶜmu_S = @. lazy(
+        ᶜq_mean - ᶜq_precip -
+        TD.q_vap_saturation(_unwrapped(thermo_params), ᶜT_mean, ᶜρ_env),
+    )
+    ᶜλ_env = @. lazy(
+        TD.liquid_fraction(
+            _unwrapped(thermo_params), ᶜT_mean, max(0, ᶜq_lcl), max(0, ᶜq_icl),
+        ),
+    )
+    # The equilibrium condensate of the equilibrium rule; `ᶜsgs_moments`, whose
+    # `λ_eq` is fitted to it, is computed after `ᶜα`.
+    c_trunc = equilibrium_condensate_truncation(p)
+    zero_FT = zero(FT)
+    ᶜq_c_eq =
+        p.atmos.sgs_variance_curvature ?
+        (@. lazy(
+            equilibrium_condensate(
+                ᶜmu_S, ᶜsigma_S, p.precomputed.ᶜdisp_S.lin,
+                p.precomputed.ᶜdisp_S.curv, c_trunc,
+            ),
+        )) :
+        (@. lazy(
+            equilibrium_condensate(ᶜmu_S, ᶜsigma_S, zero_FT, zero_FT, c_trunc),
+        ))
+    ᶜf_neq = @. lazy(
+        env_detrained_condensate_fraction(
+            max(0, ᶜq_lcl) + max(0, ᶜq_icl), ᶜq_c_eq,
+        ),
+    )
+    @. ᶜα = updraft_state_variance_fidelity(
+        ᶜα, Y.c.sgsʲs, ᶜρʲs, ᶜstateʲs,
         ᶜsigma_S, thermo_params, microphysics_model, turbconv_params, σ_abs,
-        c_u, α_min, α_max,
+        c_u, α_min, α_max, ᶜλ_env, ᶜf_neq,
     )
     return nothing
 end
 
+"""
+    updraft_state_variance_fidelity(α, sgsʲs, ρʲs, stateʲs, args...)
+
+`updraft_variance_fidelity` with the draft temperatures and specific humidities
+taken from the draft thermodynamic states `stateʲs` (`ᶜdraft_thermo_states`), so
+that each point evaluates the states once.
+"""
+@inline updraft_state_variance_fidelity(α, sgsʲs, ρʲs, stateʲs, args...) =
+    updraft_variance_fidelity(
+        α, sgsʲs, ρʲs, map(state -> state.T, stateʲs),
+        map(state -> state.q_tot_nonneg, stateʲs), map(state -> state.q_liq, stateʲs),
+        map(state -> state.q_ice, stateʲs), args...,
+    )
+
 function _set_covariance_cache_loop!(
     Y, thermo_params,
     ᶜbuoygrad, ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜT′q′, ᶜcorr_Tq, ᶜα, ᶜdisp_S,
-    ᶜbg_coeffs, ᶜcloud_fraction, ᶜgradᵥ_θ_liq_ice, ᶜgradᵥ_q_tot,
-    ᶠ∂θli∂z, ᶠ∂qt∂z,
+    ᶜbg_coeffs, ᶜcloud_fraction, ᶠ∂θli∂z, ᶠ∂qt∂z,
     ᶜenv_pack, ᶜinv_pack,
     ᶜlg, ᶜΔz, z_sfc, ᶜΔ_f,
     sfc_conditions, ᶜstrain_rate_norm,
@@ -792,14 +831,12 @@ function _set_covariance_cache_loop!(
     # (outputs in one container: a loop over more than 31 arguments would not infer)
     DataLayouts.foreach_column(
         (; ᶜbuoygrad, ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜT′q′, ᶜcorr_Tq, ᶜα, ᶜdisp_S),
-        Y.c, ᶜbg_coeffs, ᶜcloud_fraction, ᶜgradᵥ_θ_liq_ice, ᶜgradᵥ_q_tot,
-        ᶠ∂θli∂z, ᶠ∂qt∂z,
+        Y.c, ᶜbg_coeffs, ᶜcloud_fraction, ᶠ∂θli∂z, ᶠ∂qt∂z,
         ᶜenv_pack, ᶜinv_pack,
         ᶜlg, ᶜΔz, z_sfc, ᶜΔ_f,
         sfc_conditions, ᶜstrain_rate_norm,
     ) do (; ᶜbuoygrad, ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜT′q′, ᶜcorr_Tq, ᶜα, ᶜdisp_S),
-    Yc, ᶜbg_coeffs, ᶜcloud_fraction, ᶜgradᵥ_θ_liq_ice, ᶜgradᵥ_q_tot,
-    ᶠ∂θli∂z, ᶠ∂qt∂z,
+    Yc, ᶜbg_coeffs, ᶜcloud_fraction, ᶠ∂θli∂z, ᶠ∂qt∂z,
     ᶜenv_pack, ᶜinv_pack,
     ᶜlg, ᶜΔz, z_sfc, ᶜΔ_f,
     sfc_conditions, ᶜstrain_rate_norm
@@ -809,15 +846,26 @@ function _set_covariance_cache_loop!(
             has_tke ?
             (lazy.(specific.(Fields.level(Yc.ρtke, 1), Fields.level(Yc.ρ, 1)))) :
             zero_FT
+        # Biased face-to-center operators that take the adjacent interior face
+        # gradient at the bottom and top cells (as in `ᶜVanLeer_gradient`).
+        nc = Spaces.nlevels(axes(ᶜcloud_fraction))
+        ᶜθ_below = Operators.BottomBiasedF2C(
+            bottom = Operators.SetValue(Fields.level(ᶠ∂θli∂z, 1 + Fields.half)),
+        )
+        ᶜθ_above = Operators.TopBiasedF2C(
+            top = Operators.SetValue(Fields.level(ᶠ∂θli∂z, nc - Fields.half)),
+        )
+        ᶜq_below = Operators.BottomBiasedF2C(
+            bottom = Operators.SetValue(Fields.level(ᶠ∂qt∂z, 1 + Fields.half)),
+        )
+        ᶜq_above = Operators.TopBiasedF2C(
+            top = Operators.SetValue(Fields.level(ᶠ∂qt∂z, nc - Fields.half)),
+        )
+        # Van Leer centered gradients
+        ᶜ∂θ∂z = @. harmonic_mean(ᶜθ_below(ᶠ∂θli∂z), ᶜθ_above(ᶠ∂θli∂z))
+        ᶜ∂q∂z = @. harmonic_mean(ᶜq_below(ᶠ∂qt∂z), ᶜq_above(ᶠ∂qt∂z))
         if is_edmf
-            @. ᶜbuoygrad = blended_N²(
-                ᶜbg_coeffs,
-                ᶜcloud_fraction,
-                projected_vector_data(C3, ᶜgradᵥ_θ_liq_ice, ᶜlg),
-                projected_vector_data(C3, ᶜgradᵥ_q_tot, ᶜlg),
-            )
-        end
-        if is_edmf
+            @. ᶜbuoygrad = blended_N²(ᶜbg_coeffs, ᶜcloud_fraction, ᶜ∂θ∂z, ᶜ∂q∂z)
             ᶜprandtl_nvec = @inline @. lazy(
                 turbulent_prandtl_number(turbconv_params, ᶜbuoygrad, ᶜstrain_rate_norm),
             )
@@ -842,19 +890,6 @@ function _set_covariance_cache_loop!(
             @. ᶜl_mix = get_mixing_length_field(ᶜml, val_master)
         end
 
-        nc = Spaces.nlevels(axes(ᶜbuoygrad))
-        ᶜθ_below = Operators.BottomBiasedF2C(
-            bottom = Operators.SetValue(Fields.level(ᶠ∂θli∂z, 1 + Fields.half)),
-        )
-        ᶜθ_above = Operators.TopBiasedF2C(
-            top = Operators.SetValue(Fields.level(ᶠ∂θli∂z, nc - Fields.half)),
-        )
-        ᶜq_below = Operators.BottomBiasedF2C(
-            bottom = Operators.SetValue(Fields.level(ᶠ∂qt∂z, 1 + Fields.half)),
-        )
-        ᶜq_above = Operators.TopBiasedF2C(
-            top = Operators.SetValue(Fields.level(ᶠ∂qt∂z, nc - Fields.half)),
-        )
         ᶜN²_disp = @. max(
             dry_N²(ᶜbg_coeffs, ᶜθ_below(ᶠ∂θli∂z), ᶜq_below(ᶠ∂qt∂z)),
             dry_N²(ᶜbg_coeffs, ᶜθ_above(ᶠ∂θli∂z), ᶜq_above(ᶠ∂qt∂z)),
@@ -891,8 +926,6 @@ function _set_covariance_cache_loop!(
         ᶜℓ_v_q² = @inline @. lazy(2 * c_σ * ᶜl_d^2)
         ᶜℓ_v_θ² = @inline @. lazy(r_v_θ^2 * ᶜℓ_v_q²)
         ᶜℓ_v_θq = @inline @. lazy(r_v_θ * ᶜℓ_v_q²)
-        ᶜ∂q∂z = @inline @. lazy(projected_vector_data(C3, ᶜgradᵥ_q_tot, ᶜlg))
-        ᶜ∂θ∂z = @inline @. lazy(projected_vector_data(C3, ᶜgradᵥ_θ_liq_ice, ᶜlg))
 
         # The Jacobian at the mean state of the domain that carries the SGS
         # closure, with its total water and cloud condensate.
@@ -1564,7 +1597,7 @@ end
     updraft_variance_fidelity(
         α, sgsʲs, ρʲs, Tʲs, q_totʲs, q_liqʲs, q_iceʲs, sigma_S,
         thermo_params, microphysics_model, turbconv_params, σ_abs,
-        c_u, α_min, α_max,
+        c_u, α_min, α_max, [λ_env, f_neq],
     )
 
 Variance fidelity of the updraft rule (`sgs_variance_fidelity_model: updraft`):
@@ -1577,16 +1610,32 @@ with `a_j` the area, `q_c,j = q_lcl + q_icl` the condensate and `f_j` the cloud
 cover (`_updraft_cloud_fraction`) of updraft `j`, and `α_max = 1 / (1 − w_eq)`
 the bound of the equilibrium rule. The result is `(1 − W) α + W α_up`, with
 
-    W = Σ a_j f_j L_j / Σ a_j,
+    W = (Σ a_j f_j L_j / Σ a_j) λ_env f_neq,
 
 `L_j` the lower area limiter factor of EDMF (`lower_area_limiter_factor`, `0` at
 the minimum area): `α` is unchanged without cloudy updrafts, and updrafts held
-at the minimum area by the limiters carry no weight.
+at the minimum area by the limiters carry no weight. The rule's premise is that
+the environment cloud is detrained updraft air, whose spread follows the updraft
+condensate; the last two factors restrict it to that cloud:
+
+  - `f_neq ∈ [0, 1]` (`env_detrained_condensate_fraction`, the marker of the
+    environment autoconversion) is the fraction of the environment condensate
+    in excess of what the environment's own fluctuations hold in equilibrium,
+    i.e., the condensate supplied from outside that equilibrium, such as by
+    detrainment. Environment cloud in equilibrium with its own fluctuations
+    (`f_neq = 0`) keeps the equilibrium fidelity, whatever the updrafts hold.
+  - `λ_env = q_lcl / (q_lcl + q_icl)` is the liquid fraction of the environment
+    condensate (`TD.liquid_fraction`, which falls back to the freezing switch
+    without condensate): `c_u` is calibrated on warm liquid cloud, so glaciated
+    environment cloud (anvils, cirrus) keeps the equilibrium fidelity.
+
+Both default to 1, which gives `W = Σ a_j f_j L_j / Σ a_j`.
 """
 @inline function updraft_variance_fidelity(
     α, sgsʲs, ρʲs, Tʲs, q_totʲs, q_liqʲs, q_iceʲs, sigma_S,
     thermo_params, microphysics_model, turbconv_params, σ_abs,
     c_u, α_min, α_max,
+    λ_env = one(typeof(α)), f_neq = one(typeof(α)),
 )
     FT = typeof(α)
     terms = unrolled_map(
@@ -1600,13 +1649,12 @@ at the minimum area by the limiters carry no weight.
         (x, y) -> (x[1] + y[1], x[2] + y[2], x[3] + y[3], x[4] + y[4]),
         terms,
     )
+    σ_S = max(FT(sigma_S), ϵ_numerics(FT))
     q_c_up = aq / max(af, floatmin(FT))
-    α_up = clamp(
-        FT(c_u) * q_c_up / max(FT(sigma_S), ϵ_numerics(FT)),
-        FT(α_min),
-        FT(α_max),
-    )
-    W = afL / max(a, floatmin(FT))
+    α_up = clamp(FT(c_u) * q_c_up / σ_S, FT(α_min), FT(α_max))
+    W =
+        afL / max(a, floatmin(FT)) *
+        clamp(FT(λ_env), zero(FT), one(FT)) * clamp(FT(f_neq), zero(FT), one(FT))
     return (one(FT) - W) * α + W * α_up
 end
 
@@ -1962,6 +2010,7 @@ function set_quadrature_cloud_fraction!(
     c = equilibrium_condensate_truncation(p)
     # Carried in by type, so the parameters fold to literals in the kernel.
     vthermo = _fold(ClimaComms.device(Y.c), thermo_params)
+    draft_state = draft_thermo_state_function(p)
     # The cloud-available water enters the loop as a lazy field: without
     # prognostic precipitation `ᶜq_precip` is a number, which the column loop
     # cannot slice on its own.
@@ -1977,7 +2026,7 @@ function set_quadrature_cloud_fraction!(
         )
         _edmf_weight_cloud_fraction!(
             ᶜcf, Yc, drafts, ᶜρ_env, turbconv_model, microphysics_model,
-            thermo_params, σ_floor.σ_abs,
+            thermo_params, σ_floor.σ_abs, draft_state,
         )
         if aitken
             @. ᶜcloud_fraction = _aitken_picard_helper(c0, ᶜcloud_fraction, ᶜcf)
@@ -2010,6 +2059,7 @@ NVTX.@annotate function set_sgs_moments_and_cloud_fraction!(Y, p, env_state)
     # Carried in by type, so the parameters fold to literals in the kernel.
     vthermo = _fold(ClimaComms.device(Y.c), thermo_params)
     c = equilibrium_condensate_truncation(p)
+    draft_state = draft_thermo_state_function(p)
     # The displacement coefficients enter the loop as a field only when the
     # curvature-aware condensate is configured; otherwise `_disp_lin` and
     # `_disp_curv` of a scalar field give zeros, for which
@@ -2038,7 +2088,7 @@ NVTX.@annotate function set_sgs_moments_and_cloud_fraction!(Y, p, env_state)
         @. ᶜcloud_fraction⁰ = ᶜcloud_fraction
         _edmf_weight_cloud_fraction!(
             ᶜcloud_fraction, Yc, drafts, ᶜρ_env, turbconv_model, microphysics_model,
-            thermo_params, σ_floor.σ_abs,
+            thermo_params, σ_floor.σ_abs, draft_state,
         )
     end
     return nothing
@@ -2146,7 +2196,7 @@ end
 """
     _edmf_weight_cloud_fraction!(
         ᶜcloud_fraction, Yc, drafts, ᶜρ_env, turbconv_model, microphysics_model,
-        thermo_params, σ_abs,
+        thermo_params, σ_abs, draft_state,
     )
 
 Column body of the EDMF cloud weighting in fused loops: scale the environment
@@ -2155,38 +2205,28 @@ updraft, `draft_area(ρaʲ, ρʲ)` times its cover `_updraft_cloud_fraction`. Th
 cover is binary under equilibrium microphysics. Under non-equilibrium
 microphysics it is the truncated-Gaussian cover against the updraft vapor
 subsaturation deficit, floored by `σ_abs`, of the prognostic cloud condensate
-`q_lclʲ + q_iclʲ` (the cached `ᶜq_liqʲs` and `ᶜq_iceʲs` include
+`q_lclʲ + q_iclʲ` (the condensate of the draft state includes
 precipitation). No-op without `PrognosticEDMFX`. The draft fields come from
-`_edmf_weighting_fields`.
+`_edmf_weighting_fields`, and `draft_state` (`draft_thermo_state_function`)
+evaluates the draft states from them.
 """
 @inline _edmf_weight_cloud_fraction!(
     ᶜcloud_fraction, Yc, drafts, ᶜρ_env, turbconv_model, microphysics_model,
-    thermo_params, σ_abs,
+    thermo_params, σ_abs, draft_state,
 ) = nothing
 @inline function _edmf_weight_cloud_fraction!(
     ᶜcloud_fraction, Yc, drafts, ᶜρ_env, turbconv_model::PrognosticEDMFX,
-    microphysics_model, thermo_params, σ_abs,
+    microphysics_model, thermo_params, σ_abs, draft_state,
 )
     ᶜρa⁰ = @inline @. lazy(ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model))
     @. ᶜcloud_fraction *= draft_area(ᶜρa⁰, ᶜρ_env)
-    is_noneq = microphysics_model isa NonEquilibriumMicrophysics
     for j in 1:n_mass_flux_subdomains(turbconv_model)
         ᶜsgsʲ = Yc.sgsʲs.:($j)
-        ᶜq_lclʲ, ᶜq_iclʲ =
-            is_noneq ? (ᶜsgsʲ.q_lcl, ᶜsgsʲ.q_icl) :
-            (drafts.ᶜq_liqʲs.:($j), drafts.ᶜq_iceʲs.:($j))
+        ᶜρʲ = drafts.ᶜρʲs.:($j)
+        ᶜstateʲ = @inline @. lazy(draft_state(ᶜsgsʲ, drafts.ᶜΦ, drafts.ᶜp))
         @. ᶜcloud_fraction +=
-            draft_area(ᶜsgsʲ.ρa, drafts.ᶜρʲs.:($$j)) * _updraft_cloud_fraction(
-                thermo_params,
-                drafts.ᶜTʲs.:($$j),
-                drafts.ᶜρʲs.:($$j),
-                drafts.ᶜq_tot_nonnegʲs.:($$j),
-                drafts.ᶜq_liqʲs.:($$j),
-                drafts.ᶜq_iceʲs.:($$j),
-                ᶜq_lclʲ,
-                ᶜq_iclʲ,
-                σ_abs,
-                microphysics_model,
+            draft_area(ᶜsgsʲ.ρa, ᶜρʲ) * _updraft_state_cloud_fraction(
+                thermo_params, ᶜstateʲ, ᶜρʲ, ᶜsgsʲ, σ_abs, microphysics_model,
             )
     end
     return nothing
@@ -2269,13 +2309,39 @@ end
     )
 end
 
-# The draft densities, temperatures, total water and condensate that the EDMF
-# cloud weighting reads in fused loops.
+# The draft densities, the geopotential, and the grid-mean pressure that the EDMF
+# cloud weighting reads in fused loops, which evaluate the draft states from them
+# (`draft_thermo_state_function`).
 function _edmf_weighting_fields(Y, p)
     p.atmos.turbconv_model isa PrognosticEDMFX || return (;)
-    (; ᶜρʲs, ᶜTʲs, ᶜq_tot_nonnegʲs, ᶜq_liqʲs, ᶜq_iceʲs) = p.precomputed
-    return (; ᶜρʲs, ᶜTʲs, ᶜq_tot_nonnegʲs, ᶜq_liqʲs, ᶜq_iceʲs)
+    return (; p.precomputed.ᶜρʲs, p.core.ᶜΦ, p.precomputed.ᶜp)
 end
+
+"""
+    _updraft_state_cloud_fraction(
+        thermo_params, stateʲ, ρʲ, sgsʲ, σ_abs, microphysics_model,
+    )
+
+`_updraft_cloud_fraction` of an updraft at one point, from its thermodynamic state
+`stateʲ` (`draft_thermo_state`), density `ρʲ`, and prognostic variables `sgsʲ`. The
+cloud condensate is the prognostic `q_lclʲ` and `q_iclʲ` with non-equilibrium
+microphysics, and the condensate of `stateʲ` otherwise. Each point evaluates the
+state once.
+"""
+@inline function _updraft_state_cloud_fraction(
+    thermo_params, stateʲ, ρʲ, sgsʲ, σ_abs, microphysics_model,
+)
+    (q_lclʲ, q_iclʲ) = _updraft_point_condensate(sgsʲ, stateʲ, microphysics_model)
+    return _updraft_cloud_fraction(
+        thermo_params, stateʲ.T, ρʲ, stateʲ.q_tot_nonneg, stateʲ.q_liq,
+        stateʲ.q_ice, q_lclʲ, q_iclʲ, σ_abs,
+        microphysics_model,
+    )
+end
+@inline _updraft_point_condensate(sgsʲ, _, ::NonEquilibriumMicrophysics) =
+    (sgsʲ.q_lcl, sgsʲ.q_icl)
+@inline _updraft_point_condensate(_, stateʲ, _) =
+    (stateʲ.q_liq, stateʲ.q_ice)
 
 """
     set_precip_fraction!(Y, p)
@@ -2491,12 +2557,13 @@ end
 # ============================================================================
 
 """
-    _env_air_density(p, thermo_params)
+    _env_air_density(Y, p, thermo_params)
 
 Lazy environment air density `ᶜρ⁰` [kg/m³] for `PrognosticEDMFX`.
 """
-function _env_air_density(p, thermo_params)
-    (; ᶜp, ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = p.precomputed
+function _env_air_density(Y, p, thermo_params)
+    (; ᶜp) = p.precomputed
+    (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
     eps_FT = eps(eltype(thermo_params))
     return @. lazy(
         max(
@@ -2520,7 +2587,7 @@ Environment area fraction `ᶜa⁰` [-] for `PrognosticEDMFX`, or `1` otherwise.
 """
 function _env_area_fraction(Y, p, thermo_params, turbconv_model::PrognosticEDMFX)
     ᶜρa⁰ = @. lazy(ρa⁰(Y.c.ρ, Y.c.sgsʲs, turbconv_model))
-    ᶜρ⁰ = _env_air_density(p, thermo_params)
+    ᶜρ⁰ = _env_air_density(Y, p, thermo_params)
     return @. lazy(draft_area(ᶜρa⁰, ᶜρ⁰))
 end
 _env_area_fraction(Y, p, thermo_params, turbconv_model) = one(eltype(p.params))
@@ -2538,8 +2605,8 @@ Jacobian are all evaluated at this state (`cloud_env_state`).
 function _get_env_ρ_T_q(Y, p, thermo_params, turbconv_model)
     (; ᶜT, ᶜq_tot_nonneg) = p.precomputed
     if turbconv_model isa PrognosticEDMFX
-        (; ᶜT⁰, ᶜq_tot_nonneg⁰) = p.precomputed
-        ᶜρ_env = _env_air_density(p, thermo_params)
+        (; ᶜT⁰, ᶜq_tot_nonneg⁰) = ᶜenv_thermo_fields(Y, p)
+        ᶜρ_env = _env_air_density(Y, p, thermo_params)
         return ᶜρ_env, ᶜT⁰, ᶜq_tot_nonneg⁰
     else
         return Y.c.ρ, ᶜT, ᶜq_tot_nonneg
@@ -2561,8 +2628,8 @@ function _compute_cloud_state(Y, p, thermo_params, turbconv_model, microphysics_
     (; ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice) = p.precomputed
 
     if turbconv_model isa PrognosticEDMFX
-        (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = p.precomputed
-        ᶜρ_env = _env_air_density(p, thermo_params)
+        (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
+        ᶜρ_env = _env_air_density(Y, p, thermo_params)
         ᶜT_mean = ᶜT⁰
         ᶜq_mean = ᶜq_tot_nonneg⁰
         ᶜθ_mean = @. lazy(
@@ -2619,15 +2686,17 @@ _get_condensate_means(Y, p, turbconv_model, microphysics_model) =
 
 Environment cloud condensate `(ᶜq_lcl⁰, ᶜq_icl⁰)` for PrognosticEDMFX. With
 non-equilibrium microphysics, uses the environment cloud condensate only; the
-precomputed `ᶜq_liq⁰` / `ᶜq_ice⁰` include precipitation (`q_rai⁰` / `q_sno⁰`),
+environment `ᶜq_liq⁰` / `ᶜq_ice⁰` include precipitation (`q_rai⁰` / `q_sno⁰`),
 which should not count as cloud.
 """
 _env_cloud_condensate(Y, p, ::NonEquilibriumMicrophysics) = (
     (@. lazy(max(0, $(ᶜspecific_env_value(@name(q_lcl), Y, p))))),
     (@. lazy(max(0, $(ᶜspecific_env_value(@name(q_icl), Y, p))))),
 )
-_env_cloud_condensate(Y, p, microphysics_model) =
-    (p.precomputed.ᶜq_liq⁰, p.precomputed.ᶜq_ice⁰)
+function _env_cloud_condensate(Y, p, microphysics_model)
+    (; ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
+    return (ᶜq_liq⁰, ᶜq_ice⁰)
+end
 
 """
     _get_precip_mean(Y, p, turbconv_model, microphysics_model)
@@ -2663,13 +2732,27 @@ _env_precipitation(Y, p, microphysics_model) = zero(eltype(p.params))
 
 Cloud condensate of updraft `j`, used by `_updraft_cloud_fraction`.
 With non-equilibrium microphysics, uses the prognostic cloud condensate
-(`q_lclʲ`, `q_iclʲ`) only; the precomputed `ᶜq_liqʲs` / `ᶜq_iceʲs` include
+(`q_lclʲ`, `q_iclʲ`) only; the draft `ᶜq_liqʲs` / `ᶜq_iceʲs` include
 precipitation (`q_raiʲ` / `q_snoʲ`), which should not count as cloud.
 """
 _updraft_cloud_condensate(Y, p, j, microphysics_model) =
-    microphysics_model isa NonEquilibriumMicrophysics ?
-    (Y.c.sgsʲs.:($j).q_lcl, Y.c.sgsʲs.:($j).q_icl) :
-    (p.precomputed.ᶜq_liqʲs.:($j), p.precomputed.ᶜq_iceʲs.:($j))
+    updraft_cloud_condensate(
+        Y.c.sgsʲs.:($j), ᶜdraft_thermo_state(Y, p, j), microphysics_model,
+    )
+
+"""
+    updraft_cloud_condensate(ᶜsgsʲ, ᶜstateʲ, microphysics_model)
+
+`_updraft_cloud_condensate` of an updraft with prognostic variables `ᶜsgsʲ` and
+lazy thermodynamic state `ᶜstateʲ` (`draft_thermo_state`), which are fields or
+their columns inside column loops.
+"""
+@inline updraft_cloud_condensate(ᶜsgsʲ, _, ::NonEquilibriumMicrophysics) =
+    (ᶜsgsʲ.q_lcl, ᶜsgsʲ.q_icl)
+@inline updraft_cloud_condensate(_, ᶜstateʲ, _) = (
+    (@inline @. lazy(thermo_q_liq(ᶜstateʲ))),
+    (@inline @. lazy(thermo_q_ice(ᶜstateʲ))),
+)
 
 """
     _updraft_cloud_condensate_and_area!(
@@ -2689,19 +2772,16 @@ function _updraft_cloud_condensate_and_area!(
     ᶜcf_upʲ, Y, p, j, thermo_params, microphysics_model,
 )
     FT = eltype(p.params)
-    (; ᶜρʲs, ᶜTʲs, ᶜq_tot_nonnegʲs, ᶜq_liqʲs, ᶜq_iceʲs) = p.precomputed
+    (; ᶜρʲs) = p.precomputed
+    ᶜstateʲ = ᶜdraft_thermo_state(Y, p, j)
     σ_abs = CAP.cloud_fraction_sigma_abs(p.params)
     ᶜq_liqʲ, ᶜq_iceʲ = _updraft_cloud_condensate(Y, p, j, microphysics_model)
     ᶜq_draftʲ = @. lazy(max(zero(FT), ᶜq_liqʲ) + max(zero(FT), ᶜq_iceʲ))
-    @. ᶜcf_upʲ = _updraft_cloud_fraction(
+    @. ᶜcf_upʲ = _updraft_state_cloud_fraction(
         thermo_params,
-        ᶜTʲs.:($$j),
+        ᶜstateʲ,
         ᶜρʲs.:($$j),
-        ᶜq_tot_nonnegʲs.:($$j),
-        ᶜq_liqʲs.:($$j),
-        ᶜq_iceʲs.:($$j),
-        ᶜq_liqʲ,
-        ᶜq_iceʲ,
+        Y.c.sgsʲs.:($$j),
         σ_abs,
         microphysics_model,
     )
@@ -2738,8 +2818,9 @@ not applied in machine learning cloud fracrtion.
 # Arguments
 
   - `Y`: State vector.
-  - `p`: Cache; reads `p.precomputed.ᶜgradᵥ_q_tot` and `ᶜgradᵥ_θ_liq_ice`, and uses
-    `p.scratch.ᶜtemp_scalar_2` and `ᶜtemp_scalar_3` for the projected gradients.
+  - `p`: Cache; reads the face gradients `p.precomputed.ᶠ∂qt∂z` and `ᶠ∂θli∂z`, and
+    uses `p.scratch.ᶜtemp_scalar_2` and `ᶜtemp_scalar_3` for their centered
+    gradients (`ᶜVanLeer_gradient`).
   - `ml_cloud`: `MLCloud` configuration holding the trained network.
   - `thermo_params`: Thermodynamics parameters.
   - `turbconv_model`: Turbulence-convection model.
@@ -2765,13 +2846,11 @@ function set_ml_cloud_fraction!(
 )
     ᶜmixing_length_field = materialized_mixing_length!(Y, p)
 
-    ᶜlg = Fields.local_geometry_field(Y.c)
-
     # Vertical gradients of q_tot and θ_liq_ice
     ᶜ∇q = p.scratch.ᶜtemp_scalar_2
-    @. ᶜ∇q = projected_vector_data(C3, p.precomputed.ᶜgradᵥ_q_tot, ᶜlg)
+    ᶜ∇q .= ᶜVanLeer_gradient(p.precomputed.ᶠ∂qt∂z)
     ᶜ∇θ = p.scratch.ᶜtemp_scalar_3
-    @. ᶜ∇θ = projected_vector_data(C3, p.precomputed.ᶜgradᵥ_θ_liq_ice, ᶜlg)
+    ᶜ∇θ .= ᶜVanLeer_gradient(p.precomputed.ᶠ∂θli∂z)
 
     ᶜcloud_fraction = p.precomputed.ᶜcloud_fraction
     ᶜcloud_fraction_ml = lazy.(

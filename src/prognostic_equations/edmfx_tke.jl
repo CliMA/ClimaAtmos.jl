@@ -86,13 +86,8 @@ function edmfx_tke_sources!(Yₜ, Y, p)
         scale_height = CAP.R_d(p.params) * CAP.T_surf_ref(p.params) / CAP.grav(p.params)
         entr_detr_buoy_inv_tau_max = CAP.entr_detr_buoy_inv_tau_max(turbconv_params)
         detr_model = edmfx_model.detr_model
-        (;
-            ᶜρʲs,
-            ᶜρ_diffʲs,
-            ᶜuʲs,
-            ᶠu³ʲs,
-            ᶜu⁰,
-        ) = p.precomputed
+        (; ᶜρʲs, ᶜρ_diffʲs) = p.precomputed
+        ᶜu⁰ = ᶜenv_velocity(Y, p)
         (; ᶠgradᵥ_ᶜΦ) = p.core
         ᶜz = Fields.coordinate_field(Y.c).z
         z_sfc = Fields.level(Fields.coordinate_field(Y.f).z, Fields.half)
@@ -104,11 +99,11 @@ function edmfx_tke_sources!(Yₜ, Y, p)
             Operators.BottomBiasedC2F(bottom = Operators.SetValue(FT(0)))
 
         DataLayouts.foreach_column(
-            Yₜ.c, Y.c, ᶜu, ᶠbuoygrad, ᶠK_h, ᶠK_u,
-            ᶜρʲs, ᶜρ_diffʲs, ᶜuʲs, ᶠu³ʲs, ᶜu⁰,
+            Yₜ.c, Y.c, Y.f, ᶜu, ᶠbuoygrad, ᶠK_h, ᶠK_u,
+            ᶜρʲs, ᶜρ_diffʲs, ᶜu⁰,
             ᶠgradᵥ_ᶜΦ, ᶜz, z_sfc, ᶜlg, ᶠlg,
-        ) do Yₜc, Yc, ᶜu, ᶠbuoygrad, ᶠK_h, ᶠK_u,
-        ᶜρʲs, ᶜρ_diffʲs, ᶜuʲs, ᶠu³ʲs, ᶜu⁰,
+        ) do Yₜc, Yc, Yf, ᶜu, ᶠbuoygrad, ᶠK_h, ᶠK_u,
+        ᶜρʲs, ᶜρ_diffʲs, ᶜu⁰,
         ᶠgradᵥ_ᶜΦ, ᶜz, z_sfc, ᶜlg, ᶠlg
             add_shear_buoyancy_tke_sources!(Yₜc, Yc, ᶜu, ᶠbuoygrad, ᶠK_h, ᶠK_u)
             # Pressure-drag return-to-isotropy for every updraft, then the
@@ -117,7 +112,8 @@ function edmfx_tke_sources!(Yₜ, Y, p)
             edmfx_model.nh_pressure && for j in draft_indices
                 ᶜρa_dragʲ = Yc.sgsʲs.:($j).ρa
                 ᶜa_dragʲ = @. draft_area(ᶜρa_dragʲ, ᶜρʲs.:($$j))
-                ᶜΔw_dragʲ = @. get_physical_w(ᶜuʲs.:($$j) - ᶜu⁰, ᶜlg)
+                ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, Yf.sgsʲs.:($j).u₃)
+                ᶜΔw_dragʲ = @. get_physical_w(ᶜuʲ - ᶜu⁰, ᶜlg)
                 ᶜdrag_coeff = @inline @. lazy(
                     pressure_drag_coefficient(
                         α_d, scale_height, ᶜa_dragʲ, ᶜa⁰_col, a_min, a_max,
@@ -131,11 +127,13 @@ function edmfx_tke_sources!(Yₜ, Y, p)
                 ᶜρaʲ = Yc.sgsʲs.:($j).ρa
                 ᶜρʲ = ᶜρʲs.:($j)
                 ᶜaʲ = @. draft_area(ᶜρaʲ, ᶜρʲ)
-                ᶜΔw = @. get_physical_w(ᶜuʲs.:($$j) - ᶜu⁰, ᶜlg)
+                ᶠu³ʲ = register_copy(compute_ᶠu³(Yc.uₕ, Yc.ρ, Yf.sgsʲs.:($j).u₃))
+                ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, Yf.sgsʲs.:($j).u₃)
+                ᶜΔw = @. get_physical_w(ᶜuʲ - ᶜu⁰, ᶜlg)
                 ᶜbuoy_inv_time_scale = @inline @. lazy(
                     ᶜinterp(
                         detr_buoy_inv_time_scale(
-                            get_physical_w(ᶠu³ʲs.:($$j), ᶠlg),
+                            get_physical_w(ᶠu³ʲ, ᶠlg),
                             vertical_buoyancy_acceleration(
                                 ᶠinterp(ᶜρ_diffʲs.:($$j)),
                                 ᶠgradᵥ_ᶜΦ,
@@ -153,7 +151,7 @@ function edmfx_tke_sources!(Yₜ, Y, p)
                         ᶜaʲ,
                         ᶜρaʲ,
                         ᶜbuoy_inv_time_scale,
-                        ᶜdivᵥ(ᶠbottom_bias_zero_bot(ᶜρaʲ) * ᶠu³ʲs.:($$j)),
+                        ᶜdivᵥ(ᶠbottom_bias_zero_bot(ᶜρaʲ) * ᶠu³ʲ),
                         detr_model,
                     ),
                 )

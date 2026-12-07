@@ -3,6 +3,11 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-🐛bugfix] ![][badge-💥breaking] Remove `dg_vertical_cross_term`. On
+  DG horizontal spaces the horizontal-velocity part of the vertical mass flux
+  is `ᶠwinterp(ρJ, CT3(uₕ))`, as on CG (the former `kpep`). With the former
+  default `gcl`, the grid-mean mass flux and the PrognosticEDMFX draft mass
+  fluxes used different velocities over terrain.
 - ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ] PrognosticEDMFX on DG horizontal
   spaces: the horizontal updraft diffusion (`edmfx_horizontal_diffusion: true`)
   takes its element-minimum draft area over the face neighbors as well, since
@@ -32,6 +37,54 @@ main
   their separate penalties. New option `dg_lmars_floor` (default `0`, pure
   LMARS) floors the contact speed and upwind rate at a fraction of the sound
   speed.
+- ![][badge-🔥behavioralΔ] The `mslp` diagnostic reduces the surface pressure to
+  mean sea level with the ECMWF IFS method that gives ERA5's `msl` (Trenberth et
+  al. 1993): the lowest-level temperature is extrapolated to the surface, and the
+  air column below the surface is limited to 290.5 K over warm terrain and raised
+  toward 255 K over cold terrain, with the dry gas constant. It reduced from the
+  lowest model level with a fixed 6.5 K/km lapse rate, which, compared with the
+  IFS method, overestimated `mslp` by up to ~30 hPa over cold high terrain
+  (Antarctica, Greenland) and underestimated it by up to ~20 hPa over warm high
+  terrain (Tibet in summer). Ocean points (zero surface altitude) are unchanged
+  up to the hydrostatic half cell below the lowest level. `mslp` is now also
+  available for dry models, and its standard name is
+  `air_pressure_at_mean_sea_level`.
+
+0.43.2
+------
+- ![][badge-🔥behavioralΔ] Restrict the updraft rule of the variance fidelity
+  (`sgs_variance_fidelity_model: updraft`) to environment cloud supplied by the
+  updrafts: its blend weight is multiplied by `λ_env f_neq`, with
+  `λ_env = q_lcl / (q_lcl + q_icl)` the liquid fraction of the environment
+  condensate and `f_neq` its fraction in excess of the equilibrium condensate
+  of the environment's own fluctuations (`env_detrained_condensate_fraction`).
+  The default `equilibrium` fidelity is unchanged.
+- ![][badge-🚀performance] Hyperdiffusion computes all its Laplacians,
+  including those of passive grid-scale and SGS tracers, in one slab loop
+  (`p.hyperdiff.ᶜ∇²` groups their fields), and one halo exchange for the DSS of
+  all of them runs while the horizontal advection tendencies are computed. Dry runs carry no
+  `∇²q_tot_eff`, and only passive tracers have Laplacian fields. Results are
+  bitwise unchanged.
+- ![][badge-🚀performance] The DSS of the state (`Y.c` and `Y.f`), of the
+  hyperdiffusion Laplacians, and of the three horizontal-gradient invariants of
+  `set_covariance_cache_and_cloud_fraction!` each sends one message per
+  neighboring process, using the multi-field DSS buffers of ClimaCore 1.1
+  (`Spaces.create_dss_buffer(field1, field2, ...)`). `p.ghost_buffer` is one
+  `Topologies.MultiDSSBuffer` for `Y.c` and `Y.f`. Results are bitwise unchanged.
+- ![][badge-💥breaking] `Jacobian(alg, Y, atmos)` allocates its two state-sized
+  Krylov work vectors (`ΔY_krylov`, `R_krylov`) only with the new keyword
+  `krylov = true`, which defaults to `false`. Code that constructs a `Jacobian`
+  directly for a Newton method with a Krylov method must pass `krylov = true`;
+  runs configured through `use_krylov_method` set it automatically.
+- ![][badge-🚀performance] In multi-process runs, only the root process reads
+  `graceful_exit.dat` and broadcasts the result, so all ranks stop at the same
+  step. The check runs every `CLIMAATMOS_GRACEFUL_EXIT_NSTEPS` steps (default
+  100). `graceful_exit_callback` takes the communications context as its second
+  argument.
+- ![][badge-✨feature/enhancement] Add `S_freeze_lcl_icl`, the freezing of cloud
+  liquid to cloud ice, to the 1-moment process diagnostics (`mp1m_`, `mp1mup_`,
+  `mp1men_`), so that they cover every process rate of the CloudMicrophysics
+  1-moment scheme.
 - ![][badge-🚀performance] Models without `PrognosticEDMFX` or the
   stage-weighted precipitation accumulator (dry and 0-moment microphysics)
   register no `initialize_imp!` stage hook
@@ -62,6 +115,12 @@ main
   (`Δq_v = 0`). The solver applies the couplings between the condensates of one
   water block through `A[μ, ν] = −A[μ, q_tot]`, which holds for vapor exchange,
   so the matrix stores no `(μ, ν)` blocks.
+- ![][badge-🐛bugfix] With `cloud_model: "MLCloud"`, `build_mlcloud` in the
+  `ClimaAtmosFlux` extension reads only the network from the
+  `Optimisers.Restructure` stored in the architecture file and rebuilds the
+  restructure with `Flux.destructure`, so the file loads with Optimisers 0.4.13,
+  whose `Restructure` has more fields than the one that wrote it. The network is
+  bitwise unchanged.
 
 0.43.1
 ------

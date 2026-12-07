@@ -661,7 +661,8 @@ end
 # in the `split_divₕ` volume terms of the updraft equations), and the rate of
 # `dg_face_velocity_and_λ` evaluated with it.
 function dg_updraft_face_velocity_and_λ(Y, p, j)
-    (ᶜuvʲ, _, ᶜλʲ) = dg_face_velocity_and_λ(Y, p, p.precomputed.ᶜuʲs.:($j))
+    ᶜuʲ = ᶜdraft_velocity(Y.c.uₕ, Y.f.sgsʲs.:($j).u₃)
+    (ᶜuvʲ, _, ᶜλʲ) = dg_face_velocity_and_λ(Y, p, ᶜuʲ)
     return (ᶜuvʲ, ᶜλʲ)
 end
 
@@ -749,20 +750,6 @@ function dg_fddg_tke_advection!(Yₜ, Y, p)
     )
     @. Yₜ.c.ρtke += r / ᶜWJ
     return nothing
-end
-
-# Level-wise horizontal DG divergence (weak volume term + central interface
-# lifting), the linear operator `hdiv` used by the GCL cross-term commutator.
-function dg_central_weak_divergence(X)
-    lg = Fields.local_geometry_field(axes(X))
-    wd = Operators.Divergence{Operators.WeakForm}()
-    r = @. wd(X) * (-lg.WJ)
-    Operators.add_numerical_flux_interior!(
-        Operators.CentralNumericalFlux(identity),
-        r,
-        X,
-    )
-    return @. -r / lg.WJ
 end
 
 """
@@ -868,41 +855,6 @@ function dg_horizontal_stress_divergence!(Yₜ, Y, p, ᶜτ, ᶠτ, ᶠρ)
         zero(eltype(ᶠdivρτ)),
     )
     @. Yₜ.f.u₃ -= C3(ᶠdivρτ / ᶠρ)
-    return nothing
-end
-
-"""
-    set_dg_gcl_ᶠuₕ³!(ᶠuₕ³, ᶜuₕ, ᶜρ)
-
-Set `ᶠuₕ³`, the horizontal-velocity part of the vertical mass flux, in a
-free-stream-preserving form for DG horizontal spaces over terrain.
-"""
-function set_dg_gcl_ᶠuₕ³!(ᶠuₕ³, ᶜuₕ, ᶜρ)
-    FT = Spaces.undertype(axes(ᶠuₕ³))
-    face_space = axes(ᶠuₕ³)
-    center_space = axes(ᶜρ)
-    ᶜz = Fields.coordinate_field(center_space).z
-    ᶠz = Fields.coordinate_field(face_space).z
-    ᶜJ = Fields.local_geometry_field(center_space).J
-    ᶠJ = Fields.local_geometry_field(face_space).J
-    gradᵥ_c2f = Operators.GradientC2F(;
-        bottom = Operators.SetGradient(Geometry.WVector(FT(1))),
-        top = Operators.SetGradient(Geometry.WVector(FT(1))),
-    )
-    ᶠ∇z = @. gradᵥ_c2f(ᶜz)
-    ᶠJv = ᶠ∇z.components.data.:1    # z_c[v] − z_c[v−1] at interior faces
-    ᶜuv = @. Geometry.UVVector(ᶜuₕ)
-    ᶠs = @. ᶠinterp(ᶜρ * ᶜuv)       # face horizontal mass flux
-    h1 = dg_central_weak_divergence(@. ᶠz * ᶠs / ᶠJv)
-    h2 = dg_central_weak_divergence(@. ᶠs / ᶠJv)
-    ᶠρJ = @. ᶠinterp(ᶜρ * ᶜJ)
-    ᶠuₕ³_gcl = @. CT3(ᶠJ * (ᶠz * h2 - h1) / ᶠρJ)
-    # chain form everywhere (supplies the boundary-face values), then the
-    # commutator form at interior faces
-    @. ᶠuₕ³ = ᶠwinterp(ᶜρ * ᶜJ, CT3(ᶜuₕ))
-    for i in 1:(Spaces.nlevels(center_space) - 1)
-        Fields.level(ᶠuₕ³, i + half) .= Fields.level(ᶠuₕ³_gcl, i + half)
-    end
     return nothing
 end
 

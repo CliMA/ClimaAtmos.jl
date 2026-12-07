@@ -331,26 +331,61 @@ function nan_checking_callback(check_nan_every::Int)
 end
 
 """
-    graceful_exit_callback(output_dir)
+    graceful_exit_callback(output_dir, comms_ctx)
 
 Build the callback that lets a user stop a running simulation from the filesystem.
 
-Polls `maybe_graceful_exit` every step and calls `terminate!` when a stop has been
-requested, so the run ends through the integrator with its output intact.
+Calls `maybe_graceful_exit` after every step on a non-distributed context, and
+when the step count of the integrator is a multiple of
+`CLIMAATMOS_GRACEFUL_EXIT_NSTEPS`, a positive integer with default `100`, on a
+distributed context. The root process reads the variable and broadcasts it, so
+every rank checks on the same steps. The callback calls `terminate!` when a stop
+has been requested, so the run ends through the integrator with its output
+intact.
+
+On a distributed context, each check is a read of a file on the shared
+filesystem by the root process and a broadcast that every rank waits for. The
+interval sets how many steps can pass between a stop request and the stop.
+
+# Examples
+
+```shell
+# Check for a stop request every 10 steps instead of the default 100.
+CLIMAATMOS_GRACEFUL_EXIT_NSTEPS=10 mpiexec julia --project=.buildkite .buildkite/ci_driver.jl
+```
 
 # Returns
 
 A one-element tuple holding a `DiscreteCallback`.
 """
-function graceful_exit_callback(output_dir)
-    return (
-        call_every_n_steps(
-            terminate!;
-            skip_first = true,
-            condition = (u, t, integrator) ->
-                maybe_graceful_exit(output_dir, integrator),
+function graceful_exit_callback(output_dir, comms_ctx)
+    n = graceful_exit_check_interval(comms_ctx)
+    condition =
+        (u, t, integrator) ->
+            integrator.step % n == 0 && maybe_graceful_exit(output_dir, integrator)
+    return (call_every_n_steps(terminate!, n; skip_first = true, condition),)
+end
+
+"""
+    graceful_exit_check_interval(comms_ctx)
+
+Return the number of steps between checks for a stop request: `1` on a
+non-distributed context, and the value of `CLIMAATMOS_GRACEFUL_EXIT_NSTEPS` in
+the environment of the root process, default `100`, on a distributed context.
+Throws an `ArgumentError` when the value is less than `1`.
+"""
+function graceful_exit_check_interval(comms_ctx)
+    is_distributed(comms_ctx) || return 1
+    n_root =
+        ClimaComms.iamroot(comms_ctx) ?
+        parse(Int, get(ENV, "CLIMAATMOS_GRACEFUL_EXIT_NSTEPS", "100")) : 0
+    n = ClimaComms.bcast(comms_ctx, n_root)
+    n >= 1 || throw(
+        ArgumentError(
+            "CLIMAATMOS_GRACEFUL_EXIT_NSTEPS must be a positive integer, got $n",
         ),
     )
+    return n
 end
 
 """
@@ -737,8 +772,8 @@ unless the user supplies them.
   - `output_dir`: Directory for checkpoints and the graceful-exit file.
   - `start_date`: `Dates.DateTime` assigned to the start of the simulation.
   - `t_start`, `t_end`: Start and end times of the simulation [s].
-  - `comms_ctx`: `ClimaComms` context; garbage collection is forced only if it is
-    distributed.
+  - `comms_ctx`: `ClimaComms` context; if it is distributed, garbage collection is
+    forced and the graceful-exit file is checked at a step interval.
   - `checkpoint_frequency`: Normalized checkpointing frequency, or `Inf` for none.
 
 # Keyword Arguments
@@ -774,7 +809,7 @@ function common_callbacks(
     callbacks = (callbacks..., nan_checking_callback(check_nan_every)...)
 
     # Graceful exit
-    callbacks = (callbacks..., graceful_exit_callback(output_dir)...)
+    callbacks = (callbacks..., graceful_exit_callback(output_dir, comms_ctx)...)
 
     # Checkpointing
     callbacks = (

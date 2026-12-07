@@ -87,14 +87,14 @@ non-quadrature `microphysics_tendencies_1m`.
 end
 
 # ---------------------------------------------------------------------------
-# The 18 source terms produced by _microphysics_source_terms.
+# The 1-moment source terms
 # Each entry: (field_symbol, human-readable description)
 # ---------------------------------------------------------------------------
 """
     MP1M_SOURCE_TERMS
 
-The eighteen 1-moment source terms exposed as diagnostics, as
-`(field_symbol, description)` pairs.
+The 1-moment source terms exposed as diagnostics, one for each process rate of the
+CloudMicrophysics 1-moment scheme, as `(field_symbol, description)` pairs.
 
 Each entry is registered three times — for the grid mean, the first updraft, and the
 environment — under the `mp1m_`, `mp1mup_`, and `mp1men_` prefixes.
@@ -118,6 +118,7 @@ const MP1M_SOURCE_TERMS = [
     (:S_phase_change_vap_sno, "Snow deposition/sublimation"),
     (:S_melt_icl_lcl, "Cloud ice melt → cloud liquid"),
     (:S_melt_sno_rai, "Snow melt → rain"),
+    (:S_freeze_lcl_icl, "Cloud liquid freezing → cloud ice"),
 ]
 
 # ---------------------------------------------------------------------------
@@ -181,9 +182,9 @@ function compute_mp1m_source_updraft(state, cache, ::Val{F}) where {F}
     cmp_i = CAP.microphysics_1m_implicit_params(cache.params)
     thp = CAP.thermodynamics_params(cache.params)
     ᶜρʲ = cache.precomputed.ᶜρʲs.:1
-    ᶜTʲ = cache.precomputed.ᶜTʲs.:1
-    ᶜwʲ = @. lazy(w_component(Geometry.WVector(cache.precomputed.ᶜuʲs.:1)))
-    ᶜq_totʲ = cache.precomputed.ᶜq_tot_nonnegʲs.:1
+    ᶜTʲ = ᶜdraft_thermo_tuples(state, cache).ᶜTʲs.:1
+    ᶜwʲ = @. lazy(w_component(Geometry.WVector($(ᶜdraft_velocities(state, cache)[1]))))
+    ᶜq_totʲ = ᶜdraft_thermo_tuples(state, cache).ᶜq_tot_nonnegʲs.:1
     ᶜq_lclʲ = (state.c.sgsʲs.:1).q_lcl
     ᶜq_iclʲ = (state.c.sgsʲs.:1).q_icl
     ᶜq_raiʲ = (state.c.sgsʲs.:1).q_rai
@@ -229,7 +230,8 @@ function compute_mp1m_source_env(state, cache, ::Val{F}) where {F}
     cmp = CAP.microphysics_1m_params(cache.params)
     cmp_i = CAP.microphysics_1m_implicit_params(cache.params)
     thp = CAP.thermodynamics_params(cache.params)
-    (; ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = cache.precomputed
+    (; ᶜp) = cache.precomputed
+    (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(state, cache)
     eps_FT = eps(eltype(thp))
     ᶜρ⁰ = @. lazy(
         max(
@@ -243,7 +245,7 @@ function compute_mp1m_source_env(state, cache, ::Val{F}) where {F}
     ᶜw⁰ = if uses_env_autoconversion_velocity(cmp, cache.params)
         ᶜenv_autoconversion_velocity(state, cache, ᶜq_lcl⁰, ᶜq_icl⁰)
     else
-        @. lazy(w_component(Geometry.WVector(cache.precomputed.ᶜu⁰)))
+        @. lazy(w_component(Geometry.WVector($(ᶜenv_velocity(state, cache)))))
     end
     ᶜq_rai⁰ = ᶜspecific_env_value(@name(q_rai), state, cache)
     ᶜq_sno⁰ = ᶜspecific_env_value(@name(q_sno), state, cache)

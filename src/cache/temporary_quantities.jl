@@ -37,6 +37,7 @@ function implicit_temporary_quantities(Y, atmos)
         ᶜtemp_scalar_6 = Fields.Field(FT, center_space), # column max of wʲ in updraft_sedimentation_rate!
         temp_data = Fields.field_values(Fields.Field(FT, center_space)), # column max of wʲ in updraft_sedimentation_rate!
         ᶠtemp_CT3 = Fields.Field(CT3{FT}, face_space), # ᶠuₕ³
+        ᶠtemp_CT123 = Fields.Field(CT123{FT}, face_space), # ᶠu of the implicit Smagorinsky strain rate
         ᶜtemp_UVWxUVW = Fields.Field(typeof(uvw_vec * uvw_vec'), center_space), # ᶜτ_smag in the implicit Smagorinsky tendency
         ᶠtemp_UVWxUVW = Fields.Field(typeof(uvw_vec * uvw_vec'), face_space), # ᶠstrain_rate
     )
@@ -187,6 +188,7 @@ function temporary_quantities(
     return (;
         ᶠtemp_scalar = Fields.Field(FT, face_space), # ᶠp in the orographic gravity wave drag
         ᶠtemp_scalar_2 = Fields.Field(FT, face_space), # ᶠK of the implicit-stage u₃ solve
+        ᶠtemp_CT123 = Fields.Field(CT123{FT}, face_space), # ᶠu in readers that apply horizontal operators to it
         ᶜtemp_scalar = Fields.Field(FT, center_space), # ᶜ1
         ᶜtemp_scalar_2 = Fields.Field(FT, center_space), # ᶜtke_exch
         ᶜtemp_scalar_3 = Fields.Field(FT, center_space),
@@ -209,11 +211,13 @@ function temporary_quantities(
         # set the flags and the readers reset them (`ensure_1m_tendencies!`).
         sgs_moments_are_stale = Base.RefValue(false),
         implicit_1m_tendency_is_stale = Base.RefValue(false),
-        # DSS buffer for the element-filtered gradient invariant of the geometric SGS
-        # variance (`hgrad_invariant!`); `nothing` on spaces that need no DSS (single columns).
-        ᶜscalar_dss_buffer = (uses_covariances(atmos) && do_dss(center_space)) ?
-                             Spaces.create_dss_buffer(Fields.Field(FT, center_space)) :
-                             nothing,
+        # DSS buffer for the three horizontal-gradient invariants of the
+        # geometric SGS variance (`set_covariance_cache_and_cloud_fraction!`),
+        # which share one halo exchange; `nothing` on spaces that need no DSS.
+        ᶜinvariants_dss_buffer = (uses_covariances(atmos) && do_dss(center_space)) ?
+                                 Spaces.create_dss_buffer(
+            ntuple(_ -> Fields.Field(FT, center_space), 3)...,
+        ) : nothing,
         # Output of the SIPG horizontal diffusion (`diffusionₕ`) on DG spaces; `nothing`
         # on CG spaces, where the weak divergence stays lazy.
         ᶜdg_diffusion = is_dg_horizontal(center_space) ?
@@ -227,6 +231,10 @@ function temporary_quantities(
             NTuple{n_mass_flux_subdomains(atmos.turbconv_model), CT12{FT}},
             face_space,
         ), # ᶠω¹²ʲs
+        ᶜtemp_C123s = Fields.Field(
+            NTuple{n_mass_flux_subdomains(atmos.turbconv_model), C123{FT}},
+            center_space,
+        ), # ᶜuʲs in the horizontal advection and hyperdiffusion
         ᶜtemp_UVW = Fields.Field(typeof(uvw_vec), center_space), # ᶜΔu, vertical velocity differences
         ᶠtemp_UVW = Fields.Field(typeof(uvw_vec), face_space), # ᶠΔu, vertical velocity differences
         ᶜtemp_UVWxUVW = Fields.Field(typeof(uvw_vec * uvw_vec'), center_space), # ᶜstrain_rate

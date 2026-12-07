@@ -141,18 +141,22 @@ function weather_model_data_path(
         "era5_init_$(start_date_str)_$(start_time).nc",
     )
     if ClimaComms.iamroot(comms_ctx)
-        @info "Processed 3D IC not found; falling back to 1D interpolation" (
-            raw = raw_data_path,
-            dest = ic_data_path_1d,
-            n_target_levels = length(target_levels),
-        )
-        to_z_levels_1d(
-            raw_data_path,
-            ic_data_path_1d,
-            target_levels,
-            Float32;
-            interp_w = interp_w,
-        )
+        if isfile(ic_data_path_1d)
+            @info "Using existing interpolated IC file: $ic_data_path_1d"
+        else
+            @info "Processed 3D IC not found; falling back to 1D interpolation" (
+                raw = raw_data_path,
+                dest = ic_data_path_1d,
+                n_target_levels = length(target_levels),
+            )
+            to_z_levels_1d(
+                raw_data_path,
+                ic_data_path_1d,
+                target_levels,
+                Float32;
+                interp_w = interp_w,
+            )
+        end
     end
     ClimaComms.barrier(comms_ctx)
     return ic_data_path_1d

@@ -93,7 +93,7 @@ center_z = Array(Fields.field2array(ᶜz))[:, 1]
         z_lo = FT(3000)                     # updraft band bottom (above z_bot_floor)
         z_hi = FT(10000)                    # updraft band top
 
-        (; ᶜρʲs, ᶜTʲs, ᶜT, ᶠu³ʲs, ᶠu³) = p.precomputed
+        (; ᶜρʲs, ᶜTʲs, ᶜT, ᶠu³) = p.precomputed
         ᶜρ = Y.c.ρ
 
         # Draft density = grid-mean density ⇒ Q_conv = a0·Q_conv_ic exactly
@@ -114,10 +114,11 @@ center_z = Array(Fields.field2array(ᶜz))[:, 1]
 
         # Updraft vertical velocity 1 m/s (physical), zero grid-mean velocity.
         # The DSE anomaly is band-limited, so the constant out-of-band velocity
-        # carries no flux.
+        # carries no flux. (The draft's contravariant velocity is evaluated from
+        # its covariant component; the column has no sloped coordinate surfaces.)
         ᶠlg = Fields.local_geometry_field(Y.f)
-        @. ᶠu³ʲs.:(1) =
-            Geometry.Contravariant3Vector(Geometry.WVector(FT(1)), ᶠlg)
+        @. Y.f.sgsʲs.:(1).u₃ =
+            Geometry.Covariant3Vector(Geometry.WVector(FT(1)), ᶠlg)
         @. ᶠu³ = Geometry.Contravariant3Vector(Geometry.WVector(FT(0)), ᶠlg)
 
         fill!(ᶜbuoyancy_frequency, FT(0.012))
@@ -609,7 +610,7 @@ end
     @test p_l.non_orographic_gravity_wave.gw_beres_source.heating_latent
 
     thp_l = CA.CAP.thermodynamics_params(p_l.params)
-    (; ᶜρʲs, ᶜTʲs, ᶜT, ᶜq_tot_nonnegʲs) = p_l.precomputed
+    (; ᶜρʲs, ᶜTʲs, ᶜT) = p_l.precomputed
     ᶜz_l = Fields.coordinate_field(Y_l.c).z
     ᶜρ_l = Y_l.c.ρ
     a0 = FT_l(0.05)
@@ -618,16 +619,17 @@ end
     in_band = @. (ᶜz_l >= z_lo) & (ᶜz_l <= z_hi)
 
     # Saturated, cloudy, slightly supersaturated draft in the band; the draft
-    # density and temperature follow the grid mean.
+    # density and temperature follow the grid mean. The draft total water is
+    # evaluated from the draft tracers, so it is set through `q_tot`.
     parent(ᶜρʲs.:(1)) .= parent(ᶜρ_l)
     @. ᶜTʲs.:(1) = ᶜT
-    @. ᶜq_tot_nonnegʲs.:(1) =
-        CA.TD.q_vap_saturation(thp_l, ᶜT, ᶜρ_l) + FT_l(1e-3) + FT_l(2e-4)
     @. Y_l.c.sgsʲs.:(1).ρa = ifelse(in_band, a0 * ᶜρ_l, FT_l(0))
     @. Y_l.c.sgsʲs.:(1).q_lcl = ifelse(in_band, FT_l(1e-3), FT_l(0))
     @. Y_l.c.sgsʲs.:(1).q_icl = FT_l(0)
     @. Y_l.c.sgsʲs.:(1).q_rai = FT_l(0)
     @. Y_l.c.sgsʲs.:(1).q_sno = FT_l(0)
+    @. Y_l.c.sgsʲs.:(1).q_tot =
+        CA.TD.q_vap_saturation(thp_l, ᶜT, ᶜρ_l) + FT_l(1e-3) + FT_l(2e-4)
 
     ᶜN_l = p_l.non_orographic_gravity_wave.ᶜbuoyancy_frequency
     fill!(ᶜN_l, FT_l(0.012))

@@ -738,7 +738,7 @@ function TurbulenceConvectionParameters(
     # Held in the type, which keeps it out of GPU kernel arguments.
     parameters = merge(
         parameters,
-        (; cloud_fraction_param_vec = Val(parameters.cloud_fraction_param_vec)),
+        (; cloud_fraction_param_vec = Val(Tuple(parameters.cloud_fraction_param_vec))),
     )
     VFT1 = typeof(parameters.entr_param_vec)
     VFT2 = typeof(parameters.turb_entr_param_vec)

@@ -95,6 +95,11 @@ import ..specific
 import ..ᶜspecific_env_value
 import ..uses_env_autoconversion_velocity
 import ..ᶜenv_autoconversion_velocity
+import ..ᶜenv_thermo_fields
+import ..ᶜenv_velocity
+import ..ᶜdraft_thermo_tuples
+import ..compute_ᶠu
+import ..ᶜdraft_velocities
 
 # DG horizontal discretization helpers (used by the vorticity diagnostic)
 import ..is_dg_horizontal
