@@ -102,16 +102,10 @@ function test_restart(test_dict; job_id, comms_ctx, more_ignore = Symbol[])
             :ghost_buffer,
             # Computed in tendencies (which are not computed in this case)
             :hyperdiff,
-            # Implicit-solver scratch, written by update_jacobian! and at the
-            # start of each implicit stage (no step is taken in this case)
-            :ᶠwʲ_maxs,
-            :ᶜsgsʲs_stage_snapshot,
             # rc is some CUDA/CuArray internal object that we don't care about
             :rc,
             # DataHandlers contains caches, so they are stateful
             :data_handler,
-            # Scratch field for microphysics (uninitialized until tendencies run)
-            :ᶜmp_tendency,
             # Covariance fields depend on scratch state
             :ᶜT′T′,
             :ᶜq′q′,
@@ -122,6 +116,21 @@ function test_restart(test_dict; job_id, comms_ctx, more_ignore = Symbol[])
             # domain-masked outputs are compared through the public getters
             # below (see compare_rrtmgp_solver)
             :rrtmgp_solver,
+            # Realized end-of-step fluxes and velocities preserved across
+            # end-of-step cache refresh are recomputed from the checkpointed
+            # state on a read-only restart load (`reading and simulating` checks
+            # them after stepping).
+            :sfc_conditions,
+            :sfc_q_tot_buoyantʲs,
+            :sfc_mse_buoyantʲs,
+            :ᶜwₗ,
+            :ᶜwᵢ,
+            :ᶜwᵣ,
+            :ᶜwₛ,
+            :ᶜwₗʲs,
+            :ᶜwᵢʲs,
+            :ᶜwᵣʲs,
+            :ᶜwₛʲs,
             # Config-specific
             more_ignore...,
         ]),
@@ -171,8 +180,6 @@ function test_restart(test_dict; job_id, comms_ctx, more_ignore = Symbol[])
             :hyperdiffusion_ghost_buffer,
             :data_handler,
             :rc,
-            # Scratch field for microphysics (uninitialized until tendencies run)
-            :ᶜmp_tendency,
             # Covariance fields depend on scratch state
             :ᶜT′T′,
             :ᶜq′q′,

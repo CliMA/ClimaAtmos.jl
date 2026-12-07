@@ -50,21 +50,15 @@ end
 
     # Options set on the model select the parameters loaded for it
     model = CA.NonEquilibriumMicrophysics1M(;
-        n_substeps = 3,
         rain_autoconversion = CMP.PrescribedNd(),
         cloud_ice_formation = CMP.TemperatureDependent(),
         rain_snow_accretion = nothing,
     )
-    @test model.n_substeps == 3
     params = CA.ClimaAtmosParameters(Float64; microphysics_model = model)
     processes = params.microphysics_1m_params.processes
     @test processes.rain_autoconversion isa CMP.PrescribedNd
-    # `cloud_ice_formation` lives on `microphysics_1m_implicit_params` when
-    # `implicit_microphysics: true` (the default) and on `microphysics_1m_params`
-    # otherwise; `cloud_formation_1m_params` returns whichever set carries it.
-    @test CAP.cloud_formation_1m_params(
-        params,
-    ).processes.cloud_ice_formation isa CMP.TemperatureDependent
+    @test processes.cloud_ice_formation isa CMP.TemperatureDependent
+    @test CAP.cloud_formation_1m_params(params) === params.microphysics_1m_params
     @test isnothing(processes.rain_snow_accretion)
     @test isnothing(
         params.microphysics_1m_params.process_params.rain_snow_accretion,

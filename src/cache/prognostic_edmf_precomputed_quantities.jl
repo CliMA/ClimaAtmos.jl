@@ -4,6 +4,7 @@
 import NVTX
 import Thermodynamics as TD
 import ClimaCore: DataLayouts, Spaces, Fields
+import UnrolledUtilities: StaticOneTo, unrolled_foreach, unrolled_map
 
 """
     saturation_adjustment_tuple(thermo_params, ::TD.ph, p, h, q_tot)
@@ -57,14 +58,25 @@ are the grid mean minus the drafts (`specific_env_value`, `specific_env_mse`).
     c, h_tot, K, Φ, p, turbconv_model, thermo_params, T_min_sgs,
 )
     ρa⁰_val = ρa⁰(c.ρ, c.sgsʲs, turbconv_model)
-    χ⁰(name) = specific_env_value(
-        name, MatrixFields.get_field(c, get_ρχ_name(name)), c.ρ, c.sgsʲs, ρa⁰_val,
-        turbconv_model,
+    q_lcl⁰ = specific_env_value(
+        @name(q_lcl), c.ρq_lcl, c.ρ, c.sgsʲs, ρa⁰_val, turbconv_model,
     )
-    q_liq = max(0, χ⁰(@name(q_lcl))) + max(0, χ⁰(@name(q_rai)))
-    q_ice = max(0, χ⁰(@name(q_icl))) + max(0, χ⁰(@name(q_sno)))
+    q_rai⁰ = specific_env_value(
+        @name(q_rai), c.ρq_rai, c.ρ, c.sgsʲs, ρa⁰_val, turbconv_model,
+    )
+    q_icl⁰ = specific_env_value(
+        @name(q_icl), c.ρq_icl, c.ρ, c.sgsʲs, ρa⁰_val, turbconv_model,
+    )
+    q_sno⁰ = specific_env_value(
+        @name(q_sno), c.ρq_sno, c.ρ, c.sgsʲs, ρa⁰_val, turbconv_model,
+    )
+    q_tot⁰ = specific_env_value(
+        @name(q_tot), c.ρq_tot, c.ρ, c.sgsʲs, ρa⁰_val, turbconv_model,
+    )
+    q_liq = max(0, q_lcl⁰) + max(0, q_rai⁰)
+    q_ice = max(0, q_icl⁰) + max(0, q_sno⁰)
     # Clamp q_tot ≥ q_cond to ensure non-negative vapor (q_vap = q_tot - q_cond)
-    q_tot_nonneg = max(q_liq + q_ice, χ⁰(@name(q_tot)))
+    q_tot_nonneg = max(q_liq + q_ice, q_tot⁰)
     h = specific_env_mse(c.ρ, c.sgsʲs, h_tot, K, ρa⁰_val, turbconv_model) - Φ
     T = max(
         T_min_sgs,
@@ -88,7 +100,6 @@ end
 
 # Components of a thermodynamic state, for broadcasts over lazy states, where
 # `@.` does not broadcast property access.
-@inline thermo_T(state) = state.T
 @inline thermo_q_tot_nonneg(state) = state.q_tot_nonneg
 @inline thermo_q_liq(state) = state.q_liq
 @inline thermo_q_ice(state) = state.q_ice
@@ -211,15 +222,6 @@ end
     ρ = TD.air_density(thermo_params, T, p, q_tot_nonneg, q_liq, q_ice)
     return (; T, q_tot_nonneg, q_liq, q_ice, ρ)
 end
-
-"""
-    draft_density(microphysics_model, sgsʲ, Φ, p, thermo_params, T_min_sgs)
-
-Density of an EDMFX draft at one point, at the grid-mean pressure `p`
-(`draft_thermo_state`).
-"""
-@inline draft_density(microphysics_model, sgsʲ, Φ, p, thermo_params, T_min_sgs) =
-    draft_thermo_state(microphysics_model, sgsʲ, Φ, p, thermo_params, T_min_sgs).ρ
 
 """
     set_draft_temperature_and_density!(
@@ -359,6 +361,20 @@ function set_draft_velocities!(ᶜuʲs, Y, p)
 end
 
 """
+    set_first_draft_velocity!(Y, p)
+
+Evaluate the velocity of the first EDMFX draft (`ᶜdraft_velocity`) into
+`p.scratch.ᶜtemp_C123s.:(1)` and return that field, for the column sweeps of a
+single updraft. It allocates nothing on the CPU, so the allocation-free sweeps
+call it in place of `set_draft_velocities!`.
+"""
+function set_first_draft_velocity!(Y, p)
+    ᶜu¹ = p.scratch.ᶜtemp_C123s.:(1)
+    ᶜu¹ .= ᶜdraft_velocity(Y.c.uₕ, Y.f.sgsʲs.:(1).u₃)
+    return ᶜu¹
+end
+
+"""
     ᶜenv_velocity(Y, p)
 
 Return the precomputed EDMFX environment velocity `ᶜu⁰`, the horizontal velocity
@@ -380,7 +396,6 @@ same `p.precomputed` fields, with the same values, as the grid-mean loop of
 """
 NVTX.@annotate function set_prognostic_edmf_nonequilibrium_quantities!(Y, p, ᶠuₕ³)
     (; turbconv_model) = p.atmos
-    n_val = Val(n_mass_flux_subdomains(turbconv_model))
     thermo_params = CAP.thermodynamics_params(p.params)
     T_min_sgs = CAP.T_min_sgs(p.params)
     pc = p.precomputed
@@ -389,10 +404,10 @@ NVTX.@annotate function set_prognostic_edmf_nonequilibrium_quantities!(Y, p, ᶠ
         pc.ᶜu, pc.ᶠu³, pc.ᶜK, pc.ᶜT, pc.ᶜq_tot_nonneg, pc.ᶜq_liq, pc.ᶜq_ice,
         pc.ᶜh_tot, pc.ᶜp,
     )
-    drafts = ntuple(
-        j -> (pc.ᶜTʲs.:($j), pc.ᶜρʲs.:($j), Y.c.sgsʲs.:($j)),
-        n_val,
-    )
+    drafts = unrolled_map(StaticOneTo(n_mass_flux_subdomains(turbconv_model))) do j
+        @inline
+        (pc.ᶜTʲs.:($j), pc.ᶜρʲs.:($j), Y.c.sgsʲs.:($j))
+    end
     environment =
         (pc.ᶜu⁰, pc.ᶠu³⁰, pc.ᶜK⁰, pc.ᶜT⁰, pc.ᶜq_tot_nonneg⁰, pc.ᶜq_liq⁰, pc.ᶜq_ice⁰)
     mm = p.atmos.microphysics_model
@@ -521,7 +536,7 @@ temperature includes the latent heat of the cloudy part. The reference enters
 the buoyancy of the momentum and area solves and the entrainment closures; the
 pressure work in the updraft `mse` equation adds `ᶜρ_ref_excess / ρʲ` back to
 `ᶜρ_diffʲs`, so it uses the grid-mean density
-(`edmfx_sgs_vertical_advection_tendency!`).
+(`step_edmf_and_env_turbulence!`).
 """
 function set_updraft_reference_density_excess!(Y, p)
     (; ᶜρ_ref_excess) = p.precomputed
@@ -731,6 +746,7 @@ NVTX.@annotate function set_prognostic_edmf_draft_closures!(Y, p)
                 ᶜtke,
                 plume_radius(scale_height, ᶜaʲ, a_min, a_max, ᶜz, z_sfc, c_R, R_max),
             )
+
             @. ᶜρ_diffʲ = (ᶜρʲ - Yc.ρ - ᶜρ_ref_excess) / ᶜρʲ
         end
     end

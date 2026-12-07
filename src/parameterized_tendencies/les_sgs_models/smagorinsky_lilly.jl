@@ -79,8 +79,9 @@ The `::Nothing` method is a no-op for runs without a Smagorinsky-Lilly model.
   - `p`: The simulation cache (`AtmosCache`).
   - `model`: The `SmagorinskyLilly` model instance (or `nothing`).
 
-See also `horizontal_smagorinsky_lilly_tendency!` and
-`vertical_smagorinsky_lilly_tendency!`, which consume these quantities.
+See also `horizontal_smagorinsky_lilly_tendency!`,
+`vertical_smagorinsky_lilly_explicit_tendency!`, and
+`step_vertical_diffusion_and_surface!`, which read these quantities.
 """
 function set_smagorinsky_lilly_precomputed_quantities!(Y, p, model)
     (; ᶜu, ᶜS, ᶠS, ᶜL_h, ᶜL_v, ᶜS_norm_h, ᶜS_norm_v, ᶜνₜ_h, ᶜνₜ_v, ᶜD_h, ᶜD_v) =
@@ -127,7 +128,6 @@ end
 set_smagorinsky_lilly_precomputed_quantities!(Y, p, ::Nothing) = nothing
 
 horizontal_smagorinsky_lilly_tendency!(Yₜ, Y, p, t, ::Nothing) = nothing
-vertical_smagorinsky_lilly_tendency!(Yₜ, Y, p, t, ::Nothing) = nothing
 
 """
     horizontal_smagorinsky_lilly_tendency!(Yₜ, Y, p, t, model)
@@ -149,7 +149,7 @@ tracer `χ` receives `+∇ₕ·(ρ D_h ∇ₕχ)`. Reads `ᶜS`, `ᶠS`, `ᶜν�
 
 This tendency is always applied explicitly. It is a no-op unless the model's axes include
 the horizontal directions (`is_smagorinsky_horizontal`); the `::Nothing` method is a
-no-op. See also `vertical_smagorinsky_lilly_tendency!`.
+no-op. See also `vertical_smagorinsky_lilly_explicit_tendency!`.
 """
 function horizontal_smagorinsky_lilly_tendency!(Yₜ, Y, p, t, model::SmagorinskyLilly)
     is_smagorinsky_horizontal(model) || return nothing
@@ -182,65 +182,78 @@ function horizontal_smagorinsky_lilly_tendency!(Yₜ, Y, p, t, model::Smagorinsk
     )
 end
 
+vertical_smagorinsky_lilly_explicit_tendency!(Yₜ, Y, p, t, ::Nothing) = nothing
+
 """
-    vertical_smagorinsky_lilly_tendency!(Yₜ, Y, p, t, model)
+    vertical_smagorinsky_lilly_explicit_tendency!(Yₜ, Y, p, t, model)
 
-Add the vertical Smagorinsky-Lilly subgrid-scale flux divergences to `Yₜ` in place;
-return `nothing`.
+Add the explicit remainder of the vertical Smagorinsky-Lilly momentum stress
+`-∇ᵥ·(ρ τ)/ρ` (with `τ = -2 νₜ_v S`) that the column physics does not solve
+implicitly; return `nothing`.
 
-Momentum receives `-∇ᵥ·(ρ τ)/ρ` with the SGS momentum flux tensor `τ = -2 νₜ_v S`. Total
-energy receives the divergence of the enthalpy flux
-`-ρ D_v [c_p ∇ᵥT + ∇ᵥΦ + (h_v + Φ) ∇ᵥq_tot + (h_l - h_v) ∇ᵥq_liq + (h_i - h_v) ∇ᵥq_ice]`,
-where `c_p` is the heat capacity of the diffusing mixture
-(`add_sensible_heat_diffusionᵥ!`) and `q_liq` and `q_ice` include rain and snow; its
-water terms are absent in dry configurations. Total water diffuses into `Yₜ.c.ρq_tot` and, for mass conservation,
-`Yₜ.c.ρ`; each cloud and precipitation species diffuses down its own gradient
-(`add_scalar_diffusionᵥ!` with `precipitation = true`); and each passive grid-scale
-tracer `χ` receives `-∇ᵥ·(-ρ D_v ∇ᵥχ)`. Reads `ᶜS`, `ᶠS`, `ᶜνₜ_v`,
-and `ᶜT` from `p.precomputed` and writes `p.scratch` scalar fields.
+Write the velocity gradient as `G = Gₕ + Gᵥ`, with `Gₕ` from horizontal and
+`Gᵥ` from vertical derivatives, and let `Gᵥʷ` be the vertical gradient of the
+velocity `(0, 0, w)`. The stress `-νₜ(G + Gᵀ)` splits into
 
-Applied from `additional_tendency!` when `p.atmos.diff_mode == Explicit()`, and from
-`implicit_tendency!` when it is `Implicit()`. In the implicit case the Jacobian
-(`update_diffusion_jacobian!`) linearizes the enthalpy flux in the same form, and the
-water-species, tracer, and `uₕ` flux divergences, with a frozen eddy viscosity; the `u₃` term and the
-horizontal-gradient part of `τ` are omitted from the Jacobian, which
-affects the Newton convergence rate but not the tendency.
+  - `-νₜ (Gᵥ - Gᵥʷ)`, the vertical diffusion of the physical horizontal
+    velocity, and `-2νₜ Gᵥʷ`, the vertical diffusion of `w`, both solved in
+    `step_vertical_diffusion_and_surface!`, and
+  - the remainder `X = -νₜ (Gₕ + Gₕᵀ + Gᵥᵀ - Gᵥʷ)`, applied here.
+
+On flat coordinates the remainder is the cross term `∂_z(ρνₜ ∇ₕw)` in `uₕ`
+and vanishes in `u₃`; over terrain it also includes the slope terms of
+`∇ₕw` and of the contravariant vertical flux. `X` is formed on faces for
+`uₕ` and on centers for `u₃`, so the explicit remainder and the implicit
+column-physics step sum to the full vertical Smagorinsky-Lilly momentum
+tendency. Reads `ᶜu` and `ᶜνₜ_v` from `p.precomputed`, evaluates the face
+velocity `compute_ᶠu` into `ᶠtemp_CT123`, and overwrites `ᶜtemp_UVWxUVW`,
+`ᶠtemp_UVWxUVW`, and `ᶠtemp_scalar` in `p.scratch`.
 
 It is a no-op unless the model's axes include the vertical direction
-(`is_smagorinsky_vertical`); the `::Nothing` method is a no-op. See also
-`horizontal_smagorinsky_lilly_tendency!`.
+(`is_smagorinsky_vertical`); the `::Nothing` method is a no-op.
 """
-function vertical_smagorinsky_lilly_tendency!(Yₜ, Y, p, t, model::SmagorinskyLilly)
+function vertical_smagorinsky_lilly_explicit_tendency!(
+    Yₜ,
+    Y,
+    p,
+    t,
+    model::SmagorinskyLilly,
+)
     is_smagorinsky_vertical(model) || return nothing
-    (; ᶜS, ᶠS, ᶜνₜ_v) = p.precomputed
+    (; ᶜu, ᶜνₜ_v) = p.precomputed
     (; ᶜtemp_UVWxUVW, ᶠtemp_UVWxUVW, ᶠtemp_scalar) = p.scratch
-    Pr_t = CAP.Prandtl_number_0(CAP.turbconv_params(p.params))
+    ᶠu = p.scratch.ᶠtemp_CT123
+    ᶠu .= compute_ᶠu(Y, p)
     ᶜρ = Y.c.ρ
     ᶠρ = @. ᶠtemp_scalar = ᶠinterp(ᶜρ)
-
-    # Subgrid-scale momentum flux tensor, `τ = -2 νₜ ∘ S`
-    ᶠνₜ_v = @. lazy(ᶠinterp(ᶜνₜ_v))
-    ᶜτ_smag = @. ᶜtemp_UVWxUVW = -2 * ᶜνₜ_v * ᶜS
-    ᶠτ_smag = @. ᶠtemp_UVWxUVW = -2 * ᶠνₜ_v * ᶠS
-
-    # Turbulent diffusivity
-    ᶠD_smag = @. lazy(ᶠνₜ_v / Pr_t)
-    ᶠρD = @. lazy(ᶠρ * ᶠD_smag)
-
-    # Apply to tendencies
-    ## Horizontal momentum tendency
-    @. Yₜ.c.uₕ -= C12(ᶜdivᵥ(ᶠρ * ᶠτ_smag) / ᶜρ)
-    ## Vertical momentum tendency
-    @. Yₜ.f.u₃ -= C3(ᶠdiffdivᵥ_u₃(ᶜρ * ᶜτ_smag) / ᶠρ)
-
-    ## Energy, water (precipitation included), and passive tracers
-    add_scalar_diffusionᵥ!(
-        Yₜ,
-        Y,
-        p,
-        ᶠρD,
-        p.scratch.ᶜtemp_scalar,
-        p.scratch.ᶜtemp_scalar_2;
-        precipitation = true,
+    axis_uvw = (Geometry.UVWAxis(),)
+    ∇bc = Operators.SetGradient(
+        Geometry.outer(Geometry.WVector(0), UVW(0, 0, 0)),
     )
+    ᶠgradᵥ_uvw = Operators.GradientC2F(bottom = ∇bc, top = ∇bc)
+
+    # Horizontal momentum, from face stresses
+    ᶠX = ᶠtemp_UVWxUVW
+    @. ᶠX = Geometry.project(axis_uvw, gradₕ(UVW(ᶠu)))
+    @. ᶠX =
+        -1 * ᶠinterp(ᶜνₜ_v) *
+        (
+            ᶠX + adjoint(ᶠX) +
+            adjoint(Geometry.project(axis_uvw, ᶠgradᵥ_uvw(UVW(ᶜu)))) -
+            Geometry.project(axis_uvw, ᶠgradᵥ_uvw(UVW(Geometry.WVector(ᶜu))))
+        )
+    @. Yₜ.c.uₕ -= C12(ᶜdivᵥ(ᶠρ * ᶠX) / ᶜρ)
+
+    # Vertical momentum, from center stresses
+    ᶜX = ᶜtemp_UVWxUVW
+    @. ᶜX = Geometry.project(axis_uvw, gradₕ(UVW(ᶜu)))
+    @. ᶜX =
+        -1 * ᶜνₜ_v *
+        (
+            ᶜX + adjoint(ᶜX) +
+            adjoint(Geometry.project(axis_uvw, ᶜgradᵥ(UVW(ᶠu)))) -
+            Geometry.project(axis_uvw, ᶜgradᵥ(UVW(Geometry.WVector(ᶠu))))
+        )
+    @. Yₜ.f.u₃ -= C3(ᶠdiffdivᵥ_u₃(ᶜρ * ᶜX) / ᶠρ)
+    return nothing
 end

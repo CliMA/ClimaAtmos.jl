@@ -105,118 +105,6 @@ the projected vertical gradients of `θ_li` [K/m] and `q_tot` [1/m]:
     coeffs.Cθ_unsat * ∂θli∂z + coeffs.Cq_unsat * ∂qt∂z
 
 """
-    buoyancy_gradients(ebgc::AbstractEnvBuoyGradClosure, thermo_params,
-                       bg_model::EnvBuoyGradVars)
-
-Compute the mean vertical buoyancy gradient `∂b/∂z` [1/s²] in the environment
-from the state and the vertical gradients `∂θₗᵢ/∂z`, `∂qₜ/∂z` bundled in
-`bg_model`.
-
-The gradient blends the unsaturated and saturated responses with the
-environmental cloud fraction: `buoyancy_gradient_coefficients` supplies
-the partial derivatives of buoyancy, and
-`buoyancy_gradient_chain_rule` applies them to the gradients and
-blends.
-
-# Arguments
-
-  - `ebgc`: Environmental buoyancy-gradient closure (e.g. `BuoyGradMean`).
-  - `thermo_params`: Thermodynamic parameters.
-  - `bg_model`: `EnvBuoyGradVars` bundling `T`, `ρ`, `q_tot`, `q_liq`, `q_ice`,
-    `cf`, `∂qt∂z`, and `∂θli∂z`.
-
-# Returns
-
-The mean vertical buoyancy gradient [1/s²].
-
-# Notes
-
-The production pipeline evaluates the same quantity through the fused
-`blended_N²` broadcast; this bundled form is retained as the reference
-path exercised by the unit tests.
-"""
-function buoyancy_gradients(
-    ebgc::AbstractEnvBuoyGradClosure,
-    thermo_params,
-    bg_model::EnvBuoyGradVars,
-)
-    (; T, ρ, q_tot, q_liq, q_ice) = bg_model
-    coeffs = buoyancy_gradient_coefficients(
-        thermo_params,
-        T,
-        ρ,
-        q_tot,
-        q_liq,
-        q_ice,
-    )
-    ∂b∂z = buoyancy_gradient_chain_rule(
-        ebgc,
-        bg_model,
-        thermo_params,
-        coeffs.Cθ_unsat,
-        coeffs.Cq_unsat,
-        coeffs.Cθ_unsat + coeffs.ΔCθ,
-        coeffs.Cq_unsat + coeffs.ΔCq,
-    )
-    return ∂b∂z
-end
-
-"""
-    buoyancy_gradient_chain_rule(
-        closure::AbstractEnvBuoyGradClosure,
-        bg_model::EnvBuoyGradVars,
-        thermo_params,
-        ∂b∂θli_unsat,
-        ∂b∂qt_unsat,
-        ∂b∂θli_sat,
-        ∂b∂qt_sat,
-    )
-
-Apply the buoyancy chain rule to the vertical gradients in `bg_model` and blend
-the unsaturated and saturated results with the environmental cloud fraction.
-
-Each pair of partial derivatives is contracted with `∂θli∂z` and `∂qt∂z` to give
-`∂b∂z_unsat` and `∂b∂z_sat`, which are combined as
-`(1 - cf) ∂b∂z_unsat + cf ∂b∂z_sat`.
-
-# Arguments
-
-  - `closure`: Environmental buoyancy-gradient closure.
-  - `bg_model`: `EnvBuoyGradVars` supplying `∂θli∂z`, `∂qt∂z`, and `cf`.
-  - `thermo_params`: Thermodynamic parameters (unused by the current method,
-    retained for closures that need them).
-  - `∂b∂θli_unsat`, `∂b∂θli_sat`: Partial derivatives of buoyancy with respect to
-    liquid-ice potential temperature, unsaturated and saturated [m/s²/K].
-  - `∂b∂qt_unsat`, `∂b∂qt_sat`: Partial derivatives of buoyancy with respect to
-    total specific humidity, unsaturated and saturated [m/s²].
-
-# Returns
-
-The mean vertical buoyancy gradient [1/s²]. Called from
-`buoyancy_gradients`.
-"""
-function buoyancy_gradient_chain_rule(
-    ::AbstractEnvBuoyGradClosure,
-    bg_model::EnvBuoyGradVars,
-    thermo_params,
-    ∂b∂θli_unsat,
-    ∂b∂qt_unsat,
-    ∂b∂θli_sat,
-    ∂b∂qt_sat,
-)
-    ∂b∂z_θli_unsat = ∂b∂θli_unsat * bg_model.∂θli∂z
-    ∂b∂z_qt_unsat = ∂b∂qt_unsat * bg_model.∂qt∂z
-    ∂b∂z_unsat = ∂b∂z_θli_unsat + ∂b∂z_qt_unsat
-    ∂b∂z_θl_sat = ∂b∂θli_sat * bg_model.∂θli∂z
-    ∂b∂z_qt_sat = ∂b∂qt_sat * bg_model.∂qt∂z
-    ∂b∂z_sat = ∂b∂z_θl_sat + ∂b∂z_qt_sat
-
-    ∂b∂z = (1 - bg_model.cf) * ∂b∂z_unsat + bg_model.cf * ∂b∂z_sat
-
-    return ∂b∂z
-end
-
-"""
     surface_flux_tke(turbconv_params, ρ_sfc, ustar, surface_local_geometry)
 
 Return the surface flux of TKE as a `C3` vector for use in operator boundary
@@ -426,10 +314,8 @@ function mixing_length_lopez_gomez_2020(
 
     # `l_final` is not floored here: leaving it at its physical value
     # (possibly zero) avoids introducing artificial diffusivities where
-    # eddy activity is genuinely absent. The dissipation-rate consumers
-    # (`tke_dissipation` in `edmfx_tke.jl`, and the implicit Jacobian
-    # inline in `manual_sparse_jacobian.jl`) apply a small local floor
-    # only where division-by-zero would matter.
+    # eddy activity is absent. `step_prognostic_tke!` applies a small
+    # local floor only where division-by-zero would matter.
     l_final = max(l_final, FT(0))    # ensure non-negative only
 
     return MixingLength(l_final, l_W, l_TKE, l_N, l_grid)
@@ -545,51 +431,6 @@ grids) do not underflow through the intermediate `a*b`.
                 ((a < zero(a)) & (b < zero(b)))
     denom = ifelse(same_sign, a + b, one(a))
     return ifelse(same_sign, 2 * a * (b / denom), zero(a))
-end
-
-"""
-    set_displacement_buoyancy_gradient!(ᶜN²_disp, ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂qt∂z)
-
-Write the dry face-maximum buoyancy gradient `N²_disp` [1/s²] for the vertical
-displacement scale `l_d` into the center scalar field `ᶜN²_disp`, from the
-precomputed chain-rule coefficients `ᶜbg_coeffs` and the physical face gradients
-`ᶠ∂θli∂z` and `ᶠ∂qt∂z`:
-
-    N²_disp = max(dry_N²(coeffs, ∂θli∂z⁻, ∂qt∂z⁻), dry_N²(coeffs, ∂θli∂z⁺, ∂qt∂z⁺)).
-
-Evaluating the buoyancy barrier on the bounding faces rather than on the
-Van Leer harmonic-mean center gradients keeps `N²_disp` at the face stratification
-in a cell adjacent to a sharp capping inversion (where one bounding face is
-nearly neutral and the other carries the inversion jump), while using the dry
-coefficients keeps the moist latent-heat reduction (`cf ΔCθ < 0`) at cloud base
-from weakening the stratification barrier. At the domain boundaries, where
-`ᶠgradᵥ` imposes a zero-gradient BC, the adjacent interior face gradient is used
-via `SetValue`, matching `ᶜVanLeer_gradient`.
-"""
-function set_displacement_buoyancy_gradient!(
-    ᶜN²_disp,
-    ᶜbg_coeffs,
-    ᶠ∂θli∂z,
-    ᶠ∂qt∂z,
-)
-    nc = Spaces.nlevels(axes(ᶜN²_disp))
-    ᶜθ_below = Operators.BottomBiasedF2C(
-        bottom = Operators.SetValue(Fields.level(ᶠ∂θli∂z, 1 + Fields.half)),
-    )
-    ᶜθ_above = Operators.TopBiasedF2C(
-        top = Operators.SetValue(Fields.level(ᶠ∂θli∂z, nc - Fields.half)),
-    )
-    ᶜq_below = Operators.BottomBiasedF2C(
-        bottom = Operators.SetValue(Fields.level(ᶠ∂qt∂z, 1 + Fields.half)),
-    )
-    ᶜq_above = Operators.TopBiasedF2C(
-        top = Operators.SetValue(Fields.level(ᶠ∂qt∂z, nc - Fields.half)),
-    )
-    @. ᶜN²_disp = max(
-        dry_N²(ᶜbg_coeffs, ᶜθ_below(ᶠ∂θli∂z), ᶜq_below(ᶠ∂qt∂z)),
-        dry_N²(ᶜbg_coeffs, ᶜθ_above(ᶠ∂θli∂z), ᶜq_above(ᶠ∂qt∂z)),
-    )
-    return ᶜN²_disp
 end
 
 """
@@ -950,7 +791,7 @@ humidities of the diffusing water (`ᶜdiffusing_water_phases`, or their values 
 a PROPHET subdomain). Mass that does not diffuse, rain and snow outside the LES
 closures, counts at `c_pd`, which makes `c_p` the coefficient of `∇T` in the
 gradient of the moist static energy that the PROPHET updrafts diffuse
-(`ᶜupdraft_diffusing_mse!`). In dry configurations (`ᶜq_water === nothing`),
+(`updraft_diffusing_mse!`). In dry configurations (`ᶜq_water === nothing`),
 `c_p = c_pd`.
 
 `c_p` is the coefficient of `∇T` in the sensible-heat part of the diffusive
@@ -976,7 +817,6 @@ end
     TD.Parameters.cp_d(thermo_params)
 
 """
-    add_sensible_heat_diffusionᵥ!(ᶜρe_totₜ, ᶠw, ᶜT, ᶜq_water, p, ᶜscratch)
     add_sensible_heat_diffusionᵥ!(
         ᶜρe_totₜ, ᶠw, ᶜT, ᶜq_water, thermo_params, ᶜΦ, ᶜscratch = nothing,
     )
@@ -1024,16 +864,6 @@ temperature gradient in a moist-adiabatic layer.
     @. ᶜρe_totₜ -= ᶜdiffdivᵥ(-(ᶠw * ᶠgradᵥ(ᶜΦ)))
     return nothing
 end
-add_sensible_heat_diffusionᵥ!(ᶜρe_totₜ, ᶠw, ᶜT, ᶜq_water, p, ᶜscratch) =
-    add_sensible_heat_diffusionᵥ!(
-        ᶜρe_totₜ,
-        ᶠw,
-        ᶜT,
-        ᶜq_water,
-        CAP.thermodynamics_params(p.params),
-        p.core.ᶜΦ,
-        ᶜscratch,
-    )
 
 """
     add_sensible_heat_diffusionₕ!(ᶜρe_totₜ, ᶜw, ᶜT, ᶜq_water, p, ᶜscratch)
@@ -1235,7 +1065,7 @@ of `phase` (`TD.Liquid()` or `TD.Ice()`) to the diffusing conserved variables,
 
 `C = Φ(λ_eq / σ_S)` is the cloudy fraction of the equilibrium condensate
 `max(0, λ_eq + S′)`, `S′ ~ N(0, σ_S²)`, that the 1M node rule relaxes toward
-(`Microphysics1MEvaluator`), with the multiplier `λ_eq` and width `σ_S` of
+(`_sgs_cell_step_1m`), with the multiplier `λ_eq` and width `σ_S` of
 `ᶜsgs_moments` (`_compute_sgs_moments`). With the untruncated Gaussian target
 (`sgs_displacement_truncation = Inf`, no curvature),
 `λ_eq = μ_S = q_t - q_sat(T, ρ)` and `C` is the derivative of `E[max(0, S)]`
@@ -1276,6 +1106,7 @@ width, `C → 0` makes the sensitivities vanish smoothly in clear air.
         normal_cdf(FT(λ_eq) / σ_S),
         FT(λ_eq > zero(λ_eq)),
     )
+    C <= zero(FT) && return (zero(FT), zero(FT))
     cp = TD.cp_m(thermo_params, q_tot, q_liq, q_ice)
     ∂q_sat_∂T = TD.∂q_vap_sat_∂T(thermo_params, T, ρ)
     L = TD.latent_heat_mixed(
@@ -1734,49 +1565,16 @@ function add_moisture_diffusionₕ!(
 end
 
 """
-    add_scalar_diffusionᵥ!(Yₜ, Y, p, ᶠρK, ᶜscratch, ᶜscratch_2; precipitation = false)
-
-Add the vertical diffusion of every grid-mean scalar with the face coefficient
-`ᶠρK` to `Yₜ`; return `nothing`. This is the scalar part shared by the
-grid-mean second-order closures: the sensible-heat and geopotential flux
-(`add_sensible_heat_diffusionᵥ!`) in every configuration, the water and its
-enthalpy (`add_moisture_diffusionᵥ!`) in moist ones, and each passive
-grid-scale tracer down its own gradient. `precipitation` selects whether rain,
-snow, and rain number diffuse (`ᶜdiffusing_water_phases`).
-"""
-function add_scalar_diffusionᵥ!(
-    Yₜ,
-    Y,
-    p,
-    ᶠρK,
-    ᶜscratch,
-    ᶜscratch_2;
-    precipitation = false,
-)
-    (; ᶜT) = p.precomputed
-    ᶜρ = Y.c.ρ
-    add_sensible_heat_diffusionᵥ!(
-        Yₜ.c.ρe_tot,
-        ᶠρK,
-        ᶜT,
-        ᶜdiffusing_water_phases(Y, p; precipitation),
-        p,
-        ᶜscratch,
-    )
-    add_moisture_diffusionᵥ!(Yₜ, Y, p, ᶠρK, ᶜscratch, ᶜscratch_2; precipitation)
-    foreach_gs_tracer(Yₜ, Y) do ᶜρχₜ, ᶜρχ, ρχ_name
-        ρχ_name in microphysics_tracer_names(Y) && return
-        @. ᶜρχₜ -= ᶜdiffdivᵥ(-(ᶠρK * ᶠgradᵥ(specific(ᶜρχ, ᶜρ))))
-    end
-    return nothing
-end
-
-"""
     add_scalar_diffusionₕ!(Yₜ, Y, p, ᶜρD, ᶜscratch, ᶜscratch_2; precipitation = false)
     add_scalar_diffusionₕ!(ᶜYₜ, ᶜY, ᶜρD, ᶜT, ᶜΦ, ᶜq_water, thermo_params, ρχ_names)
 
-Horizontal counterpart of `add_scalar_diffusionᵥ!`, with the center coefficient
-`ᶜρD` and the weak divergence `wdivₕ`.
+Add the horizontal diffusion of every grid-mean scalar with the center
+coefficient `ᶜρD` and the weak divergence `wdivₕ` to `Yₜ`; return `nothing`.
+This covers the sensible-heat and geopotential flux
+(`add_sensible_heat_diffusionₕ!`) in every configuration, water and its enthalpy
+(`add_moisture_diffusionₕ!`) in moist ones, and each passive grid-scale tracer
+down its own gradient. `precipitation` selects whether rain, snow, and rain
+number diffuse (`ᶜdiffusing_water_phases`).
 
 The second form adds the same tendencies in a fused slab loop, to the slab `ᶜYₜ`
 of `Yₜ.c` from the slab `ᶜY` of `Y.c`, with `ᶜq_water` the slab of
@@ -2013,7 +1811,8 @@ Return the TKE dissipation coefficient `c_d = c_m c_b / Ri_c`.
 This derived closure coefficient combines the eddy-viscosity coefficient `c_m`
 (`tke_ed_coeff`), the static-stability coefficient `c_b`
 (`static_stab_coeff`), and the critical gradient Richardson number `Ri_c`
-(`Ri_crit`), all dimensionless. Used by `tke_dissipation`.
+(`Ri_crit`), all dimensionless. Used by the TKE dissipation in
+`step_prognostic_tke!`.
 
 # Extended help
 

@@ -663,15 +663,9 @@ accessors generated at the bottom of this module, e.g.
     activation, and the aerosol-ML coefficients.
   - `microphysics_0m_params`: `CloudMicrophysics` 0-moment parameters, or
     `nothing`.
-  - `microphysics_1m_params`: Full 1-moment process set used by CM BMT bulk;
-    `cloud_liquid_formation` and `cloud_ice_formation` are nulled when
-    `implicit_microphysics: true`. `nothing` outside 1M configurations.
-  - `microphysics_1m_implicit_params`: 1-moment parameters with only
-    `cloud_liquid_formation`, `cloud_ice_formation`,
-    `rain_condensation_evaporation`, and `snow_deposition_sublimation`
-    enabled (everything else `nothing`), consumed by a second CM BMT call
-    to isolate the implicit condensation / sublimation tendency. `nothing`
-    outside 1M configurations.
+  - `microphysics_1m_params`: `CloudMicrophysics` 1-moment parameters with the
+    process options of the microphysics model, or `nothing` outside 1M and 2M
+    configurations.
   - `microphysics_2m_params`: `CloudMicrophysics` 2-moment warm-rain parameters,
     or `nothing`.
   - `microphysics_2mp3_params`: `CloudMicrophysics` 2-moment plus P3-ice
@@ -747,7 +741,6 @@ Base.@kwdef struct ClimaAtmosParameters{
     MPC,
     MP0M,
     MP1M,
-    MP1MI,
     MP2M,
     MP2MP3,
     SFP,
@@ -768,7 +761,6 @@ Base.@kwdef struct ClimaAtmosParameters{
     microphysics_cloud_params::MPC
     microphysics_0m_params::MP0M
     microphysics_1m_params::MP1M
-    microphysics_1m_implicit_params::MP1MI
     microphysics_2m_params::MP2M
     microphysics_2mp3_params::MP2MP3
     surface_fluxes_params::SFP
@@ -914,23 +906,10 @@ end
 """
     cloud_formation_1m_params(ps)
 
-Return whichever of the two 1M parameter sets carries CM's
-`CloudLiquidFormation` or `CloudIceFormation` (the two cond/subl process
-variants), so consumers that need either `τ_vap_to_q_lcl` or
-`τ_vap_to_q_icl` can dispatch uniformly regardless of which stage integrates
-the process. Prefers `microphysics_1m_implicit_params` when it carries at
-least one of the formations (`implicit_microphysics: true`), otherwise falls
-back to `microphysics_1m_params`.
+The 1-moment parameter set that holds the cloud formation options
+(`cloud_liquid_formation` and `cloud_ice_formation`) and their relaxation
+timescales: `microphysics_1m_params(ps)`.
 """
-function cloud_formation_1m_params(ps::ACAP)
-    imp = microphysics_1m_implicit_params(ps)
-    if !isnothing(imp) && (
-        !isnothing(imp.processes.cloud_liquid_formation) ||
-        !isnothing(imp.processes.cloud_ice_formation)
-    )
-        return imp
-    end
-    return microphysics_1m_params(ps)
-end
+cloud_formation_1m_params(ps::ACAP) = microphysics_1m_params(ps)
 
 end
