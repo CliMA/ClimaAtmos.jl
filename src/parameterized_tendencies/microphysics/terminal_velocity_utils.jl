@@ -242,7 +242,7 @@ microphysics (`sgs_placement_factor`).
 
 A fraction `β_p` of the mean specific humidity `q` of the species is confined
 to the shaft, of area fraction `a_s = max(a_p, a_floor)`, the same shaft width
-`microphysics_tendencies_1m` uses. The shaft holds `φ_in q` and the rest of the
+`_sgs_cell_step_1m` uses. The shaft holds `φ_in q` and the rest of the
 cell holds `φ_out q`, with
 
     φ_in = (1 − β_p) + β_p / a_s,    φ_out = 1 − β_p,
@@ -307,7 +307,7 @@ on_precip_shaft(
 
 Return the precipitation shaft placement for the 1-moment sedimentation
 velocities as `(; β_p, a_floor, shaft_placement)`. `shaft_placement` is `true`
-where `microphysics_tendencies_1m` places rain and snow on the shaft, that is,
+where `_sgs_cell_step_1m` places rain and snow on the shaft, that is,
 under SGS quadrature with `sgs_precip_incloud_fraction > 0`; `β_p` and
 `a_floor` are then `sgs_precip_incloud_fraction` and
 `sgs_precip_fraction_floor`, validated by `sgs_microphysics_options`.
