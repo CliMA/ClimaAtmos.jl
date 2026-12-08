@@ -1,7 +1,7 @@
 # Temporary pipeline (not for merging): the loops of `set_updraft_microphysics_tendency_cache!`
-# compared on one state of the 1M prognostic EDMF aquaplanet (perf/updraft_modes.jl), on a P100
-# and an H100 of the central queue. The pipeline is uploaded on clima, so each job sets its
-# depot from its own central build path.
+# compared on one state of the 1M prognostic EDMF aquaplanet (perf/updraft_modes.jl) on a P100
+# of the central queue, with and without multiply-add contraction. The pipeline is uploaded on
+# clima, so the job sets its depot from its own central build path.
 agents:
   queue: central
   slurm_time: 3:00:00
@@ -18,26 +18,15 @@ env:
 timeout_in_minutes: 240
 
 steps:
-  - label: ":alarm_clock: updraft microphysics loop variants: P100"
+  - label: ":alarm_clock: updraft microphysics loop variants with and without FMA contraction: P100"
     soft_fail: true
     command:
-      - &depot 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
-      - &setup "julia --project=.buildkite -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'"
+      - 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
+      - "julia --project=.buildkite -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'"
       - nvidia-smi -L
-      - &run julia --color=yes --project=.buildkite perf/updraft_modes.jl $$CONFIG --job_id updraft_modes
+      - FMA=on julia --color=yes --project=.buildkite perf/updraft_modes.jl $$CONFIG --job_id updraft_modes_on
+      - FMA=off julia --color=yes --project=.buildkite perf/updraft_modes.jl $$CONFIG --job_id updraft_modes_off
     agents:
       slurm_mem: 48GB
       slurm_cpus_per_task: 8
       slurm_gres: "gpu:p100:1"
-
-  - label: ":alarm_clock: updraft microphysics loop variants: H100"
-    soft_fail: true
-    command:
-      - *depot
-      - *setup
-      - nvidia-smi -L
-      - *run
-    agents:
-      slurm_mem: 48GB
-      slurm_cpus_per_task: 8
-      slurm_gres: "gpu:h100:1"
