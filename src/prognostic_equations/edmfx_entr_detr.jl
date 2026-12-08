@@ -260,8 +260,8 @@ function entrainment_velocity_scale(
     ᶜbuoy⁰,
     ᶜtke,
     ::PiGroupsEntrainment,
-    _ = nothing,
-    _ = nothing,
+    entr_inv_length = nothing,
+    entr_coeff = nothing,
 )
     FT = eltype(thermo_params)
 

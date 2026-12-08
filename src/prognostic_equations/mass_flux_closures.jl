@@ -450,8 +450,8 @@ For `n = n_prognostic_mass_flux_subdomains(turbconv_model)`:
     the grid-mean `enforce_grid_mean_microphysics_constraints!` while preserving
     the joint mass bounds `Σⱼ ρaʲ χʲ ≤ ρχ`.
 
-For `n = 1`, the dedicated single-draft path is dispatched directly to preserve
-bitwise invariance. No-op when `n == 0` (e.g. `EDOnlyEDMFX`). Mutates
+For `n = 1`, a single-draft method applies the bounds to that draft alone.
+No-op when `n == 0` (e.g. `EDOnlyEDMFX`). Mutates
 `Y.c.sgsʲs` and `Y.f.sgsʲs`; returns `nothing`.
 """
 function enforce_edmf_updraft_constraints!(Y, p, t, turbconv_model)
