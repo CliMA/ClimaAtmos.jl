@@ -1,0 +1,3 @@
+# Temporary (not for merging): fewer horizontal elements for perf/cap_survey.jl, whose time goes
+# to compilation, which the resolution does not change.
+h_elem: 6
