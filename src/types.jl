@@ -1028,14 +1028,18 @@ convective heating.
     Δh_frac::FT = FT(0.1) # fractional half-range for averaging: h ± Δh_frac·h
 end
 
-# The keyword constructor calls this positional constructor, which checks n_ν before calling
-# the generic one of `@params`
+# The keyword constructor calls this positional constructor, which checks n_ν, ν_min and
+# ν_max before calling the generic one of `@params`
 function BeresSourceParams{FT}(
     Q0_threshold, beres_scale_factor, σ_x, ν_min, ν_max, n_ν::Integer, args::Vararg{Any, 9},
 ) where {FT}
-    (n_ν - 1) % 4 == 0 || error(
-        "BeresSourceParams: n_ν must satisfy (n_ν - 1) % 4 == 0 " *
+    n_ν >= 5 && (n_ν - 1) % 4 == 0 || error(
+        "BeresSourceParams: n_ν must satisfy n_ν >= 5 and (n_ν - 1) % 4 == 0 " *
         "(i.e. n_ν ∈ {5, 9, 13, ...}) for composite Boole's rule, got n_ν = $n_ν",
+    )
+    zero(FT) <= FT(ν_min) < FT(ν_max) || error(
+        "BeresSourceParams: frequencies must satisfy 0 <= ν_min < ν_max, " *
+        "got ν_min = $ν_min, ν_max = $ν_max",
     )
     return invoke(
         BeresSourceParams{FT},

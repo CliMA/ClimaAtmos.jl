@@ -207,11 +207,9 @@ function build_state(
     ᶜρ_t = Fields.Field(FT, center_space)
 
     scratch = (;
-        ᶜtemp_scalar = similar(ᶜρ_t),      # ᶜρ_p1
-        ᶜtemp_scalar_2 = similar(ᶜρ_t),    # ᶜz_p1
-        ᶜtemp_scalar_3 = similar(ᶜρ_t),    # ᶜu_p1
-        ᶜtemp_scalar_4 = similar(ᶜρ_t),    # ᶜv_p1
-        ᶜtemp_scalar_5 = similar(ᶜρ_t),    # ᶜbf_p1
+        ᶜtemp_scalar = similar(ᶜρ_t),      # ᶜω_r
+        ᶜtemp_scalar_2 = similar(ᶜρ_t),    # ᶜfac_ad99
+        ᶜtemp_scalar_3 = similar(ᶜρ_t),    # ᶜfac_beres
         ᶜtemp_scalar_6 = similar(ᶜρ_t),    # ᶜlayer_ratio
         temp_field_level = similar(gwc.damp_level), # gw_deposit_scale
     )

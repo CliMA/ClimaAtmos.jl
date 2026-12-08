@@ -3,6 +3,16 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-🚀performance] Optimize non-orographic gravity wave (AD99/Beres) GPU
+  kernels by inverting column sweeps to register-resident `(n, k)` loops
+  (`NOGWAD99WaveforcingSweep`, `NOGWBeresWaveforcingSweep`), replacing the
+  materialized phase-speed `NTuple` with `UniformPhaseSpeeds` on uniform grids,
+  fusing column preparation into `NOGWColumnPrepSweep`, and early-exiting
+  inactive Beres columns. `BeresSourceParams` enforces `n_ν >= 5` and
+  `0 <= ν_min < ν_max` at construction. Beres columns with no launch level
+  (`ρ_source == 0`) get zero Beres drag and keep their AD99 drag (before, `a_cover / 0`
+  gave `NaN`, and the limiter then zeroed the AD99 drag as well); other columns are
+  unchanged.
 - ![][badge-🔥behavioralΔ] The `mslp` diagnostic reduces the surface pressure to
   mean sea level with the ECMWF IFS method that gives ERA5's `msl` (Trenberth et
   al. 1993): the lowest-level temperature is extrapolated to the surface, and the
