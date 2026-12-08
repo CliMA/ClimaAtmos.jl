@@ -69,6 +69,29 @@ if get(ENV, "CONST_DIV", "0") == "1"
         $is_constant(y) ? x * Core.Intrinsics.div_float(one(y), y) : Core.Intrinsics.div_float(x, y)
     @info "Float32 division by constants as multiplication by the reciprocal"
 end
+# With FOLD_MATH=1, CUDA.jl's device overrides of one-argument Float32 and Float64 functions that
+# call libdevice (exp, log, cbrt, tanh, gamma, erf, ...) are redefined as foldable. Inference then
+# evaluates a call with constant arguments (a parameter in a type parameter, a literal) with the
+# host method of the consistent overlay when the kernel is compiled, instead of calling libdevice
+# in every evaluation. Calls with other arguments are unchanged.
+if get(ENV, "FOLD_MATH", "0") == "1"
+    const CUDA_CORE = parentmodule(CUDA.cufunction)
+    const SPECIAL_FUNCTIONS = only(m for (k, m) in Base.loaded_modules if k.name == "SpecialFunctions")
+    fold_count = 0
+    override_line = r"^@device_override (Base|SpecialFunctions)\.(\w+)\(x::(Float32|Float64)\) = ccall\(\"extern (__nv_\w+)\", llvmcall, (?:Cfloat|Cdouble), \((?:Cfloat|Cdouble),\), x\)"
+    core_dir = dirname(dirname(pathof(CUDA_CORE)))
+    for file in (joinpath(core_dir, "src", "device", "intrinsics", "math.jl"),
+            joinpath(core_dir, "ext", "SpecialFunctionsExt.jl")), line in eachline(file)
+        m = match(override_line, line)
+        isnothing(m) && continue
+        owner = m[1] == "Base" ? Base : SPECIAL_FUNCTIONS
+        (f, T, symbol) = (Symbol(m[2]), m[3] == "Float32" ? Float32 : Float64, "extern " * m[4])
+        @eval CUDA.@device_override Base.@assume_effects :foldable $owner.$f(x::$T) =
+            ccall($symbol, llvmcall, $T, ($T,), x)
+        global fold_count += 1
+    end
+    @info "Foldable device math overrides" fold_count
+end
 # With COLUMN96=1, a slice of 65 to 96 points (a column of 79 centers or 80 faces) takes a
 # 96-thread sub-block (three warps, one block) instead of a 128-thread one, whose fourth warp has
 # no points: kernels split into 96-thread sub-blocks instead of 128-thread ones, which split into
