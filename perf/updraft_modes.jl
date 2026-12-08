@@ -56,7 +56,7 @@ end
 
 reference = logged_tendencies("point_nocap", :point_nocap)
 println("tendencies of size ", size(reference), ", ", count(!iszero, reference), " nonzero")
-loops = [("$mode", (mode,)) for mode in (:point_nocap, :column_nocap, :slab_nocap,
+loops = Tuple{String, Tuple}[("$mode", (mode,)) for mode in (:point_nocap, :column_nocap, :slab_nocap,
     :point_stored, :column_stored, :slab)]
 append!(loops, [("point cap $cap", (:point_capvar, cap)) for cap in (32, 48, 64, 96, 128, 168, 255)])
 first_run = Dict(label => logged_tendencies(label, args...) for (label, args) in loops)
