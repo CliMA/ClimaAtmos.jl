@@ -425,8 +425,9 @@ NVTX.@annotate function apply_hyperdiffusion_tendency!(Yₜ, Y, p, t)
         let (; ᶜ∇²uʲs, ᶜ∇²Tʲs, ᶜ∇²q_tot_effʲs) = p.hyperdiff,
             ᶜcpʲs = p.hyperdiff.ᶜscratchʲs, ᶜh_eff_minus_h_dʲs = p.hyperdiff.ᶜscratch_2ʲs
 
+            is_3d = point_type <: Geometry.Abstract3DPoint
             foreach_draft(turbconv_model) do val_j
-                if point_type <: Geometry.Abstract3DPoint
+                if is_3d
                     # Only the C3 component of ∇⁴uⱼ contributes to Yₜ.f.u₃ⱼ, so drop the
                     # grad-div term (its C3 is zero).
                     ᶜ∇²uʲ = _draft_field(ᶜ∇²uʲs, val_j)

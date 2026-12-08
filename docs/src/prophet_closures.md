@@ -970,7 +970,7 @@ F_{\mathrm{sfc}} \le \alpha \,
 
 For ``M`` drafts, ``F_{\mathrm{sfc}}`` is partitioned across drafts as
 ``F_{\mathrm{sfc}}^j = f^j F_{\mathrm{sfc}}`` (``\sum_j f^j = 1``): for
-``M = 2``, ``f^1 =`` `EDMF_root_partition_fraction` (default `0`) and
+``M = 2``, ``f^1 =`` `EDMF_root_partition_fraction` (default `1/2`) and
 ``f^2 = 1 - f^1``; for ``M = 1`` or ``M \ge 3``, ``f^j = 1 / M``.
 
 **Scalars.** Surface forcing on the draft scalars is a *flux* condition, not a

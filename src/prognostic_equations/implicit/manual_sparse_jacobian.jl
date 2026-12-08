@@ -2155,9 +2155,7 @@ function update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
     thermo_params = CAP.thermodynamics_params(p.params)
     zero_FT = zero(FT)
     one_FT = one(FT)
-    ε_area =
-        turbconv_model isa PrognosticEDMFX{1} ? eps(FT) :
-        max(one_FT - CAP.max_area(CAP.turbconv_params(p.params)), eps(FT))
+    ε_area = eps(FT)
 
     # The upwinding of every draft scalar
     (; ᶠupwind_matrix, ᶠset_upwind_matrix_bcs) =
@@ -3400,7 +3398,7 @@ function update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
                 )
                 ᶜquad_base = @. ᶜentr_vel_scaleʲ + ᶜa⁰ * ᶜdrag_coeff
                 ᶠu₃_other = _other_drafts_u₃_env(
-                    ᶜsgsʲs, ᶠsgsʲs, ᶜρ, vj, a_max, turbconv_model,
+                    ᶜsgsʲs, ᶠsgsʲs, ᶜρʲs_col, ᶜa⁰, vj, turbconv_model,
                 )
                 ᶠγʲ = @. ᶠinterp(ᶜγʲ)
                 ᶠu₃_rel = @. ᶠγʲ * ᶠu₃_data - ᶠu₃_other
@@ -3524,8 +3522,9 @@ function update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
             ᶜentr_minus_detr = @. min(ᶜentr_minus_detr, zero_FT) -
                ᶜgross_gain / max(ᶜρʲ * a_min, ᶜρʲ * (one_FT + a_max) / two_FT - ᶜρaʲ)
             # Derivative of the bounds-restoring tendency: 1 s⁻¹ when ρa is
-            # outside [0, ρʲ·a_max] (or outside the joint Σ aʲ ≤ a_max,
-            # Σ ρaʲ ≤ ρ·a_max bound for n ≥ 2).
+            # outside [0, ρʲ·a_max]; for n ≥ 2, the derivative of the draft's
+            # share of the excess over the joint Σ aʲ ≤ a_max, Σ ρaʲ ≤ ρ·a_max
+            # bound.
             if turbconv_model isa PrognosticEDMFX{1}
                 ᶜentr_minus_detr = @. ᶜentr_minus_detr -
                    ∂ρa_bounds_restoring_rate_∂ρa(ᶜρaʲ, ᶜρʲ, a_max)

@@ -108,6 +108,26 @@ target, where with 1 it moves `ρa` by the target's excess divided by
 @inline ∂ρa_bounds_restoring_rate_∂ρa(ρa, ρʲ, a_max) =
     ifelse(ρa <= 0, one(ρa), zero(ρa)) + ifelse(ρa >= ρʲ * a_max, one(ρa), zero(ρa))
 
+"""
+    _ρa_joint_bounds_restoring_rate(ρaʲ, ρʲ, a_tot, ρa_tot, ρ, a_max)
+    _∂ρa_joint_bounds_restoring_rate_∂ρa(ρaʲ, ρʲ, a_tot, ρa_tot, ρ, a_max)
+
+The bounds-restoring term of draft `j` with several drafts, which relaxes the
+draft area into the joint bounds `Σₖ aᵏ ≤ a_max` and `Σₖ ρaᵏ ≤ ρ a_max`:
+`min(ρaʲ, 0) + max(ρaʲ, 0) e`, where `e = max(e_a, e_m)` is the larger of the
+excess fractions `e_a = max(a_tot - a_max, 0) / a_tot` and
+`e_m = max(ρa_tot - ρ a_max, 0) / ρa_tot` of the totals `a_tot` and `ρa_tot` of
+the non-negative draft areas and masses. Each draft above the bound thus gives
+up its share of the excess.
+
+The derivative is that of the term of draft `j` with respect to its own `ρaʲ`
+(the Jacobian block is diagonal in the drafts): 1 where `ρaʲ ≤ 0` and, where
+`ρaʲ > 0` and a bound is reached, `e_a + (aʲ / a_tot) (a_max / a_tot)` or
+`e_m + (ρaʲ / ρa_tot) (ρ a_max / ρa_tot)` for the active bound, the larger of
+the two where both are. On a bound, it is the draft's share `aʲ / a_tot` (or
+`ρaʲ / ρa_tot`), nonzero for the same reason as the derivative of
+`ρa_bounds_restoring_rate`; with one draft, it is 1 on and beyond the bound.
+"""
 @inline function _ρa_joint_bounds_restoring_rate(ρaʲ, ρʲ, a_tot, ρa_tot, ρ, a_max)
     FT = typeof(ρaʲ)
     zero_FT = zero(FT)
@@ -128,13 +148,24 @@ end
     FT = typeof(ρaʲ)
     zero_FT = zero(FT)
     one_FT = one(FT)
-    return ifelse(ρaʲ <= zero_FT, one_FT, zero_FT) +
-           ifelse(
-        (ρaʲ > zero_FT) &
-        ((a_tot >= a_max) | (ρa_tot >= max(ρ, zero_FT) * a_max)),
-        one_FT,
+    ρa_pos = max(ρaʲ, zero_FT)
+    ρa_max = max(ρ, zero_FT) * a_max
+    a_tot_safe = max(a_tot, floatmin(FT))
+    ρa_tot_safe = max(ρa_tot, floatmin(FT))
+    ex_a = max(a_tot - a_max, zero_FT) / a_tot_safe
+    ex_m = max(ρa_tot - ρa_max, zero_FT) / ρa_tot_safe
+    ∂_a = ifelse(
+        a_tot >= a_max,
+        ex_a + draft_area(ρa_pos, ρʲ) / a_tot_safe * a_max / a_tot_safe,
         zero_FT,
     )
+    ∂_m = ifelse(
+        ρa_tot >= ρa_max,
+        ex_m + ρa_pos / ρa_tot_safe * ρa_max / ρa_tot_safe,
+        zero_FT,
+    )
+    ∂_excess = ifelse(ex_a > ex_m, ∂_a, ifelse(ex_m > ex_a, ∂_m, max(∂_a, ∂_m)))
+    return ifelse(ρaʲ <= zero_FT, one_FT, ifelse(ρaʲ > zero_FT, ∂_excess, zero_FT))
 end
 
 """
@@ -153,9 +184,12 @@ returns `nothing`.
 """
 sgs_u₃_implicit_tendency!(Yₜ, Y, p, t, _) = nothing
 
+# The sum over the drafts k ≠ j of `ᶠinterp(max(aᵏ, 0)) u₃ᵏ`, as a lazy face
+# field (zero with one draft).
 @inline _other_drafts_u₃_num(
     ᶜsgsʲs,
     ᶠsgsʲs,
+    ᶜρʲs,
     zero_FT,
     ::Val{J},
     ::StaticOneTo{1},
@@ -163,46 +197,60 @@ sgs_u₃_implicit_tendency!(Yₜ, Y, p, t, _) = nothing
     J == 1 ? (@inline @. lazy(zero_FT * ᶠsgsʲs.:(1).u₃.components.data.:1)) :
     (
         @inline @. lazy(
-        ᶠinterp(max(zero_FT, ᶜsgsʲs.:(1).ρa)) * ᶠsgsʲs.:(1).u₃.components.data.:1,
+        ᶠinterp(max(zero_FT, draft_area(ᶜsgsʲs.:(1).ρa, ᶜρʲs.:(1)))) *
+        ᶠsgsʲs.:(1).u₃.components.data.:1,
     )
     )
 
 @inline function _other_drafts_u₃_num(
     ᶜsgsʲs,
     ᶠsgsʲs,
+    ᶜρʲs,
     zero_FT,
     ::Val{J},
     ::StaticOneTo{K},
 ) where {J, K}
     if K == J
-        return _other_drafts_u₃_num(ᶜsgsʲs, ᶠsgsʲs, zero_FT, Val(J), StaticOneTo(K - 1))
+        return _other_drafts_u₃_num(
+            ᶜsgsʲs, ᶠsgsʲs, ᶜρʲs, zero_FT, Val(J), StaticOneTo(K - 1),
+        )
     end
     term = @inline @. lazy(
-        ᶠinterp(max(zero_FT, ᶜsgsʲs.:($$K).ρa)) * ᶠsgsʲs.:($$K).u₃.components.data.:1,
+        ᶠinterp(max(zero_FT, draft_area(ᶜsgsʲs.:($$K).ρa, ᶜρʲs.:($$K)))) *
+        ᶠsgsʲs.:($$K).u₃.components.data.:1,
     )
     if K == 2 && J == 1
         return term
     end
-    prev = _other_drafts_u₃_num(ᶜsgsʲs, ᶠsgsʲs, zero_FT, Val(J), StaticOneTo(K - 1))
+    prev = _other_drafts_u₃_num(
+        ᶜsgsʲs, ᶠsgsʲs, ᶜρʲs, zero_FT, Val(J), StaticOneTo(K - 1),
+    )
     return @inline @. lazy(prev + term)
 end
 
+"""
+    _other_drafts_u₃_env(ᶜsgsʲs, ᶠsgsʲs, ᶜρʲs, ᶜa⁰, val_j, turbconv_model)
+
+The part of the environment velocity from the drafts other than `j`,
+`-Σₖ≠ⱼ aᵏ u₃ᵏ / a⁰` with the grid-mean velocity taken as zero, on faces, with
+`ᶜa⁰` the clamped environment area. With the factor
+`_draft_rel_vel_factor` `(a⁰ + aʲ) / a⁰` of draft `j`'s own velocity, the
+relative velocity `γʲ u₃ʲ - ᶠu₃_other` is `u₃ʲ - u₃⁰` with the area-weighted
+environment velocity `u₃⁰ = -Σₖ aᵏ u₃ᵏ / a⁰`. Zero with one draft.
+"""
 @inline function _other_drafts_u₃_env(
     ᶜsgsʲs,
     ᶠsgsʲs,
-    ᶜρ,
+    ᶜρʲs,
+    ᶜa⁰,
     ::Val{J},
-    a_max,
     turbconv_model::PrognosticEDMFX{N},
 ) where {J, N}
-    FT = eltype(ᶜρ)
+    FT = eltype(ᶜa⁰)
     zero_FT = zero(FT)
-    eps_FT = eps(FT)
-    one_minus_a_max = max(one(a_max) - a_max, eps_FT)
     N == 1 && return zero_FT
-    ᶠnum = _other_drafts_u₃_num(ᶜsgsʲs, ᶠsgsʲs, zero_FT, Val(J), StaticOneTo(N))
-    ᶜρa0 = @inline @. lazy(ρa⁰(ᶜρ, ᶜsgsʲs, turbconv_model))
-    return @. -(ᶠnum) / max(ᶠinterp(ᶜρa0), one_minus_a_max * max(ᶠinterp(ᶜρ), eps_FT))
+    ᶠnum = _other_drafts_u₃_num(ᶜsgsʲs, ᶠsgsʲs, ᶜρʲs, zero_FT, Val(J), StaticOneTo(N))
+    return @. -(ᶠnum) / ᶠinterp(ᶜa⁰)
 end
 
 @inline function _draft_rel_vel_factor(aʲ, a⁰, a⁰_inv, ::PrognosticEDMFX{N}) where {N}
@@ -340,7 +388,7 @@ function sgs_u₃_implicit_tendency!(
                 )
                 ᶜquad_base = @. ᶜentr_vel_scaleʲ + ᶜa⁰ * ᶜdrag_coeff
                 ᶠu₃_other = _other_drafts_u₃_env(
-                    ᶜsgsʲs, ᶠsgsʲs, ᶜρ, val_j, a_max, turbconv_model,
+                    ᶜsgsʲs, ᶠsgsʲs, ᶜρʲs, ᶜa⁰, val_j, turbconv_model,
                 )
                 ᶠu₃_rel = @. ᶠinterp(ᶜγʲ) * ᶠu₃_data - ᶠu₃_other
                 @. (

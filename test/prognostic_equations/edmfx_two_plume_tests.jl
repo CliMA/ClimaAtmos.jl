@@ -98,7 +98,7 @@ end
     p_default = CA.ClimaAtmosParameters(FT)
     tcp_default = CAP.turbconv_params(p_default)
     @test isbitstype(typeof(tcp_default))
-    @test CAP.EDMF_root_partition_fraction(tcp_default) === FT(0)
+    @test CAP.EDMF_root_partition_fraction(tcp_default) === FT(0.5)
     @test CAP.draft_param(CAP.pressure_normalmode_drag_coeff(tcp_default), 1) ===
           CAP.pressure_normalmode_drag_coeff(tcp_default)
     for acc in (
@@ -457,6 +457,21 @@ end
         ForwardDiff.Dual(1.0, 0.0),
         0.9,
     ) isa ForwardDiff.Dual
+    # The Jacobian derivative is the derivative of the term of draft j with
+    # respect to its own ρaʲ, the totals including ρaʲ, beyond either bound and
+    # inside both.
+    for (ρaʲ, ρʲ, a_other, ρa_other, ρ) in (
+        (0.3, 1.1, 0.4, 0.45, 1.0),   # area bound active
+        (0.3, 0.8, 0.4, 0.45, 1.0),   # mass bound active
+        (0.05, 1.0, 0.1, 0.1, 1.0),   # inside both bounds
+    )
+        rate(x) = CA._ρa_joint_bounds_restoring_rate(
+            x, ρʲ, a_other + x / ρʲ, ρa_other + x, ρ, 0.5,
+        )
+        @test CA._∂ρa_joint_bounds_restoring_rate_∂ρa(
+            ρaʲ, ρʲ, a_other + ρaʲ / ρʲ, ρa_other + ρaʲ, ρ, 0.5,
+        ) ≈ ForwardDiff.derivative(rate, ρaʲ)
+    end
 
     # 2. Exact bitwise n = 1 parity against the single-draft clamping algorithm
     sim_n1, _ = _build_two_plume_sim(; n_updrafts = 1)

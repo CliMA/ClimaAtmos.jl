@@ -326,7 +326,7 @@ NVTX.@annotate function predict_sgs_u₃!(Y, p, dtγ)
                     ) * ᶠinv_2a
             else
                 ᶠu₃_other = _other_drafts_u₃_env(
-                    ᶜsgsʲs, ᶠsgsʲs, ᶜρ, val_j, a_max, turbconv_model,
+                    ᶜsgsʲs, ᶠsgsʲs, ᶜρʲs, ᶜa⁰, val_j, turbconv_model,
                 )
                 @. ᶠC =
                     2 *

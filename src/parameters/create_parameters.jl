@@ -678,8 +678,9 @@ function TurbulenceConvectionParameters(
     provisional_defaults = (;
         # Fraction f ∈ [0, 1] of the surface mass flux of PrognosticEDMFX{2}
         # that the first updraft receives: F_sfc,1 = f F_sfc_tot and
-        # F_sfc,2 = (1 - f) F_sfc_tot.
-        EDMF_root_partition_fraction = FT(0),
+        # F_sfc,2 = (1 - f) F_sfc_tot; 1/2 gives the equal shares that more
+        # updrafts receive.
+        EDMF_root_partition_fraction = FT(0.5),
         edmfx_updraft_kh_diffusion_factor = FT(1),
         # Tail entrainment (`tail_entrainment_increments`): the dynamical
         # entrainment draws the upper half, in moist static energy, of the

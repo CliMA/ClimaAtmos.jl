@@ -415,9 +415,7 @@ function edmfx_sgs_vertical_advection_tendency!(
     FT = eltype(p.params)
     one_FT = one(FT)
     zero_FT = zero(FT)
-    ε_area =
-        turbconv_model isa PrognosticEDMFX{1} ? eps(FT) :
-        max(one_FT - CAP.max_area(CAP.turbconv_params(p.params)), eps(FT))
+    ε_area = eps(FT)
     thp = CAP.thermodynamics_params(p.params)
     χ_names = sgs_tracer_names(Y)
     water_names = sedimenting_sgs_tracer_names(Y)
@@ -895,9 +893,7 @@ end
 function foreach_updraft_sedimentation(f, Y, p, val_j::Val{J}) where {J}
     FT = eltype(p.params)
     turbconv_model = p.atmos.turbconv_model
-    ε_area =
-        turbconv_model isa PrognosticEDMFX{1} ? eps(FT) :
-        max(one(FT) - CAP.max_area(CAP.turbconv_params(p.params)), eps(FT))
+    ε_area = eps(FT)
     zero_FT = zero(FT)
     (; ᶜρʲs) = p.precomputed
     n = n_mass_flux_subdomains(turbconv_model)
@@ -994,9 +990,7 @@ function updraft_sedimentation_rate!(ᶜr, Y, p, val_j::Val{J}, dtγ) where {J}
     (; ᶜtemp_scalar, ᶜtemp_scalar_2, ᶜtemp_scalar_3, ᶜtemp_scalar_4) = p.scratch
     FT = eltype(p.params)
     turbconv_model = p.atmos.turbconv_model
-    ε_area =
-        turbconv_model isa PrognosticEDMFX{1} ? eps(FT) :
-        max(one(FT) - CAP.max_area(CAP.turbconv_params(p.params)), eps(FT))
+    ε_area = eps(FT)
     consts = (one(FT), zero(FT), ε_area, FT(dtγ), turbconv_model)
     coefficients = ((ᶜtemp_scalar, ᶜtemp_scalar_2), (ᶜtemp_scalar_3, ᶜtemp_scalar_4))
     ᶜw_maxes = (p.scratch.ᶜtemp_scalar_6, Fields.Field(p.scratch.temp_data, axes(Y.c)))

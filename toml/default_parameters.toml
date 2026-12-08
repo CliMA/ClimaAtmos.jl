@@ -37,7 +37,7 @@ value = 0.7
 type = "float"
 
 [EDMF_root_partition_fraction]
-value = 0.0
+value = 0.5
 type = "float"
 
 [entr_inv_tau]

@@ -209,7 +209,7 @@ any scalar among the five) when any of them is set as a vector or tuple, which
   - `EDMF_root_partition_fraction`: Fraction `f ∈ [0, 1]` of the surface mass
     flux of two prognostic updrafts that the first one receives, the second
     receiving `1 - f`; with more updrafts, each receives an equal share, and
-    with one updraft it is unused (`0` by default) [-].
+    with one updraft it is unused (`1/2` by default) [-].
   - `edmfx_updraft_kh_diffusion_factor`: Multiplier `f_j` on the environmental
     eddy diffusivity `K_h` (and `K_h_h`) applied to updraft vertical and
     horizontal scalar diffusion (`1` by default) [-].
