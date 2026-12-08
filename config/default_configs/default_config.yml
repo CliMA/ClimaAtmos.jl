@@ -364,11 +364,8 @@ vapor_relaxation:
 viscous_sponge:
   help: "Viscous sponge [`true`, `false` (default)]"
   value: false
-tracer_upwinding:
-  help: "Upwinding mode for passive tracers; prognostic `ρtke` uses implicit `first_order` upwind, and the sedimenting microphysics species follow `energy_humidity_upwinding` [`none`, `first_order`, `third_order`, `vanleer_limiter` (default)]"
-  value: vanleer_limiter
-energy_humidity_upwinding:
-  help: "Upwinding mode for energy, total water, and (with non-equilibrium microphysics) the sedimenting microphysics species [`none`, `first_order`, `third_order`, `vanleer_limiter` (default)], applied in the Newton residual. The Jacobian keeps these transports central, so `n` Newton iterations give a truncated backward-Euler series: with `first_order` and the default 2 iterations, the stage is stable and positive for grid-mean Courant numbers `dtγ·|w|/Δz ≤ 1/2`, and positivity degrades roughly as `1/n` with more iterations. `third_order` is linear and unlimited (not positive or monotone on sharp fronts); `none` is central (neither positive nor monotone)."
+grid_mean_upwinding:
+  help: "Upwinding mode for the vertical advection of the grid-mean scalars [`none`, `first_order`, `third_order`, `vanleer_limiter` (default)]: energy, total water, and (with non-equilibrium microphysics) the sedimenting microphysics species, applied in the Newton residual, and the passive tracers, advected explicitly; prognostic `ρtke` uses implicit `first_order` upwind. The Jacobian keeps these transports central, so `n` Newton iterations give a truncated backward-Euler series: with `first_order` and the default 2 iterations, the stage is stable and positive for grid-mean Courant numbers `dtγ·|w|/Δz ≤ 1/2`, and positivity degrades roughly as `1/n` with more iterations. `third_order` is linear and unlimited (not positive or monotone on sharp fronts); `none` is central (neither positive nor monotone)."
   value: vanleer_limiter
 orographic_gravity_wave:
   help: "Orographic drag on horizontal mean flow [`nothing` (default), `gfdl_restart`, `raw_topo` (load preprocessed artifact), `raw_topo_online` (run preprocessing at initialization)]"
@@ -520,15 +517,9 @@ edmfx_entr_model:
 edmfx_detr_model:
   help: "Eddy-diffusivity mass-flux detrainment closure. Only consulted by `prognostic_edmfx`. This is a placeholder for new detrainment models. For now only supports `Generalized`. [`Generalized` (default)]"
   value: "Generalized"
-edmfx_mse_humidity_upwinding:
-  help: "Eddy-diffusivity mass-flux upwinding mode for updraft moist static energy, total water, and condensate masses and numbers [`none`, `first_order` (default)]. Only `first_order` keeps the updraft condensates and number concentrations nonnegative."
+edmfx_upwinding:
+  help: "Eddy-diffusivity mass-flux upwinding mode for the vertical advection of every updraft scalar and for the updraft values in the subgrid-scale mass flux onto the grid mean [`none`, `first_order` (default)]. Only `first_order` keeps the updraft condensates and number concentrations nonnegative."
   value: first_order
-edmfx_tracer_upwinding:
-  help: "Eddy-diffusivity mass-flux upwinding mode for passive updraft tracers; updraft water species follow `edmfx_mse_humidity_upwinding` [`none`, `first_order` (default)]"
-  value: first_order
-edmfx_sgsflux_upwinding:
-  help: "Eddy-diffusivity mass-flux subgrid-scale mass flux upwinding mode [`none` (default), `first_order`, `third_order`]"
-  value: none
 edmfx_sgs_mass_flux:
   help: "If set to true, it switches on the eddy-diffusivity mass-flux subgrid-scale mass flux.  [`true`, `false` (default)]"
   value: false

@@ -9,10 +9,92 @@ main
   materialized phase-speed `NTuple` with `UniformPhaseSpeeds` on uniform grids,
   fusing column preparation into `NOGWColumnPrepSweep`, and early-exiting
   inactive Beres columns. `BeresSourceParams` enforces `n_ν >= 5` and
-  `0 <= ν_min < ν_max` at construction. On inactive Beres columns with no launch
-  level (`ρ_source == 0`), the early exit yields zero Beres drag and leaves AD99
-  drag intact in that column (avoiding `a_cover / 0` `NaN` limiting); finite
-  active columns are unchanged.
+  `0 <= ν_min < ν_max` at construction. Beres columns with no launch level
+  (`ρ_source == 0`) get zero Beres drag and keep their AD99 drag (before, `a_cover / 0`
+  gave `NaN`, and the limiter then zeroed the AD99 drag as well); other columns are
+  unchanged.
+- ![][badge-🔥behavioralΔ] The `mslp` diagnostic reduces the surface pressure to
+  mean sea level with the ECMWF IFS method that gives ERA5's `msl` (Trenberth et
+  al. 1993): the lowest-level temperature is extrapolated to the surface, and the
+  air column below the surface is limited to 290.5 K over warm terrain and raised
+  toward 255 K over cold terrain, with the dry gas constant. It reduced from the
+  lowest model level with a fixed 6.5 K/km lapse rate, which, compared with the
+  IFS method, overestimated `mslp` by up to ~30 hPa over cold high terrain
+  (Antarctica, Greenland) and underestimated it by up to ~20 hPa over warm high
+  terrain (Tibet in summer). Ocean points (zero surface altitude) are unchanged
+  up to the hydrostatic half cell below the lowest level. `mslp` is now also
+  available for dry models, and its standard name is
+  `air_pressure_at_mean_sea_level`.
+- ![][badge-🚀performance] ![][badge-💥breaking] The parameter structs, and the
+  model structs with float parameters (e.g., hyperdiffusion, sponges, and
+  topography), are defined with `ClimaParams.@params`. In the default "type"
+  mode of ClimaParams, they are singletons that hold their values in a type
+  parameter, so GPU kernels do not allocate any registers or parameter memory
+  for them. Read parameter values with `getproperty`, since `getfield` returns
+  `nothing` in "type" mode. Workflows that construct many parameter sets should
+  set the `CLIMA_PARAMS_MODE` preference of ClimaParams to `"bits"`, which keeps
+  parameter values in struct fields and avoids recompilation for every new set
+  of values. The keyword constructor
+  `PrognosticEDMFX(; n_updrafts, prognostic_tke, area_fraction)`, which conflicts
+  with the keyword constructor that `@params` defines, is removed; use
+  `PrognosticEDMFX{n_updrafts, prognostic_tke}(area_fraction)` instead.
+
+- ![][badge-💥breaking] The vertical upwinding options are reduced to two:
+  `grid_mean_upwinding` (default `vanleer_limiter`) replaces
+  `energy_humidity_upwinding` and `tracer_upwinding`, and `edmfx_upwinding`
+  (default `first_order`) replaces `edmfx_mse_humidity_upwinding`,
+  `edmfx_tracer_upwinding`, and `edmfx_sgsflux_upwinding`. The draft values in
+  the SGS mass flux onto the grid mean now take the reconstruction of the draft
+  advection, so the draft content changes by the flux the grid mean receives,
+  and `third_order` is no longer accepted for them. Results change only for
+  configurations that set the merged options differently:
+  `prognostic_edmfx_rico_column_2M` now advects its passive tracers with
+  `vanleer_limiter` instead of `first_order`.
+- ![][badge-🐛bugfix] The PROPHET SGS mass flux onto the grid mean is the
+  transport by the subdomains minus the resolved transport of the grid-mean
+  advection, `Σⱼ ρ̂aʲ u³ʲ (χ̂ʲ - χ̂⁰) + ρ̂ u³ (χ̂⁰ - χ̂)`, with `ρ̂aʲ u³ʲ` the mass
+  flux of the draft continuity equation, so that the grid-mean advection plus the SGS flux is
+  exactly the sum of the draft and environment fluxes and a scalar carried by
+  the drafts alone stays out of the environment. The draft values are
+  reconstructed with `edmfx_upwinding` and the draft velocity, and the
+  environment and grid-mean values with `grid_mean_upwinding` and the
+  environment and grid-mean velocities. It replaced per-subdomain transport of `aᵏ (χᵏ - χ)` by
+  `u³ᵏ - u³`, which with `first_order` upwinding made the grid-mean tracer
+  overshoot and the environment tracer negative in
+  `prognostic_edmfx_adv_test_column`. The Jacobian blocks of the flux are
+  linearized with the draft taken as upward and the environment and grid-mean
+  values upwinded with their own velocities (first-order unless the scheme is
+  `none`), so that, as in the residual, the resolved-flux terms cancel where
+  the drafts vanish. The draft values use `first_order` by default, instead
+  of the central reconstruction of the former SGS-flux default. Results
+  change for every configuration with `edmfx_sgs_mass_flux: true`.
+- ![][badge-🐛bugfix] The PROPHET draft scalars are advected vertically by the
+  draft mass flux, `(-∂(F χ̂) + χ ∂F) / ρaʲ` with `F` the upwind `ρaʲ` flux,
+  blended into the velocity form where the draft is thin with the weight of
+  `specific`, instead of in the velocity form alone. The draft content then
+  changes by the flux the grid mean receives from the SGS mass flux, so draft
+  scalar content is no longer lost to the environment at draft fronts. The
+  mass flux upwinds the upward part of the draft velocity and the non-negative
+  part of `ρaʲ`, so that a Newton iterate with a negative draft velocity or mass
+  does not carry draft scalar into a nearly empty cell with its weight
+  `1 / ρaʲ`. The draft continuity equation and the SGS mass flux onto the grid
+  mean use the same flux, with the draft and horizontal-wind parts upwinded and
+  reconstructed separately, so the draft mass, the draft scalars, and the grid
+  mean stay consistent at every Newton iterate, also over topography. With `ManualSparseJacobian`, the derivative of the draft scalar
+  advection with respect to `u₃ʲ` is that of the velocity form and vanishes
+  where `u₃ʲ ≤ 0`, so that a Newton update does not carry draft scalars far
+  past their upwind values into a nearly empty cell. In
+  advection tests (`advection_test: true`), the Newton warm start keeps the
+  fixed draft velocity instead of predicting it from buoyancy. Results change
+  for every `PrognosticEDMFX` configuration.
+- ![][badge-🔥behavioralΔ] The `prognostic_edmfx_adv_test_column` job tests the
+  consistency of the grid mean with the updraft (setup
+  `UpdraftTracerAdvection`, replacing `MoistAdiabaticProfileEDMFX` there):
+  subsaturated total water (350 K, no condensation) in a sine-mode updraft with
+  fixed velocity through a dry, slowly subsiding grid mean, with no surface
+  fluxes and only advection and the SGS mass flux active. In the exact solution
+  the grid-mean total water stays equal to the updraft content and the
+  environment stays dry.
 
 0.43.2
 ------

@@ -255,10 +255,10 @@ Each operator below has a short name in the ClimaAtmos source, documented under
     Leer limiter [`ClimaCore.Operators.LinVanLeerC2F`](@extref) (evaluated with
     zero Courant step so the MUSCL slope reconstruction is purely spatial). The
     van Leer limiter is the default for grid-mean energy and tracer vertical
-    transport, set by the `energy_humidity_upwinding` and `tracer_upwinding`
-    configuration keys (`energy_humidity_upwinding` governs `ρe_tot`, `ρq_tot`,
-    and the non-equilibrium microphysics tracers in the implicit residual, so
-    that parcel energy and water cross each face with one reconstruction).
+    transport, set by the `grid_mean_upwinding` configuration key, which
+    governs `ρe_tot`, `ρq_tot`, and the non-equilibrium microphysics tracers in
+    the implicit residual, so that parcel energy and water cross each face with
+    one reconstruction, and the passive tracers in the explicit tendency.
 
 ### Horizontal differential operators
 
@@ -484,7 +484,7 @@ Laplacian. Reading the terms in order:
     affine in ``(1, q_t, q_l, q_i)`` at uniform ``(T, \boldsymbol{u})``.
     Upwinding of ``e_{tot} - \Phi``, ``q_t``, and the sedimenting condensates is
     applied directly in the Newton residual by `add_energy_transport!` and
-    `add_vertical_transport!`, using the `energy_humidity_upwinding` scheme (van
+    `add_vertical_transport!`, using the `grid_mean_upwinding` scheme (van
     Leer limiter by default, `first_order`, `third_order`, or `none`). The
     geopotential ``\Phi`` and the pressure-work term ``\tilde{\boldsymbol{u}}^v I^f(p)`` remain central on every iterate. The Jacobian carries a
     central ``-I`` scalar diagonal, because an upwinded diagonal would make the
@@ -520,10 +520,10 @@ else is explicit.
 | Mass ``\rho``                            | ``\hat{\mathcal{D}}_h[\rho \bar{\boldsymbol{u}}]``, which is ``\mathcal{D}^{split}_h`` with unit scalar                                           | ``D^c[\mathcal{M}^f(\rho)]``                                                                                                                                                         | the vertical flux, with the full ``\tilde{\boldsymbol{u}}`` | [advection.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/advection.jl)                          |
 | Horizontal momentum ``\boldsymbol{u}_h`` | strong gradient ``\mathcal{G}_h`` of ``\Phi - \Phi_r + K`` and the split-form pressure gradient; weak curls ``\hat{\mathcal{C}}_h`` for vorticity | ``I^c\{\boldsymbol{\omega}^h \times I^f(\rho J)\tilde{\boldsymbol{u}}^v\} / \rho J``, with ``\boldsymbol{\omega}^h = C^f[\boldsymbol{u}_h] + \hat{\mathcal{C}}_h[\boldsymbol{u}_v]`` | none                                                        | [advection.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/advection.jl)                          |
 | Vertical momentum ``u_3``                | the same vorticity terms, ``\times I^f(\boldsymbol{u}^h)``                                                                                        | ``G^f[K]``, and ``I^f[c_{pd}\theta_v'] \, G^f[\Pi] + G^f[\Phi - \Phi_r]``                                                                                                            | the pressure-gradient and geopotential term                 | [implicit_tendency.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/implicit_tendency.jl) |
-| Total water ``\rho q_t``                 | ``\mathcal{D}^{split}_h[\rho \bar{\boldsymbol{u}}, q_t]``                                                                                         | ``D^c[\mathcal{M}^f(\rho) \, I^f(q_t)]`` with `energy_humidity_upwinding` applied in the Newton residual                                                                             | the vertical flux                                           | [implicit_tendency.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/implicit_tendency.jl) |
-| Sedimenting microphysics tracers         | ``\mathcal{D}^{split}_h[\rho \bar{\boldsymbol{u}}, \chi]``                                                                                        | ``D^c[\mathcal{M}^f(\rho) \, I^f(\chi)]`` with `energy_humidity_upwinding` applied in the Newton residual                                                                            | the vertical flux and sedimentation                         | [implicit_tendency.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/implicit_tendency.jl) |
+| Total water ``\rho q_t``                 | ``\mathcal{D}^{split}_h[\rho \bar{\boldsymbol{u}}, q_t]``                                                                                         | ``D^c[\mathcal{M}^f(\rho) \, I^f(q_t)]`` with `grid_mean_upwinding` applied in the Newton residual                                                                                   | the vertical flux                                           | [implicit_tendency.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/implicit_tendency.jl) |
+| Sedimenting microphysics tracers         | ``\mathcal{D}^{split}_h[\rho \bar{\boldsymbol{u}}, \chi]``                                                                                        | ``D^c[\mathcal{M}^f(\rho) \, I^f(\chi)]`` with `grid_mean_upwinding` applied in the Newton residual                                                                                  | the vertical flux and sedimentation                         | [implicit_tendency.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/implicit_tendency.jl) |
 | ``\rho e_{\mathrm{tke}}``                | ``\mathcal{D}^{split}_h[\rho \bar{\boldsymbol{u}}, \chi]``                                                                                        | ``D^c\left[\tfrac{I^f(\rho J)}{J^f} U_1^f(\tilde{\boldsymbol{u}}^v, \chi)\right]`` with first-order upwinding                                                                        | the vertical flux                                           | [implicit_tendency.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/implicit_tendency.jl) |
-| Passive non-water tracers ``\rho \chi``  | ``\mathcal{D}^{split}_h[\rho \bar{\boldsymbol{u}}, \chi]``                                                                                        | ``D^c\left[\tfrac{I^f(\rho J)}{J^f} U^f(\tilde{\boldsymbol{u}}, \chi)\right]`` with `tracer_upwinding`                                                                               | none                                                        | [advection.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/advection.jl)                          |
+| Passive non-water tracers ``\rho \chi``  | ``\mathcal{D}^{split}_h[\rho \bar{\boldsymbol{u}}, \chi]``                                                                                        | ``D^c\left[\tfrac{I^f(\rho J)}{J^f} U^f(\tilde{\boldsymbol{u}}, \chi)\right]`` with `grid_mean_upwinding`                                                                            | none                                                        | [advection.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/advection.jl)                          |
 
 Two details of the momentum rows are worth spelling out. The pressure-gradient
 and geopotential terms in the momentum equation are written as a departure from
@@ -550,5 +550,5 @@ and in Appendix B of [Yatunin2026](@cite).
 | Grid construction                 | [src/simulation/grids.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/simulation/grids.jl)                                              |
 
 The upwinding and limiter choices are exposed as configuration keys; see
-[Configuration Options](configuration_options.md) for `energy_humidity_upwinding`,
-`tracer_upwinding`, and the corresponding PROPHET keys.
+[Configuration Options](configuration_options.md) for `grid_mean_upwinding` and
+the corresponding PROPHET key, `edmfx_upwinding`.

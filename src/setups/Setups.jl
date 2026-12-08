@@ -9,7 +9,7 @@ import ClimaCore: Fields
 import Thermodynamics as TD
 import Thermodynamics.TemperatureProfiles: DecayingTemperatureProfile, DryAdiabaticProfile
 import ..AtmosphericProfilesLibrary as APL
-import ClimaParams
+import ClimaParams: @params
 
 import ..Parameters as CAP
 import ..geopotential
@@ -393,6 +393,7 @@ include("DryDensityCurrentProfile.jl")
 include("RisingThermalBubbleProfile.jl")
 include("MoistAdiabaticProfileEDMFX.jl")
 include("SimplePlume.jl")
+include("UpdraftTracerAdvection.jl")
 include("MoistBaroclinicWave.jl")
 include("RCEMIPProfile.jl")
 include("PrecipitatingColumn.jl")

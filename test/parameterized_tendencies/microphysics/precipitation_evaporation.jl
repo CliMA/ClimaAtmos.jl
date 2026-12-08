@@ -21,9 +21,7 @@ const FT = Float64
 const grid = CA.ColumnGrid(FT; z_elem = 30, z_max = 15e3, z_stretch = false)
 
 tm_pedmfx(params) = (;
-    turbconv_model = CA.PrognosticEDMFX(;
-        area_fraction = CAP.turbconv_params(params).min_area,
-    ),
+    turbconv_model = CA.PrognosticEDMFX{1, false}(CAP.turbconv_params(params).min_area),
     edmfx_model = CA.EDMFXModel(;
         entr_model = CA.InvZEntrainment(),
         detr_model = CA.BuoyancyVelocityDetrainment(),

@@ -149,7 +149,6 @@ named `EDMFX` in the code. See
 ClimaAtmos.AbstractEDMF
 ClimaAtmos.EDOnlyEDMFX
 ClimaAtmos.PrognosticEDMFX
-ClimaAtmos.PrognosticEDMFX{FT}()
 ClimaAtmos.EDMFXModel
 ClimaAtmos.EDMFXModel()
 ```

@@ -59,8 +59,8 @@ using ClimaAtmos
                 quad_gridmean =
                     ClimaAtmos.SGSQuadrature(FT; distribution = ClimaAtmos.GridMeanSGS())
                 @test ClimaAtmos.quadrature_order(quad_gridmean) == 1  # Always N=1
-                @test quad_gridmean.a == [FT(0)]  # Single point at origin
-                @test quad_gridmean.w ≈ [sqrt(FT(π))]  # Weight = sqrt(π)
+                @test quad_gridmean.a == (FT(0),)  # Single point at origin
+                @test only(quad_gridmean.w) ≈ sqrt(FT(π))  # Weight = sqrt(π)
                 @test quad_gridmean.dist isa ClimaAtmos.GridMeanSGS
 
                 # GridMeanSGS ignores quadrature_order argument

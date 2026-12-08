@@ -323,9 +323,11 @@ function sgs_ρa_implicit_tendency!(
                 @. lower_area_limiter_factor(ᶜaʲ, turbconv_params)
             ᶜupper_limiter_factor =
                 @. upper_area_limiter_factor(ᶜaʲ, turbconv_params)
-            # First-order upwind ρa flux (CT3 face field), with the draft's
-            # vertical velocity (always from below) and the horizontal wind's
-            # component across sloping levels upwinded separately.
+            # First-order upwind ρa flux (CT3 face field), with the upward
+            # part of the draft's vertical velocity (from below) and the
+            # horizontal wind's component across sloping levels upwinded
+            # separately, carrying the non-negative part of ρa
+            # (`updraft_ρa_fluxes`).
             ᶠuₕ³ = compute_ᶠuₕ³(ᶜuₕ, ᶜρ)
             ᶠρa_flux = updraft_ρa_flux(ᶠu₃ʲ, ᶠuₕ³, ᶜρaʲ)
             # Mass-flux-divergence detrainment prefactor: applied when the

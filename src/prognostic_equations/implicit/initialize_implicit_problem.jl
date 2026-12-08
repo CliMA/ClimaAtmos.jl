@@ -142,7 +142,8 @@ Newton solve. The buoyancy is read from `p.precomputed.ᶜρ_diffʲs`, set at th
 last full cache update, rather than from the draft density `ᶜρʲs` refreshed at
 the stage-entering state, whose extrapolation error would otherwise drive the
 predicted velocity; the Newton residual keeps the refreshed buoyancy. Returns
-early for any `turbconv_model` other than `PrognosticEDMFX`.
+early for any `turbconv_model` other than `PrognosticEDMFX`, and with
+`advection_test`, whose velocities are fixed.
 
 The underlying evolution equation for the physical vertical velocity `w` is
 
@@ -197,6 +198,9 @@ at each face before overwriting it with the solution.
 NVTX.@annotate function predict_sgs_u₃!(Y, p, dtγ)
 
     p.atmos.turbconv_model isa PrognosticEDMFX || return
+    # The velocities are fixed in an advection test (`zero_velocity.jl`), so
+    # the stage-entering velocity is the solution.
+    p.atmos.advection_test && return
 
     (; params) = p
     (; turbconv_model, rayleigh_sponge) = p.atmos
@@ -485,8 +489,6 @@ function predict_sgs_tracers!(Y, p, dtγ)
     FT = eltype(p.params)
     thp = CAP.thermodynamics_params(p.params)
     cmp_i = CAP.microphysics_1m_implicit_params(p.params)
-    dev = ClimaComms.device(Y.c)
-    vcmp_i, vthp = _fold(dev, cmp_i), _fold(dev, thp)
     nsubs = microphysics_model.n_substeps
     ϵ = ϵ_numerics(FT)
     ᶠlg = Fields.local_geometry_field(Y.f)
@@ -498,7 +500,7 @@ function predict_sgs_tracers!(Y, p, dtγ)
         @. ᶜSʲ = microphysics_tendencies_1m(
             ᶜρʲs.:($$j), ᶜq_tot_nonnegʲs.:($$j),
             ᶜsgsʲ.q_lcl, ᶜsgsʲ.q_icl, ᶜsgsʲ.q_rai, ᶜsgsʲ.q_sno,
-            ᶜTʲs.:($$j), ᶜwʲ, vcmp_i, vthp, FT(dtγ), nsubs,
+            ᶜTʲs.:($$j), ᶜwʲ, cmp_i, thp, FT(dtγ), nsubs,
         )
         ᶜq_lcl = @. lazy(max(zero(FT), ᶜsgsʲ.q_lcl + dtγ * ᶜSʲ.dq_lcl_dt))
         ᶜq_icl = @. lazy(max(zero(FT), ᶜsgsʲ.q_icl + dtγ * ᶜSʲ.dq_icl_dt))
@@ -519,18 +521,24 @@ end
     _sweep_sgs_updraft_tracers!(Y, p, dtγ)
 
 Run the transport sweep of `predict_sgs_tracers!` for every draft and every
-draft scalar. The sweep keeps the advective-form first-order upwind transport of
-`edmfx_sgs_vertical_advection_tendency!` with the velocity of the analytic `u₃`
-solve, the relaxation of `mse` and `q_tot` toward their buoyant surface values
+draft scalar. The sweep keeps the first-order upwind transport by the draft mass
+flux of `edmfx_sgs_vertical_advection_tendency!` (`updraft_mass_flux_advection`)
+with the velocity of the analytic `u₃` solve and the area of `predict_sgs_ρa!`,
+the relaxation of `mse` and `q_tot` toward their buoyant surface values
 in the first cell (`edmfx_boundary_condition_tendency!`), at the rate `r_sfc` of
 the predicted area, the entrainment of `edmfx_entr_detr_tendency!` toward the
 stage-entering environment, with the tail increments of `mse` and `q_tot`, and
 the cached updraft microphysics `ᶜmp_tendencyʲs`, which the residual applies
 frozen through the stage (`microphysics_tendency!`) and which acts on each
 scalar before its transport (`cached_mp_rate`). The pressure work,
-sedimentation, and the implicit microphysics are left out. With
-`c = α dtγ`, `α = J⁻ max(0, u³⁻) / J` from the bottom face (zero in the first
-cell, where nothing flows through the surface), `e = dtγ (entr + turb_entr)`,
+sedimentation, and the implicit microphysics are left out. For an upward draft,
+the mass-flux form `(-∂ᵥ(F χ̂) + χ ∂ᵥF) / ρa` reduces to
+`α ρa[i−1] / ρa[i] (χ[i−1] − χ[i])` and the velocity form to
+`α (χ[i−1] − χ[i])`, with `α = J⁻ max(0, u³⁻) / J` from the bottom face, so
+their blend by `specific` is the upwind transport with the coefficient
+`α_eff = specific(α ρa[i−1], ρa[i], α ρʲ[i], ρʲ[i])`, which is non-negative.
+With `c = α_eff dtγ` (zero in the first cell, where nothing flows through the
+surface), `e = dtγ (entr + turb_entr)`,
 the local source rate `s`, and, for `mse` and `q_tot` in the first cell, the
 surface relaxation `r = dtγ r_sfc` toward `χ_sfc`, backward Euler gives
 
@@ -600,8 +608,19 @@ NVTX.@annotate function _sweep_sgs_updraft_tracers!(Y, p, dtγ)
                 Operators.SetBoundaryOperator(bottom = Operators.SetValue(zero_FT))
             ᶜone_first_cell =
                 Operators.SetBoundaryOperator(bottom = Operators.SetValue(one_FT))
+            # The upwind coefficient of the mass-flux advection, at the
+            # predicted area (see the docstring).
+            ᶠJu³⁺ = @. lazy(ᶠlg.J * max(zero_FT, ᶠu³ʲ.components.data.:1))
+            ᶜα_velocity = @. lazy(ᶜbottom_bias(ᶠJu³⁺) / ᶜJ)
+            ᶜα_mass = @. lazy(ᶜbottom_bias(ᶠJu³⁺ * ᶠbottom_bias(ᶜsgsʲ.ρa)) / ᶜJ)
             ᶜα = @. ᶜzero_first_cell(
-                ᶜbottom_bias(ᶠlg.J * max(zero_FT, ᶠu³ʲ.components.data.:1)) / ᶜJ,
+                specific(
+                    ᶜα_mass,
+                    ᶜsgsʲ.ρa,
+                    ᶜα_velocity * ᶜρʲ,
+                    ᶜρʲ,
+                    turbconv_model,
+                ),
             )
             ᶜr_sfc = @. ᶜone_first_cell(zero_FT * ᶜJ) *
                edmfx_sfc_relaxation_rate(mass_flux_source, ᶜsgsʲ.ρa, ᶜρʲ, a_min)
