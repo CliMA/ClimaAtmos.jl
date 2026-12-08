@@ -92,6 +92,7 @@ When reviewing or writing changes, name the validation surface explicitly:
 
   - The reference counter lives in `reproducibility_tests/ref_counter.jl`. Increment it when intentionally changing simulation output. Never edit it without explicit user direction (see [agent_autonomy.md](agent_autonomy.md)).
   - Float32 simulations may have looser MSE thresholds. Document this explicitly when setting a new threshold.
+  - `reproducibility_tests/reference_statistics.jl` writes per-variable summary statistics to `<out_dir>/<job_id>.toml` (from `export_reproducibility_results`), compares them against the `reproducibility-references` branch at the PR's merge-base, and appends diffs to the Buildkite annotation without blocking. `.github/workflows/publish-references.yml` updates `reproducibility-references` on merge to `main`.
   - References are published **on merge** via a two-step **stage → publish** flow, not by a full `main` build. **Stage:** a green PR build's final step (`reproducibility_tests/stage_output.jl` → `stage_pr_data`) copies the bundle to `…/climaatmos-main-staging/pr-<n>/`. **Publish:** on `main`, `.buildkite/pipeline.yml` runs `reproducibility_tests/publish_reference.jl`, which moves it into the reference store. `move_data_to_save_dir` is the direct-publish path used only by a merge-queue build (dormant while a merge queue is off). See `reproducibility_tests/README.md`.
 
 ## Local commands

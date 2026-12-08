@@ -58,6 +58,35 @@ Add `--test_broken_report_flakiness true` to the `test_reproducibility.jl` comma
 
 The job ID is discovered automatically from the presence of `[job_id]/output_active/reproducibility_bundle/prog_state.hdf5` after the run.
 
+## Reference statistics
+
+Every reproducibility job writes summary statistics of its final prognostic
+state to `<out_dir>/<job_id>.toml`: volume-weighted `mean`, `mean_abs`, `rms`,
+`min`, `max`, plus horizontal-mean `profile` on spaces with vertical levels
+(omitted for 2D/0D surface fields) and eight unweighted `projections` onto
+fixed ±1 patterns on non-column horizontal spaces (omitted for single-column
+spaces, where `profile` already captures every point, and for 0D point spaces).
+Values are written to 10 significant digits.
+
+Baselines live on the `reproducibility-references` branch (`<job_id>.toml` at
+branch root), updated on merge to `main` by
+`.github/workflows/publish-references.yml`.
+
+Each reproducibility job compares its `<job_id>.toml` against the
+`reproducibility-references` baseline for the PR's merge-base with `origin/main`
+(tolerance `eps_factor * eps(Float32) * max(mean_abs, abs(ref_val))`) and
+appends any drift to the Buildkite annotation without blocking the build.
+
+For manual baseline updates, trigger a `main` Buildkite build with
+`FORCE_FULL_CI=1`, then run `publish-references.yml` via `workflow_dispatch`.
+
+To inspect two files locally:
+
+```
+git show origin/reproducibility-references:<job_id>.toml > /tmp/ref.toml
+julia --project=.buildkite reproducibility_tests/inspect_statistics.jl /tmp/ref.toml <job_id>/output_active/<job_id>.toml [--all]
+```
+
 ## Developer details
 
 ### Procedure

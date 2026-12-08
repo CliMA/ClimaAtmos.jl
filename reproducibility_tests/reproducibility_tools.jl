@@ -5,6 +5,8 @@ import PrettyTables
 import Test: @testset, @test, @test_broken
 
 include("reproducibility_utils.jl")
+isdefined(@__MODULE__, :ReferenceStatistics) ||
+    include(joinpath(@__DIR__, "reference_statistics.jl"))
 
 # ────────────────────────────────────────────────────────────────────
 # RMS result type alias (used throughout)
@@ -490,6 +492,20 @@ function export_reproducibility_results(
     InputOutput.write!(hdfwriter, field_vec, name)
     Base.close(hdfwriter)
     @info "Reproducibility: File $data_file_computed exported"
+
+    stats = ReferenceStatistics.write_reference_statistics(
+        field_vec,
+        comms_ctx;
+        job_id,
+        out_dir = computed_dir,
+    )
+    if ClimaComms.iamroot(comms_ctx) &&
+       haskey(ENV, "BUILDKITE") &&
+       get(ENV, "BUILDKITE_BRANCH", "") != "main" &&
+       !startswith(get(ENV, "BUILDKITE_BRANCH", ""), "gh-readonly-queue/") &&
+       isempty(get(ENV, "UPSTREAM_PACKAGES", ""))
+        ReferenceStatistics.check_job_statistics(stats; job_id)
+    end
 
     (dirs, rms_results_vec, how) = reproducibility_results(
         comms_ctx;
