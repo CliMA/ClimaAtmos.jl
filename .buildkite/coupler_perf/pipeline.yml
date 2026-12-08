@@ -5,7 +5,7 @@
 # RUNS (tree names separated by spaces) in one job. AUTO_RUNS gives each run its CLIMA_CUDA_AUTO_MAXREGS, the number of automatic register caps that ClimaCore may try per kernel (0, off, when it is missing).
 # Every coupler environment sets the optimize_device preference of ClimaComms. Tree b has the
 # ClimaComms commit that sets the L2 fetch granularity, and trees n and nf the commit on top of it
-# that also divides by constants with reciprocals and uses fast Float32 powers. In tree nf
+# that also divides by constants with reciprocals and uses fast powers. In tree nf
 # (FOLD_MATH=1), CUDA.jl's one-argument libdevice math overrides are also foldable, so that calls
 # with constant arguments are evaluated when the kernels are compiled.
 agents:
@@ -24,7 +24,7 @@ env:
   # ClimaCoupler main, whose AMIP environment resolves CUDA 6 and GPUCompiler 2 (the coupler commit
   # that the end-to-end performance pipeline pins resolves CUDA 5.11 and GPUCompiler 1.17)
   COUPLER_COMMIT: "ff8318886e257c33b864b09c540f74f718ebcd58"
-  TREES: "b=799c0f85d142fe23b818f9e0638d9df0452edfd0@@@763d876355c34e92e602214b7357827321faa5dd;n=799c0f85d142fe23b818f9e0638d9df0452edfd0@@@963aa0c6480a433ba7b8b4dbca84e00a689c2e70;nf=799c0f85d142fe23b818f9e0638d9df0452edfd0@@@963aa0c6480a433ba7b8b4dbca84e00a689c2e70"
+  TREES: "b=799c0f85d142fe23b818f9e0638d9df0452edfd0@@@763d876355c34e92e602214b7357827321faa5dd;n=799c0f85d142fe23b818f9e0638d9df0452edfd0@@@36f49f5c88fd79af8dc04105792de0ac4fca6772;nf=799c0f85d142fe23b818f9e0638d9df0452edfd0@@@36f49f5c88fd79af8dc04105792de0ac4fca6772"
   RUNS: "b n nf b n nf"
   AUTO_RUNS: "0 0 0 0 0 0"
   VARIANTS: "base"
