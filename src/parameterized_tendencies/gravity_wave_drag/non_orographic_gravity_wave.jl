@@ -1766,8 +1766,9 @@ end
         wf_col[k] = zero(FT)
     end
     beres_active = @inbounds src.beres_active[]
-    # Skip spectrum quadrature and marching on non-convecting columns.
-    if !(beres_active > FT(0.5))
+    ρ_source_eff = @inbounds src.ρ_source[]
+    # Skip non-convecting columns, and columns with no launch level
+    if !(beres_active > FT(0.5)) || !(ρ_source_eff > zero(FT))
         return
     end
     source_level_eff = @inbounds src.source_level[]
@@ -1777,7 +1778,6 @@ end
         h = @inbounds src.h_heat[]
         u_heat = @inbounds src.u_heat[]
         N_source = @inbounds src.N_source[]
-        ρ_source_eff = @inbounds src.ρ_source[]
         u_source_eff = @inbounds src.u_source[]
         a_cover = @inbounds src.a_cover[]
         u_top_extrap = @inbounds FT(2) * u_col[nz] - u_col[nz - 1]
@@ -2537,7 +2537,9 @@ factors, and steady (ν = 0) flux used across all `nc` bins of one column by
     dc = c[2] - c[1]
     cmax = -c[1]
     n_zero = clamp(round(Int, cmax / dc) + 1, 1, nc)
-    has_c0_bin = abs(c[n_zero]) < FT(1e-6)
+    # On a GPU, rounding can leave c[n_zero] slightly off 0 (1.5e-6 in Float32), so
+    # anything within 1/1000 of a bin width counts as the c = 0 bin.
+    has_c0_bin = abs(c[n_zero]) < dc / FT(1000)
     steady_flux =
         (beres_steady_source && has_c0_bin) ?
         _beres_steady_flux(
@@ -2569,6 +2571,7 @@ factors, and steady (ν = 0) flux used across all `nc` bins of one column by
         n_h_avg,
         Δh_frac,
         n_zero,
+        has_c0_bin,
         steady_flux,
     )
 end
@@ -2584,7 +2587,8 @@ heating depths and adding the steady (ν = 0) flux at `n == bc.n_zero`.
     FT = typeof(c_n)
     c_hat = c_n - u_heat
 
-    val = if abs(c_hat) < FT(1e-6) || abs(c_n) < FT(1e-6)
+    # The c = 0 bin is found by its number: on a GPU, `c_n` can be a rounding step > 1e-6.
+    val = if abs(c_hat) < FT(1e-6) || (bc.has_c0_bin && n == bc.n_zero)
         zero(FT)
     else
         if bc.n_h_avg <= 1
@@ -2655,7 +2659,7 @@ in the same units, so the propagation kernel treats them alike.
 For each phase-speed bin, `_beres_spectrum_single_h` integrates the spectral
 density over frequency, and the result is signed by `sgn(ĉ)` with
 `ĉ = c - u_heat` the intrinsic phase speed, then multiplied by
-`beres_scale_factor`. Bins with `|ĉ| < 1e-6` or `|c| < 1e-6` m/s are set to
+`beres_scale_factor`. Bins with `|ĉ| < 1e-6` m/s and the `c = 0` bin are set to
 zero, the latter because the `ν → c` change of variables is singular there.
 When `n_h_avg > 1`, the integral is averaged over `n_h_avg` heating depths
 spanning `h ± Δh_frac·h`, which smooths the `mh = π` resonance.

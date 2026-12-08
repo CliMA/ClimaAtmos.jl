@@ -592,6 +592,21 @@ end
         end
     end
 
+    @testset "c=0 bin found when it is a rounding step away from 0" begin
+        # On a GPU, rounding can leave the c = 0 bin slightly off 0 (1.5e-6 in Float32).
+        # It must still get no transient part and the steady flux.
+        c_off = ntuple(n -> n == n_zero ? FT(1.5e-6) : c[n], Val(nc))
+        for (Q0, h, u_heat) in [
+            (FT(5e-5), FT(6000.0), FT(15.0)),
+            (FT(2e-5), FT(8000.0), FT(-12.0)),
+        ]
+            B_off = wave_source(c_off, u_heat, Q0, h, N_source, beres_off, Val(nc))
+            B_on = wave_source(c_off, u_heat, Q0, h, N_source, beres_on, Val(nc))
+            @test B_off[n_zero] == FT(0)
+            @test B_on[n_zero] == sflux(u_heat, h, Q0)
+        end
+    end
+
     @testset "Graceful no-op when the grid has no exact c=0 bin" begin
         # cmax/dc not an integer ⇒ no c[n] == 0. The steady source has no config
         # switch and defaults ON, so its deposition is gated by the grid alone:
