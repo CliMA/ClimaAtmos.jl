@@ -1800,19 +1800,21 @@ function set_updraft_microphysics_tendency_cache!(
     cmp = CAP.microphysics_1m_params(p.params)
     nsubs = mp1m.n_substeps
 
-    # (a column loop: the draft velocities interpolate `u₃` to centers)
-    DataLayouts.foreach_column(
-        Y.c, Y.f, ᶜmp_tendencyʲs, ᶜρʲs, ᶜTʲs, p.core.ᶜΦ, ᶜp,
+    # Slabs rather than columns, so that each warp runs the points of one element at
+    # two levels, which take the same microphysics branches more often than the levels
+    # of a column. Slabs cannot interpolate `u₃`, so they read stored draft velocities.
+    ᶜuʲs = set_draft_velocities!(p.scratch.ᶜtemp_C123s, Y, p)
+    DataLayouts.foreach_slab(
+        Y.c, ᶜuʲs, ᶜmp_tendencyʲs, ᶜρʲs, ᶜTʲs, p.core.ᶜΦ, ᶜp,
         ; maxregs = Val(64),
-    ) do Yc, Yf, ᶜmp_tendencyʲs, ᶜρʲs, ᶜTʲs, ᶜΦ, ᶜp
+    ) do Yc, ᶜuʲs, ᶜmp_tendencyʲs, ᶜρʲs, ᶜTʲs, ᶜΦ, ᶜp
         for j in 1:n_mass_flux_subdomains(tm)
-            ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, Yf.sgsʲs.:($j).u₃)
             @. ᶜmp_tendencyʲs.:($$j) = microphysics_tendencies_1m(
                 ᶜρʲs.:($$j),
                 thermo_q_tot_nonneg(draft_state(Yc.sgsʲs.:($$j), ᶜΦ, ᶜp)),
                 Yc.sgsʲs.:($$j).q_lcl, Yc.sgsʲs.:($$j).q_icl,
                 Yc.sgsʲs.:($$j).q_rai, Yc.sgsʲs.:($$j).q_sno,
-                ᶜTʲs.:($$j), w_component(WVec(ᶜuʲ)), cmp, thp, dt, nsubs,
+                ᶜTʲs.:($$j), w_component(WVec(ᶜuʲs.:($$j))), cmp, thp, dt, nsubs,
             )
         end
     end

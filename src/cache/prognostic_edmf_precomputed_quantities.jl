@@ -335,9 +335,8 @@ arguments are fields, or their columns inside column loops.
 
 Return a tuple over the EDMFX drafts of lazy center fields of their velocities
 (`ᶜdraft_velocity`), so that `ᶜuʲs.:(j)` selects draft `j` as for a field of
-tuples. The horizontal operators of `horizontal_advection_tendency!` and
-`prep_hyperdiffusion_tendency!` read them from `p.scratch.ᶜtemp_C123s`
-(`set_draft_velocities!`).
+tuples. Horizontal operators and slab loops read them from
+`p.scratch.ᶜtemp_C123s` (`set_draft_velocities!`).
 """
 function ᶜdraft_velocities(Y, p)
     n_val = Val(n_mass_flux_subdomains(p.atmos.turbconv_model))
@@ -348,7 +347,7 @@ end
     set_draft_velocities!(ᶜuʲs, Y, p)
 
 Evaluate the draft velocities (`ᶜdraft_velocities`) into the field of tuples
-`ᶜuʲs`, for readers that apply horizontal operators to them. Returns `ᶜuʲs`.
+`ᶜuʲs`, for horizontal operators and slab loops. Returns `ᶜuʲs`.
 """
 function set_draft_velocities!(ᶜuʲs, Y, p)
     MatrixFields.unrolled_foreach(

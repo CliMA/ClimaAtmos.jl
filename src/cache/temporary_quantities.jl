@@ -224,7 +224,7 @@ function temporary_quantities(
         ᶜtemp_C123s = Fields.Field(
             NTuple{n_mass_flux_subdomains(atmos.turbconv_model), C123{FT}},
             center_space,
-        ), # ᶜuʲs in the horizontal advection and hyperdiffusion
+        ), # ᶜuʲs in horizontal operators and slab loops
         ᶜtemp_UVW = Fields.Field(typeof(uvw_vec), center_space), # ᶜΔu, vertical velocity differences
         ᶠtemp_UVW = Fields.Field(typeof(uvw_vec), face_space), # ᶠΔu, vertical velocity differences
         ᶜtemp_UVWxUVW = Fields.Field(typeof(uvw_vec * uvw_vec'), center_space), # ᶜstrain_rate
