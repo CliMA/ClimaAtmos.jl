@@ -46,22 +46,38 @@ sedimentation_velocity_name(ρχ_name) =
     ρχ_name == @name(ρb_rim) ? @name(ᶜwᵢ) : nothing
 
 """
-    sgs_sedimentation_velocity_name(χ_name)
+    sgs_sedimentation_velocity_name(χ_name, ::Val{j} = Val(1))
 
-Return the `FieldName` (relative to `p.precomputed`) of the first updraft's
+Return the `FieldName` (relative to `p.precomputed`) of updraft `j`'s
 terminal velocity associated with the SGS tracer `χ_name` (relative to
-`Y.c.sgsʲs.:(1)`), or `nothing` if the tracer does not sediment.
+`Y.c.sgsʲs.:(j)`), or `nothing` if the tracer does not sediment. Defaults to
+`j = 1`.
 
 SGS counterpart of `sedimentation_velocity_name`. The returned names are
 already indexed into the per-updraft tuple, e.g. `@name(ᶜwᵣʲs.:(1))`.
 """
-sgs_sedimentation_velocity_name(χ_name) =
-    χ_name == @name(q_lcl) ? @name(ᶜwₗʲs.:(1)) :
-    χ_name == @name(q_icl) ? @name(ᶜwᵢʲs.:(1)) :
-    χ_name == @name(q_rai) ? @name(ᶜwᵣʲs.:(1)) :
-    χ_name == @name(q_sno) ? @name(ᶜwₛʲs.:(1)) :
-    χ_name == @name(n_lcl) ? @name(ᶜwₙₗʲs.:(1)) :
-    χ_name == @name(n_rai) ? @name(ᶜwₙᵣʲs.:(1)) : nothing
+sgs_sedimentation_velocity_name(χ_name, ::Val{j} = Val(1)) where {j} =
+    χ_name == @name(q_lcl) ? MatrixFields.FieldName(:ᶜwₗʲs, j) :
+    χ_name == @name(q_icl) ? MatrixFields.FieldName(:ᶜwᵢʲs, j) :
+    χ_name == @name(q_rai) ? MatrixFields.FieldName(:ᶜwᵣʲs, j) :
+    χ_name == @name(q_sno) ? MatrixFields.FieldName(:ᶜwₛʲs, j) :
+    χ_name == @name(n_lcl) ? MatrixFields.FieldName(:ᶜwₙₗʲs, j) :
+    χ_name == @name(n_rai) ? MatrixFields.FieldName(:ᶜwₙᵣʲs, j) : nothing
+
+"""
+    sgs_sedimentation_velocities_name(χ_name)
+
+Return the `FieldName` (relative to `p.precomputed`) of the per-updraft tuple of
+terminal velocities (e.g. `@name(ᶜwᵣʲs)`) associated with the SGS tracer `χ_name`,
+or `nothing` if the tracer does not sediment.
+"""
+sgs_sedimentation_velocities_name(χ_name) =
+    χ_name == @name(q_lcl) ? @name(ᶜwₗʲs) :
+    χ_name == @name(q_icl) ? @name(ᶜwᵢʲs) :
+    χ_name == @name(q_rai) ? @name(ᶜwᵣʲs) :
+    χ_name == @name(q_sno) ? @name(ᶜwₛʲs) :
+    χ_name == @name(n_lcl) ? @name(ᶜwₙₗʲs) :
+    χ_name == @name(n_rai) ? @name(ᶜwₙᵣʲs) : nothing
 
 # Candidate lists fix a deterministic order (masses, then number
 # concentrations, then P3 rime quantities) for all process loops.
@@ -443,11 +459,20 @@ full state name `@name(c.ρq_rai)`, as used for `FieldMatrix` keys.
 center_state_name(name) = MatrixFields.append_internal_name(@name(c), name)
 
 """
-    sgs_state_name(name)
+    sgs_state_name(name, ::Val{j} = Val(1))
 
-Lift a `@name` relative to `Y.c.sgsʲs.:(1)`, e.g. `@name(q_rai)`, to the
-corresponding full state name `@name(c.sgsʲs.:(1).q_rai)`, as used for
-`FieldMatrix` keys.
+Lift a `@name` relative to `Y.c.sgsʲs.:(j)`, e.g. `@name(q_rai)`, to the
+corresponding full state name `@name(c.sgsʲs.:(j).q_rai)`, as used for
+`FieldMatrix` keys. Defaults to `j = 1`.
 """
-sgs_state_name(name) =
-    MatrixFields.append_internal_name(@name(c.sgsʲs.:(1)), name)
+sgs_state_name(name, ::Val{j} = Val(1)) where {j} =
+    MatrixFields.append_internal_name(MatrixFields.FieldName(:c, :sgsʲs, j), name)
+
+"""
+    sgs_u₃_name(::Val{j} = Val(1))
+
+Return the full state `FieldName` `@name(f.sgsʲs.:(j).u₃)` for updraft `j`'s
+covariant vertical velocity, as used for `FieldMatrix` keys. Defaults to
+`j = 1`.
+"""
+sgs_u₃_name(::Val{j} = Val(1)) where {j} = MatrixFields.FieldName(:f, :sgsʲs, j, :u₃)

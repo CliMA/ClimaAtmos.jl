@@ -3,6 +3,20 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] `PrognosticEDMFX` supports more than one
+  prognostic updraft (`updraft_number ≥ 2`). With two updrafts, the first
+  receives the fraction `EDMF_root_partition_fraction` (`f ∈ [0, 1]`, default
+  `1/2`) of the surface mass flux and the second the rest; with more, the
+  updrafts receive equal shares. `entr_inv_length`, `entr_coeff`,
+  `pressure_normalmode_drag_coeff`, `pressure_drag_plume_radius_slope`, and
+  `pressure_drag_plume_radius_max` accept one value per updraft. The updraft
+  area, density-area, and condensate limiters act on the sum over the updrafts,
+  the updraft sedimentation subtracts the flux of all updrafts from the
+  environment flux, and the per-updraft diagnostics `arup<j>`, `waup<j>`,
+  `taup<j>`, `husup<j>`, `clwup<j>`, and `cliup<j>` are added (currently
+  registered for `j ∈ {1, 2}` regardless of `updraft_number`); `arup` is the
+  total area of all updrafts. Runs with one updraft are bitwise unchanged. PR
+  [#5042](https://github.com/CliMA/ClimaAtmos.jl/pull/5042).
 - ![][badge-🚀performance] Optimize non-orographic gravity wave (AD99/Beres) GPU
   kernels by inverting column sweeps to register-resident `(n, k)` loops
   (`NOGWAD99WaveforcingSweep`, `NOGWBeresWaveforcingSweep`), replacing the

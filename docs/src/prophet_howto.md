@@ -51,28 +51,28 @@ mass-flux contribution, and as a lighter boundary-layer scheme.
 
 ## What each flag does
 
-| Key                                   | Default           | Effect                                                                                                                                                                                           |
-|:------------------------------------- |:----------------- |:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `turbconv`                            | `~`               | `prognostic_edmfx` for the full scheme, `edonly_edmfx` for eddy diffusivity only.                                                                                                                |
-| `updraft_number`                      | `1`               | Number of drafts ``M``. Several code paths (draft microphysics species, tracer entrainment, the pressure closure) currently assume 1.                                                            |
-| `prognostic_tke`                      | `false`           | Carry ``\rho \kappa_{\mathrm{iso}}`` as a prognostic variable. Required for the mixing-length closure to be meaningful.                                                                          |
-| `edmfx_sgs_mass_flux`                 | `false`           | Apply the coherent mass-flux part of the SGS fluxes to the grid mean.                                                                                                                            |
-| `edmfx_sgs_diffusive_flux`            | `false`           | Apply the diffusive part of the SGS fluxes to the grid mean, plus TKE transport and dissipation.                                                                                                 |
-| `edmfx_vertical_diffusion`            | `false`           | Diffuse each draft scalar down its own vertical gradient, and include the draft diffusive fluxes in the subdomain-decomposed grid-mean flux.                                                     |
-| `edmfx_nh_pressure`                   | `false`           | Include the form-drag term in the draft momentum equation. The virtual-mass buoyancy reduction ``(1-\alpha_b)`` is always applied.                                                               |
-| `edmfx_filter`                        | `false`           | Run the draft state filters after each stage (see [Regularizations](prophet_numerics.md#Regularizations-and-state-filters)).                                                                     |
-| `edmfx_entr_model`                    | `"Generalized"`   | Entrainment closure: `Generalized` ([`InvZEntrainment`](@ref ClimaAtmos.InvZEntrainment)) or `PiGroups` ([`PiGroupsEntrainment`](@ref ClimaAtmos.PiGroupsEntrainment)).                          |
-| `edmfx_detr_model`                    | `"Generalized"`   | Detrainment closure. Only `Generalized` is implemented.                                                                                                                                          |
-| `edmfx_scale_blending`                | `"SmoothMinimum"` | How the mixing-length scales are blended; `HardMinimum` is the non-smooth alternative.                                                                                                           |
-| `edmfx_upwinding`                     | `"first_order"`   | Vertical reconstruction of every draft scalar, in the draft equations and in the SGS mass flux applied to the grid mean (whose environment values use `grid_mean_upwinding`). `none` is central. |
-| `edmfx_sgs_horizontal_diffusive_flux` | `false`           | Add the horizontal component of the diffusive SGS flux. See [Horizontal Diffusion](prophet_horizontal_diffusion.md).                                                                             |
-| `edmfx_horizontal_diffusion`          | `false`           | Diffuse each draft scalar down its own horizontal gradient, and include the draft horizontal diffusive fluxes in the grid-mean flux. Requires the flag above.                                    |
-| `cloud_model`                         | `"quadrature"`    | `grid_scale` evaluates cloud fraction at the mean state; `quadrature` integrates over the SGS distribution; `MLCloud` uses a network.                                                            |
-| `use_sgs_quadrature`                  | `true`            | Integrate microphysical rates over the SGS distribution rather than at the mean state.                                                                                                           |
-| `sgs_distribution`                    | `"gaussian"`      | Assumed SGS distribution of ``(T, q_t)``: `gaussian` (the conditional-moment node rule for the 1M microphysics, Gauss–Hermite for 0M) or `mean`.                                                 |
-| `quadrature_order`                    | `3`               | Gauss–Hermite order per dimension, 1–5.                                                                                                                                                          |
-| `sgs_variance_curvature`              | `false`           | Evaluate the equilibrium condensate under the vertical displacement of the curved saturation-excess profile, which bounds the moist tail. See [Closures](prophet_closures.md).                   |
-| `sgs_variance_fidelity_model`         | `"equilibrium"`   | Closure for the variance fidelity ``\alpha``: `equilibrium` or `updraft` (from the updraft condensate; PrognosticEDMFX only). See [Closures](prophet_closures.md).                               |
+| Key                                   | Default           | Effect                                                                                                                                                                                                                 |
+|:------------------------------------- |:----------------- |:---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `turbconv`                            | `~`               | `prognostic_edmfx` for the full scheme, `edonly_edmfx` for eddy diffusivity only.                                                                                                                                      |
+| `updraft_number`                      | `1`               | Number of drafts ``M``. Single-draft legacy diagnostics without a numeric suffix (other than `arup`, which sums all drafts) still read draft 1; per-draft state diagnostics (`*up1`, `*up2`) cover ``j \in \{1, 2\}``. |
+| `prognostic_tke`                      | `false`           | Carry ``\rho \kappa_{\mathrm{iso}}`` as a prognostic variable. Required for the mixing-length closure to be meaningful.                                                                                                |
+| `edmfx_sgs_mass_flux`                 | `false`           | Apply the coherent mass-flux part of the SGS fluxes to the grid mean.                                                                                                                                                  |
+| `edmfx_sgs_diffusive_flux`            | `false`           | Apply the diffusive part of the SGS fluxes to the grid mean, plus TKE transport and dissipation.                                                                                                                       |
+| `edmfx_vertical_diffusion`            | `false`           | Diffuse each draft scalar down its own vertical gradient, and include the draft diffusive fluxes in the subdomain-decomposed grid-mean flux.                                                                           |
+| `edmfx_nh_pressure`                   | `false`           | Include the form-drag term in the draft momentum equation. The virtual-mass buoyancy reduction ``(1-\alpha_b)`` is always applied.                                                                                     |
+| `edmfx_filter`                        | `false`           | Run the draft state filters after each stage (see [Regularizations](prophet_numerics.md#Regularizations-and-state-filters)).                                                                                           |
+| `edmfx_entr_model`                    | `"Generalized"`   | Entrainment closure: `Generalized` ([`InvZEntrainment`](@ref ClimaAtmos.InvZEntrainment)) or `PiGroups` ([`PiGroupsEntrainment`](@ref ClimaAtmos.PiGroupsEntrainment)).                                                |
+| `edmfx_detr_model`                    | `"Generalized"`   | Detrainment closure. Only `Generalized` is implemented.                                                                                                                                                                |
+| `edmfx_scale_blending`                | `"SmoothMinimum"` | How the mixing-length scales are blended; `HardMinimum` is the non-smooth alternative.                                                                                                                                 |
+| `edmfx_upwinding`                     | `"first_order"`   | Vertical reconstruction of every draft scalar, in the draft equations and in the SGS mass flux applied to the grid mean (whose environment values use `grid_mean_upwinding`). `none` is central.                       |
+| `edmfx_sgs_horizontal_diffusive_flux` | `false`           | Add the horizontal component of the diffusive SGS flux. See [Horizontal Diffusion](prophet_horizontal_diffusion.md).                                                                                                   |
+| `edmfx_horizontal_diffusion`          | `false`           | Diffuse each draft scalar down its own horizontal gradient, and include the draft horizontal diffusive fluxes in the grid-mean flux. Requires the flag above.                                                          |
+| `cloud_model`                         | `"quadrature"`    | `grid_scale` evaluates cloud fraction at the mean state; `quadrature` integrates over the SGS distribution; `MLCloud` uses a network.                                                                                  |
+| `use_sgs_quadrature`                  | `true`            | Integrate microphysical rates over the SGS distribution rather than at the mean state.                                                                                                                                 |
+| `sgs_distribution`                    | `"gaussian"`      | Assumed SGS distribution of ``(T, q_t)``: `gaussian` (the conditional-moment node rule for the 1M microphysics, Gauss–Hermite for 0M) or `mean`.                                                                       |
+| `quadrature_order`                    | `3`               | Gauss–Hermite order per dimension, 1–5.                                                                                                                                                                                |
+| `sgs_variance_curvature`              | `false`           | Evaluate the equilibrium condensate under the vertical displacement of the curved saturation-excess profile, which bounds the moist tail. See [Closures](prophet_closures.md).                                         |
+| `sgs_variance_fidelity_model`         | `"equilibrium"`   | Closure for the variance fidelity ``\alpha``: `equilibrium` or `updraft` (from the updraft condensate; PrognosticEDMFX only). See [Closures](prophet_closures.md).                                                     |
 
 The generated [Configuration Options](configuration_options.md) table is the
 authoritative list; the help strings there come from
@@ -93,10 +93,12 @@ follows from saturation adjustment; with `"1M"`, it adds `q_lcl`, `q_icl`,
 as well. Each of those is advected, entrained, sedimented,
 and given its own microphysical sources inside the draft.
 
-The draft microphysics and sedimentation paths currently handle a single draft:
-with `updraft_number > 1` and non-equilibrium microphysics they silently act on
-the first draft only. Nothing rejects that configuration, so treat
-`updraft_number: 1` as the only tested setting for these schemes.
+Every draft ``j \in \{1, \dots, M\}`` is advected, entrained, sedimented, and
+coupled to `0M`, `1M`, or `2M` microphysics inside its own subdomain (with
+each draft paired only with the environment in the pressure closure). Note that
+per-draft diagnostics are currently registered only for the first two drafts
+(``j \in \{1, 2\}``), and unsuffixed condensate/rate diagnostics such as `cdncup`
+and `ncraup` still report draft 1.
 
 Microphysical rates and cloud fraction are integrated over the SGS distribution
 described in [Closures](prophet_closures.md#Variances-and-cloud-fraction). The
@@ -195,14 +197,15 @@ cover and inversion height should be insensitive to ``\Delta z``.
 The PROPHET diagnostics are grouped by subdomain. Updraft variables end in
 `up`, environment variables in `en`:
 
-| Group              | Variables                                                                                                                |
-|:------------------ |:------------------------------------------------------------------------------------------------------------------------ |
-| Draft state        | `arup` (area fraction), `rhoaup`, `waup`, `taup`, `thetaaup`, `haup`, `husup`, `hurup`                                   |
-| Draft condensate   | `clwup`, `cliup`, `husraup`, `hussnup`, `cdncup`, `ncraup`                                                               |
-| Environment        | `aren`, `rhoaen`, `waen`, `taen`, `thetaaen`, `haen`, `husen`, `huren`, `clwen`, `clien`, `husraen`, `hussnen`, `cdncen` |
-| Exchange rates     | `entr`, `turbentr`, `detr`                                                                                               |
-| Turbulence         | `tke`, `lmix`, `lmixw`, `lmixtke`, `lmixb`, `edt`, `evu`, `bgrad`, `strain`                                              |
-| Horizontal closure | `lmixh`, `edth`, `evuh`                                                                                                  |
+| Group              | Variables                                                                                                                         |
+|:------------------ |:--------------------------------------------------------------------------------------------------------------------------------- |
+| Draft state        | `arup` (combined area fraction), `rhoaup`, `waup`, `taup`, `thetaaup`, `haup`, `husup`, `hurup` (`rhoaup`–`hurup` report draft 1) |
+| Per-draft state    | `arup<j>`, `waup<j>`, `taup<j>`, `husup<j>`, `clwup<j>`, `cliup<j>` (``j \in \{1, 2\}``)                                          |
+| Draft condensate   | `clwup`, `cliup`, `husraup`, `hussnup`, `cdncup`, `ncraup` (report draft 1)                                                       |
+| Environment        | `aren`, `rhoaen`, `waen`, `taen`, `thetaaen`, `haen`, `husen`, `huren`, `clwen`, `clien`, `husraen`, `hussnen`, `cdncen`          |
+| Exchange rates     | `entr`, `turbentr`, `detr`                                                                                                        |
+| Turbulence         | `tke`, `lmix`, `lmixw`, `lmixtke`, `lmixb`, `edt`, `evu`, `bgrad`, `strain`                                                       |
+| Horizontal closure | `lmixh`, `edth`, `evuh`                                                                                                           |
 
 The mixing-length components (`lmixw`, `lmixtke`, `lmixb` for the wall,
 TKE-balance, and buoyancy scales) are what to look at when the blended `lmix` is

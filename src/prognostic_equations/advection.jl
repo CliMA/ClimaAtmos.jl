@@ -148,7 +148,10 @@ NVTX.@annotate function horizontal_advection_tendency!(Yₜ, Yₜ_lim, Y, p, t)
             # Without the C12(), the right-hand side would be a C1 or C2 in 2D space.
         end
         turbconv_model isa PrognosticEDMFX || return nothing
-        for j in 1:n_mass_flux_subdomains(turbconv_model)
+        MatrixFields.unrolled_foreach(
+            StaticOneTo(n_mass_flux_subdomains(turbconv_model)),
+        ) do j
+            @inline
             ᶜsgsʲ = Yc.sgsʲs.:($j)
             ᶜuʲ = ᶜuʲs.:($j)
             ᶜdivₕuʲ = @. split_divₕ(ᶜuʲ, 1)
@@ -261,8 +264,10 @@ NVTX.@annotate function explicit_vertical_advection_tendency!(Yₜ, Y, p, t)
         @. ᶠω¹² = ᶠcurlᵥ(Y.c.uₕ)
     end
     @. ᶠω¹² += CT12(wcurlₕ(Y.f.u₃))
-    for j in 1:n
-        @. ᶠω¹²ʲs.:($$j) += CT12(wcurlₕ(Y.f.sgsʲs.:($$j).u₃))
+    foreach_draft(n_val) do val_j
+        ᶠω¹²ʲ = _draft_field(ᶠω¹²ʲs, val_j)
+        ᶠu₃ʲ = _draft_field(Y.f.sgsʲs, val_j).u₃
+        @. ᶠω¹²ʲ += CT12(wcurlₕ(ᶠu₃ʲ))
     end
     # Without the CT12(), the right-hand side would be a CT1 or CT2 in 2D space.
 
@@ -347,7 +352,7 @@ The fallback method is a no-op for turbulence-convection models other than
     via `updraft_sedimentation`. The condensate mass tendencies are a source
     of `ρaʲ` (via `sgs_ρa_implicit_tendency!` in Newton), so `mse`, `q_tot`, and
     every SGS tracer also receive the dilution `-χ Σ_μ vtt_μ / ρaʲ` by the
-    sedimented mass. This path supports a single updraft.
+    sedimented mass across all updrafts `j ∈ 1:n`.
 
 Reads `Y`, the precomputed `ᶜρʲs`, `ᶜρ_diffʲs`, `ᶜρ_ref_excess`, `ᶜTʲs`, `ᶜT⁰`,
 and sedimentation velocities, and the core fields `ᶜgradᵥ_ᶠΦ` and `ᶜΦ`, in one
@@ -357,6 +362,41 @@ continuous equations. Returns `nothing`.
 """
 edmfx_sgs_vertical_advection_tendency!(Yₜ, Y, p, t, turbconv_model) = nothing
 
+@inline _col_total_draft_sed_flux(ᶜsgsʲs, ᶜwʲs, name, zero_FT, ::Val{1}) =
+    @inline @. lazy(
+        max(zero_FT, ᶜsgsʲs.:(1).ρa) * ᶜwʲs.:(1) *
+        max(zero_FT, $(MatrixFields.get_field(ᶜsgsʲs.:(1), name))),
+    )
+@inline function _col_total_draft_sed_flux(
+    ᶜsgsʲs,
+    ᶜwʲs,
+    name,
+    zero_FT,
+    ::Val{N},
+) where {N}
+    prev = _col_total_draft_sed_flux(ᶜsgsʲs, ᶜwʲs, name, zero_FT, Val(N - 1))
+    curr = @inline @. lazy(
+        max(zero_FT, ᶜsgsʲs.:($$N).ρa) * ᶜwʲs.:($$N) *
+        max(zero_FT, $(MatrixFields.get_field(ᶜsgsʲs.:($N), name))),
+    )
+    return @inline @. lazy(prev + curr)
+end
+
+@inline _lazy_total_pos_draft_area(ᶜsgsʲs, ᶜρʲs, zero_FT, ::Val{1}) =
+    @inline @. lazy(draft_area(max(zero_FT, ᶜsgsʲs.:(1).ρa), ᶜρʲs.:(1)))
+@inline function _lazy_total_pos_draft_area(
+    ᶜsgsʲs,
+    ᶜρʲs,
+    zero_FT,
+    ::Val{N},
+) where {N}
+    prev = _lazy_total_pos_draft_area(ᶜsgsʲs, ᶜρʲs, zero_FT, Val(N - 1))
+    curr = @inline @. lazy(
+        draft_area(max(zero_FT, ᶜsgsʲs.:($$N).ρa), ᶜρʲs.:($$N)),
+    )
+    return @inline @. lazy(prev + curr)
+end
+
 function edmfx_sgs_vertical_advection_tendency!(
     Yₜ,
     Y,
@@ -365,6 +405,7 @@ function edmfx_sgs_vertical_advection_tendency!(
     turbconv_model::PrognosticEDMFX,
 )
     n = n_prognostic_mass_flux_subdomains(turbconv_model)
+    val_n = Val(n)
     (; edmfx_upwinding) = p.atmos.numerics
     (; ᶜρʲs, ᶜρ_diffʲs, ᶜρ_ref_excess, ᶜTʲs) = p.precomputed
     (; ᶜT⁰) = ᶜenv_thermo_fields(Y, p)
@@ -372,7 +413,9 @@ function edmfx_sgs_vertical_advection_tendency!(
     (; microphysics_model) = p.atmos
 
     FT = eltype(p.params)
-    (one_FT, zero_FT, ε_area) = (one(FT), zero(FT), eps(FT))
+    one_FT = one(FT)
+    zero_FT = zero(FT)
+    ε_area = eps(FT)
     thp = CAP.thermodynamics_params(p.params)
     χ_names = sgs_tracer_names(Y)
     water_names = sedimenting_sgs_tracer_names(Y)
@@ -387,58 +430,228 @@ function edmfx_sgs_vertical_advection_tendency!(
     sediments =
         microphysics_model isa
         Union{NonEquilibriumMicrophysics1M, NonEquilibriumMicrophysics2M}
-    mass_sedimentation =
+    mass_names =
         sediments ?
         unrolled_filter(
-            ((name, _, _),) -> MatrixFields.has_field(Y.c.sgsʲs.:(1), name),
-            (
-                (@name(q_lcl), @name(ᶜwₗʲs.:(1)), @name(ᶜwₗ)),
-                (@name(q_icl), @name(ᶜwᵢʲs.:(1)), @name(ᶜwᵢ)),
-                (@name(q_rai), @name(ᶜwᵣʲs.:(1)), @name(ᶜwᵣ)),
-                (@name(q_sno), @name(ᶜwₛʲs.:(1)), @name(ᶜwₛ)),
-            ),
+            name -> MatrixFields.has_field(Y.c.sgsʲs.:(1), name),
+            (@name(q_lcl), @name(q_icl), @name(q_rai), @name(q_sno)),
         ) : ()
-    number_sedimentation =
+    number_names =
         microphysics_model isa NonEquilibriumMicrophysics2M ?
         unrolled_filter(
-            ((name, _, _),) -> MatrixFields.has_field(Y.c.sgsʲs.:(1), name),
-            (
-                (@name(n_lcl), @name(ᶜwₙₗʲs.:(1)), @name(ᶜwₙₗ)),
-                (@name(n_rai), @name(ᶜwₙᵣʲs.:(1)), @name(ᶜwₙᵣ)),
-            ),
+            name -> MatrixFields.has_field(Y.c.sgsʲs.:(1), name),
+            (@name(n_lcl), @name(n_rai)),
         ) : ()
-    mass_names = unrolled_map(first, mass_sedimentation)
-    number_names = unrolled_map(first, number_sedimentation)
-    # The updraft and grid-mean velocities of each species.
-    ᶜw_pairs(sedimentation) = unrolled_map(
-        ((_, wʲ_name, w_gs_name),) -> (
-            MatrixFields.get_field(p.precomputed, wʲ_name),
-            MatrixFields.get_field(p.precomputed, w_gs_name),
+
+    if turbconv_model isa PrognosticEDMFX{1}
+        # One draft: the environment flux is the residual of that draft alone.
+        ᶜw_pairs_for(names, ::Val{j}) where {j} = unrolled_map(
+            name -> (
+                MatrixFields.get_field(
+                    p.precomputed,
+                    sgs_sedimentation_velocity_name(name, Val(j)),
+                ),
+                MatrixFields.get_field(
+                    p.precomputed,
+                    sedimentation_velocity_name(get_ρχ_name(name)),
+                ),
+            ),
+            names,
+        )
+        drafts = (
+            (
+            Yₜ.c.sgsʲs.:(1), Y.c.sgsʲs.:(1), Y.f.sgsʲs.:(1).u₃,
+            ᶜρ_diffʲs.:(1), ᶜρʲs.:(1), ᶜTʲs.:(1),
+            ᶜw_pairs_for(mass_names, Val(1)),
+            ᶜw_pairs_for(number_names, Val(1)),
         ),
-        sedimentation,
+        )
+        DataLayouts.foreach_column(
+            drafts, ᶜgradᵥ_ᶠΦ, ᶜT⁰, ᶜΦ, ᶠ∂ξ³∂x³, Y.c, ᶜρ_ref_excess,
+        ) do drafts, ᶜgradᵥ_ᶠΦ, ᶜT⁰, ᶜΦ, ᶠ∂ξ³∂x³, Yc, ᶜρ_ref_excess
+            ᶠuₕ³ = compute_ᶠuₕ³(Yc.uₕ, Yc.ρ)
+            for (ᶜsgsʲₜ, ᶜsgsʲ, ᶠu₃ʲ, ᶜρ_diffʲ, ᶜρʲ, ᶜTʲ, ᶜw_mass, ᶜw_number) in drafts
+                # The pressure work `(w / ρʲ) ∂p/∂z + w ∂Φ/∂z` with the hydrostatic
+                # grid-mean pressure gradient `∂p/∂z = −ρ ∂Φ/∂z`, so the density
+                # excess is `(ρʲ − ρ) / ρʲ` over the grid-mean density: `ᶜρ_diffʲs`
+                # plus the excess of the buoyancy reference density over the grid
+                # mean (`set_updraft_reference_density_excess!`) divided by `ρʲ`,
+                # up to the change of `ρʲ` since `ᶜρ_diffʲs` was set.
+                @. ᶜsgsʲₜ.mse +=
+                    adjoint(CT3(ᶜinterp(ᶠu₃ʲ))) * (ᶜρ_diffʲ + ᶜρ_ref_excess / ᶜρʲ) *
+                    ᶜgradᵥ_ᶠΦ
+
+                va = updraft_mass_flux_advection(
+                    ᶠu₃ʲ, ᶠuₕ³, ᶜsgsʲ.ρa, ᶜρʲ, ᶜsgsʲ.mse, edmfx_upwinding,
+                    turbconv_model,
+                )
+                @. ᶜsgsʲₜ.mse += va
+
+                va = updraft_mass_flux_advection(
+                    ᶠu₃ʲ, ᶠuₕ³, ᶜsgsʲ.ρa, ᶜρʲ, ᶜsgsʲ.q_tot, edmfx_upwinding,
+                    turbconv_model,
+                )
+                @. ᶜsgsʲₜ.q_tot += va
+
+                MatrixFields.unrolled_foreach(water_names) do χ_name
+                    @inline
+                    ᶜχʲ = MatrixFields.get_field(ᶜsgsʲ, χ_name)
+                    ᶜχʲₜ = MatrixFields.get_field(ᶜsgsʲₜ, χ_name)
+                    va_χ = updraft_mass_flux_advection(
+                        ᶠu₃ʲ, ᶠuₕ³, ᶜsgsʲ.ρa, ᶜρʲ, ᶜχʲ, edmfx_upwinding,
+                        turbconv_model,
+                    )
+                    @. ᶜχʲₜ += va_χ
+                end
+                MatrixFields.unrolled_foreach(passive_names) do χ_name
+                    @inline
+                    ᶜχʲ = MatrixFields.get_field(ᶜsgsʲ, χ_name)
+                    ᶜχʲₜ = MatrixFields.get_field(ᶜsgsʲₜ, χ_name)
+                    va_χ = updraft_mass_flux_advection(
+                        ᶠu₃ʲ, ᶠuₕ³, ᶜsgsʲ.ρa, ᶜρʲ, ᶜχʲ, edmfx_upwinding,
+                        turbconv_model,
+                    )
+                    @. ᶜχʲₜ += va_χ
+                end
+
+                isempty(ᶜw_mass) && continue
+
+                ᶜJ = Fields.local_geometry_field(axes(ᶜρʲ)).J
+                ᶠJ = Fields.local_geometry_field(axes(ᶠu₃ʲ)).J
+                ᶜa = @. draft_area(max(zero_FT, ᶜsgsʲ.ρa), ᶜρʲ)
+                ᶜinv_ρ̂ = @. specific(one_FT, ᶜsgsʲ.ρa, zero_FT, ᶜρʲ, turbconv_model)
+                ∂a∂z = @. ᶜprecipdivᵥ(CT3(ᶠ∂ξ³∂x³ * (ᶠinterp(ᶜJ) / ᶠJ * ᶠtop_bias(ᶜa))))
+                ᶠρ = @. ᶠinterp(ᶜρʲ * ᶜJ) / ᶠJ
+
+                # Sedimentation of the condensate masses. Each species' flux
+                # convergence `vtt` is a source of ρaʲ (in `sgs_ρa_implicit_tendency!`), so an
+                # intensive updraft scalar χ receives its own source minus the dilution
+                # χ Σ_μ vtt_μ / ρaʲ by the sedimented mass. The mse source is the flux
+                # convergence of q_μ (h_μ(Tʲ) + Φ), with laterally entrained environment
+                # condensate carrying h_μ(T⁰) + Φ.
+                ᶜsed_mass_source = @. zero(ᶜρʲ)
+                MatrixFields.unrolled_foreach(
+                    map(tuple, mass_names, ᶜw_mass),
+                ) do (name, (ᶜwʲ, ᶜw_gs))
+                    @inline
+                    ᶜqʲ = MatrixFields.get_field(ᶜsgsʲ, name)
+                    ᶜqʲ_pos = @inline @. lazy(max(zero_FT, ᶜqʲ))
+                    ᶜqʲₜ = MatrixFields.get_field(ᶜsgsʲₜ, name)
+                    ᶜρq_gs = MatrixFields.get_field(Yc, get_ρχ_name(name))
+                    # Environment sedimentation flux density, the clamped
+                    # residual of the grid-mean flux: ρ⁰w⁰q⁰ = max((w ρq⁺ - ρa⁺
+                    # wʲ qʲ⁺) / (1 - a), 0)
+                    ᶜρ⁰w⁰q⁰ = @. max(
+                        (
+                            ᶜw_gs * max(zero_FT, ᶜρq_gs) -
+                            max(zero_FT, ᶜsgsʲ.ρa) * ᶜwʲ * ᶜqʲ_pos
+                        ) / max(1 - ᶜa, ε_area),
+                        zero_FT,
+                    )
+                    vtt_q =
+                        updraft_sedimentation(ᶠ∂ξ³∂x³, ᶠρ, ∂a∂z, ᶜwʲ, ᶜa, ᶜqʲ_pos, ᶜρ⁰w⁰q⁰)
+                    @. ᶜqʲₜ += ᶜinv_ρ̂ * vtt_q
+                    @. ᶜsgsʲₜ.q_tot += ᶜinv_ρ̂ * vtt_q
+                    @. ᶜsed_mass_source += vtt_q
+                    h_cond_func = enthalpy_function(condensate_phase(name))
+                    ᶜqhʲ = @. ᶜqʲ_pos * (h_cond_func(thp, ᶜTʲ) + ᶜΦ)
+                    ᶜρ⁰w⁰qh⁰ = @. ᶜρ⁰w⁰q⁰ * (h_cond_func(thp, ᶜT⁰) + ᶜΦ)
+                    vtt_h =
+                        updraft_sedimentation(ᶠ∂ξ³∂x³, ᶠρ, ∂a∂z, ᶜwʲ, ᶜa, ᶜqhʲ, ᶜρ⁰w⁰qh⁰)
+                    @. ᶜsgsʲₜ.mse += ᶜinv_ρ̂ * vtt_h
+                end
+                @. ᶜsgsʲₜ.mse -= ᶜinv_ρ̂ * ᶜsed_mass_source * ᶜsgsʲ.mse
+                @. ᶜsgsʲₜ.q_tot -= ᶜinv_ρ̂ * ᶜsed_mass_source * ᶜsgsʲ.q_tot
+                MatrixFields.unrolled_foreach(χ_names) do χ_name
+                    @inline
+                    ᶜχʲ = MatrixFields.get_field(ᶜsgsʲ, χ_name)
+                    ᶜχʲₜ = MatrixFields.get_field(ᶜsgsʲₜ, χ_name)
+                    @. ᶜχʲₜ -= ᶜinv_ρ̂ * ᶜsed_mass_source * ᶜχʲ
+                end
+
+                # Sedimentation of the 2M number concentrations, which do not change
+                # the updraft mass.
+                MatrixFields.unrolled_foreach(
+                    map(tuple, number_names, ᶜw_number),
+                ) do (name, (ᶜwʲ, ᶜw_gs))
+                    @inline
+                    ᶜχʲ = MatrixFields.get_field(ᶜsgsʲ, name)
+                    ᶜχʲ_pos = @inline @. lazy(max(zero_FT, ᶜχʲ))
+                    ᶜχʲₜ = MatrixFields.get_field(ᶜsgsʲₜ, name)
+                    ᶜρχ_gs = MatrixFields.get_field(Yc, get_ρχ_name(name))
+                    ᶜρ⁰w⁰χ⁰ = @. max(
+                        (
+                            ᶜw_gs * max(zero_FT, ᶜρχ_gs) -
+                            max(zero_FT, ᶜsgsʲ.ρa) * ᶜwʲ * ᶜχʲ_pos
+                        ) / max(1 - ᶜa, ε_area),
+                        zero_FT,
+                    )
+                    vtt_n =
+                        updraft_sedimentation(ᶠ∂ξ³∂x³, ᶠρ, ∂a∂z, ᶜwʲ, ᶜa, ᶜχʲ_pos, ᶜρ⁰w⁰χ⁰)
+                    @. ᶜχʲₜ += ᶜinv_ρ̂ * vtt_n
+                end
+            end
+        end
+        return nothing
+    end
+
+    # Multi-draft path (n ≥ 2): launch one column kernel per draft on the host
+    # (keeping GPU register pressure equal to n = 1) and subtract the full
+    # multi-draft sedimentation flux Σₖ ρaᵏ⁺ wᵏ qᵏ⁺ over total environment area
+    # (1 - Σₖ aᵏ) when reconstructing ᶜρ⁰w⁰q⁰.
+    ᶜw_all_pairs_for(names, val_j) = unrolled_map(
+        name -> begin
+            ᶜwʲs_all = MatrixFields.get_field(
+                p.precomputed,
+                sgs_sedimentation_velocities_name(name),
+            )
+            (
+                _draft_field(ᶜwʲs_all, val_j),
+                ᶜwʲs_all,
+                MatrixFields.get_field(
+                    p.precomputed,
+                    sedimentation_velocity_name(get_ρχ_name(name)),
+                ),
+            )
+        end,
+        names,
     )
 
-    # TODO - make it work for multiple updrafts
-    sediments && n > 1 && error("Below code doesn't work for multiple updrafts")
-    drafts = unrolled_map(StaticOneTo(n)) do j
-        @inline
-        (
-            Yₜ.c.sgsʲs.:($j), Y.c.sgsʲs.:($j), Y.f.sgsʲs.:($j).u₃, ᶜρ_diffʲs.:($j),
-            ᶜρʲs.:($j), ᶜTʲs.:($j),
-        )
-    end
-    # One fused column loop for every updraft: buoyancy, vertical advection of
-    # mse, q_tot, and the tracers, and the sedimentation of the microphysics
-    # species.
-    DataLayouts.foreach_column(
-        drafts, ᶜgradᵥ_ᶠΦ, ᶜT⁰, ᶜΦ, ᶠ∂ξ³∂x³, Y.c, ᶜρ_ref_excess,
-        ᶜw_pairs(mass_sedimentation), ᶜw_pairs(number_sedimentation),
-    ) do drafts, ᶜgradᵥ_ᶠΦ, ᶜT⁰, ᶜΦ, ᶠ∂ξ³∂x³, Yc, ᶜρ_ref_excess, ᶜw_mass, ᶜw_number
-        # The horizontal wind's component across sloping levels, upwinded
-        # apart from the draft's own vertical velocity
-        # (`updraft_vertical_advection`).
-        ᶠuₕ³ = compute_ᶠuₕ³(Yc.uₕ, Yc.ρ)
-        for (ᶜsgsʲₜ, ᶜsgsʲ, ᶠu₃ʲ, ᶜρ_diffʲ, ᶜρʲ, ᶜTʲ) in drafts
+    foreach_draft(turbconv_model) do val_j
+        ᶜw_mass_j = ᶜw_all_pairs_for(mass_names, val_j)
+        ᶜw_number_j = ᶜw_all_pairs_for(number_names, val_j)
+        DataLayouts.foreach_column(
+            _draft_field(Yₜ.c.sgsʲs, val_j),
+            _draft_field(Y.c.sgsʲs, val_j),
+            _draft_field(Y.f.sgsʲs, val_j).u₃,
+            _draft_field(ᶜρ_diffʲs, val_j),
+            _draft_field(ᶜρʲs, val_j),
+            _draft_field(ᶜTʲs, val_j),
+            ᶜρʲs,
+            ᶜw_mass_j,
+            ᶜw_number_j,
+            ᶜgradᵥ_ᶠΦ,
+            ᶜT⁰,
+            ᶜΦ,
+            ᶠ∂ξ³∂x³,
+            Y.c,
+            ᶜρ_ref_excess,
+        ) do ᶜsgsʲₜ,
+        ᶜsgsʲ,
+        ᶠu₃ʲ,
+        ᶜρ_diffʲ,
+        ᶜρʲ,
+        ᶜTʲ,
+        ᶜρʲs_col,
+        ᶜw_mass,
+        ᶜw_number,
+        ᶜgradᵥ_ᶠΦ,
+        ᶜT⁰,
+        ᶜΦ,
+        ᶠ∂ξ³∂x³,
+        Yc,
+        ᶜρ_ref_excess
+            ᶠuₕ³ = compute_ᶠuₕ³(Yc.uₕ, Yc.ρ)
             # The pressure work `(w / ρʲ) ∂p/∂z + w ∂Φ/∂z` with the hydrostatic
             # grid-mean pressure gradient `∂p/∂z = −ρ ∂Φ/∂z`, so the density
             # excess is `(ρʲ − ρ) / ρʲ` over the grid-mean density: `ᶜρ_diffʲs`
@@ -482,11 +695,12 @@ function edmfx_sgs_vertical_advection_tendency!(
                 @. ᶜχʲₜ += va_χ
             end
 
-            isempty(ᶜw_mass) && continue
+            isempty(ᶜw_mass) && return nothing
 
             ᶜJ = Fields.local_geometry_field(axes(ᶜρʲ)).J
             ᶠJ = Fields.local_geometry_field(axes(ᶠu₃ʲ)).J
             ᶜa = @. draft_area(max(zero_FT, ᶜsgsʲ.ρa), ᶜρʲ)
+            ᶜa_tot = _col_total_pos_draft_area(Yc.sgsʲs, ᶜρʲs_col, val_n)
             ᶜinv_ρ̂ = @. specific(one_FT, ᶜsgsʲ.ρa, zero_FT, ᶜρʲ, turbconv_model)
             ∂a∂z = @. ᶜprecipdivᵥ(CT3(ᶠ∂ξ³∂x³ * (ᶠinterp(ᶜJ) / ᶠJ * ᶠtop_bias(ᶜa))))
             ᶠρ = @. ᶠinterp(ᶜρʲ * ᶜJ) / ᶠJ
@@ -500,20 +714,21 @@ function edmfx_sgs_vertical_advection_tendency!(
             ᶜsed_mass_source = @. zero(ᶜρʲ)
             MatrixFields.unrolled_foreach(
                 map(tuple, mass_names, ᶜw_mass),
-            ) do (name, (ᶜwʲ, ᶜw_gs))
+            ) do (name, (ᶜwʲ, ᶜwʲs_col, ᶜw_gs))
                 @inline
                 ᶜqʲ = MatrixFields.get_field(ᶜsgsʲ, name)
                 ᶜqʲ_pos = @inline @. lazy(max(zero_FT, ᶜqʲ))
                 ᶜqʲₜ = MatrixFields.get_field(ᶜsgsʲₜ, name)
                 ᶜρq_gs = MatrixFields.get_field(Yc, get_ρχ_name(name))
-                # Environment sedimentation flux density, the clamped residual
-                # of the grid-mean flux:
-                # ρ⁰w⁰q⁰ = max((w ρq⁺ - ρa⁺ wʲ qʲ⁺) / (1 - a), 0)
+                # Environment sedimentation flux density, subtracting all
+                # drafts: ρ⁰w⁰q⁰ = max((w ρq⁺ - Σₖ ρaᵏ⁺ wᵏ qᵏ⁺) / (1 - Σₖ aᵏ),
+                # 0)
+                ᶜup_flux = _col_total_draft_sed_flux(
+                    Yc.sgsʲs, ᶜwʲs_col, name, zero_FT, val_n,
+                )
                 ᶜρ⁰w⁰q⁰ = @. max(
-                    (
-                        ᶜw_gs * max(zero_FT, ᶜρq_gs) -
-                        max(zero_FT, ᶜsgsʲ.ρa) * ᶜwʲ * ᶜqʲ_pos
-                    ) / max(1 - ᶜa, ε_area),
+                    (ᶜw_gs * max(zero_FT, ᶜρq_gs) - ᶜup_flux) /
+                    max(one_FT - ᶜa_tot, ε_area),
                     zero_FT,
                 )
                 vtt_q =
@@ -526,7 +741,6 @@ function edmfx_sgs_vertical_advection_tendency!(
                 ᶜρ⁰w⁰qh⁰ = @. ᶜρ⁰w⁰q⁰ * (h_cond_func(thp, ᶜT⁰) + ᶜΦ)
                 vtt_h = updraft_sedimentation(ᶠ∂ξ³∂x³, ᶠρ, ∂a∂z, ᶜwʲ, ᶜa, ᶜqhʲ, ᶜρ⁰w⁰qh⁰)
                 @. ᶜsgsʲₜ.mse += ᶜinv_ρ̂ * vtt_h
-                return nothing
             end
             @. ᶜsgsʲₜ.mse -= ᶜinv_ρ̂ * ᶜsed_mass_source * ᶜsgsʲ.mse
             @. ᶜsgsʲₜ.q_tot -= ᶜinv_ρ̂ * ᶜsed_mass_source * ᶜsgsʲ.q_tot
@@ -541,26 +755,27 @@ function edmfx_sgs_vertical_advection_tendency!(
             # the updraft mass.
             MatrixFields.unrolled_foreach(
                 map(tuple, number_names, ᶜw_number),
-            ) do (name, (ᶜwʲ, ᶜw_gs))
+            ) do (name, (ᶜwʲ, ᶜwʲs_col, ᶜw_gs))
                 @inline
                 ᶜχʲ = MatrixFields.get_field(ᶜsgsʲ, name)
                 ᶜχʲ_pos = @inline @. lazy(max(zero_FT, ᶜχʲ))
                 ᶜχʲₜ = MatrixFields.get_field(ᶜsgsʲₜ, name)
                 ᶜρχ_gs = MatrixFields.get_field(Yc, get_ρχ_name(name))
+                ᶜup_flux = _col_total_draft_sed_flux(
+                    Yc.sgsʲs, ᶜwʲs_col, name, zero_FT, val_n,
+                )
                 ᶜρ⁰w⁰χ⁰ = @. max(
-                    (
-                        ᶜw_gs * max(zero_FT, ᶜρχ_gs) -
-                        max(zero_FT, ᶜsgsʲ.ρa) * ᶜwʲ * ᶜχʲ_pos
-                    ) / max(1 - ᶜa, ε_area),
+                    (ᶜw_gs * max(zero_FT, ᶜρχ_gs) - ᶜup_flux) /
+                    max(one_FT - ᶜa_tot, ε_area),
                     zero_FT,
                 )
                 vtt_n =
                     updraft_sedimentation(ᶠ∂ξ³∂x³, ᶠρ, ∂a∂z, ᶜwʲ, ᶜa, ᶜχʲ_pos, ᶜρ⁰w⁰χ⁰)
                 @. ᶜχʲₜ += ᶜinv_ρ̂ * vtt_n
-                return nothing
             end
         end
     end
+    return nothing
 end
 
 """
@@ -654,6 +869,7 @@ end
 
 """
     foreach_updraft_sedimentation(f, Y, p, j)
+    foreach_updraft_sedimentation(f, Y, p, val_j::Val{J})
 
 Call `f(vtt, name, ᶜqʲ, ᶜwʲ, ᶜa, ᶠJ, ᶜρ⁰w⁰χ⁰)` for each sedimenting condensate
 mass species present in updraft `j` (`q_lcl`, `q_icl`, `q_rai`, `q_sno`), with
@@ -664,53 +880,64 @@ terminal velocity, `ᶜa` the updraft area fraction, `ᶠJ` the face Jacobian, a
 `ᶜρ⁰w⁰χ⁰` the environment sedimentation flux density.
 
 The environment flux density `ρ⁰w⁰q⁰` of the lateral correction is
-reconstructed from the clamped grid-mean and updraft fluxes,
-`ρ̂⁰w⁰q⁰ = w max(0, ρq) - max(0, ρaʲ) wʲ max(0, qʲ)` and
-`ρ⁰w⁰q⁰ = max(ρ̂⁰w⁰q⁰ / (1 - a), 0)`. `vtt` is `p.scratch.ᶜtemp_scalar_4`,
-overwritten for each species. Supports a single updraft. Returns `nothing`. The
+reconstructed from the clamped grid-mean and all-draft updraft fluxes,
+`ρ̂⁰w⁰q⁰ = w max(0, ρq) - Σₖ max(0, ρaᵏ) wᵏ max(0, qᵏ)` and
+`ρ⁰w⁰q⁰ = max(ρ̂⁰w⁰q⁰ / max(1 - Σₖ aᵏ, ε_area), 0)`. `vtt` is
+`p.scratch.ᶜtemp_scalar_4`, overwritten for each species. Returns `nothing`. The
 field-wise form of the sedimentation in the column loops of
 `edmfx_sgs_vertical_advection_tendency!` and `updraft_sedimentation_rate!`.
 """
-function foreach_updraft_sedimentation(f, Y, p, j)
-    j == 1 || error("Updraft sedimentation supports a single updraft")
+function foreach_updraft_sedimentation(f, Y, p, j::Integer)
+    return foreach_updraft_sedimentation(f, Y, p, Val(Int(j)))
+end
+function foreach_updraft_sedimentation(f, Y, p, val_j::Val{J}) where {J}
     FT = eltype(p.params)
-    # A closure stores a captured type as a `DataType`, so `eps(FT)` inside it
-    # dispatches at run time and allocates.
+    turbconv_model = p.atmos.turbconv_model
     ε_area = eps(FT)
     zero_FT = zero(FT)
     (; ᶜρʲs) = p.precomputed
+    n = n_mass_flux_subdomains(turbconv_model)
+    val_n = Val(n)
     ᶠJ = Fields.local_geometry_field(axes(Y.f)).J
-    ᶜa = (@. lazy(draft_area(max(zero_FT, Y.c.sgsʲs.:(1).ρa), ᶜρʲs.:(1))))
-    # Tuples: (species name, updraft vel, GS vel)
-    sgs_microphysics_tracers = (
-        (@name(q_lcl), @name(ᶜwₗʲs.:(1)), @name(ᶜwₗ)),
-        (@name(q_icl), @name(ᶜwᵢʲs.:(1)), @name(ᶜwᵢ)),
-        (@name(q_rai), @name(ᶜwᵣʲs.:(1)), @name(ᶜwᵣ)),
-        (@name(q_sno), @name(ᶜwₛʲs.:(1)), @name(ᶜwₛ)),
-    )
+    ᶜsgsʲ = _draft_field(Y.c.sgsʲs, val_j)
+    ᶜρʲ = _draft_field(ᶜρʲs, val_j)
+    ᶜa = (@. lazy(draft_area(max(zero_FT, ᶜsgsʲ.ρa), ᶜρʲ)))
+    ᶜa_tot =
+        turbconv_model isa PrognosticEDMFX{1} ? ᶜa :
+        _lazy_total_pos_draft_area(Y.c.sgsʲs, ᶜρʲs, zero_FT, val_n)
+    sgs_microphysics_tracers = (@name(q_lcl), @name(q_icl), @name(q_rai), @name(q_sno))
     MatrixFields.unrolled_foreach(
         sgs_microphysics_tracers,
-    ) do (name, wʲ_name, w_gs_name)
-        MatrixFields.has_field(Y.c.sgsʲs.:(1), name) || return
+    ) do name
+        MatrixFields.has_field(ᶜsgsʲ, name) || return
 
-        ᶜqʲ = MatrixFields.get_field(Y.c.sgsʲs.:(1), name)
+        ᶜqʲ = MatrixFields.get_field(ᶜsgsʲ, name)
         ᶜqʲ_pos = @. lazy(max(zero_FT, ᶜqʲ))
-        ᶜwʲ = MatrixFields.get_field(p.precomputed, wʲ_name)
-        ᶜw_gs = MatrixFields.get_field(p.precomputed, w_gs_name)
+        ᶜwʲs = MatrixFields.get_field(
+            p.precomputed,
+            sgs_sedimentation_velocities_name(name),
+        )
+        ᶜwʲ = _draft_field(ᶜwʲs, val_j)
+        ᶜw_gs = MatrixFields.get_field(
+            p.precomputed,
+            sedimentation_velocity_name(get_ρχ_name(name)),
+        )
         ᶜρq_gs = MatrixFields.get_field(Y.c, get_ρχ_name(name))
+        ᶜup_flux =
+            turbconv_model isa PrognosticEDMFX{1} ?
+            (@. lazy(max(zero_FT, ᶜsgsʲ.ρa) * ᶜwʲ * ᶜqʲ_pos)) :
+            _col_total_draft_sed_flux(Y.c.sgsʲs, ᶜwʲs, name, zero_FT, val_n)
         ᶜρ⁰w⁰χ⁰ = @. lazy(
             max(
-                (
-                    ᶜw_gs * max(zero_FT, ᶜρq_gs) -
-                    max(zero_FT, Y.c.sgsʲs.:(1).ρa) * ᶜwʲ * ᶜqʲ_pos
-                ) / max(1 - ᶜa, ε_area),
+                (ᶜw_gs * max(zero_FT, ᶜρq_gs) - ᶜup_flux) /
+                max(1 - ᶜa_tot, ε_area),
                 zero_FT,
             ),
         )
         vtt = p.scratch.ᶜtemp_scalar_4
         updraft_sedimentation!(
             vtt,
-            ᶜρʲs.:(1),
+            ᶜρʲ,
             ᶜwʲ,
             ᶜa,
             ᶜqʲ_pos,
@@ -724,6 +951,7 @@ end
 
 """
     updraft_sedimentation_rate!(ᶜr, Y, p, j, dtγ)
+    updraft_sedimentation_rate!(ᶜr, Y, p, val_j::Val{J}, dtγ)
 
 Overwrite `ᶜr` with the sedimentation mass source rate [s⁻¹] of updraft `j`
 over an implicit stage of length `dtγ`, `r = Σ_μ Δq_μ / dtγ`. Here `Δq_μ` is
@@ -752,30 +980,39 @@ one sweep solves both and adds their `r_μ` to `ᶜr`, in the order of
 `p.scratch`, and the running column max of the terminal velocity of cloud ice,
 rain, and snow (the face flux velocity of `M_μ`) of the first and second species
 of a pair in `ᶜtemp_scalar_6` and `temp_data`, so `ᶜr` must be a different
-field. Supports a single updraft. Returns `nothing`.
+field. Returns `nothing`.
 """
-function updraft_sedimentation_rate!(ᶜr, Y, p, j, dtγ)
-    j == 1 || error("Updraft sedimentation supports a single updraft")
+function updraft_sedimentation_rate!(ᶜr, Y, p, j::Integer, dtγ)
+    return updraft_sedimentation_rate!(ᶜr, Y, p, Val(Int(j)), dtγ)
+end
+function updraft_sedimentation_rate!(ᶜr, Y, p, val_j::Val{J}, dtγ) where {J}
     (; ᶜρʲs) = p.precomputed
     (; ᶜtemp_scalar, ᶜtemp_scalar_2, ᶜtemp_scalar_3, ᶜtemp_scalar_4) = p.scratch
     FT = eltype(p.params)
-    consts = (one(FT), zero(FT), eps(FT), FT(dtγ), p.atmos.turbconv_model)
+    turbconv_model = p.atmos.turbconv_model
+    ε_area = eps(FT)
+    consts = (one(FT), zero(FT), ε_area, FT(dtγ), turbconv_model)
     coefficients = ((ᶜtemp_scalar, ᶜtemp_scalar_2), (ᶜtemp_scalar_3, ᶜtemp_scalar_4))
     ᶜw_maxes = (p.scratch.ᶜtemp_scalar_6, Fields.Field(p.scratch.temp_data, axes(Y.c)))
-    # (ᶜqʲ, ᶜwʲ, ᶜwʲ_jac, ᶜw_gs, ᶜρq_gs) of a species, where `ᶜwʲ_jac` is the
-    # face flux velocity of `M_μ`, which for cloud ice, rain, and snow is the
-    # running column max of `ᶜwʲ`, written to `ᶜwʲ_max`
+    ᶜsgsʲ = _draft_field(Y.c.sgsʲs, val_j)
+    # (ᶜqʲ, ᶜwʲ, ᶜwʲ_jac, ᶜwʲs_all, ᶜw_gs, ᶜρq_gs) of a species, where
+    # `ᶜwʲ_jac` is the face flux velocity of `M_μ`, which for cloud ice, rain,
+    # and snow is the running column max of `ᶜwʲ`, written to `ᶜwʲ_max`.
     function species(name, ᶜwʲ_max)
         ρχ_name = get_ρχ_name(name)
-        ᶜwʲ =
-            MatrixFields.get_field(p.precomputed, sgs_sedimentation_velocity_name(name))
+        ᶜwʲs_all = MatrixFields.get_field(
+            p.precomputed,
+            sgs_sedimentation_velocities_name(name),
+        )
+        ᶜwʲ = _draft_field(ᶜwʲs_all, val_j)
         column_max =
             name == @name(q_icl) || name == @name(q_rai) || name == @name(q_sno)
         column_max && fill_column_max!(ᶜwʲ_max, ᶜwʲ)
         return (
-            MatrixFields.get_field(Y.c.sgsʲs.:(1), name),
+            MatrixFields.get_field(ᶜsgsʲ, name),
             ᶜwʲ,
             column_max ? ᶜwʲ_max : ᶜwʲ,
+            turbconv_model isa PrognosticEDMFX{1} ? () : ᶜwʲs_all,
             MatrixFields.get_field(p.precomputed, sedimentation_velocity_name(ρχ_name)),
             MatrixFields.get_field(Y.c, ρχ_name),
         )
@@ -786,10 +1023,18 @@ function updraft_sedimentation_rate!(ᶜr, Y, p, j, dtγ)
         unrolled_map(species, names, ntuple(i -> ᶜw_maxes[i], Val(length(names))))
     pairs = species_pairs(sedimenting_sgs_mass_names(Y))
     isempty(pairs) && (fill!(ᶜr, 0); return nothing)
-    args = (Y.c.sgsʲs.:(1).ρa, ᶜρʲs.:(1), p.core.ᶠ∂ξ³∂x³, coefficients, consts)
-    sedimentation_rate_pair!(ᶜr, nothing, pair_species(first(pairs)), args...)
+    sgs_joint = turbconv_model isa PrognosticEDMFX{1} ? () : (Y.c.sgsʲs, ᶜρʲs)
+    args = (
+        ᶜsgsʲ.ρa,
+        _draft_field(ᶜρʲs, val_j),
+        sgs_joint,
+        p.core.ᶠ∂ξ³∂x³,
+        coefficients,
+        consts,
+    )
+    sedimentation_rate_pair!(ᶜr, nothing, first(pairs), pair_species(first(pairs)), args...)
     MatrixFields.unrolled_foreach(Base.tail(pairs)) do names
-        sedimentation_rate_pair!(ᶜr, ᶜr, pair_species(names), args...)
+        sedimentation_rate_pair!(ᶜr, ᶜr, names, pair_species(names), args...)
     end
     return nothing
 end
@@ -804,18 +1049,21 @@ species_pairs(species::Tuple) =
 function sedimentation_rate_pair!(
     ᶜr,
     ᶜr_prev,
+    pair_names,
     pair,
     ᶜρaʲ,
     ᶜρʲ,
+    sgs_joint,
     ᶠ∂ξ³∂x³,
     coefficients,
     consts,
 )
     (one_FT, zero_FT, ε_area, dtγ, turbconv_model) = consts
+    val_n = Val(n_mass_flux_subdomains(turbconv_model))
     pair_coefficients = ntuple(i -> coefficients[i], Val(length(pair)))
     DataLayouts.foreach_column(
-        ᶜρaʲ, ᶜρʲ, ᶠ∂ξ³∂x³, pair, pair_coefficients,
-    ) do ᶜρaʲ, ᶜρʲ, ᶠ∂ξ³∂x³, pair, pair_coefficients
+        ᶜρaʲ, ᶜρʲ, sgs_joint, ᶠ∂ξ³∂x³, pair, pair_coefficients,
+    ) do ᶜρaʲ, ᶜρʲ, sgs_joint, ᶠ∂ξ³∂x³, pair, pair_coefficients
         # The offset `rhs / diagonal` and the factor `-superdiagonal / diagonal` of row i
         # of the backward-Euler sedimentation step of each species, solved for the rate
         # Δq / dtγ, with right-hand side `ρ̂⁻¹ vtt`, diagonal `1 - ρ̂⁻¹ M[i, i]`, and
@@ -825,26 +1073,36 @@ function sedimentation_rate_pair!(
         ᶜρaʲ = register_copy(ᶜρaʲ)
         ᶜρʲ = register_copy(ᶜρʲ)
         ᶜa = @. draft_area(max(zero_FT, ᶜρaʲ), ᶜρʲ)
+        ᶜa_tot = if turbconv_model isa PrognosticEDMFX{1}
+            ᶜa
+        else
+            _col_total_pos_draft_area(first(sgs_joint), last(sgs_joint), val_n)
+        end
         ᶜ∂a∂z = @. ᶜprecipdivᵥ(CT3(ᶠ∂ξ³∂x³ * (ᶠinterp(ᶜJ) / ᶠJ * ᶠtop_bias(ᶜa))))
         ᶜinv_ρ̂ = @. specific(one_FT, ᶜρaʲ, zero_FT, ᶜρʲ, turbconv_model)
         ᶠρ = @. ᶠinterp(ᶜρʲ * ᶜJ) / ᶠJ
         MatrixFields.unrolled_foreach(
-            pair,
-            pair_coefficients,
-        ) do (ᶜqʲ, ᶜwʲ, ᶜwʲ_jac, ᶜw_gs, ᶜρq_gs), (ᶜoffset, ᶜfactor)
+            map(tuple, pair_names, pair, pair_coefficients),
+        ) do (name, (ᶜqʲ, ᶜwʲ, ᶜwʲ_jac, ᶜwʲs_all, ᶜw_gs, ᶜρq_gs), (ᶜoffset, ᶜfactor))
             @inline
             ᶜqʲ_pos = @. max(zero_FT, ᶜqʲ)
             ᶜwʲ = register_copy(ᶜwʲ)
             # Residual of the clamped grid-mean and updraft fluxes, the
             # environment flux ρ̂⁰w⁰q⁰
-            ᶜresidual =
+            ᶜresidual = if turbconv_model isa PrognosticEDMFX{1}
                 @. ᶜw_gs * max(zero_FT, ᶜρq_gs) - max(zero_FT, ᶜρaʲ) * ᶜwʲ * ᶜqʲ_pos
-            ᶜρ⁰w⁰q⁰ = @. max(ᶜresidual / max(1 - ᶜa, ε_area), zero_FT)
+            else
+                ᶜup_flux = _col_total_draft_sed_flux(
+                    first(sgs_joint), ᶜwʲs_all, name, zero_FT, val_n,
+                )
+                @. ᶜw_gs * max(zero_FT, ᶜρq_gs) - ᶜup_flux
+            end
+            ᶜρ⁰w⁰q⁰ = @. max(ᶜresidual / max(1 - ᶜa_tot, ε_area), zero_FT)
             ᶜvtt =
                 updraft_sedimentation(ᶠ∂ξ³∂x³, ᶠρ, ᶜ∂a∂z, ᶜwʲ, ᶜa, ᶜqʲ_pos, ᶜρ⁰w⁰q⁰)
             ᶜlateral_coeff = @. dtγ * ifelse(
                 (ᶜ∂a∂z < 0) & (ᶜρaʲ > 0) & (ᶜqʲ_pos > 0) & (ᶜresidual > 0),
-                ᶜ∂a∂z * ᶜa * ᶜρʲ * ᶜwʲ / max(1 - ᶜa, ε_area),
+                ᶜ∂a∂z * ᶜa * ᶜρʲ * ᶜwʲ / max(1 - ᶜa_tot, ε_area),
                 zero_FT,
             )
             # M = dtγ ∂vtt/∂χʲ. Where ρa > 0, χʲ > 0, and the residual is

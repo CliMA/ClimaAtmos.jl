@@ -189,7 +189,21 @@ function jacobian_cache(alg::AutoSparseJacobian, Y, atmos; verbose = true)
         # Symmetrically expand the range of band indices, with the number of
         # new bands either limited by padding_bands_per_block, or hardcoded
         # for each block when padding_bands_per_block is not specified.
-        mass_names = (@name(c.ρ), @name(c.sgsʲs.:(1).ρa))
+        n_sgs = hasproperty(Y.c, :sgsʲs) ? fieldcount(eltype(Y.c.sgsʲs)) : 0
+        sgs_ρa_names = ntuple(j -> sgs_state_name(@name(ρa), Val(j)), n_sgs)
+        sgs_mse_names = ntuple(j -> sgs_state_name(@name(mse), Val(j)), n_sgs)
+        sgs_q_tot_names = ntuple(j -> sgs_state_name(@name(q_tot), Val(j)), n_sgs)
+        sgs_u₃_comp_names = ntuple(
+            j -> MatrixFields.FieldName(:f, :sgsʲs, j, :u₃, :components, :data, 1),
+            n_sgs,
+        )
+        sgs_tracer_groups =
+            hasproperty(Y.c, :sgsʲs) ?
+            unrolled_map(
+                χ_name -> ntuple(j -> sgs_state_name(χ_name, Val(j)), n_sgs),
+                sgs_tracer_names(Y),
+            ) : ()
+        mass_names = (@name(c.ρ), sgs_ρa_names...)
         uₕ_component_names =
             (@name(c.uₕ.components.data.:(1)), @name(c.uₕ.components.data.:(2)))
         condensate_names =
@@ -205,12 +219,27 @@ function jacobian_cache(alg::AutoSparseJacobian, Y, atmos; verbose = true)
                     mass_names...,
                     condensate_names...,
                     @name(c.ρtke),
-                    @name(c.sgsʲs.:(1).q_tot),
+                    sgs_q_tot_names...,
                 ) ||
-                block_row_name == @name(c.sgsʲs.:(1).ρa) &&
+                block_row_name in sgs_ρa_names &&
                 block_column_name == @name(c.ρq_tot) ||
-                block_row_name == @name(f.sgsʲs.:(1).u₃.components.data.:(1)) &&
-                block_column_name in uₕ_component_names
+                block_row_name in sgs_u₃_comp_names &&
+                block_column_name in uₕ_component_names ||
+                # Multi-draft implicit tendencies couple distinct drafts `j != k`
+                # through `u₃_other`, `χ⁰`, and sedimentation residuals even when
+                # `ManualSparseJacobian` omits cross-draft `(j, k)` blocks.
+                block_row_name in sgs_u₃_comp_names &&
+                block_column_name in sgs_u₃_comp_names ||
+                block_row_name in sgs_mse_names &&
+                block_column_name in sgs_mse_names ||
+                block_row_name in sgs_ρa_names &&
+                block_column_name in sgs_ρa_names ||
+                block_row_name in sgs_q_tot_names &&
+                block_column_name in sgs_q_tot_names ||
+                any(
+                    group -> block_row_name in group && block_column_name in group,
+                    sgs_tracer_groups,
+                )
             ) &&
             !(block_key in keys(autodiff_matrix)) &&
             (block_row_name, block_row_name) in keys(autodiff_matrix)
@@ -228,14 +257,18 @@ function jacobian_cache(alg::AutoSparseJacobian, Y, atmos; verbose = true)
             #   relatively smaller than ‖δᶜρaʲ‖.
             # - ‖∂ᶠu₃ʲₜ/∂ᶜu₁‖ and ‖∂ᶠu₃ʲₜ/∂ᶜu₁‖ ≳ ‖∂ᶠu₃ʲₜ/∂ᶠu₃ʲ‖, as long as
             #   ‖δᶜu₁‖ and ‖δᶜu₂‖ are relatively smaller than ‖δᶠu₃ʲ‖.
+            # - Cross-draft couplings `∂sgsʲₜ/∂sgsᵏ` (`j != k`) for `N >= 2`.
             # Diagonal blocks are critical for conservation and stability, so
             # these potential errors from off-diagonal blocks should be avoided.
             3
         elseif (
-            block_row_name == @name(c.sgsʲs.:(1).ρa) &&
+            block_row_name in sgs_ρa_names &&
             block_column_name == @name(c.ρ) &&
             !(block_key in keys(autodiff_matrix)) &&
-            (block_row_name, @name(c.sgsʲs.:(1).mse)) in keys(autodiff_matrix)
+            any(
+                sgs_name -> (block_row_name, sgs_name) in keys(autodiff_matrix),
+                sgs_mse_names,
+            )
         )
             # ‖∂ᶜρaʲₜ/∂ᶜρ‖ ≳ ‖∂ᶜρaʲₜ/∂ᶜmseʲ‖, as long as ‖δᶜρ‖ is relatively
             # smaller than ‖δᶜmseʲ‖. The ∂ᶜρaʲₜ/∂ᶜmseʲ block is important for

@@ -328,28 +328,35 @@ stage value. The environment velocity is eliminated using the mass-flux
 constraint with the resolved vertical velocity neglected,
 
 ```math
-w^0 - w^j \approx - \frac{\rho}{\hat{\rho}^0} \, w^j ,
+w^0 - w^j \approx w_{\mathrm{other}}^j - \gamma^j \, w^j ,
+\qquad
+\gamma^j = \frac{a^0 + a^j}{a^0} ,
+\qquad
+w_{\mathrm{other}}^j = - \frac{\sum_{k \ne j} \hat{\rho}^k_+ w^k}{\hat{\rho}^0} ,
 ```
 
-which is exact for a single draft and is applied unchanged when there are
-several. Each velocity difference then brings one factor of
-``\rho / \hat{\rho}^0 = 1/a^0``. The velocity-independent entrainment rates
-(background, buoyancy-driven, and turbulent), collected in
-``E^j_0``, contribute the *linear* sink ``E^j_0 w^j / a^0``; the
-velocity-proportional entrainment ``\epsilon^j |w^j - w^0|`` contributes the
-*quadratic* sink ``\epsilon^j (w^j)^2 / (a^0)^2``, with ``\epsilon^j`` the
-velocity scale that enters the draft-mass equation below, where the rate is
-evaluated with ``w^0 \approx 0``; and the form drag
-``d^j = a^0 d_c^j (w^j - w^0) |w^j - w^0|`` contributes the quadratic sink
-``d_c^j (w^j)^2 / a^0``, its weight ``a^0`` cancelling one of the two factors
-from the velocity differences. The area ``a^0`` is clamped to
-``[1 - a_{\max}, 1]``, in both the warm start and the residual, because the
-stage-entering state or a Newton iterate can carry an area outside that range.
+which reduces to ``w^0 - w^1 \approx -(\rho / \hat{\rho}^0) w^1 = -w^1 / a^0``
+(``\gamma^1 = 1/a^0``, ``w_{\mathrm{other}}^1 = 0``) for a single draft. Each
+velocity difference then brings a linear ``\gamma^j w^j - w_{\mathrm{other}}^j``
+combination. The velocity-independent entrainment rates (background,
+buoyancy-driven, and turbulent), collected in ``E^j_0``, contribute the
+*linear* sink ``E^j_0 (\gamma^j w^j - w_{\mathrm{other}}^j)``; the
+velocity-proportional entrainment ``\epsilon^j |w^j - w^0|`` and the form drag
+``d^j = a^0 d_c^j (w^j - w^0) |w^j - w^0|`` contribute quadratic sinks in
+``w^j - w^0`` (weighted by ``\epsilon^j`` and ``a^0 d_c^j`` respectively). The
+environment area fraction ``a^0`` is clamped to ``[1 - a_{\max}, 1]``, and
+``\hat{\rho}^0`` in ``w_{\mathrm{other}}^j`` is floored at
+``(1 - a_{\max}) \rho``, in both the warm start and the residual, because the
+stage-entering state or a Newton iterate can carry areas outside those bounds.
 The prognostic variable is the
 covariant component ``u_3 = w \Delta z``, so the whole equation carries one
 factor of ``\Delta z`` relative to the equation for ``w``. For the warm start
-(`predict_sgs_u₃!`), the stage equation at face ``i`` is
-then a quadratic, coupled to the face below through the advection term:
+(`predict_sgs_u₃!`), cross-terms between ``\gamma^j w^j`` and
+``w_{\mathrm{other}}^j`` in the quadratic sink are dropped and
+``w_{\mathrm{other}}^j`` is frozen at the stage-entering velocity snapshot
+(`p.scratch.ᶠtemp_sgsʲs` for ``M \ge 2``) so that drafts stay
+permutation-symmetric; the stage equation at face ``i`` is then a quadratic,
+coupled to the face below through the advection term:
 
 ```math
 \mathcal{A} \, u_3^2 + \mathcal{B} \, u_3 + \mathcal{C}
@@ -453,18 +460,24 @@ ways that are easy to misread:
     lower boundary condition on the draft area.
   - **The area is bounded by a restoring term and clamps, not by entrainment.**
     The limiters in ``(E^j - \Delta^j_*)`` damp rates near the bounds but cannot
-    guarantee them. The residual therefore includes
-    ``R = \min(\hat{\rho}^j, 0) + \max(\hat{\rho}^j - \rho^j a_{\max}, 0)``,
-    which relaxes ``\hat{\rho}^j`` back into ``[0, \rho^j a_{\max}]`` at
-    ``1\,\mathrm{s}^{-1}``; it is a numerical stabilizer, like the
-    negative-velocity fixer on ``u_3^j``, not part of the entrainment or
-    detrainment closures. The stage initialization and the state filter
-    (`edmfx_filter`) clamp ``\hat{\rho}^j`` to the same interval. The
-    Jacobian takes the derivative of ``R`` as 1 on the bounds as well as
-    outside them: the stage initialization clamps an out-of-bounds stage
-    target onto a bound, and a derivative of 0 there would let the first
-    Newton step move ``\hat{\rho}^j`` almost all the way back to the target.
-    The lower
+    guarantee them. For a single draft, the residual therefore includes
+    ``R = \min(\hat{\rho}^1, 0) + \max(\hat{\rho}^1 - \rho^1 a_{\max}, 0)``,
+    which relaxes ``\hat{\rho}^1`` back into ``[0, \rho^1 a_{\max}]`` at
+    ``1\,\mathrm{s}^{-1}``; for ``M \ge 2``,
+    ``R = \min(\hat{\rho}^j, 0) + \hat{\rho}^j_+ \max\!\big((a_{\mathrm{tot}} - a_{\max})_+ / a_{\mathrm{tot}}, (\hat{\rho}_{\mathrm{tot}} - \rho_+ a_{\max})_+ / \hat{\rho}_{\mathrm{tot}}\big)``
+    with ``a_{\mathrm{tot}} = \sum_k \hat{\rho}^k_+ / \rho^k`` and
+    ``\hat{\rho}_{\mathrm{tot}} = \sum_k \hat{\rho}^k_+`` jointly relaxes the
+    combined draft area and mass into ``[0, a_{\max}]``. This is a numerical
+    stabilizer, like the negative-velocity fixer on ``u_3^j``, not part of the
+    entrainment or detrainment closures. The stage initialization and the state
+    filter (`edmfx_filter`) clamp each ``\hat{\rho}^j`` to
+    ``[0, \rho^j a_{\max}]`` and, for ``M \ge 2``, jointly rescale all drafts by
+    a common factor ``\le 1`` so ``\sum_k a^k \le a_{\max}`` and
+    ``\sum_k \hat{\rho}^k \le \rho a_{\max}``. The Jacobian takes the
+    derivative of ``R`` as 1 on the bounds as well as outside them: the stage
+    initialization clamps an out-of-bounds stage target onto a bound, and a
+    derivative of 0 there would let the first Newton step move ``\hat{\rho}^j``
+    almost all the way back to the target. The lower
     bound is zero rather than ``\rho^j a_{\min}``, since raising the area to
     ``a_{\min}`` would create draft mass out of nothing; at ``a_{\min}`` the
     lower limiter only switches detrainment off.
@@ -601,14 +614,18 @@ sets to the minimum draft area `EDMF_min_area`.
 ### State filters
 
 With `edmfx_filter: true`, `enforce_edmf_updraft_constraints!` runs after every
-timestepper stage (from `constrain_state!`) and, for each draft:
+timestepper stage (from `constrain_state!`):
 
-  - clips ``\hat{\rho}^j`` to ``[0, \rho^j]`` and ``u_3^j`` to non-negative
-    values, and zeroes ``u_3^j`` where the face-interpolated ``\hat{\rho}^j`` is
-    negligible;
+  - clips each ``\hat{\rho}^j`` to ``[0, \rho^j a_{\max}]``, and for
+    ``M \ge 2`` jointly rescales all drafts by a common factor ``\le 1`` when
+    ``\sum_j a^j > a_{\max}`` or ``\sum_j \hat{\rho}^j > \rho a_{\max}``;
+    clips ``u_3^j`` to non-negative values and zeroes ``u_3^j`` where the
+    face-interpolated ``\hat{\rho}^j`` is negligible;
   - relaxes ``h_s^j`` and ``q_t^j`` to the grid-mean values where
-    ``\hat{\rho}^j`` is negligible, and otherwise bounds each draft scalar so
-    that ``\hat{\rho}^j \chi^j \le \rho \chi``;
+    ``\hat{\rho}^j`` is negligible, bounds each draft scalar so that
+    ``\hat{\rho}^j \chi^j \le \rho \chi``, and for ``M \ge 2`` jointly rescales
+    ``q_t^j`` and each tracer ``\chi^j`` by a common factor ``\le 1`` whenever
+    ``\sum_j \hat{\rho}^j \chi^j > \max(0, \rho \chi)``;
   - rescales the draft condensate species so that their sum does not exceed
     ``q_t^j``, mirroring the grid-mean constraint.
 

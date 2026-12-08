@@ -169,7 +169,8 @@ NVTX.@annotate function additional_tendency!(Yₜ, Y, p, t)
                 @. Yₜc.ρtke -= ᶜβ_tr * Yc.ρtke
             end
             # Updrafts relax toward the grid mean.
-            for j in draft_indices
+            MatrixFields.unrolled_foreach(draft_indices) do j
+                @inline
                 ᶜsgsʲ = Yc.sgsʲs.:($j)
                 ᶜsgsʲₜ = Yₜc.sgsʲs.:($j)
                 @. ᶜsgsʲₜ.mse -= ᶜβ_tr * (ᶜsgsʲ.mse - (ᶜh_tot - ᶜK))

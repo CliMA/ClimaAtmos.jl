@@ -53,7 +53,6 @@ function edmfx_sgs_mass_flux_tendency!(
 )
     p.atmos.edmfx_model.sgs_mass_flux || return nothing
 
-    n = n_mass_flux_subdomains(turbconv_model)
     (; edmfx_upwinding, grid_mean_upwinding) = p.atmos.numerics
     (; ᶠu³, ᶠu³⁰, ᶜK⁰, ᶜp) = p.precomputed
     (; ᶜΦ) = p.core
@@ -69,10 +68,11 @@ function edmfx_sgs_mass_flux_tendency!(
     ᶜmse⁰ = ᶜspecific_env_mse(Y, p)
     ᶜq_tot⁰ = ᶜspecific_env_value(@name(q_tot), Y, p)
     ᶜχ⁰s = unrolled_map(χ_name -> ᶜspecific_env_value(χ_name, Y, p), χ_names)
-    function add_draft_tendencies!(j, with_resolved)
+    foreach_draft(turbconv_model) do val_j
+        with_resolved = Val(val_j isa Val{1})
         DataLayouts.foreach_column(
-            Yₜ.c, Y.c, ᶠu³, Y.f.sgsʲs.:($j).u₃, ᶠu³⁰, ᶜK⁰, ᶜmse⁰, ᶜq_tot⁰,
-            ᶜχ⁰s, Y.c.sgsʲs.:($j), ᶜp, ᶜΦ,
+            Yₜ.c, Y.c, ᶠu³, _draft_field(Y.f.sgsʲs, val_j).u₃, ᶠu³⁰, ᶜK⁰, ᶜmse⁰,
+            ᶜq_tot⁰, ᶜχ⁰s, _draft_field(Y.c.sgsʲs, val_j), ᶜp, ᶜΦ,
         ) do Yₜc, Yc, ᶠu³, ᶠu₃ʲ, ᶠu³⁰, ᶜK⁰, ᶜmse⁰, ᶜq_tot⁰, ᶜχ⁰s, ᶜsgsʲ, ᶜp, ᶜΦ
             ᶜχʲs = unrolled_map(name -> MatrixFields.get_field(ᶜsgsʲ, name), χ_names)
             ᶜKʲ = compute_kinetic(Yc.uₕ, ᶠu₃ʲ)
@@ -82,10 +82,6 @@ function edmfx_sgs_mass_flux_tendency!(
                 with_resolved, edmfx_upwinding, grid_mean_upwinding,
             )
         end
-    end
-    add_draft_tendencies!(1, Val(true))
-    for j in 2:n
-        add_draft_tendencies!(j, Val(false))
     end
     return nothing
 end
@@ -553,7 +549,10 @@ function edmfx_sgs_diffusive_flux_tendency!(
                 # Updrafts: each scalar down its own gradient, with the extensive flux
                 # divergence added to the grid mean
                 apply_sgs_updraft || return nothing
-                for j in 1:n_mass_flux_subdomains(turbconv_model)
+                MatrixFields.unrolled_foreach(
+                    StaticOneTo(n_mass_flux_subdomains(turbconv_model)),
+                ) do j
+                    @inline
                     ᶜsgsʲ = Yc.sgsʲs.:($j)
                     ᶜsgsʲₜ = Yₜc.sgsʲs.:($j)
                     ᶜTʲ = register_copy(ᶜTʲs.:($j))
@@ -891,43 +890,59 @@ function edmfx_sgs_horizontal_diffusive_flux_tendency!(
 
             # Updrafts: every scalar down its own gradient, with the flux divergence
             # added to the grid mean
-            apply_sgs_updraft isa Val{true} && for j in draft_indices
-                ᶜsgsʲ = Yc.sgsʲs.:($j)
-                ᶜsgsʲₜ = Yₜc.sgsʲs.:($j)
-                ᶜwʲ =
-                    ᶜupdraft_horizontal_diffusion_weight!(
-                        nothing,
-                        Yc.ρ,
-                        ᶜsgsʲ.ρa,
-                        ᶜK_h_h,
-                        f_j,
-                    )
-                ᶜinv_ρaʲ = @. 1 / max(ᶜsgsʲ.ρa, a_ε * Yc.ρ)
-                ᶜTʲ = register_copy(ᶜTʲs.:($j))
-                ᶜstateʲ = @inline @. lazy(draft_state(ᶜsgsʲ, ᶜΦ, ᶜp_gm))
-                ᶜq_waterʲ =
-                    !(microphysics_model isa DryModel) ?
-                    updraft_diffusing_water(
-                        ᶜsgsʲ,
-                        (@inline @. lazy(thermo_q_liq(ᶜstateʲ))),
-                        (@inline @. lazy(thermo_q_ice(ᶜstateʲ))),
-                        nonequil_val,
-                    ) :
-                    nothing
-                ᶜρq_totₜʲ =
-                    add_subdomain_diffusionₕ!(ᶜYₜ, ᶜwʲ, ᶜTʲ, ᶜq_waterʲ, thermo_params, ᶜΦ)
-                ᶜmse_effʲ =
-                    updraft_diffusing_mse!(nothing, ᶜsgsʲ, ᶜTʲ, thermo_params, nonequil_val)
-                @. ᶜsgsʲₜ.mse += ᶜinv_ρaʲ * wdivₕ(ᶜwʲ * gradₕ(ᶜmse_effʲ))
-                isnothing(ᶜρq_totₜʲ) || @. ᶜsgsʲₜ.q_tot += ᶜinv_ρaʲ * ᶜρq_totₜʲ
-                unrolled_foreach(χ_pairs, ᶜρχₜs) do (χ_name, _), ᶜρχₜ
+            if apply_sgs_updraft isa Val{true}
+                MatrixFields.unrolled_foreach(draft_indices) do j
                     @inline
-                    MatrixFields.has_field(ᶜsgsʲ, χ_name) || return nothing
-                    ᶜχʲ = register_copy(MatrixFields.get_field(ᶜsgsʲ, χ_name))
-                    ᶜχʲₜ = MatrixFields.get_field(ᶜsgsʲₜ, χ_name)
-                    ᶜρχₜʲ = diffusion_divₕ(ᶜwʲ, ᶜχʲ)
-                    @. ᶜρχₜ += ᶜρχₜʲ
-                    @. ᶜχʲₜ += ᶜinv_ρaʲ * ᶜρχₜʲ
+                    ᶜsgsʲ = Yc.sgsʲs.:($j)
+                    ᶜsgsʲₜ = Yₜc.sgsʲs.:($j)
+                    ᶜwʲ =
+                        ᶜupdraft_horizontal_diffusion_weight!(
+                            nothing,
+                            Yc.ρ,
+                            ᶜsgsʲ.ρa,
+                            ᶜK_h_h,
+                            f_j,
+                        )
+                    ᶜinv_ρaʲ = @. 1 / max(ᶜsgsʲ.ρa, a_ε * Yc.ρ)
+                    ᶜTʲ = register_copy(ᶜTʲs.:($j))
+                    ᶜstateʲ = @inline @. lazy(draft_state(ᶜsgsʲ, ᶜΦ, ᶜp_gm))
+                    ᶜq_waterʲ =
+                        !(microphysics_model isa DryModel) ?
+                        updraft_diffusing_water(
+                            ᶜsgsʲ,
+                            (@inline @. lazy(thermo_q_liq(ᶜstateʲ))),
+                            (@inline @. lazy(thermo_q_ice(ᶜstateʲ))),
+                            nonequil_val,
+                        ) :
+                        nothing
+                    ᶜρq_totₜʲ =
+                        add_subdomain_diffusionₕ!(
+                            ᶜYₜ,
+                            ᶜwʲ,
+                            ᶜTʲ,
+                            ᶜq_waterʲ,
+                            thermo_params,
+                            ᶜΦ,
+                        )
+                    ᶜmse_effʲ =
+                        updraft_diffusing_mse!(
+                            nothing,
+                            ᶜsgsʲ,
+                            ᶜTʲ,
+                            thermo_params,
+                            nonequil_val,
+                        )
+                    @. ᶜsgsʲₜ.mse += ᶜinv_ρaʲ * wdivₕ(ᶜwʲ * gradₕ(ᶜmse_effʲ))
+                    isnothing(ᶜρq_totₜʲ) || @. ᶜsgsʲₜ.q_tot += ᶜinv_ρaʲ * ᶜρq_totₜʲ
+                    unrolled_foreach(χ_pairs, ᶜρχₜs) do (χ_name, _), ᶜρχₜ
+                        @inline
+                        MatrixFields.has_field(ᶜsgsʲ, χ_name) || return nothing
+                        ᶜχʲ = register_copy(MatrixFields.get_field(ᶜsgsʲ, χ_name))
+                        ᶜχʲₜ = MatrixFields.get_field(ᶜsgsʲₜ, χ_name)
+                        ᶜρχₜʲ = diffusion_divₕ(ᶜwʲ, ᶜχʲ)
+                        @. ᶜρχₜ += ᶜρχₜʲ
+                        @. ᶜχʲₜ += ᶜinv_ρaʲ * ᶜρχₜʲ
+                    end
                 end
             end
 

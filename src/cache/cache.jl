@@ -340,6 +340,36 @@ function build_cache(
         n_imp_stages,
     )
 
+    if atmos.turbconv_model isa PrognosticEDMFX
+        n_prog = n_prognostic_mass_flux_subdomains(atmos.turbconv_model)
+        turbconv_params = CAP.turbconv_params(params)
+        for (pname, pval) in (
+            (
+                :pressure_normalmode_drag_coeff,
+                CAP.pressure_normalmode_drag_coeff(turbconv_params),
+            ),
+            (:entr_inv_length, CAP.entr_inv_length(turbconv_params)),
+            (:entr_coeff, CAP.entr_coeff(turbconv_params)),
+            (
+                :pressure_drag_plume_radius_slope,
+                CAP.pressure_drag_plume_radius_slope(turbconv_params),
+            ),
+            (
+                :pressure_drag_plume_radius_max,
+                CAP.pressure_drag_plume_radius_max(turbconv_params),
+            ),
+        )
+            if pval isa Union{Tuple, AbstractVector}
+                length(pval) == n_prog || throw(
+                    ArgumentError(
+                        "Per-draft parameter $pname has length $(length(pval)), " *
+                        "expected updraft_number = $n_prog",
+                    ),
+                )
+            end
+        end
+    end
+
     precomputed = precomputed_quantities(Y, atmos)
     precomputing_arguments = (;
         atmos,

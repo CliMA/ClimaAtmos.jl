@@ -444,28 +444,32 @@ documentation.
 Base.@assume_effects :foldable ρ_prefixed(name::Symbol) = Symbol(:ρ, name)
 
 """
-    get_χʲ_name_from_ρχ_name(ρχ_name)
+    get_χʲ_name_from_ρχ_name(ρχ_name, ::Val{j} = Val(1))
 
-Construct the `FieldName` of the specific tracer in the first updraft (`χʲ` with
-`j = 1`) that corresponds to the grid-mean density-weighted tracer `ρχ_name`.
+Construct the `FieldName` of the specific tracer in updraft `j` (`χʲ`) that
+corresponds to the grid-mean density-weighted tracer `ρχ_name`. Defaults to
+`j = 1`.
 
 The construction is recursive on hierarchical names: a leaf name has its `ρ`
 prefix stripped and the updraft prefix prepended, e.g. `@name(ρq_rai)` becomes
-`@name(sgsʲs.:(1).q_rai)`; a composite name keeps its parent and has the
-transformation applied at the leaf.
+`@name(sgsʲs.:(1).q_rai)` for `j = 1`; a composite name keeps its parent and
+has the transformation applied at the leaf.
 
-Inverse of `get_ρχ_name` composed with the projection onto the first updraft.
+Inverse of `get_ρχ_name` composed with the projection onto updraft `j`.
 """
-function get_χʲ_name_from_ρχ_name(ρχ_name)
+function get_χʲ_name_from_ρχ_name(ρχ_name, ::Val{j} = Val(1)) where {j}
     parent_name = MatrixFields.FieldName(MatrixFields.extract_first(ρχ_name))
     child_name = MatrixFields.drop_first(ρχ_name)
     χʲ_name =
         (child_name == MatrixFields.@name()) ?
         MatrixFields.append_internal_name(
-            @name(sgsʲs.:(1)),
+            MatrixFields.FieldName(:sgsʲs, j),
             specific_tracer_name(ρχ_name),
         ) :
-        MatrixFields.append_internal_name(parent_name, get_χʲ_name_from_ρχ_name(child_name))
+        MatrixFields.append_internal_name(
+            parent_name,
+            get_χʲ_name_from_ρχ_name(child_name, Val(j)),
+        )
     return χʲ_name
 end
 
@@ -659,3 +663,24 @@ end
     )
     return specific(ρa⁰χ⁰, ρa⁰_val, ρχ, ρ, turbconv_model)
 end
+
+@inline _val_int(::Val{J}) where {J} = J
+@inline _draft_field(x, ::Val{J}) where {J} = x.:($J)
+
+"""
+    foreach_draft(f, val_n_or_model)
+
+Invoke `f(Val(j))` for `j = 1, …, n` at compile time, given `Val(n)` or a
+`PrognosticEDMFX{n}` model, specializing `f` on each `Val{j}` so tuple-field
+indexing (`_draft_field`) and `Val{j}`-dispatched helpers remain type-stable and
+allocation-free on host loops for `n ≥ 2`.
+"""
+@inline foreach_draft(f::F, ::Val{0}) where {F} = nothing
+@inline foreach_draft(f::F, ::Val{1}) where {F} = (f(Val(1)); nothing)
+@inline function foreach_draft(f::F, ::Val{N}) where {F, N}
+    foreach_draft(f, Val(N - 1))
+    f(Val(N))
+    return nothing
+end
+@inline foreach_draft(f::F, turbconv_model::PrognosticEDMFX{N}) where {F, N} =
+    foreach_draft(f, Val(N))

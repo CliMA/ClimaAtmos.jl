@@ -23,6 +23,7 @@ import ClimaCore:
     Fields, Geometry, InputOutput, Meshes, Spaces, Operators, Domains, Grids
 import ClimaCore.Utilities: half
 import ClimaCore.MatrixFields: @name
+import UnrolledUtilities: StaticOneTo
 import Thermodynamics as TD
 
 # compute lazily to reduce allocations
@@ -59,6 +60,8 @@ import ..DecayWithHeightDiffusion
 # turbconv_model
 import ..EDOnlyEDMFX
 import ..PrognosticEDMFX
+import ..n_mass_flux_subdomains
+import ..n_prognostic_mass_flux_subdomains
 
 # gravitywave_models
 import ..NonOrographicGravityWave
@@ -98,8 +101,11 @@ import ..ᶜenv_autoconversion_velocity
 import ..ᶜenv_thermo_fields
 import ..ᶜenv_velocity
 import ..ᶜdraft_thermo_tuples
+import ..ᶜdraft_thermo_fields
 import ..compute_ᶠu
 import ..ᶜdraft_velocities
+import ..ᶜdraft_velocity
+import .._draft_field
 
 
 # We need the abbreviations for symbols like curl, grad, and so on

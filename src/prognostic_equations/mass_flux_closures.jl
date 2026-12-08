@@ -249,9 +249,9 @@ the units of the velocity difference times an inverse length.
 Currently unused: the implicit updraft-momentum solve builds the equivalent
 quadratic drag sink directly (see `initialize_implicit_problem.jl`).
 """
-function ᶠupdraft_nh_pressure_drag(params, ᶠlg, ᶠu3ʲ, ᶠu3⁰)
+function ᶠupdraft_nh_pressure_drag(params, ᶠlg, ᶠu3ʲ, ᶠu3⁰, j = 1)
     turbconv_params = CAP.turbconv_params(params)
-    α_d = CAP.pressure_normalmode_drag_coeff(turbconv_params)
+    α_d = CAP.draft_param(CAP.pressure_normalmode_drag_coeff(turbconv_params), j)
     H_up_min = CAP.min_updraft_top(turbconv_params)
     scale_height = CAP.R_d(params) * CAP.T_surf_ref(params) / CAP.grav(params)
     # We also used to have advection term here: α_a * w_up * div_w_up
@@ -356,6 +356,68 @@ function enforce_grid_mean_microphysics_constraints!(Y, p, t)
 end
 
 """
+    _joint_draft_scale(sum_val, bound, ::Val{N})
+
+Return the common rescaling factor `s ∈ [0, 1]` applied to all `N` drafts so
+that their sum does not exceed `max(0, bound)`. Returns `1` when
+`sum_val ≤ max(0, bound)`; otherwise returns slightly below
+`max(0, bound) / sum_val` (with an `(N + 2) eps(FT)` margin) so that the
+rescaled sum satisfies `Σⱼ ρaʲ χʲ ≤ ρχ` (or `Σⱼ aʲ ≤ a_max`, `Σⱼ ρaʲ ≤ ρ a_max`)
+strictly even under `Float32` round-to-nearest arithmetic.
+"""
+@inline function _joint_draft_scale(sum_val, bound, ::Val{N}) where {N}
+    bound_pos = max(zero(bound), bound)
+    ratio = min(
+        one(bound_pos / sum_val),
+        bound_pos / max(sum_val, floatmin(sum_val)),
+    )
+    guard =
+        one(floatmin(sum_val)) -
+        oftype(floatmin(sum_val), N + 2) * eps(typeof(sum_val))
+    out = ratio * guard
+    return ifelse(sum_val > bound_pos, out, one(out))
+end
+
+@inline _col_total_draft_area(ᶜsgsʲs, ᶜρʲs, ::Val{1}) =
+    @. draft_area(ᶜsgsʲs.:(1).ρa, ᶜρʲs.:(1))
+@inline function _col_total_draft_area(ᶜsgsʲs, ᶜρʲs, ::Val{N}) where {N}
+    prev = _col_total_draft_area(ᶜsgsʲs, ᶜρʲs, Val(N - 1))
+    curr = @. draft_area(ᶜsgsʲs.:($$N).ρa, ᶜρʲs.:($$N))
+    return @. prev + curr
+end
+
+@inline _col_total_pos_draft_area(ᶜsgsʲs, ᶜρʲs, ::Val{1}) =
+    @. draft_area(max(zero(ᶜsgsʲs.:(1).ρa), ᶜsgsʲs.:(1).ρa), ᶜρʲs.:(1))
+@inline function _col_total_pos_draft_area(ᶜsgsʲs, ᶜρʲs, ::Val{N}) where {N}
+    prev = _col_total_pos_draft_area(ᶜsgsʲs, ᶜρʲs, Val(N - 1))
+    curr = @. draft_area(max(zero(ᶜsgsʲs.:($$N).ρa), ᶜsgsʲs.:($$N).ρa), ᶜρʲs.:($$N))
+    return @. prev + curr
+end
+
+@inline _col_total_draft_ρa(ᶜsgsʲs, ::Val{1}) = ᶜsgsʲs.:(1).ρa
+@inline function _col_total_draft_ρa(ᶜsgsʲs, ::Val{N}) where {N}
+    prev = _col_total_draft_ρa(ᶜsgsʲs, Val(N - 1))
+    curr = ᶜsgsʲs.:($N).ρa
+    return @. prev + curr
+end
+
+@inline _col_total_pos_draft_ρa(ᶜsgsʲs, ::Val{1}) =
+    @. max(zero(ᶜsgsʲs.:(1).ρa), ᶜsgsʲs.:(1).ρa)
+@inline function _col_total_pos_draft_ρa(ᶜsgsʲs, ::Val{N}) where {N}
+    prev = _col_total_pos_draft_ρa(ᶜsgsʲs, Val(N - 1))
+    curr = @. max(zero(ᶜsgsʲs.:($$N).ρa), ᶜsgsʲs.:($$N).ρa)
+    return @. prev + curr
+end
+
+@inline _col_total_draft_tracer_mass(ᶜsgsʲs, χ_name, ::Val{1}) =
+    @. ᶜsgsʲs.:(1).ρa * $(MatrixFields.get_field(ᶜsgsʲs.:(1), χ_name))
+@inline function _col_total_draft_tracer_mass(ᶜsgsʲs, χ_name, ::Val{N}) where {N}
+    prev = _col_total_draft_tracer_mass(ᶜsgsʲs, χ_name, Val(N - 1))
+    curr = @. ᶜsgsʲs.:($$N).ρa * $(MatrixFields.get_field(ᶜsgsʲs.:($N), χ_name))
+    return @. prev + curr
+end
+
+"""
     enforce_edmf_updraft_constraints!(Y, p, t, turbconv_model)
 
 Clip the prognostic EDMFX updraft state to a physically admissible range and
@@ -363,34 +425,43 @@ relax degenerate updrafts toward the grid mean.  Called from
 `enforce_physical_constraints!` at stage boundaries when the `filter` flag is
 enabled.
 
-For each of the `n_prognostic_mass_flux_subdomains(turbconv_model)` updrafts:
+For `n = n_prognostic_mass_flux_subdomains(turbconv_model)`:
 
-  - `Y.c.sgsʲs.:(j).ρa` is clamped to `[0, ρʲ·a_max]`, i.e. the area fraction
-    `ρa / ρʲ` to `[0, a_max]`, using the updraft density `ρʲ` and `a_max` from
-    turbconv params (the same bound as the `ρa` bounds-restoring term of
-    `sgs_ρa_implicit_tendency!` and `initialize_implicit_stage_problem!`).
+  - `Y.c.sgsʲs.:(j).ρa` is clamped to `[0, ρʲ·a_max]` per draft, and for
+    `n ≥ 2` all drafts are jointly rescaled by a common factor `≤ 1` whenever
+    `Σⱼ (ρaʲ / ρʲ) > a_max` or `Σⱼ ρaʲ > ρ·a_max`, guaranteeing non-negative
+    environment mass `ρa⁰ = ρ - Σⱼ ρaʲ ≥ (1 - a_max)·ρ ≥ 0` and area
+    `a⁰ ≥ 1 - a_max`.
   - The covariant³ component of `Y.f.sgsʲs.:(j).u₃` is clamped to be
     non-negative (updrafts do not descend), and is set to zero where the
     face-interpolated `ρa` is below `ϵ_numerics`.
   - `mse` and `q_tot` are reset to their **grid-mean** values (`ᶜh_tot - ᶜK`
     and `specific(Y.c.ρq_tot, Y.c.ρ)`) where `ρa < ϵ_numerics`; otherwise
-    `q_tot` is floored at zero and bounded by `ρq_tot / ρa`, which enforces the
-    subdomain mass bound `ρaʲ q_totʲ ≤ ρ q_tot`.
+    `q_tot` is floored at zero and bounded by `ρq_tot / ρa`. For `n ≥ 2`, all
+    drafts are then jointly rescaled by a common factor `≤ 1` whenever
+    `Σⱼ ρaʲ q_totʲ > max(0, ρq_tot)` so that `ρa⁰ q_tot⁰ ≥ 0` holds strictly.
   - Each auto-discovered SGS tracer (microphysics species and passive tracers)
-    is treated like `q_tot`: grid-mean value where `ρa` is negligible, else
-    floored at zero and bounded by `ρχ / ρa`. This block is a no-op for the 0M
-    microphysics model, where the grid-mean `ρχ` fields do not exist.
+    is treated like `q_tot`, including the joint rescaling `Σⱼ ρaʲ χʲ ≤ ρχ`
+    for `n ≥ 2` so that `ρa⁰ χ⁰ ≥ 0` holds strictly for every species. This
+    block is a no-op for the 0M microphysics model, where the grid-mean `ρχ`
+    fields do not exist.
   - The subdomain condensate species are finally rescaled by a common
-    factor so that `q_lclʲ + q_iclʲ + q_raiʲ + q_snoʲ ≤ q_totʲ`, mirroring
-    the grid-mean `enforce_grid_mean_microphysics_constraints!`.
+    factor `≤ 1` so that `q_lclʲ + q_iclʲ + q_raiʲ + q_snoʲ ≤ q_totʲ`, mirroring
+    the grid-mean `enforce_grid_mean_microphysics_constraints!` while preserving
+    the joint mass bounds `Σⱼ ρaʲ χʲ ≤ ρχ`.
 
-No-op when `n_prognostic_mass_flux_subdomains(turbconv_model) == 0` (e.g.
-`EDOnlyEDMFX`). Mutates `Y.c.sgsʲs` and `Y.f.sgsʲs`; returns `nothing`.
+For `n = 1`, a single-draft method applies the bounds to that draft alone.
+No-op when `n == 0` (e.g. `EDOnlyEDMFX`). Mutates
+`Y.c.sgsʲs` and `Y.f.sgsʲs`; returns `nothing`.
 """
 function enforce_edmf_updraft_constraints!(Y, p, t, turbconv_model)
-    FT = eltype(p.params)
     n = n_prognostic_mass_flux_subdomains(turbconv_model)
     n == 0 && return nothing
+    return _enforce_edmf_updraft_constraints!(Y, p, t, turbconv_model, Val(n))
+end
+
+function _enforce_edmf_updraft_constraints!(Y, p, t, turbconv_model, ::Val{1})
+    FT = eltype(p.params)
     (; ᶜh_tot, ᶜK, ᶜρʲs) = p.precomputed
     (zero_FT, ϵ) = (zero(FT), ϵ_numerics(FT))
     a_max = CAP.max_area(CAP.turbconv_params(p.params))
@@ -400,10 +471,7 @@ function enforce_edmf_updraft_constraints!(Y, p, t, turbconv_model)
         sgs_tracer_names(Y),
     )
     (; microphysics_model) = p.atmos
-    drafts = unrolled_map(StaticOneTo(n)) do j
-        @inline
-        (Y.c.sgsʲs.:($j), Y.f.sgsʲs.:($j).u₃, ᶜρʲs.:($j))
-    end
+    drafts = ((Y.c.sgsʲs.:(1), Y.f.sgsʲs.:(1).u₃, ᶜρʲs.:(1)),)
     DataLayouts.foreach_column(Y.c, drafts, ᶜh_tot, ᶜK) do Yc, drafts, ᶜh_tot, ᶜK
         for (ᶜsgsʲ, ᶠu₃ʲ, ᶜρʲ) in drafts
             # Clip the area fraction ρa/ρʲ to [0, a_max] using the updraft
@@ -450,6 +518,124 @@ function enforce_edmf_updraft_constraints!(Y, p, t, turbconv_model)
             @. ᶜsgsʲ.q_icl *= ᶜratio
             @. ᶜsgsʲ.q_rai *= ᶜratio
             @. ᶜsgsʲ.q_sno *= ᶜratio
+        end
+    end
+    return nothing
+end
+
+function _enforce_edmf_updraft_constraints!(
+    Y,
+    p,
+    t,
+    turbconv_model,
+    val_n::Val{N},
+) where {N}
+    FT = eltype(p.params)
+    (; ᶜh_tot, ᶜK, ᶜρʲs) = p.precomputed
+    (zero_FT, ϵ) = (zero(FT), ϵ_numerics(FT))
+    a_max = CAP.max_area(CAP.turbconv_params(p.params))
+    draft_indices = StaticOneTo(N)
+    # The SGS tracers whose grid-mean densities are prognostic
+    χ_names = unrolled_filter(
+        χ_name -> MatrixFields.has_field(Y.c, get_ρχ_name(χ_name)),
+        sgs_tracer_names(Y),
+    )
+    (; microphysics_model) = p.atmos
+
+    # Pass 1: joint area/mass clamping on ρaʲ, velocity clamping on u₃ʲ,
+    # negligible-draft relaxation of mse, and joint mass-preserving clamping on
+    # q_totʲ.
+    DataLayouts.foreach_column(
+        Y.c, Y.f.sgsʲs, ᶜρʲs, ᶜh_tot, ᶜK,
+    ) do Yc, ᶠsgsʲs, ᶜρʲs_col, ᶜh_tot_col, ᶜK_col
+        MatrixFields.unrolled_foreach(draft_indices) do j
+            @inline
+            ᶜsgsʲ = Yc.sgsʲs.:($j)
+            ᶜρʲ = ᶜρʲs_col.:($j)
+            @. ᶜsgsʲ.ρa = clamp(ᶜsgsʲ.ρa, zero_FT, ᶜρʲ * a_max)
+        end
+        ᶜa_sum = _col_total_draft_area(Yc.sgsʲs, ᶜρʲs_col, val_n)
+        ᶜρa_sum = _col_total_draft_ρa(Yc.sgsʲs, val_n)
+        ᶜs_ρa = @. min(
+            _joint_draft_scale(ᶜa_sum, a_max, val_n),
+            _joint_draft_scale(ᶜρa_sum, max(zero_FT, Yc.ρ) * a_max, val_n),
+        )
+        ᶜρq_tot_pos = @. max(zero_FT, Yc.ρq_tot)
+        ᶜq_tot_gm = @. specific(ᶜρq_tot_pos, Yc.ρ)
+        MatrixFields.unrolled_foreach(draft_indices) do j
+            @inline
+            ᶜsgsʲ = Yc.sgsʲs.:($j)
+            ᶠu₃ʲ = ᶠsgsʲs.:($j).u₃
+            ᶜρa = @. ᶜsgsʲ.ρa * ᶜs_ρa
+            @. ᶜsgsʲ.ρa = ᶜρa
+            @. ᶠu₃ʲ = ifelse(
+                ᶠinterp(ᶜρa) < ϵ,
+                C3(zero_FT),
+                C3(max(ᶠu₃ʲ.components.data.:1, zero_FT)),
+            )
+            ᶜnegligible = @. ᶜρa < ϵ
+            @. ᶜsgsʲ.mse = ifelse(ᶜnegligible, ᶜh_tot_col - ᶜK_col, ᶜsgsʲ.mse)
+            @. ᶜsgsʲ.q_tot = ifelse(
+                ᶜnegligible,
+                ᶜq_tot_gm,
+                min(max(zero_FT, ᶜsgsʲ.q_tot), ᶜρq_tot_pos / max(ᶜρa, ϵ)),
+            )
+        end
+        ᶜqt_sum = _col_total_draft_tracer_mass(Yc.sgsʲs, @name(q_tot), val_n)
+        ᶜs_qt = @. _joint_draft_scale(ᶜqt_sum, ᶜρq_tot_pos, val_n)
+        MatrixFields.unrolled_foreach(draft_indices) do j
+            @inline
+            ᶜsgsʲ = Yc.sgsʲs.:($j)
+            @. ᶜsgsʲ.q_tot *= ᶜs_qt
+        end
+    end
+
+    # Pass 2: joint mass-preserving clamping for each prognostic SGS tracer,
+    # launched per species so draft unrolling stays shallow on GPU.
+    MatrixFields.unrolled_foreach(χ_names) do χ_name
+        ᶜρχ_field = MatrixFields.get_field(Y.c, get_ρχ_name(χ_name))
+        DataLayouts.foreach_column(
+            Y.c.sgsʲs, ᶜρχ_field, Y.c.ρ,
+        ) do ᶜsgsʲs, ᶜρχ, ᶜρ
+            ᶜρχ_pos = @. max(zero_FT, ᶜρχ)
+            ᶜχ_gm = @. specific(ᶜρχ_pos, ᶜρ)
+            MatrixFields.unrolled_foreach(draft_indices) do j
+                @inline
+                ᶜsgsʲ = ᶜsgsʲs.:($j)
+                ᶜρa = ᶜsgsʲ.ρa
+                ᶜχʲ = MatrixFields.get_field(ᶜsgsʲ, χ_name)
+                @. ᶜχʲ = ifelse(
+                    ᶜρa < ϵ,
+                    ᶜχ_gm,
+                    min(max(zero_FT, ᶜχʲ), ᶜρχ_pos / max(ᶜρa, ϵ)),
+                )
+            end
+            ᶜχ_sum = _col_total_draft_tracer_mass(ᶜsgsʲs, χ_name, val_n)
+            ᶜs_χ = @. _joint_draft_scale(ᶜχ_sum, ᶜρχ_pos, val_n)
+            MatrixFields.unrolled_foreach(draft_indices) do j
+                @inline
+                ᶜχʲ = MatrixFields.get_field(ᶜsgsʲs.:($j), χ_name)
+                @. ᶜχʲ *= ᶜs_χ
+            end
+        end
+    end
+
+    # Pass 3: within-subdomain condensate rescaling q_lclʲ+q_iclʲ+q_raiʲ+q_snoʲ
+    # ≤ q_totʲ. Multiplying each non-negative species by a ratio ≤ 1 preserves
+    # Σⱼ ρaʲ χʲ ≤ ρχ.
+    if microphysics_model isa
+       Union{NonEquilibriumMicrophysics1M, NonEquilibriumMicrophysics2M}
+        DataLayouts.foreach_column(Y.c.sgsʲs) do ᶜsgsʲs
+            MatrixFields.unrolled_foreach(draft_indices) do j
+                @inline
+                ᶜsgsʲ = ᶜsgsʲs.:($j)
+                ᶜq_cond = @. ᶜsgsʲ.q_lcl + ᶜsgsʲ.q_icl + ᶜsgsʲ.q_rai + ᶜsgsʲ.q_sno
+                ᶜratio = @. condensate_rescale_ratio(ᶜq_cond, ᶜsgsʲ.q_tot, ϵ)
+                @. ᶜsgsʲ.q_lcl *= ᶜratio
+                @. ᶜsgsʲ.q_icl *= ᶜratio
+                @. ᶜsgsʲ.q_rai *= ᶜratio
+                @. ᶜsgsʲ.q_sno *= ᶜratio
+            end
         end
     end
     return nothing
