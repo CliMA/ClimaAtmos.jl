@@ -1786,8 +1786,12 @@ function set_microphysics_tendency_cache!(
     return nothing
 end
 
-# Temporary A/B switch (not for merging): slab loop (true) or column loop (false).
-const SLAB_UPDRAFT_MP = Ref(true)
+# Temporary switch (not for merging) between the loops of the updraft microphysics:
+# :column computes the draft velocities in a column loop, and the other modes read them
+# from `set_draft_velocities!` in a slab loop (:slab, or :slab_nocap without a register
+# cap), a column loop (:column_stored), a point loop (:point_stored), or broadcasts over
+# whole fields (:broadcast_stored).
+const UPDRAFT_MP_MODE = Ref(:slab)
 
 function set_updraft_microphysics_tendency_cache!(
     Y, p, mp1m::NonEquilibriumMicrophysics1M, tm::PrognosticEDMFX,
@@ -1803,26 +1807,8 @@ function set_updraft_microphysics_tendency_cache!(
     cmp = CAP.microphysics_1m_params(p.params)
     nsubs = mp1m.n_substeps
 
-    if SLAB_UPDRAFT_MP[]
-        # Slabs rather than columns, so that each warp runs the points of one element at
-        # two levels, which take the same microphysics branches more often than the levels
-        # of a column. Slabs cannot interpolate `u₃`, so they read stored draft velocities.
-        ᶜuʲs = set_draft_velocities!(p.scratch.ᶜtemp_C123s, Y, p)
-        DataLayouts.foreach_slab(
-            Y.c, ᶜuʲs, ᶜmp_tendencyʲs, ᶜρʲs, ᶜTʲs, p.core.ᶜΦ, ᶜp,
-            ; maxregs = Val(64),
-        ) do Yc, ᶜuʲs, ᶜmp_tendencyʲs, ᶜρʲs, ᶜTʲs, ᶜΦ, ᶜp
-            for j in 1:n_mass_flux_subdomains(tm)
-                @. ᶜmp_tendencyʲs.:($$j) = microphysics_tendencies_1m(
-                    ᶜρʲs.:($$j),
-                    thermo_q_tot_nonneg(draft_state(Yc.sgsʲs.:($$j), ᶜΦ, ᶜp)),
-                    Yc.sgsʲs.:($$j).q_lcl, Yc.sgsʲs.:($$j).q_icl,
-                    Yc.sgsʲs.:($$j).q_rai, Yc.sgsʲs.:($$j).q_sno,
-                    ᶜTʲs.:($$j), w_component(WVec(ᶜuʲs.:($$j))), cmp, thp, dt, nsubs,
-                )
-            end
-        end
-    else
+    mode = UPDRAFT_MP_MODE[]
+    if mode === :column
         DataLayouts.foreach_column(
             Y.c, Y.f, ᶜmp_tendencyʲs, ᶜρʲs, ᶜTʲs, p.core.ᶜΦ, ᶜp,
             ; maxregs = Val(64),
@@ -1838,6 +1824,30 @@ function set_updraft_microphysics_tendency_cache!(
                 )
             end
         end
+        return nothing
+    end
+    ᶜuʲs = set_draft_velocities!(p.scratch.ᶜtemp_C123s, Y, p)
+    body(Yc, ᶜuʲs, ᶜmp_tendencyʲs, ᶜρʲs, ᶜTʲs, ᶜΦ, ᶜp) =
+        for j in 1:n_mass_flux_subdomains(tm)
+            @. ᶜmp_tendencyʲs.:($$j) = microphysics_tendencies_1m(
+                ᶜρʲs.:($$j),
+                thermo_q_tot_nonneg(draft_state(Yc.sgsʲs.:($$j), ᶜΦ, ᶜp)),
+                Yc.sgsʲs.:($$j).q_lcl, Yc.sgsʲs.:($$j).q_icl,
+                Yc.sgsʲs.:($$j).q_rai, Yc.sgsʲs.:($$j).q_sno,
+                ᶜTʲs.:($$j), w_component(WVec(ᶜuʲs.:($$j))), cmp, thp, dt, nsubs,
+            )
+        end
+    args = (Y.c, ᶜuʲs, ᶜmp_tendencyʲs, ᶜρʲs, ᶜTʲs, p.core.ᶜΦ, ᶜp)
+    if mode === :slab
+        DataLayouts.foreach_slab(body, args...; maxregs = Val(64))
+    elseif mode === :slab_nocap
+        DataLayouts.foreach_slab(body, args...)
+    elseif mode === :column_stored
+        DataLayouts.foreach_column(body, args...; maxregs = Val(64))
+    elseif mode === :point_stored
+        DataLayouts.foreach_point(body, args...; maxregs = Val(64))
+    else
+        body(args...)
     end
     return nothing
 end

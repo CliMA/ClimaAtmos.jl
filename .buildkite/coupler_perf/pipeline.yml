@@ -1,7 +1,7 @@
-# Temporary pipeline (not for merging): `set_updraft_microphysics_tendency_cache!` as a
-# column loop and as a slab loop (perf/updraft_ab.jl), after one hour of the 1M prognostic
-# EDMF aquaplanet, on one GPU of each type of the central queue. The pipeline is uploaded
-# on clima, so each job sets its depot from its own central build path.
+# Temporary pipeline (not for merging): the loops of `set_updraft_microphysics_tendency_cache!`
+# compared on one state of the 1M prognostic EDMF aquaplanet (perf/updraft_modes.jl), on a P100
+# and an H100 of the central queue. The pipeline is uploaded on clima, so each job sets its
+# depot from its own central build path.
 agents:
   queue: central
   slurm_time: 3:00:00
@@ -13,50 +13,24 @@ env:
   CLIMACOMMS_DEVICE: "CUDA"
   CLIMA_NAME_CUDA_KERNELS_FROM_STACK_TRACE: "true"
   CONFIG: "--config_file config/common_configs/numerics_sphere_he16ze79.yml --config_file config/perf_configs/bm_aquaplanet_progedmf_1m.yml"
-  STEPS0: "360"
-  ROUNDS: "20"
-  CALLS: "10"
+  STEPS0: "3"
 
 timeout_in_minutes: 240
 
 steps:
-  - label: ":alarm_clock: updraft microphysics loops: P100"
+  - label: ":alarm_clock: updraft microphysics loop variants: P100"
     soft_fail: true
     command:
       - &depot 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
       - &setup "julia --project=.buildkite -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'"
       - nvidia-smi -L
-      - &run julia --color=yes --project=.buildkite perf/updraft_ab.jl $$CONFIG --job_id updraft_ab
+      - &run julia --color=yes --project=.buildkite perf/updraft_modes.jl $$CONFIG --job_id updraft_modes
     agents:
       slurm_mem: 48GB
       slurm_cpus_per_task: 8
       slurm_gres: "gpu:p100:1"
 
-  - label: ":alarm_clock: updraft microphysics loops: V100"
-    soft_fail: true
-    command:
-      - *depot
-      - *setup
-      - nvidia-smi -L
-      - *run
-    agents:
-      slurm_mem: 48GB
-      slurm_cpus_per_task: 8
-      slurm_gres: "gpu:v100:1"
-
-  - label: ":alarm_clock: updraft microphysics loops: A100"
-    soft_fail: true
-    command:
-      - *depot
-      - *setup
-      - nvidia-smi -L
-      - *run
-    agents:
-      slurm_mem: 48GB
-      slurm_cpus_per_task: 8
-      slurm_gres: "gpu:a100:1"
-
-  - label: ":alarm_clock: updraft microphysics loops: H100"
+  - label: ":alarm_clock: updraft microphysics loop variants: H100"
     soft_fail: true
     command:
       - *depot
