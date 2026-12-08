@@ -151,9 +151,7 @@ function prognostic_edmf(
     return (;
         microphysics_model = EquilibriumMicrophysics0M(),
         cloud_model = GridScaleCloud(),
-        turbconv_model = PrognosticEDMFX(;
-            n_updrafts, prognostic_tke, area_fraction,
-        ),
+        turbconv_model = PrognosticEDMFX{n_updrafts, prognostic_tke}(area_fraction),
         edmfx_model = EDMFXModel(;
             entr_model = InvZEntrainment(),
             detr_model = BuoyancyVelocityDetrainment(),

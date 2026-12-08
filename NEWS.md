@@ -15,6 +15,19 @@ main
   up to the hydrostatic half cell below the lowest level. `mslp` is now also
   available for dry models, and its standard name is
   `air_pressure_at_mean_sea_level`.
+- ![][badge-🚀performance] ![][badge-💥breaking] The parameter structs, and the
+  model structs with float parameters (e.g., hyperdiffusion, sponges, and
+  topography), are defined with `ClimaParams.@params`. In the default "type"
+  mode of ClimaParams, they are singletons that hold their values in a type
+  parameter, so GPU kernels do not allocate any registers or parameter memory
+  for them. Read parameter values with `getproperty`, since `getfield` returns
+  `nothing` in "type" mode. Workflows that construct many parameter sets should
+  set the `CLIMA_PARAMS_MODE` preference of ClimaParams to `"bits"`, which keeps
+  parameter values in struct fields and avoids recompilation for every new set
+  of values. The keyword constructor
+  `PrognosticEDMFX(; n_updrafts, prognostic_tke, area_fraction)`, which conflicts
+  with the keyword constructor that `@params` defines, is removed; use
+  `PrognosticEDMFX{n_updrafts, prognostic_tke}(area_fraction)` instead.
 
 - ![][badge-💥breaking] The vertical upwinding options are reduced to two:
   `grid_mean_upwinding` (default `vanleer_limiter`) replaces
