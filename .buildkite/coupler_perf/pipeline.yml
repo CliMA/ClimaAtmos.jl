@@ -1,6 +1,6 @@
 # Temporary pipeline (not for merging): the loops of `set_updraft_microphysics_tendency_cache!`
 # compared on one state of the 1M prognostic EDMF aquaplanet (perf/updraft_modes.jl) on a P100
-# of the central queue, with several register caps and stack limits. The pipeline
+# of the central queue, with register caps around 64 and limits on the threads per block. The pipeline
 # is uploaded on clima, so the job sets its depot from its own central build path.
 agents:
   queue: central
@@ -18,7 +18,7 @@ env:
 timeout_in_minutes: 240
 
 steps:
-  - label: ":alarm_clock: updraft microphysics loop variants under register caps and stack limits: P100"
+  - label: ":alarm_clock: updraft microphysics point loop under register caps and block sizes: P100"
     soft_fail: true
     command:
       - 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
