@@ -341,6 +341,12 @@ where $(\tau_x, \tau_y, \tau_l, \tau_{np})$ is computed in the base flux calcula
     A large part of the OGW parameterization here is based on GFDL's `topo_drag` (NOAA-GFDL/atmos_phys) with the AM4 production
     settings: `frcrit = 0.7`, `alin = 0.9`, `anonlin = 3`, `use_mg_scaling`, `tboost = 1.5`,
     `samp = 2`, and `h_frac = 0.1`; `keep_residual_flux` is on by default and AM4 keeps it.
+    These are the settings inside `topo_drag`, which finds the PBL top with its own
+    temperature test (`get_pbl`). AM4 does not use that test: it takes the PBL top from the
+    Lock boundary-layer scheme, and it reads the base flux from the 10 m wind in stable
+    columns and launches the waves in the lowest cell (`use_pbl_from_lock`,
+    `use_uref_4stable`). ClimaAtmos uses `topo_drag`'s own test (see "Known differences, not
+    yet resolved" below).
     GFDL names for the terms used above: "full levels" are cell centers and "half levels" are
     faces; `kpbl` is the source cell (the cell just above the PBL-top cell, where the base
     flux is read); `zhalf(kpbl)` is $z_{\mathrm{start}}$; and `kref` is the top of the blocked
@@ -397,8 +403,18 @@ where $(\tau_x, \tau_y, \tau_l, \tau_{np})$ is computed in the base flux calcula
         tensor is zero poleward of 88° in both hemispheres (Garner: south only), and the
         half-width of the $\mathrm{hpos}$ window is capped at 1/8 of the latitude circle
         (Garner's `get_hmax.f90`: 1/16).
-      - AM4's `use_pbl_from_lock` and `use_uref_4stable` have no ClimaAtmos counterpart and are
-        off.
+
+    **Known differences, not yet resolved:**
+
+      - Polar drag leans east-west: poleward of 70°, $|t_{11}|/|t_{22}|$ is about 3, against
+        1.3–1.45 in GFDL's input. A likely cause is the east-west slope (`calc_∇A`), which
+        uses the neighboring column at every latitude, so near the poles it is taken over a
+        much shorter distance than the north-south slope. In an offline check on the
+        elevation data, a stencil about $1/\cos\phi$ columns wide brought the land-mean
+        $t_{11}/t_{22}$ at 62–78° from 1.6–2.6 to about 1. Fixing it changes the drag files,
+        so it is left for a later change.
+      - PBL top and stable columns: AM4 uses `use_pbl_from_lock` and `use_uref_4stable`
+        (above); ClimaAtmos uses `topo_drag`'s own temperature test.
 
     **Top of the blocked layer.** Both codes add up the phase from the same face; they differ
     in where each step lands and in how the top is picked. For example, with 250 m cells, a

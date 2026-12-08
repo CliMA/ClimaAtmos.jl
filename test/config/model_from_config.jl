@@ -290,6 +290,13 @@ end
             FT,
         )
     end
+
+    # gfdl_restart needs Earth topography to read the drag file
+    @test_throws "reads Earth's drag file" CA.get_orographic_gravity_wave_model(
+        Dict("orographic_gravity_wave" => "gfdl_restart", "topography" => "DCMIP200"),
+        params,
+        FT,
+    )
 end
 
 @testset "raw_topo stale-artifact warning" begin

@@ -309,11 +309,13 @@ main
   closes.
 - ![][badge-💥breaking] Orographic gravity-wave drag (`raw_topo`, `raw_topo_online`,
   `gfdl_restart`) raises an error with `topography: "NoWarp"`, since a flat surface has no
-  subgrid mountains; with `NoWarp` it used Earth's drag tensor. Downstream configs (e.g.
-  ClimaCoupler) that set `orographic_gravity_wave` with the default `topography` (`NoWarp`)
-  now get this error. `aquaplanet_equil_allsky_gw_raw`, `bm_gravity_wave` and
-  `prognostic_edmfx_aquaplanet_gpu` now use `topography: "Earth"` with `topo_smoothing`,
-  and `aquaplanet_nonequil_allsky_gw_res_2M` no longer turns on orographic drag.
+  subgrid mountains; with `NoWarp` it used Earth's drag tensor. `gfdl_restart` also raises
+  an error with any `topography` other than `Earth`, since it always reads Earth's drag
+  file. Downstream configs (e.g. ClimaCoupler) that set `orographic_gravity_wave` with the
+  default `topography` (`NoWarp`) now get this error. `aquaplanet_equil_allsky_gw_raw`,
+  `bm_gravity_wave` and `prognostic_edmfx_aquaplanet_gpu` now use `topography: "Earth"`
+  with `topo_smoothing`, and `aquaplanet_nonequil_allsky_gw_res_2M` no longer turns on
+  orographic drag.
 - ![][badge-🔥behavioralΔ] The orographic gravity-wave drag follows GFDL `topo_drag` in six
   more details, which changes every run with it: the base flux reads the low-level wind,
   density and buoyancy frequency one cell higher, in the first cell above the PBL-top cell;
