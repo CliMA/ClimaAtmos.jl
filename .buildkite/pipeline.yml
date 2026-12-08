@@ -47,7 +47,7 @@ env:
 
 steps:
   - label: ":robot_face: Move reproducibility results to reference store"
-    if: 'build.branch == "main" && build.env("UPSTREAM_PACKAGES") == null'
+    if: 'build.branch == "main" && build.env("UPSTREAM_PACKAGES") == null && build.env("FORCE_FULL_CI") == null'
     retry: &retry_policy
       automatic:
         - exit_status: -1  # Retry on agent lost
@@ -59,7 +59,7 @@ steps:
       - "julia --color=yes --project=.buildkite reproducibility_tests/publish_reference.jl"
 
   - label: ":arrows_counterclockwise: Decide pipeline"
-    if: 'build.branch != "main" || build.env("UPSTREAM_PACKAGES") != null'
+    if: 'build.branch != "main" || build.env("UPSTREAM_PACKAGES") != null || build.env("FORCE_FULL_CI") != null'
     retry: *retry_policy
     command:
       - ".buildkite/decide_pipeline.sh"
