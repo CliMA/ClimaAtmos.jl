@@ -1791,7 +1791,9 @@ end
 # from `set_draft_velocities!` in a slab loop (:slab), a column loop (:column_stored), a
 # point loop (:point_stored), each also without its register cap (:slab_nocap,
 # :column_nocap, :point_nocap), or broadcasts over whole fields (:broadcast_stored).
+# :point_capvar is a point loop with the register cap UPDRAFT_MP_CAP.
 const UPDRAFT_MP_MODE = Ref(:slab)
+const UPDRAFT_MP_CAP = Ref(64)
 
 function set_updraft_microphysics_tendency_cache!(
     Y, p, mp1m::NonEquilibriumMicrophysics1M, tm::PrognosticEDMFX,
@@ -1850,6 +1852,8 @@ function set_updraft_microphysics_tendency_cache!(
         DataLayouts.foreach_point(body, args...; maxregs = Val(64))
     elseif mode === :point_nocap
         DataLayouts.foreach_point(body, args...)
+    elseif mode === :point_capvar
+        DataLayouts.foreach_point(body, args...; maxregs = Val(UPDRAFT_MP_CAP[]))
     else
         body(args...)
     end
