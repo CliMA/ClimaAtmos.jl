@@ -1788,9 +1788,9 @@ end
 
 # Temporary switch (not for merging) between the loops of the updraft microphysics:
 # :column computes the draft velocities in a column loop, and the other modes read them
-# from `set_draft_velocities!` in a slab loop (:slab, or :slab_nocap without a register
-# cap), a column loop (:column_stored), a point loop (:point_stored), or broadcasts over
-# whole fields (:broadcast_stored).
+# from `set_draft_velocities!` in a slab loop (:slab), a column loop (:column_stored), a
+# point loop (:point_stored), each also without its register cap (:slab_nocap,
+# :column_nocap, :point_nocap), or broadcasts over whole fields (:broadcast_stored).
 const UPDRAFT_MP_MODE = Ref(:slab)
 
 function set_updraft_microphysics_tendency_cache!(
@@ -1844,8 +1844,12 @@ function set_updraft_microphysics_tendency_cache!(
         DataLayouts.foreach_slab(body, args...)
     elseif mode === :column_stored
         DataLayouts.foreach_column(body, args...; maxregs = Val(64))
+    elseif mode === :column_nocap
+        DataLayouts.foreach_column(body, args...)
     elseif mode === :point_stored
         DataLayouts.foreach_point(body, args...; maxregs = Val(64))
+    elseif mode === :point_nocap
+        DataLayouts.foreach_point(body, args...)
     else
         body(args...)
     end

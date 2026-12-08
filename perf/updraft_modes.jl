@@ -1,34 +1,13 @@
 # Temporary check (not for merging): the loops of `set_updraft_microphysics_tendency_cache!`
 # (`CA.UPDRAFT_MP_MODE`) on one state, after STEPS0 steps of a ClimaAtmos configuration and
-# with the draft condensate set to smooth patterns. Every mode is compared with the column
-# loop that reads the stored draft velocities (:column_stored), which also runs twice to check
-# that it is deterministic. The differences are split by their size in units in the last
-# place. With FMA=off, the NVPTX back-end compiles every kernel without multiply-add
-# contraction, so it emits `mul.rn` and `add.rn`, which ptxas does not fuse.
+# with the draft condensate set to smooth patterns. Every mode runs in two rounds. Each result
+# is compared with the first result of the uncapped slab loop (:slab_nocap), and each
+# second-round result with the first-round result of its mode. The inputs of the loops are
+# compared before and after all rounds, to detect writes outside the outputs.
 import ClimaComms
 ClimaComms.@import_required_backends
-import CUDA
-const GPUCompiler =
-    Base.loaded_modules[Base.PkgId(Base.UUID("61eb1bfa-7361-4325-ad38-22787b887f55"), "GPUCompiler")]
-fma = get(ENV, "FMA", "on")
-if fma == "off"
-    GPUCompiler.NVPTXCompileOptions(cpu::Cstring, major::Integer, minor::Integer, is64::Bool,
-        opt::Int, ::Bool, verbose::Bool) =
-        GPUCompiler.NVPTXCompileOptions(cpu, Cuint(major), Cuint(minor), Cint(is64), Cint(opt),
-            Cint(0), Cint(verbose))
-end
-
-function muladd_probe!(out, a, b, c)
-    @inbounds out[1] = a[1] * b[1] + c[1]
-    return nothing
-end
-x = CUDA.ones(Float32, 1)
-ptx = sprint(io -> CUDA.@device_code_ptx io = io CUDA.@cuda muladd_probe!(x, x, x, x))
-probe = filter(l -> occursin(r"(fma|mul|add)[.a-z]*\.f32", l), split(ptx, '\n'))
-println("FMA=$fma multiply-add probe: ", join(strip.(probe), " | "))
-
 import ClimaAtmos as CA
-import ClimaCore: DataLayouts, Fields
+import ClimaCore: Fields
 import ClimaTimeSteppers as CTS
 
 (; config_file, job_id) = CA.commandline_kwargs()
@@ -36,7 +15,8 @@ import ClimaTimeSteppers as CTS
 foreach(_ -> CTS.step!(integrator), 1:parse(Int, get(ENV, "STEPS0", "3")))
 (Y, p) = (integrator.u, integrator.p)
 (; microphysics_model, turbconv_model) = p.atmos
-modes = (:column_stored, :column, :slab, :slab_nocap, :point_stored, :broadcast_stored)
+modes = (:slab_nocap, :column_stored, :column_nocap, :point_stored, :point_nocap,
+    :broadcast_stored, :slab, :column)
 function tendencies(mode)
     CA.UPDRAFT_MP_MODE[] = mode
     CA.set_updraft_microphysics_tendency_cache!(Y, p, microphysics_model, turbconv_model)
@@ -50,21 +30,33 @@ sgs = Y.c.sgsʲs.:1
 @. sgs.q_rai = 2.0f-4 * (1 + cosd(5 * long)) * exp(-z / 3000)
 @. sgs.q_sno = 1.0f-4 * (1 + sind(7 * long)) * (1 - exp(-z / 5000))
 
-results = Dict(mode => tendencies(mode) for mode in modes)
-rerun = tendencies(:column_stored)
-reference = results[:column_stored]
+inputs() = map(x -> Array(parent(x)),
+    (Y.c, Y.f, p.precomputed.ᶜρʲs, p.precomputed.ᶜTʲs, p.precomputed.ᶜp, p.core.ᶜΦ))
+inputs_before = inputs()
+first_round = Dict(mode => tendencies(mode) for mode in modes)
+second_round = Dict(mode => tendencies(mode) for mode in modes)
+inputs_after = inputs()
+for (name, a, b) in zip((:Y_c, :Y_f, :ᶜρʲs, :ᶜTʲs, :ᶜp, :ᶜΦ), inputs_before, inputs_after)
+    println("input ", rpad(string(name), 6), " changed at ", count(.!isequal.(a, b)), " of ",
+        length(a), " values")
+end
+
+reference = first_round[:slab_nocap]
+println("tendencies of size ", size(reference), " (levels, i, j, components, elements), ",
+    count(!iszero, reference), " nonzero, max |value| ", maximum(abs, filter(isfinite, reference)))
 ulps(a, b) = abs(Float64(a) - Float64(b)) / eps(max(abs(a), abs(b)))
-println("FMA=$fma tendencies of size ", size(reference),
-    " (levels, i, j, components, elements), ", count(!iszero, reference), " nonzero, max |value| ",
-    maximum(abs, filter(isfinite, reference)))
-for (name, result) in ((:column_stored_rerun, rerun), map(m -> (m, results[m]), modes[2:end])...)
-    pairs = filter(((a, b),) -> !isequal(a, b), collect(zip(result, reference)))
+function report(label, result, base)
+    pairs = filter(((a, b),) -> !isequal(a, b), collect(zip(result, base)))
     finite = filter(((a, b),) -> isfinite(a) && isfinite(b), pairs)
     d = map(((a, b),) -> ulps(a, b), finite)
     flips = count(((a, b),) -> iszero(a) != iszero(b) || signbit(a) != signbit(b), finite)
-    maxrel = maximum(((a, b),) -> abs(a - b) / max(abs(a), abs(b)), finite; init = 0.0f0)
-    println("FMA=$fma ", rpad(string(name), 20), " differs at ", length(pairs), " values (",
+    println(rpad(label, 42), " differ at ", length(pairs), " values (",
         length(pairs) - length(finite), " not finite): ", count(<=(2), d), " by at most 2 ulps, ",
-        count(x -> 2 < x <= 1024, d), " by 3 to 1024 ulps, ", count(>(1024), d),
-        " by more; ", flips, " zero or sign flips; max relative difference ", maxrel)
+        count(x -> 2 < x <= 1024, d), " by 3 to 1024 ulps, ", count(>(1024), d), " by more; ",
+        flips, " zero or sign flips")
+end
+for mode in modes
+    report("$mode round 1 vs slab_nocap round 1", first_round[mode], reference)
+    report("$mode round 2 vs slab_nocap round 1", second_round[mode], reference)
+    report("$mode round 2 vs $mode round 1", second_round[mode], first_round[mode])
 end
