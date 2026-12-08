@@ -1,4 +1,4 @@
-492
+493
 
 # **README**
 #
@@ -32,6 +32,12 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+493
+- Orographic gravity-wave drag matched to GFDL `topo_drag` with AM4 production
+  settings and new `raw_topo` drag files (smoothing fraction 1.0, 7.5 km sampling,
+  cell-averaged tensor and hpos, Float64 preprocessing, and build record). Changes
+  the output of every run with orographic gravity-wave drag.
+
 492
 - Rewrite the PROPHET SGS mass flux as the transport by the subdomains minus
   the resolved transport of the grid-mean advection, with upwinded draft and
