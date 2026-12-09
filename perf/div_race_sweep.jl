@@ -27,7 +27,11 @@ function race_line!(out, x, ::Val{N}, steps) where {N}
 end
 
 # M loop-carried scalars, updated first thing in every iteration, scale the N values, whose sum feeds a
-# division at the end of the iteration (two divisions in race_two!).
+# division at the end of the iteration (two divisions in race_two!). The sums are taken by a function
+# of the tuples, since a closure in the loop that captured the reassigned scalars would box them.
+@inline weighted_sum(v::NTuple{N}, s::NTuple{M}, ::Val{shift}) where {N, M, shift} =
+    sum(ntuple(k -> v[k] * s[(k - 1 + shift) % M + 1], Val(N)))
+
 function race_scalars!(out, x, ::Val{N}, steps) where {N}
     i = (blockIdx().x - 1) * blockDim().x + threadIdx().x
     if i <= length(out)
@@ -38,7 +42,7 @@ function race_scalars!(out, x, ::Val{N}, steps) where {N}
         acc = 0.0f0
         for _ in 1:steps
             s = map(t -> t * 0.5f0 + 1.0f0, s)
-            w = sum(ntuple(k -> v[k] * s[(k - 1) % 4 + 1], Val(N)))
+            w = weighted_sum(v, s, Val(0))
             acc += a / (b + 0.0f0 * w)
         end
         @inbounds out[i] = acc + sum(s)
@@ -56,7 +60,7 @@ function race_scalars8!(out, x, ::Val{N}, steps) where {N}
         acc = 0.0f0
         for _ in 1:steps
             s = map(t -> t * 0.5f0 + 1.0f0, s)
-            w = sum(ntuple(k -> v[k] * s[(k - 1) % 8 + 1], Val(N)))
+            w = weighted_sum(v, s, Val(0))
             acc += a / (b + 0.0f0 * w)
         end
         @inbounds out[i] = acc + sum(s)
@@ -74,9 +78,9 @@ function race_two!(out, x, ::Val{N}, steps) where {N}
         acc = 0.0f0
         for _ in 1:steps
             s = map(t -> t * 0.5f0 + 1.0f0, s)
-            w1 = sum(ntuple(k -> v[k] * s[(k - 1) % 4 + 1], Val(N)))
+            w1 = weighted_sum(v, s, Val(0))
             acc += a / (b + 0.0f0 * w1)
-            w2 = sum(ntuple(k -> v[k] * s[k % 4 + 1], Val(N)))
+            w2 = weighted_sum(v, s, Val(1))
             acc += b / (a + 0.0f0 * w2)
         end
         @inbounds out[i] = acc + sum(s)
