@@ -1,82 +1,37 @@
-# Temporary pipeline (not for merging): perf/cap_survey.jl checks whether register caps change the
-# results of the updraft microphysics point loop of the 1M prognostic EDMF aquaplanet with 6
-# horizontal elements (part A: many caps and launch configurations, with code dumps), on each type
-# of GPU that the central queue gave our pipelines in the last 60 days besides the P100 and the A100:
-# a V100, an L40S, an H100, and an H200. Each job then runs the minimal kernels of
-# perf/div_race_sweep.jl, which keep N values in registers across a subnormal Float32 division, under
-# every cap below their register count. The pipeline is uploaded on clima, so each central job sets
-# its depot from the central build path, which the central jobs share.
+# Temporary pipeline (not for merging): perf/cm_repro.jl evaluates the 1M microphysics of an EDMF
+# updraft at each point of a plain CUDA.jl kernel on a P100, without a register cap and under every cap
+# below its register count, and compares each result with the uncapped one, for three variants of the
+# kernel (see the script). The pipeline is uploaded on clima, so the central job sets its depot from the
+# central build path.
 agents:
   queue: central
-  slurm_time: "2:30:00"
+  slurm_time: "2:00:00"
   modules: climacommon/2026_10_30-1.13.3
 
 env:
   JULIA_MAX_NUM_PRECOMPILE_FILES: 100
   JULIA_NUM_PRECOMPILE_TASKS: 8
   CLIMACOMMS_DEVICE: "CUDA"
-  CLIMA_NAME_CUDA_KERNELS_FROM_STACK_TRACE: "true"
   CONFIG: "--config_file config/common_configs/numerics_sphere_he16ze79.yml --config_file config/perf_configs/bm_aquaplanet_progedmf_1m.yml --config_file perf/cap_survey_small.yml"
-  BUDGET_MIN: "90"
-  PART_A: "1"
-  DUMP: "1"
-  CAPS_A: "40 48 52 54 56 57 58 59 61 62 65 66 67 68 69 70 71 72 74 76 80 96"
 
-timeout_in_minutes: 180
+timeout_in_minutes: 120
 
 steps:
-  - label: ":mag: register caps: updraft loop and minimal kernels (V100)"
+  - label: ":mag: register caps: 1M microphysics of an updraft in a plain CUDA.jl kernel (P100)"
     soft_fail: true
-    command: &survey
+    command:
       - 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
       - "julia --project=.buildkite -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'"
       - nvidia-smi -L
-      - julia --color=yes --project=.buildkite perf/cap_survey.jl $$CONFIG --job_id cap_survey
       - |
-        for design in update read line; do
-          for N in 16 32; do
-            echo "--- minimal kernel: $$design, N = $$N"
-            julia --color=no --project=.buildkite perf/div_race_sweep.jl $$design $$N || echo "$$design, N = $$N: the sweep process failed"
-          done
+        for variant in bmt ca defaults; do
+          echo "--- variant $$variant"
+          VARIANT=$$variant SWEEP_OUT=cm_sweep julia --color=no --project=.buildkite perf/cm_repro.jl $$CONFIG --job_id cm_$$variant || echo "$$variant: the process failed"
         done
-      - tar czf $$SURVEY_OUT.tgz $$SURVEY_OUT
-    artifact_paths: "survey_*.tgz"
-    env:
-      SURVEY_OUT: "survey_v100"
+        tar cJf cm_sweep.tar.xz cm_sweep
+        ls -l cm_sweep.tar.xz
+    artifact_paths: "cm_sweep.tar.xz"
     agents:
       slurm_mem: 48GB
       slurm_cpus_per_task: 8
-      slurm_gres: "gpu:v100:1"
-
-  - label: ":mag: register caps: updraft loop and minimal kernels (L40S)"
-    soft_fail: true
-    command: *survey
-    artifact_paths: "survey_*.tgz"
-    env:
-      SURVEY_OUT: "survey_l40s"
-    agents:
-      slurm_mem: 48GB
-      slurm_cpus_per_task: 8
-      slurm_gres: "gpu:nvidia_l40s:1"
-
-  - label: ":mag: register caps: updraft loop and minimal kernels (H100)"
-    soft_fail: true
-    command: *survey
-    artifact_paths: "survey_*.tgz"
-    env:
-      SURVEY_OUT: "survey_h100"
-    agents:
-      slurm_mem: 48GB
-      slurm_cpus_per_task: 8
-      slurm_gres: "gpu:h100:1"
-
-  - label: ":mag: register caps: updraft loop and minimal kernels (H200)"
-    soft_fail: true
-    command: *survey
-    artifact_paths: "survey_*.tgz"
-    env:
-      SURVEY_OUT: "survey_h200"
-    agents:
-      slurm_mem: 48GB
-      slurm_cpus_per_task: 8
-      slurm_gres: "gpu:nvidia_h200:1"
+      slurm_gres: "gpu:p100:1"
