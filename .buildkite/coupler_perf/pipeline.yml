@@ -1,9 +1,8 @@
 # Temporary pipeline (not for merging): perf/cap_survey.jl checks whether register caps change the
 # results of ClimaAtmos and ClimaCore kernels on the 1M prognostic EDMF aquaplanet with 6
-# horizontal elements, in parallel jobs on P100s and an H100 of the central queue and an A100 of
-# the clima queue. Part A runs the updraft microphysics point loop under many caps and launch
-# configurations, and dumps its code; part B evaluates tendencies and the Jacobian under global
-# caps (see the script). The pipeline is uploaded on clima, so each central job sets its depot from
+# horizontal elements, in parallel jobs on a P100 and an H100 of the central queue. Part A runs
+# the updraft microphysics point loop under many caps and launch configurations, and dumps its
+# code; part B evaluates tendencies and the Jacobian under global caps (see the script). The pipeline is uploaded on clima, so each central job sets its depot from
 # the central build path, which the central jobs share.
 agents:
   queue: central
@@ -40,59 +39,6 @@ steps:
       slurm_cpus_per_task: 8
       slurm_gres: "gpu:p100:1"
 
-  - label: ":mag: register caps, part B (compile caps 64 and 63): P100"
-    soft_fail: true
-    command: *survey
-    artifact_paths: "survey_*.tgz"
-    env:
-      SURVEY_OUT: "survey_p100_b_compile_64_63"
-      B_MODE: "compile"
-      B_CAPS: "64 63"
-    agents:
-      slurm_mem: 48GB
-      slurm_cpus_per_task: 8
-      slurm_gres: "gpu:p100:1"
-
-  - label: ":mag: register caps, part B (compile caps 60 and 56): P100"
-    soft_fail: true
-    command: *survey
-    artifact_paths: "survey_*.tgz"
-    env:
-      SURVEY_OUT: "survey_p100_b_compile_60_56"
-      B_MODE: "compile"
-      B_CAPS: "60 56"
-    agents:
-      slurm_mem: 48GB
-      slurm_cpus_per_task: 8
-      slurm_gres: "gpu:p100:1"
-
-  - label: ":mag: register caps, part B (loop caps 64 and 63): P100"
-    soft_fail: true
-    command: *survey
-    artifact_paths: "survey_*.tgz"
-    env:
-      SURVEY_OUT: "survey_p100_b_loop_64_63"
-      B_MODE: "loop"
-      B_CAPS: "64 63"
-    agents:
-      slurm_mem: 48GB
-      slurm_cpus_per_task: 8
-      slurm_gres: "gpu:p100:1"
-
-  - label: ":mag: register caps, part B (compile cap 64, with the remaining tendency): P100"
-    soft_fail: true
-    command: *survey
-    artifact_paths: "survey_*.tgz"
-    env:
-      SURVEY_OUT: "survey_p100_b_compile_64_remaining"
-      B_MODE: "compile"
-      B_CAPS: "64"
-      B_REMAINING: "1"
-    agents:
-      slurm_mem: 48GB
-      slurm_cpus_per_task: 8
-      slurm_gres: "gpu:p100:1"
-
   - label: ":mag: register caps, parts A and B (compile caps 64 and 63): H100"
     soft_fail: true
     command: *survey
@@ -108,20 +54,3 @@ steps:
       slurm_mem: 48GB
       slurm_cpus_per_task: 8
       slurm_gres: "gpu:h100:1"
-
-  - label: ":mag: register caps, parts A and B (compile caps 64 and 63): A100"
-    soft_fail: true
-    command: *survey
-    artifact_paths: "survey_*.tgz"
-    env:
-      SURVEY_OUT: "survey_a100"
-      PART_A: "1"
-      CAPS_A: "62 65"
-      B_MODE: "compile"
-      B_CAPS: "64 63"
-    agents:
-      queue: clima
-      slurm_mem: 48GB
-      slurm_cpus_per_task: 8
-      slurm_gpus: 1
-      modules: climacommon/2026_11_06-1.13.3

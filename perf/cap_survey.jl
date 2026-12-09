@@ -123,8 +123,13 @@ function check_updraft(label, reference, args...)
     report("$label vs no cap", first_run, reference)
     report("$label, run 2 vs run 1", updraft(args...), first_run)
 end
-dumped(f, name) =
-    get(ENV, "DUMP", "0") == "1" ? CUDA.@device_code(dir = joinpath(OUT, name), f()) : f()
+# CUDA.@device_code returns nothing, so the result of `f` is kept in a Ref.
+function dumped(f, name)
+    get(ENV, "DUMP", "0") == "1" || return f()
+    result = Ref{Any}()
+    CUDA.@device_code dir = joinpath(OUT, name) (result[] = f())
+    return result[]
+end
 
 if get(ENV, "PART_A", "0") == "1"
     println("--- Part A: updraft microphysics point loop, after ", minutes(), " min")
