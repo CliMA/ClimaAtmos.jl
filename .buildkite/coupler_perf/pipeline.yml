@@ -1,79 +1,40 @@
-# A pipeline for downstream performance checks
+# Temporary pipeline (not for merging): perf/div_race_sweep.jl runs a kernel that keeps N values in
+# registers across a Float32 division of subnormal numbers on a P100, without a cap and under each
+# register cap below its register count, and compares each result with the uncapped one and with
+# reruns. Each N runs in its own process. The pipeline is uploaded on clima, so the central job sets
+# its depot from the central build path.
 agents:
-  queue: clima
-  slurm_time: 14:00:00
-  modules: climacommon/2026_11_06-1.13.3
+  queue: central
+  slurm_time: "1:30:00"
+  modules: climacommon/2026_10_30-1.13.3
 
 env:
-  JULIA_DEPOT_PATH: "${BUILDKITE_BUILD_PATH}/${BUILDKITE_PIPELINE_SLUG}/${BUILDKITE_BUILD_NUMBER}/depot:${BUILDKITE_BUILD_PATH}/${BUILDKITE_PIPELINE_SLUG}/depot/shared"
   JULIA_MAX_NUM_PRECOMPILE_FILES: 100
-  GKSwstype: 100
-  SLURM_KILL_BAD_EXIT: 1
-  COUPLER_PATH: ".buildkite/perf/ClimaCoupler.jl"
-  COUPLER_COMMIT: "ff8318886e257c33b864b09c540f74f718ebcd58"
-  CONFIG_PATH: "$COUPLER_PATH/config/nightly_configs"
-  BENCHMARK_CONFIG_PATH: "$COUPLER_PATH/config/benchmark_configs"
-  # Packages whose [compat] bounds are dropped from the coupler projects at
-  # init, in the same convention (and with the same default list) as
-  # ClimaCoupler's nightly pipeline. Set it from the web API to widen or
-  # narrow the set for a single build.
-  UPSTREAM_PACKAGES: "${UPSTREAM_PACKAGES:-ClimaAtmos ClimaCore ClimaTimeSteppers Thermodynamics ClimaLand SurfaceFluxes RRTMGP}"
+  JULIA_NUM_PRECOMPILE_TASKS: 8
+  JULIA_PKG_PRECOMPILE_AUTO: 0
+  NS: "4 8 12 16 20 24 28 32"
 
-timeout_in_minutes: 840
+timeout_in_minutes: 90
 
 steps:
-  - label: "init :GPU:"
-    key: "init_gpu_env"
+  - label: ":mag: register caps: N live values across a subnormal Float32 division (P100)"
+    soft_fail: true
     command:
-      - git clone https://github.com/CliMA/ClimaCoupler.jl.git $COUPLER_PATH && bash -c "cd $COUPLER_PATH && git checkout $COUPLER_COMMIT"
-      # Warn instead of erroring when the pinned coupler TOML sets parameters ClimaAtmos no longer uses
-      - "echo 'strict_params: false' >> $BENCHMARK_CONFIG_PATH/amip_progedmf_1m_land_he16.yml"
-      - "echo $$JULIA_DEPOT_PATH"
-      # Remove compat entries for packages in UPSTREAM_PACKAGES
+      - 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
+      - python3 --version
+      - "julia --project=.buildkite -e 'using Pkg; Pkg.instantiate()'"
+      - "julia --project=.buildkite -e 'import CUDA; CUDA.versioninfo()'"
+      - nvidia-smi -L
       - |
-        julia -e '
-          using TOML
-          upstream = [first(split(entry, r"[@#]")) for entry in split(ENV["UPSTREAM_PACKAGES"])]
-          coupler = ENV["COUPLER_PATH"]
-          for project in (coupler, joinpath(coupler, "experiments", "AMIP"))
-              file = joinpath(project, "Project.toml")
-              toml = TOML.parsefile(file)
-              haskey(toml, "compat") || continue
-              @info "Coupler perf: removing [compat] entries" project names = intersect(keys(toml["compat"]), upstream)
-              toml["compat"] = filter(entry -> !(first(entry) in upstream), toml["compat"])
-              open(io -> TOML.print(io, toml; sorted = true), file, "w")
-          end'
-      # Update package registry, since dev installs do not do that with a manifest
-      - "julia --project=$COUPLER_PATH/experiments/AMIP/ -e 'using Pkg; Pkg.Registry.update()'"
-      - echo "--- Instantiate AMIP env"
-      # Instantiate and dev install ClimaCore
-      - "julia --project=$COUPLER_PATH/experiments/AMIP/ -e 'using Pkg; Pkg.instantiate(;verbose=true)'"
-      - 'julia --project=$COUPLER_PATH/experiments/AMIP/ -e ''using Pkg; Pkg.develop(path=".")'''
-      - 'julia --project=$COUPLER_PATH/experiments/AMIP/ -e ''using Pkg; Pkg.add("MPI")'''
-      - "julia --project=$COUPLER_PATH/experiments/AMIP/ -e 'using Pkg; Pkg.precompile()'"
-      - "julia --project=$COUPLER_PATH/experiments/AMIP/ -e 'using Pkg; Pkg.status()'"
+        mkdir -p sweep
+        for N in $$NS; do
+          echo "--- N = $$N"
+          SWEEP_OUT=sweep julia --color=no --project=.buildkite perf/div_race_sweep.jl $$N || echo "N = $$N: the sweep process failed"
+        done
+        tar cJf sweep.tar.xz sweep
+        ls -l sweep.tar.xz
+    artifact_paths: "sweep.tar.xz"
     agents:
-      slurm_gpus: 1
+      slurm_mem: 32GB
       slurm_cpus_per_task: 8
-    env:
-      JULIA_NUM_PRECOMPILE_TASKS: 8
-      JULIA_MAX_NUM_PRECOMPILE_FILES: 50
-
-  - label: "Flagship AMIP GPU with prognostic EDMF + 1M + integrated land (16 helems)"
-    key: "gpu_amip_progedmf_1M_land_he16"
-    depends_on: "init_gpu_env"
-    command:
-      - "srun julia --threads=3 --color=yes --project=$COUPLER_PATH/experiments/AMIP/ $COUPLER_PATH/experiments/AMIP/run_simulation.jl --config_file $BENCHMARK_CONFIG_PATH/amip_progedmf_1m_land_he16.yml --job_id gpu_amip_progedmf_1M_land_he16"
-      - echo "--- Checking SYPD from artifacts"
-      - bash .buildkite/coupler_perf/check-sypd.sh
-    artifact_paths: "output/gpu_amip_progedmf_1M_land_he16/artifacts/*"
-    env:
-      CLIMACOMMS_DEVICE: "CUDA"
-      # Fallback used when no passing main build metadata is available yet.
-      BASELINE_SYPD: "0.252"
-      MIN_PERCENT_CHANGE: "-1"
-    agents:
-      slurm_gpus_per_task: 1
-      slurm_cpus_per_task: 4
-      slurm_ntasks: 1
-      slurm_mem: 16GB
+      slurm_gres: "gpu:p100:1"
