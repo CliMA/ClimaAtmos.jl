@@ -41,15 +41,21 @@ Logging.handle_message(::PtxasLogger, level, message, args...; kwargs...) =
         split(message, '\n'))
 
 # Register caps of every kernel compilation (COMPILE_CAP) and of every slice loop without a cap
-# of its own (LOOP_CAP); `nothing` keeps the caps of the code.
+# of its own (LOOP_CAP); `nothing` keeps the caps of the code. Both are read on the host, where
+# kernels are compiled and launched. With B_MODE=loop, the sub-blocks of every slice loop without
+# a cap of its own read their ranks with an opaque instruction, as those of capped loops do, in the
+# uncapped evaluation too. Kernels call with_register_cap for nested loops, so its result is a
+# constant instead of a value read from LOOP_CAP.
 const COMPILE_CAP = Ref{Union{Nothing, Int}}(nothing)
 const LOOP_CAP = Ref{Union{Nothing, Int}}(nothing)
 @eval CCEXT maxregs_kwarg(::Nothing) =
     isnothing($COMPILE_CAP[]) ? (;) : (; maxregs = $COMPILE_CAP[])
 @eval CCEXT maxregs_kwarg(maxregs::Int) = (; maxregs = something($COMPILE_CAP[], maxregs))
 @eval CCEXT register_cap(::Val{:auto}, _) = $LOOP_CAP[]
-@eval DataLayouts.with_register_cap(::CCEXT.ThisSubBlock{N, B}, ::Val{:auto}) where {N, B} =
-    CCEXT.ThisSubBlock{N, B, !isnothing($LOOP_CAP[])}()
+if get(ENV, "B_MODE", "compile") == "loop"
+    @eval DataLayouts.with_register_cap(::CCEXT.ThisSubBlock{N, B}, ::Val{:auto}) where {N, B} =
+        CCEXT.ThisSubBlock{N, B, true}()
+end
 # Launch configurations with blocks of at most `threads` threads, from here on.
 function limit_block_threads!(threads)
     CCEXT.DEVICE_ATTRIBUTE_CACHE[] =
