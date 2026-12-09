@@ -12,6 +12,7 @@ env:
   JULIA_MAX_NUM_PRECOMPILE_FILES: 100
   JULIA_NUM_PRECOMPILE_TASKS: 8
   CLIMACOMMS_DEVICE: "CUDA"
+  CLIMA_NAME_CUDA_KERNELS_FROM_STACK_TRACE: "true"
   CONFIG: "--config_file config/common_configs/numerics_sphere_he16ze79.yml --config_file config/perf_configs/bm_aquaplanet_progedmf_1m.yml --config_file perf/cap_survey_small.yml"
 
 timeout_in_minutes: 120

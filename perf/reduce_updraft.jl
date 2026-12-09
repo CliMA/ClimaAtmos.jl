@@ -11,7 +11,10 @@
 # On a GPU, each loop runs without a cap, and then twice under each cap from 40 below its register
 # count to one below it. Each result is compared with the uncapped one. A wrapper keeps the cubin of
 # each capped loop, and perf/sm60_hazards.py counts the registers that are read while an LDL on
-# dependency barrier 5 is still pending. On a CPU, each loop runs once, as a check of the script.
+# dependency barrier 5 is still pending. ClimaCore names the kernels from the stack trace
+# (CLIMA_NAME_CUDA_KERNELS_FROM_STACK_TRACE), since nvdisasm crashes on the long names that
+# carry the types of the parameter structs. On a CPU, each loop runs once, as a check of the
+# script.
 const START = time()
 import ClimaComms
 ClimaComms.@import_required_backends
@@ -192,15 +195,19 @@ function check_body(name)
             cubin = joinpath(OUT, "$(name)_cap$cap.cubin")
             mv(joinpath(SAVED, only(cubins)), cubin; force = true)
             sass = joinpath(OUT, "$(name)_cap$cap.sass")
-            write(sass, read(`$nvdisasm -c -g $cubin`, String))
-            report = read(ignorestatus(`python3 $checker $cubin $sass ""`), String)
-            write(joinpath(OUT, "$(name)_cap$cap.hazards.txt"), report)
-            lines = split(report, '\n')
-            stop = something(findfirst(l -> startswith(l, "hazards if"), lines), length(lines) + 1)
-            raw = filter(l -> occursin(r"RAW on SB5: \S+ LDL", l), lines[1:(stop - 1)])
-            isempty(raw) || push!(flagged, cap)
-            hazards = isempty(raw) ? "no unwaited LDL reads" :
+            hazards = try
+                write(sass, read(`$nvdisasm -c -g $cubin`, String))
+                report = read(ignorestatus(`python3 $checker $cubin $sass ""`), String)
+                write(joinpath(OUT, "$(name)_cap$cap.hazards.txt"), report)
+                lines = split(report, '\n')
+                stop = something(findfirst(l -> startswith(l, "hazards if"), lines), length(lines) + 1)
+                raw = filter(l -> occursin(r"RAW on SB5: \S+ LDL", l), lines[1:(stop - 1)])
+                isempty(raw) || push!(flagged, cap)
+                isempty(raw) ? "no unwaited LDL reads" :
                 "$(length(raw)) unwaited LDL reads, first: $(strip(first(raw)))"
+            catch err
+                "checker failed: $(sprint(showerror, err))"
+            end
         end
         println("$name cap $cap ($(join(REGISTERS, ' ')) registers): differs from no cap at ",
             "$(counts[1]), between runs at $(counts[2]); $hazards")
