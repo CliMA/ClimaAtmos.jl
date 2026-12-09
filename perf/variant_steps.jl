@@ -92,6 +92,16 @@ if get(ENV, "FOLD_MATH", "0") == "1"
     end
     @info "Foldable device math overrides" fold_count
 end
+# With FAST_CBRT=1, Float32 and Float64 cube roots on the device are `exp2(log2(|x|) / 3)` with the
+# sign of `x`, with CUDA's fast exp2 and log2 for Float32 numbers, instead of libdevice's cbrt. The
+# overrides are foldable, as are those of ClimaComms.
+if get(ENV, "FAST_CBRT", "0") == "1"
+    @eval CUDA.@device_override Base.@assume_effects :foldable Base.cbrt(x::Float32) =
+        copysign(Base.FastMath.exp2_fast(Base.FastMath.log2_fast(abs(x)) / 3), x)
+    @eval CUDA.@device_override Base.@assume_effects :foldable Base.cbrt(x::Float64) =
+        copysign(exp2(log2(abs(x)) / 3), x)
+    @info "Fast cube roots"
+end
 # With COLUMN96=1, a slice of 65 to 96 points (a column of 79 centers or 80 faces) takes a
 # 96-thread sub-block (three warps, one block) instead of a 128-thread one, whose fourth warp has
 # no points: kernels split into 96-thread sub-blocks instead of 128-thread ones, which split into
