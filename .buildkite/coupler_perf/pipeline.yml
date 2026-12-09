@@ -1,8 +1,8 @@
-# Temporary pipeline (not for merging): perf/cm_repro.jl evaluates the 1M microphysics of an EDMF
-# updraft at each point of a plain CUDA.jl kernel on a P100, without a register cap and under every cap
-# below its register count, and compares each result with the uncapped one, for three variants of the
-# kernel (see the script). The pipeline is uploaded on clima, so the central job sets its depot from the
-# central build path.
+# Temporary pipeline (not for merging): perf/reduce_updraft.jl runs variants of the body of the
+# updraft microphysics point loop on a P100. Each variant runs without a register cap and under each
+# cap below its register count, and each result is compared with the uncapped one (see the script).
+# Each variant runs in its own job. The pipeline is uploaded on clima, so each central job sets its
+# depot from the central build path, which the central jobs share.
 agents:
   queue: central
   slurm_time: "2:00:00"
@@ -17,20 +17,79 @@ env:
 timeout_in_minutes: 120
 
 steps:
-  - label: ":mag: register caps: 1M microphysics of an updraft in a plain CUDA.jl kernel (P100)"
+  - label: ":mag: register caps: updraft loop body full (P100)"
     soft_fail: true
-    command:
+    command: &reduce
       - 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
       - "julia --project=.buildkite -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'"
       - nvidia-smi -L
-      - |
-        for variant in bmt ca defaults; do
-          echo "--- variant $$variant"
-          VARIANT=$$variant SWEEP_OUT=cm_sweep julia --color=no --project=.buildkite perf/cm_repro.jl $$CONFIG --job_id cm_$$variant || echo "$$variant: the process failed"
-        done
-        tar cJf cm_sweep.tar.xz cm_sweep
-        ls -l cm_sweep.tar.xz
-    artifact_paths: "cm_sweep.tar.xz"
+      - julia --color=no --project=.buildkite perf/reduce_updraft.jl $$CONFIG --job_id reduce_$$BODY || echo "$$BODY: the process failed"
+      - tar cJf $$SWEEP_OUT.tar.xz $$SWEEP_OUT
+      - ls -l $$SWEEP_OUT.tar.xz
+    artifact_paths: "reduce_*.tar.xz"
+    env:
+      BODY: "full"
+      SWEEP_OUT: "reduce_full"
+    agents:
+      slurm_mem: 48GB
+      slurm_cpus_per_task: 8
+      slurm_gres: "gpu:p100:1"
+
+  - label: ":mag: register caps: updraft loop body no_state (P100)"
+    soft_fail: true
+    command: *reduce
+    artifact_paths: "reduce_*.tar.xz"
+    env:
+      BODY: "no_state"
+      SWEEP_OUT: "reduce_no_state"
+    agents:
+      slurm_mem: 48GB
+      slurm_cpus_per_task: 8
+      slurm_gres: "gpu:p100:1"
+
+  - label: ":mag: register caps: updraft loop body no_w (P100)"
+    soft_fail: true
+    command: *reduce
+    artifact_paths: "reduce_*.tar.xz"
+    env:
+      BODY: "no_w"
+      SWEEP_OUT: "reduce_no_w"
+    agents:
+      slurm_mem: 48GB
+      slurm_cpus_per_task: 8
+      slurm_gres: "gpu:p100:1"
+
+  - label: ":mag: register caps: updraft loop body plain (P100)"
+    soft_fail: true
+    command: *reduce
+    artifact_paths: "reduce_*.tar.xz"
+    env:
+      BODY: "plain"
+      SWEEP_OUT: "reduce_plain"
+    agents:
+      slurm_mem: 48GB
+      slurm_cpus_per_task: 8
+      slurm_gres: "gpu:p100:1"
+
+  - label: ":mag: register caps: updraft loop body const_dt (P100)"
+    soft_fail: true
+    command: *reduce
+    artifact_paths: "reduce_*.tar.xz"
+    env:
+      BODY: "const_dt"
+      SWEEP_OUT: "reduce_const_dt"
+    agents:
+      slurm_mem: 48GB
+      slurm_cpus_per_task: 8
+      slurm_gres: "gpu:p100:1"
+
+  - label: ":mag: register caps: updraft loop body bmt (P100)"
+    soft_fail: true
+    command: *reduce
+    artifact_paths: "reduce_*.tar.xz"
+    env:
+      BODY: "bmt"
+      SWEEP_OUT: "reduce_bmt"
     agents:
       slurm_mem: 48GB
       slurm_cpus_per_task: 8
