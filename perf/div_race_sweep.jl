@@ -2,12 +2,10 @@
 # register caps. Each thread keeps N values in registers and divides two subnormal numbers, which
 # takes the slow path of ptxas's div.rn.f32. A register cap only changes how ptxas allocates
 # registers, so every capped kernel should give the results of the uncapped kernel bitwise, and every
-# run the same results. The designs differ in where the N values are read again after the division:
-#   line:   straight after it, in the same thread of control;
-#   update: at the top of the next iteration of a loop that ends with the division, which updates
-#           the N values;
-#   read:   at the top of the next iteration of a loop that ends with the division, which only reads
-#           the N values.
+# run the same results. In design line, the N values are read again straight after the division. In
+# the loop designs, M loop-carried scalars (4 in scalars and two, 8 in scalars8) are updated first
+# thing in every iteration and scale the N values, whose sum feeds a division at the end of the
+# iteration (two divisions in two).
 #
 # Usage: julia --project=.buildkite perf/div_race_sweep.jl <design> N [first_cap last_cap]
 #
@@ -28,38 +26,65 @@ function race_line!(out, x, ::Val{N}, steps) where {N}
     return
 end
 
-function race_update!(out, x, ::Val{N}, steps) where {N}
+# M loop-carried scalars, updated first thing in every iteration, scale the N values, whose sum feeds a
+# division at the end of the iteration (two divisions in race_two!).
+function race_scalars!(out, x, ::Val{N}, steps) where {N}
     i = (blockIdx().x - 1) * blockDim().x + threadIdx().x
     if i <= length(out)
         v = ntuple(k -> @inbounds(x[k, i]), Val(N))
+        s = ntuple(j -> @inbounds(x[j, i]) * 0.25f0, Val(4))
         a = @inbounds x[N + 1, i]
         b = @inbounds x[N + 2, i]
         acc = 0.0f0
         for _ in 1:steps
-            v = map(w -> w * 0.5f0 + 1.0f0, v)
-            acc += a / (b + 0.0f0 * sum(v))
+            s = map(t -> t * 0.5f0 + 1.0f0, s)
+            w = sum(ntuple(k -> v[k] * s[(k - 1) % 4 + 1], Val(N)))
+            acc += a / (b + 0.0f0 * w)
         end
-        @inbounds out[i] = acc + sum(v)
+        @inbounds out[i] = acc + sum(s)
     end
     return
 end
 
-function race_read!(out, x, ::Val{N}, steps) where {N}
+function race_scalars8!(out, x, ::Val{N}, steps) where {N}
     i = (blockIdx().x - 1) * blockDim().x + threadIdx().x
     if i <= length(out)
         v = ntuple(k -> @inbounds(x[k, i]), Val(N))
+        s = ntuple(j -> @inbounds(x[j, i]) * 0.25f0, Val(8))
         a = @inbounds x[N + 1, i]
         b = @inbounds x[N + 2, i]
         acc = 0.0f0
         for _ in 1:steps
-            acc = acc * 0.5f0 + a / (b + 0.0f0 * sum(v))
+            s = map(t -> t * 0.5f0 + 1.0f0, s)
+            w = sum(ntuple(k -> v[k] * s[(k - 1) % 8 + 1], Val(N)))
+            acc += a / (b + 0.0f0 * w)
         end
-        @inbounds out[i] = acc + sum(v)
+        @inbounds out[i] = acc + sum(s)
     end
     return
 end
 
-const KERNELS = Dict("line" => race_line!, "update" => race_update!, "read" => race_read!)
+function race_two!(out, x, ::Val{N}, steps) where {N}
+    i = (blockIdx().x - 1) * blockDim().x + threadIdx().x
+    if i <= length(out)
+        v = ntuple(k -> @inbounds(x[k, i]), Val(N))
+        s = ntuple(j -> @inbounds(x[j, i]) * 0.25f0, Val(4))
+        a = @inbounds x[N + 1, i]
+        b = @inbounds x[N + 2, i]
+        acc = 0.0f0
+        for _ in 1:steps
+            s = map(t -> t * 0.5f0 + 1.0f0, s)
+            w1 = sum(ntuple(k -> v[k] * s[(k - 1) % 4 + 1], Val(N)))
+            acc += a / (b + 0.0f0 * w1)
+            w2 = sum(ntuple(k -> v[k] * s[k % 4 + 1], Val(N)))
+            acc += b / (a + 0.0f0 * w2)
+        end
+        @inbounds out[i] = acc + sum(s)
+    end
+    return
+end
+
+const KERNELS = Dict("line" => race_line!, "scalars" => race_scalars!, "scalars8" => race_scalars8!, "two" => race_two!)
 
 # Columns of N values in [1, 2), then a numerator and a denominator that are subnormal (below
 # floatmin(Float32), about 1.2e-38) or normal. Their quotient is between 1.7 and 3.8 either way.

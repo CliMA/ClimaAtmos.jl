@@ -2,7 +2,7 @@
 # registers across a Float32 division of subnormal numbers on a P100, without a cap and under each
 # register cap below their register count, and compares each result with the uncapped one and with
 # reruns. The designs read the N values again straight after the division (line) or at the top of the
-# next iteration of a loop that ends with the division (update, read). Each design and N runs in its
+# next iteration of a loop that ends with the division (scalars, two, scalars8). Each design and N runs in its
 # own process. The pipeline is uploaded on clima, so the central job sets its depot from the central
 # build path.
 agents:
@@ -14,8 +14,8 @@ env:
   JULIA_MAX_NUM_PRECOMPILE_FILES: 100
   JULIA_NUM_PRECOMPILE_TASKS: 8
   JULIA_PKG_PRECOMPILE_AUTO: 0
-  NS: "8 16 24 32"
-  DESIGNS: "update read line"
+  NS: "8 12 16 20 24 28"
+  DESIGNS: "scalars two scalars8"
 
 timeout_in_minutes: 90
 
