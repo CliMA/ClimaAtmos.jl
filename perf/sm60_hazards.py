@@ -56,8 +56,8 @@ def parse_sass(path, kernel):
     insts, labels, functions, pending, inside = {}, {}, [], [], False
     pairs = set()
     for line in open(path):
-        if "//--------------------- .text." in line:
-            inside = kernel in line
+        if line.startswith("//---------------------"):
+            inside = ".text." in line and kernel in line
             continue
         if not inside:
             continue
