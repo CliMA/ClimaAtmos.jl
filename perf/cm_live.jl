@@ -5,7 +5,9 @@
 # runs without a cap, and then under each cap from 24 below its register count to one below it. Each
 # cap runs three times on each of two sets of inputs, and each result is compared with the uncapped
 # one. A wrapper keeps the cubin of each compiled kernel, and perf/sm60_hazards.py counts the
-# registers that are read while an LDL on dependency barrier 5 is still pending.
+# registers that are read while an LDL on dependency barrier 5 is still pending. The kernel is
+# named `mwe_live`, since nvdisasm crashes on the long names that carry the types of the parameter
+# structs.
 #
 # Usage: LIVE="0 4" julia --project=.buildkite perf/cm_live.jl <config args>
 import CUDA
@@ -90,7 +92,7 @@ end
 
 function run_mwe(maxregs, x, extra, K, args; runs)
     out = CUDA.zeros(Float32, 4 + K, size(x, 2))
-    kernel = @cuda launch = false maxregs = maxregs mwe_live!(out, x, extra, args..., Val(K))
+    kernel = @cuda launch = false maxregs = maxregs name = "mwe_live" mwe_live!(out, x, extra, args..., Val(K))
     threads = CUDA.launch_configuration(kernel.fun).threads
     values = map(1:runs) do _
         fill!(out, 0)
@@ -107,14 +109,18 @@ function hazards(name)
     cubin = joinpath(OUT, name * ".cubin")
     isfile(cubin) || return "no cubin"
     sass = joinpath(OUT, name * ".sass")
-    write(sass, read(`$nvdisasm -c -g $cubin`, String))
-    report = read(ignorestatus(`python3 $checker $cubin $sass mwe_`), String)
-    write(joinpath(OUT, name * ".hazards.txt"), report)
-    lines = split(report, '\n')
-    stop = something(findfirst(l -> startswith(l, "hazards if"), lines), length(lines) + 1)
-    raw = filter(l -> occursin(r"RAW on SB5: \S+ LDL", l), lines[1:(stop - 1)])
-    return isempty(raw) ? "no unwaited LDL reads" :
-        "$(length(raw)) unwaited LDL reads, first: $(strip(first(raw)))"
+    try
+        write(sass, read(`$nvdisasm -c -g $cubin`, String))
+        report = read(ignorestatus(`python3 $checker $cubin $sass mwe_`), String)
+        write(joinpath(OUT, name * ".hazards.txt"), report)
+        lines = split(report, '\n')
+        stop = something(findfirst(l -> startswith(l, "hazards if"), lines), length(lines) + 1)
+        raw = filter(l -> occursin(r"RAW on SB5: \S+ LDL", l), lines[1:(stop - 1)])
+        return isempty(raw) ? "no unwaited LDL reads" :
+            "$(length(raw)) unwaited LDL reads, first: $(strip(first(raw)))"
+    catch err
+        return "checker failed: $(sprint(showerror, err))"
+    end
 end
 
 (; config_file, job_id) = CA.commandline_kwargs()
@@ -141,7 +147,7 @@ for K in parse.(Int, split(get(ENV, "LIVE", "0 4")))
         counts = map((name, (runs, _)) -> map(r -> ndiff(r, reference[name][1]), runs), keys(sets), values(results))
         any(c -> any(>(0), c), counts) && push!(wrong, cap)
         report = hazards("K$(K)_cap$cap")
-        startswith(report, "no ") || push!(flagged, cap)
+        occursin(r"^\d+ unwaited", report) && push!(flagged, cap)
         println("K = $K, cap $cap: $(CUDA.registers(last(results.profile))) registers; differ from no cap at ",
             "$(join(counts[1], ' ')) (profile), $(join(counts[2], ' ')) (extreme); $report")
         flush(stdout)
