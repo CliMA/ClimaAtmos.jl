@@ -1,14 +1,18 @@
-# Temporary variant pipeline (not for merging), on one A100: perf/variant_steps.jl times the
-# flagship AMIP benchmark under VARIANTS in each ClimaAtmos tree of TREES
+# Temporary variant pipeline (not for merging), on one A100 per job: perf/variant_steps.jl times
+# the flagship AMIP benchmark under VARIANTS in each ClimaAtmos tree of TREES
 # (`name=commit[@cloudmicrophysics_commit[@climacore_commit[@climacomms_commit]]]`, where an
 # empty commit takes the package from the registry, separated by `;`), running the trees in the
 # order of RUNS (tree names separated by spaces) in one job. AUTO_RUNS gives each run its
 # CLIMA_CUDA_AUTO_MAXREGS, the number of automatic register caps that ClimaCore may try per kernel
 # (0, off, when it is missing). Every coupler environment sets the optimize_device preference of
-# ClimaComms. Tree n has the ClimaComms commit that divides by constants with reciprocals and
-# uses fast powers and square roots, and tree p a commit on top of it whose Float32 powers of
-# positive bases are exp2(y * log2(x)) with CUDA's exp2 and log2. The jobs share a concurrency
-# group with the Float64 benchmarks of the ClimaComms trees, so that at most two GPUs run them.
+# ClimaComms. Tree b has the ClimaComms commit without device overrides, tree n the commit that
+# divides by constants with reciprocals and uses fast powers and square roots, and tree p a commit
+# on top of n whose Float32 powers of positive bases are exp2(y * log2(x)) with CUDA's exp2 and
+# log2. A second job runs one coupling step of each tree of NCU_RUNS under Nsight Compute
+# (perf/profile_amip_steps.jl), with every section, for the kernels of NCU_KERNELS, and saves the
+# raw metrics of every profiled launch and the SASS source page (executed instructions and stall
+# samples per instruction) of the first launch of each kernel. The jobs share a concurrency group
+# with the Float64 benchmarks of the ClimaComms trees, so that at most two GPUs run them.
 agents:
   queue: clima
   slurm_time: 8:00:00
@@ -25,7 +29,7 @@ env:
   # ClimaCoupler main, whose AMIP environment resolves CUDA 6 and GPUCompiler 2 (the coupler commit
   # that the end-to-end performance pipeline pins resolves CUDA 5.11 and GPUCompiler 1.17)
   COUPLER_COMMIT: "ff8318886e257c33b864b09c540f74f718ebcd58"
-  TREES: "n=799c0f85d142fe23b818f9e0638d9df0452edfd0@@@9d5bd0f2d688b2822b0e50f51b168f975c565750;p=799c0f85d142fe23b818f9e0638d9df0452edfd0@@@e7bf55676f7bf33be9d44846091bc110e9b67b10"
+  TREES: "b=799c0f85d142fe23b818f9e0638d9df0452edfd0@@@763d876355c34e92e602214b7357827321faa5dd;n=799c0f85d142fe23b818f9e0638d9df0452edfd0@@@9d5bd0f2d688b2822b0e50f51b168f975c565750;p=799c0f85d142fe23b818f9e0638d9df0452edfd0@@@e7bf55676f7bf33be9d44846091bc110e9b67b10"
   VARIANTS: "base"
   ROUNDS: "3"
   STEPS: "20"
@@ -43,7 +47,7 @@ steps:
     concurrency: 2
     command:
       - mkdir -p $$PROFILE_DIR
-      - cp perf/variant_steps.jl $$PROFILE_DIR/
+      - cp perf/variant_steps.jl perf/profile_amip_steps.jl $$PROFILE_DIR/
       - git clone https://github.com/CliMA/ClimaCoupler.jl.git $$PROFILE_DIR/coupler
       - bash -c "cd $$PROFILE_DIR/coupler && git checkout $$COUPLER_COMMIT"
       - "echo 'strict_params: false' >> $$PROFILE_DIR/coupler/$$AMIP_CONFIG"
@@ -106,6 +110,37 @@ steps:
       JOB_TAG: "pr"
       RUNS: "n p n p"
       AUTO_RUNS: "0 0 0 0"
+    agents:
+      slurm_gpus: 1
+      slurm_cpus_per_task: 8
+      slurm_mem: 64GB
+
+  - label: "flagship AMIP (A100): Nsight Compute sections and SASS of 15 kernels, ClimaComms trees b, n and p"
+    key: "ncu"
+    depends_on: "init"
+    concurrency_group: "dy-tmp-f64pow-gpu"
+    concurrency: 2
+    command:
+      - nvidia-smi -L
+      - ncu --version
+      - |
+        for name in $$NCU_RUNS; do
+          echo "--- tree $$name: one coupling step under Nsight Compute"
+          PROFILE_MODE=ncu PROFILE_OUT=$$PROFILE_DIR/ncu_$$name COUPLER_DIR=$$PROFILE_DIR/coupler_$$name timeout 5400 ncu --profile-from-start off --set full --import-source no --kernel-name "regex:^($$NCU_KERNELS)" -f -o ncu_$$name julia --threads=3 --project=$$PROFILE_DIR/coupler_$$name/experiments/AMIP $$PROFILE_DIR/profile_amip_steps.jl --config_file $$PROFILE_DIR/coupler_$$name/$$AMIP_CONFIG --job_id ncu_$$name || echo "tree $$name: Nsight Compute run failed"
+          [ -f ncu_$$name.ncu-rep ] || continue
+          ncu --import ncu_$$name.ncu-rep --page raw --csv --print-units base > ncu_raw_$$name.csv
+          echo "tree $$name: $$(wc -l < ncu_raw_$$name.csv) lines of raw metrics (two header lines)"
+          for kernel in $$(echo "$$NCU_KERNELS" | tr '|' ' '); do
+            ncu --import ncu_$$name.ncu-rep --kernel-name "regex:^$$kernel" --launch-count 1 --page source --csv --print-source sass > ncu_sass_$${name}_$$kernel.csv || echo "tree $$name: no source page for $$kernel"
+            echo "tree $$name: $$kernel: $$(wc -l < ncu_sass_$${name}_$$kernel.csv) lines of SASS source page"
+          done
+        done
+        tar cJf ncu_mufu.tar.xz ncu_raw_*.csv ncu_sass_*.csv
+        ls -l ncu_mufu.tar.xz
+    artifact_paths: "ncu_mufu.tar.xz"
+    env:
+      NCU_RUNS: "b n p"
+      NCU_KERNELS: "edmfx_sgs_diffusive_flux_tendency|edmfx_sgs_vertical_advection_tendency|set_environment_1m_tendency|set_precipitation_velocities|update_implicit_microphysics_jacobian|predict_sgs_tracers|set_updraft_microphysics_tendency_cache|update_implicit_1m_tendency|_set_covariance_cache_loop|update_advection_jacobian|implicit_u__and_updraft_tendency|update_sgs_u__and__a_jacobian|edmfx_entr_and_mass_flux_tendency|sedimentation_rate_pair|vertical_advection_of_water_tendency"
     agents:
       slurm_gpus: 1
       slurm_cpus_per_task: 8
