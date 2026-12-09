@@ -16,7 +16,8 @@ import ClimaAtmos as CA
 import ClimaParams as CP
 import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
 import CloudMicrophysics.Parameters as CMP
-import Thermodynamics.Parameters as TDP
+# Thermodynamics is not a direct dependency of the .buildkite environment.
+const TDP = CA.Thermodynamics.Parameters
 
 function mwe_ca!(out, x, cmp, thp, dt, nsubs)
     i = (blockIdx().x - 1) * blockDim().x + threadIdx().x
