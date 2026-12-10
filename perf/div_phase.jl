@@ -4,16 +4,18 @@
 # points i, i + stride, ..., as a ClimaCore point loop does. For each point, an inner loop of `nsub`
 # iterations carries N values, which it clamps at zero first thing in every iteration. Each
 # iteration then derives K values a from them and updates a with two sweeps of K divisions, mixes a
-# into K values b, updates b with two more sweeps, and folds b back into N values. The
+# into K values b, updates b with two more sweeps, and folds b back into N values. With T = 1, a
+# last division then updates the first of the N values, with only the other N - 1 live across it,
+# so the registers that the slow path borrows are likely dead across that call. The
 # values a are live across the first 2K divisions, and the values b across the last 2K, but all of
 # them are live while a is mixed into b, so a and b take different registers. VARIANTS lists the
-# pairs (K, N), as "K:N" separated by spaces. Each kernel runs without a register cap and under each
+# triples (K, N, T), as "K:N:T" separated by spaces. Each kernel runs without a register cap and under each
 # cap from 24 below its register count to one below it, three times, and each result is compared
 # with the uncapped one. A wrapper keeps the cubin of each compiled kernel, and
 # perf/ir_interesting.py lists the registers that a slow path restores with an LDL that is still
 # pending when the kernel reads or writes them.
 #
-# Usage: VARIANTS="16:4 24:4" julia --project=perf/mwe_env perf/div_phase.jl
+# Usage: VARIANTS="16:4:1 24:4:0" julia --project=perf/mwe_env perf/div_phase.jl
 import CUDA
 using CUDA: @cuda, CuArray, blockIdx, blockDim, gridDim, threadIdx
 
@@ -29,12 +31,15 @@ using CUDA: @cuda, CuArray, blockIdx, blockDim, gridDim, threadIdx
 @inline expand(q::NTuple{N}, ::Val{K}) where {N, K} = ntuple(k -> q[(k - 1) % N + 1] * Float32(48 + k) / 64, Val(K))
 @inline fold(b::NTuple{K}, ::Val{N}) where {K, N} = ntuple(k -> sum(ntuple(j -> b[k + (j - 1) * N], Val(K ÷ N))), Val(N))
 
+@inline tail(q, ::Val{0}) = q
+@inline tail(q, ::Val{1}) = Base.setindex(q, 0.5f0 * q[1] + 0.25f0 * (q[2] / (1 + q[1])), 1)
+
 # Each value of b takes all values of a with its own weights, which differ for every pair (k, j)
 # with K < 61, and which keep subnormal values subnormal.
 @inline weighted(a::NTuple{K}, k) where {K} = sum(ntuple(j -> a[j] * Float32(1 + (k * j) % 61) / 2048, Val(K)))
 @inline mix(a::NTuple{K}) where {K} = ntuple(@inline(k -> weighted(a, k)), Val(K))
 
-function mwe_phase!(out, x, nsub, ::Val{K}, ::Val{N}) where {K, N}
+function mwe_phase!(out, x, nsub, ::Val{K}, ::Val{N}, ::Val{T}) where {K, N, T}
     stride = gridDim().x * blockDim().x
     i = (blockIdx().x - 1) * blockDim().x + threadIdx().x
     while i <= size(out, 2)
@@ -43,7 +48,7 @@ function mwe_phase!(out, x, nsub, ::Val{K}, ::Val{N}) where {K, N}
             q = map(v -> max(v, 0.0f0), q)
             a = sweep(sweep(expand(q, Val(K))))
             b = sweep(sweep(mix(a)))
-            q = fold(b, Val(N))
+            q = tail(fold(b, Val(N)), Val(T))
         end
         store!(out, i, q)
         i += stride
@@ -93,13 +98,13 @@ function keep_cubin(name)
     end
 end
 
-function run_mwe(maxregs, x, K, N; runs)
+function run_mwe(maxregs, x, K, N, T; runs)
     out = CUDA.zeros(Float32, N, size(x, 2))
-    kernel = @cuda launch = false maxregs = maxregs name = "mwe_phase" mwe_phase!(out, x, 3, Val(K), Val(N))
+    kernel = @cuda launch = false maxregs = maxregs name = "mwe_phase" mwe_phase!(out, x, 3, Val(K), Val(N), Val(T))
     (; blocks, threads) = CUDA.launch_configuration(kernel.fun)
     values = map(1:runs) do _
         fill!(out, 0)
-        kernel(out, x, 3, Val(K), Val(N); threads, blocks)
+        kernel(out, x, 3, Val(K), Val(N), Val(T); threads, blocks)
         Array(out)
     end
     return values, kernel
@@ -112,18 +117,18 @@ hazards(name) = strip(read(ignorestatus(`python3 $TEST --cubin $NVDISASM $(joinp
 
 println(CUDA.name(CUDA.device()), ", compute capability ", CUDA.capability(CUDA.device()))
 n = 2^20
-for variant in split(get(ENV, "VARIANTS", "16:4"))
-    (K, N) = parse.(Int, split(variant, ':'))
+for variant in split(get(ENV, "VARIANTS", "16:4:1"))
+    (K, N, T) = parse.(Int, split(variant, ':'))
     x = inputs(N, n)
-    (reference, kernel) = run_mwe(nothing, x, K, N; runs = 3)
-    name = "K$(K)_N$(N)"
+    (reference, kernel) = run_mwe(nothing, x, K, N, T; runs = 3)
+    name = "K$(K)_N$(N)_T$(T)"
     keep_cubin("$(name)_nocap")
     regs = CUDA.registers(kernel)
-    println("--- K = $K, N = $N: $regs registers without a cap; reruns differ at ",
+    println("--- K = $K, N = $N, T = $T: $regs registers without a cap; reruns differ at ",
         "$(ndiff(reference[2], reference[1])) $(ndiff(reference[3], reference[1])); ", hazards("$(name)_nocap"))
     (wrong, flagged, borrowing) = (Int[], Int[], Int[])
     for cap in max(16, regs - 24):(regs - 1)
-        (runs, capped) = run_mwe(cap, x, K, N; runs = 3)
+        (runs, capped) = run_mwe(cap, x, K, N, T; runs = 3)
         keep_cubin("$(name)_cap$cap")
         counts = map(r -> ndiff(r, reference[1]), runs)
         any(>(0), counts) && push!(wrong, cap)
