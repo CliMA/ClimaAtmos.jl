@@ -69,7 +69,8 @@ end
 
 """
     ClearSkyRadiation(; idealized_h2o = false, add_isothermal_boundary_layer = true,
-                      aerosol_radiation = false, deep_atmosphere = true)
+                      aerosol_radiation = false, deep_atmosphere = true,
+                      dust_ssa_550_min = 0.0)
 
 Full RRTMGP correlated k-distribution radiation with gases but without cloud optics.
 
@@ -82,20 +83,25 @@ Full RRTMGP correlated k-distribution radiation with gases but without cloud opt
     model top.
   - `aerosol_radiation`: Whether prescribed aerosols contribute to the shortwave optics.
   - `deep_atmosphere`: Whether to scale fluxes by the spherical area ratio `(a/r)²`.
+  - `dust_ssa_550_min`: Minimum dust single-scattering albedo at 550 nm enforced
+    across SW bands by uniformly scaling dust co-albedo (`1 - SSA`); `0.0`
+    keeps the default RRTMGP MERRA-2 LUT.
 """
 @kwdef struct ClearSkyRadiation <: AbstractRRTMGPMode
     idealized_h2o::Bool = false
     add_isothermal_boundary_layer::Bool = true
     aerosol_radiation::Bool = false
     deep_atmosphere::Bool = true
+    dust_ssa_550_min::Float64 = 0.0
 end
 """
     AllSkyRadiation{ACR}(; idealized_h2o = false, idealized_clouds = false,
                          cloud = InteractiveCloudInRadiation(),
                          sw_cloud_inhomogeneity = true,
                          add_isothermal_boundary_layer = true, aerosol_radiation = false,
-                         include_snow = false, reset_rng_seed = false,
-                         deep_atmosphere = true)
+                         aerosol_radiation_nd = false, include_snow = false,
+                         reset_rng_seed = false, deep_atmosphere = true,
+                         dust_ssa_550_min = 0.0)
 
 Full RRTMGP correlated k-distribution radiation, including cloud optics.
 
@@ -128,6 +134,9 @@ Full RRTMGP correlated k-distribution radiation, including cloud optics.
     call. The cloud-optics sampling is stochastic, so a deterministic seed makes runs and
     restarts bitwise reproducible. Leave disabled for production runs.
   - `deep_atmosphere`: Whether to scale fluxes by the spherical area ratio `(a/r)²`.
+  - `dust_ssa_550_min`: Minimum dust single-scattering albedo at 550 nm enforced
+    across SW bands by uniformly scaling dust co-albedo (`1 - SSA`); `0.0`
+    keeps the default RRTMGP MERRA-2 LUT.
 """
 @kwdef struct AllSkyRadiation{ACR <: Union{Nothing, AbstractCloudInRadiation}} <:
               AbstractRRTMGPMode
@@ -141,6 +150,7 @@ Full RRTMGP correlated k-distribution radiation, including cloud optics.
     include_snow::Bool = false
     reset_rng_seed::Bool = false
     deep_atmosphere::Bool = true
+    dust_ssa_550_min::Float64 = 0.0
 end
 """
     AllSkyRadiationWithClearSkyDiagnostics{ACR}(; kwargs...)
@@ -163,6 +173,7 @@ The fields and their defaults are identical to `AllSkyRadiation`.
     include_snow::Bool = false
     reset_rng_seed::Bool = false
     deep_atmosphere::Bool = true
+    dust_ssa_550_min::Float64 = 0.0
 end
 
 
@@ -207,6 +218,38 @@ get_radiation_method(m::AllSkyRadiationWithClearSkyDiagnostics) =
         m.aerosol_radiation,
         m.reset_rng_seed,
     )
+
+"""
+    _adjust_dust_ssa_550!(lkp_aero, target_ssa_550::FT) where {FT}
+
+Scale the MERRA-2 dust co-albedo `1 - SSA` across all SW bands for any size bin
+whose 550 nm single-scattering albedo is below `target_ssa_550`, preserving
+mass extinction and asymmetry factor `g` verbatim.
+"""
+function _adjust_dust_ssa_550!(lkp_aero, target_ssa_550::FT) where {FT}
+    (zero(FT) < target_ssa_550 <= one(FT)) || throw(
+        ArgumentError(
+            "rrtmgp_dust_ssa_550_min must satisfy 0 < val <= 1; got $target_ssa_550",
+        ),
+    )
+    dust_h = Array(lkp_aero.dust)
+    ib550 = lkp_aero.iband_550nm
+    for b in axes(dust_h, 2)
+        ssa550 = dust_h[2, b, ib550]
+        if zero(FT) < ssa550 < target_ssa_550 && ssa550 < one(FT)
+            coalbedo_scale = (one(FT) - target_ssa_550) / (one(FT) - ssa550)
+            for k in axes(dust_h, 3)
+                dust_h[2, b, k] = clamp(
+                    one(FT) - coalbedo_scale * (one(FT) - dust_h[2, b, k]),
+                    zero(FT),
+                    one(FT),
+                )
+            end
+        end
+    end
+    copyto!(lkp_aero.dust, dust_h)
+    return nothing
+end
 
 """
     rrtmgp_solver(params, context, radiation_mode = ClearSkyRadiation(); ncol, domain_nlay,
@@ -367,6 +410,14 @@ function rrtmgp_solver(
     # read the (large) NetCDF tables a second time. The `LookupBundle`'s band/gas counts
     # and name→index maps size the input arrays.
     lookups = RRTMGP.lookup_tables(grid_params, radiation_method)
+    if !(radiation_mode isa GrayRadiation) &&
+       radiation_mode.dust_ssa_550_min != 0 &&
+       !isnothing(lookups.lookup_sw_aero)
+        _adjust_dust_ssa_550!(
+            lookups.lookup_sw_aero,
+            FT(radiation_mode.dust_ssa_550_min),
+        )
+    end
 
     # `RRTMGP.RRTMGPSolver` (built at the end) owns the radiative sources, the band
     # and broadband flux buffers, and the longwave/shortwave RTE workspaces. Here we

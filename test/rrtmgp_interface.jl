@@ -322,3 +322,64 @@ end
     )
     @test CA.cloud_parameters(toml_dict).aerosol_nd_mass_exponent === FT(0.35)
 end
+
+@testset "MERRA-2 dust SSA_550 adjustment" for FT in (Float32, Float64)
+    @test RRTMGPI.ClearSkyRadiation().dust_ssa_550_min === 0.0
+    @test RRTMGPI.AllSkyRadiation().dust_ssa_550_min === 0.0
+    @test RRTMGPI.AllSkyRadiationWithClearSkyDiagnostics().dust_ssa_550_min === 0.0
+
+    base_args = Dict{String, Any}(
+        "rad" => "allskywithclear",
+        "idealized_h2o" => false,
+        "idealized_clouds" => false,
+        "radiation_include_snow" => false,
+        "prescribe_clouds_in_radiation" => false,
+        "cloud_inhomogeneity_in_sw_radiation" => true,
+        "add_isothermal_boundary_layer" => true,
+        "aerosol_radiation" => true,
+        "radiation_reset_rng_seed" => false,
+        "deep_atmosphere" => true,
+    )
+    setup_components = (; radiation_mode = nothing)
+    @test CA.get_radiation_mode(base_args, FT; setup_components).dust_ssa_550_min === 0.0
+    @test CA.get_radiation_mode(
+        merge(base_args, Dict("rrtmgp_dust_ssa_550_min" => 0.945)),
+        FT;
+        setup_components,
+    ).dust_ssa_550_min === 0.945
+    for bad in (-0.1, 1.05, NaN)
+        @test_throws ArgumentError CA.get_radiation_mode(
+            merge(base_args, Dict("rrtmgp_dust_ssa_550_min" => bad)),
+            FT;
+            setup_components,
+        )
+    end
+
+    context = ClimaComms.SingletonCommsContext()
+    grid_params = RRTMGPI.RRTMGP.RRTMGPGridParams(
+        FT;
+        context,
+        domain_nlay = 4,
+        ncol = 1,
+    )
+    lk0 = RRTMGPI.RRTMGP.lookup_tables(
+        grid_params,
+        RRTMGPI.get_radiation_method(RRTMGPI.AllSkyRadiation(; aerosol_radiation = true)),
+    )
+    lk1 = RRTMGPI.RRTMGP.lookup_tables(
+        grid_params,
+        RRTMGPI.get_radiation_method(RRTMGPI.AllSkyRadiation(; aerosol_radiation = true)),
+    )
+    dust0 = Array(lk0.lookup_sw_aero.dust)
+    RRTMGPI._adjust_dust_ssa_550!(lk1.lookup_sw_aero, FT(0.945))
+    dust1 = Array(lk1.lookup_sw_aero.dust)
+
+    ib550 = lk1.lookup_sw_aero.iband_550nm
+    @test dust1[1, :, :] == dust0[1, :, :]
+    @test dust1[3, :, :] == dust0[3, :, :]
+    @test all(b -> dust1[2, b, ib550] >= FT(0.945) - 4 * eps(FT), axes(dust1, 2))
+    @test dust1[2, 1, :] == dust0[2, 1, :]
+    @test all(x -> FT(0) <= x <= FT(1), dust1[2, :, :])
+    @test_throws ArgumentError RRTMGPI._adjust_dust_ssa_550!(lk1.lookup_sw_aero, FT(0))
+    @test_throws ArgumentError RRTMGPI._adjust_dust_ssa_550!(lk1.lookup_sw_aero, FT(1.05))
+end

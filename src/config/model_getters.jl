@@ -664,6 +664,15 @@ function get_radiation_mode(parsed_args, ::Type{FT}; setup_components) where {FT
     reset_rng_seed = parsed_args["radiation_reset_rng_seed"]
     deep_atmosphere = parsed_args["deep_atmosphere"]
     include_snow = parsed_args["radiation_include_snow"]
+    dust_ssa_550_min = Float64(get(parsed_args, "rrtmgp_dust_ssa_550_min", 0.0))
+    (
+        isfinite(dust_ssa_550_min) &&
+        (dust_ssa_550_min == 0 || 0 < dust_ssa_550_min <= 1)
+    ) || throw(
+        ArgumentError(
+            "rrtmgp_dust_ssa_550_min must be 0 or in (0, 1]; got $dust_ssa_550_min",
+        ),
+    )
     if !(radiation_name in ("allsky", "allskywithclear")) && reset_rng_seed
         @warn "reset_rng_seed does not have any effect with $radiation_name radiation option"
     end
@@ -688,6 +697,7 @@ function get_radiation_mode(parsed_args, ::Type{FT}; setup_components) where {FT
             add_isothermal_boundary_layer,
             aerosol_radiation,
             deep_atmosphere,
+            dust_ssa_550_min,
         )
     elseif radiation_name in ("allsky", "allskywithclear")
         Mode =
@@ -704,6 +714,7 @@ function get_radiation_mode(parsed_args, ::Type{FT}; setup_components) where {FT
             include_snow,
             reset_rng_seed,
             deep_atmosphere,
+            dust_ssa_550_min,
         )
     elseif radiation_name == "held_suarez"
         HeldSuarezForcing()
