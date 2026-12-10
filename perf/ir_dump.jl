@@ -15,12 +15,15 @@ loaded(name) = only(filter(m -> nameof(m) === name, collect(values(Base.loaded_m
 const GPUC = loaded(:GPUCompiler)
 const NVPTX = loaded(:NVPTX_LLVM_Backend_jll)
 const ZLIB = loaded(:Zlib_jll)
-const COMPILER = loaded(:CUDACore).CUDA_Compiler
+const CUDACORE = loaded(:CUDACore)
+const COMPILER = CUDACORE.CUDA_Compiler
 
 const OUT = mkpath(ENV["REDUCE_OUT"])
 const CAP = parse(Int, ENV["REDUCE_CAP"])
 
-# Every bitcode module that reaches the NVPTX back-end, with the options of the call.
+# Every bitcode module that reaches the NVPTX back-end, with the options of the call. CUDA.jl runs
+# the compiler in the world age in which it was loaded, which does not see this method, so the
+# script compiles the kernel again with GPUCompiler directly.
 const DUMPS = Any[]
 function GPUC.external_compile(backend::GPUC.ExternalBackend, input::Vector{UInt8},
         options::Base.RefValue{GPUC.NVPTXCompileOptions}, what::String; warn = msg -> @warn(msg))
@@ -117,6 +120,12 @@ end
 ndiff(a, b) = count(i -> a[i] !== b[i], eachindex(a, b))
 
 (capped, regs) = results(CAP)
+tt = Tuple{map(a -> Core.Typeof(CUDA.cudaconvert(a)), (out, x, args...))...}
+job = GPUC.CompilerJob(GPUC.methodinstance(typeof(mwe_grid!), tt),
+    CUDACORE.compiler_config(CUDA.device(); maxregs = CAP, name = "mwe_grid"))
+asm = GPUC.JuliaContext() do ctx
+    first(GPUC.compile(:asm, job))
+end
 dump = only(filter(d -> occursin("mwe_grid", String(copy(d.input))), DUMPS))
 write(joinpath(OUT, "kernel.bc"), dump.input)
 (reference, natural) = results(nothing)
@@ -154,4 +163,5 @@ println("the test returns $status; ", isfile(log) ? read(log, String) : "no log"
 normalize(ptx) = split(replace(ptx, r"\.maxnreg \d+[^\n]*" => ".maxnreg", r"//[^\n]*" => ""), '\n')
 (ours, theirs) = map(f -> normalize(read(f, String)), (joinpath(OUT, "check", "module.ptx"), joinpath(OUT, "ptxas_call_0.ptx")))
 println("PTX through ctypes: $(length(ours)) lines; CUDA.jl's: $(length(theirs)) lines; ",
-    count(i -> ours[i] != theirs[i], 1:min(length(ours), length(theirs))), " lines differ")
+    count(i -> ours[i] != theirs[i], 1:min(length(ours), length(theirs))), " lines differ; ",
+    "the direct compile's PTX ", normalize(asm) == theirs ? "matches" : "differs from", " CUDA.jl's")
