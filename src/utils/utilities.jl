@@ -350,6 +350,23 @@ function dg_strain_rate_horizontal(u)
 end
 
 """
+    dg_gradient_horizontal(ψ)
+
+Return the horizontal gradient of the scalar `ψ` on a DG space, as a lazy
+`Covariant12Vector` field [units of `ψ` per m]: the element-local strong gradient
+plus its central face lifting.
+"""
+function dg_gradient_horizontal(ψ)
+    FT = Spaces.undertype(axes(ψ))
+    L = Operators.lifting_correction(
+        Operators.central_gradient_lift,
+        Geometry.UVVector{FT},
+        ψ,
+    )
+    return @. lazy(gradₕ(ψ) + Geometry.transform(Geometry.Covariant12Axis(), L))
+end
+
+"""
     compute_strain_rate_center_full!(ᶜε, ᶜu, ᶠu)
 
 Compute the full strain rate tensor at cell centers, mutating `ᶜε`.

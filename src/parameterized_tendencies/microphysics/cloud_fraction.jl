@@ -52,7 +52,19 @@ function set_covariance_cache_and_cloud_fraction!(Y, p)
     # in one slab loop and then DSSed with one halo exchange. The slab loop requests the shared memory
     # of the `:medium` level, which its lumped restrictions need, so that it is
     # not first compiled without it.
-    if uses_hgrad
+    if uses_hgrad && is_dg_horizontal(axes(Y.c))
+        # On DG the element-local strong gradient misses the face jumps, so the
+        # invariants use the lifted gradient and stay discontinuous (no DSS).
+        ᶜθ_li = p.scratch.ᶜtemp_scalar
+        ᶜ∇q = dg_gradient_horizontal(ᶜq_tot_nonneg)
+        ᶜ∇θ = dg_gradient_horizontal(ᶜθ_li)
+        ᶜinv_q = p.scratch.ᶜtemp_scalar_5
+        ᶜinv_θ = Fields.Field(p.scratch.temp_data, axes(Y.c))
+        ᶜinv_θq = p.scratch.ᶜtemp_scalar_6
+        @. ᶜinv_q = lumpedₕ(norm_sqr(ᶜ∇q))
+        @. ᶜinv_θ = lumpedₕ(norm_sqr(ᶜ∇θ))
+        @. ᶜinv_θq = lumpedₕ(dot(Geometry.Contravariant12Vector(ᶜ∇θ), ᶜ∇q))
+    elseif uses_hgrad
         ᶜθ_li = p.scratch.ᶜtemp_scalar
         ᶜinv_q = p.scratch.ᶜtemp_scalar_5
         ᶜinv_θ = Fields.Field(p.scratch.temp_data, axes(Y.c))

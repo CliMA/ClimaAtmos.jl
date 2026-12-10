@@ -143,6 +143,12 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
                horizontal_discretization = DG; set `hyperdiff: ~` (DG uses \
                interface dissipation)."
     end
+    # The viscous sponge Laplacian uses the same DSS-based weak operators.
+    if get_horizontal_discretization(parsed_args) isa Grids.DG &&
+       parsed_args["viscous_sponge"]
+        @warn "viscous_sponge is DSS-based and not meaningful with \
+               horizontal_discretization = DG; use `rayleigh_sponge` instead."
+    end
 
     dg_equation_form = Symbol(get(parsed_args, "dg_equation_form", "vi"))
     dg_equation_form in (:vi, :fddg) ||
