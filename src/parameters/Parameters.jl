@@ -77,6 +77,23 @@ abstract type AbstractSGSQuadratureParameters end
 const ASQP = AbstractSGSQuadratureParameters
 
 """
+    CloudInhomogeneityModel
+
+Enum selecting the subgrid cloud condensate inhomogeneity closure used by
+`set_sw_cloud_optical_depth_factor!` under `QuadratureCloud`:
+
+  - `TruncatedGaussianInhomogeneity` (`"truncated_gaussian"`, default):
+    existing truncated-Gaussian + `cloud_condensate_relative_variance_floor`
+    mixture closure.
+  - `Boutle2014Inhomogeneity` (`"boutle2014"`): scale-aware Boutle et al.
+    (2014) + Hill et al. (2015) total-layer FSD closure.
+"""
+@enum CloudInhomogeneityModel::UInt8 begin
+    TruncatedGaussianInhomogeneity = 0
+    Boutle2014Inhomogeneity = 1
+end
+
+"""
     AbstractSurfaceTemperatureParameters
 
 Supertype of the prescribed-surface-temperature parameter sets, aliased `ASTP`.
@@ -421,6 +438,9 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     `0` keeps the truncated-Gaussian variance. Applies to all cloud types; the
     default `0.25` is set from overcast stratocumulus and is likely low for ice
     and convective clouds at coarse resolution [-].
+  - `cloud_inhomogeneity_model`: Selector (`CloudInhomogeneityModel`) for the
+    shortwave subgrid cloud inhomogeneity closure (`"truncated_gaussian"`
+    default or `"boutle2014"`).
 """
 Base.@kwdef struct SGSQuadratureParameters{FT} <: ASQP
     diagnostic_covariance_coeff::FT
@@ -454,6 +474,7 @@ Base.@kwdef struct SGSQuadratureParameters{FT} <: ASQP
     sgs_env_autoconversion_updraft_velocity_weight::FT
     sgs_env_autoconversion_detrained_velocity::FT
     cloud_condensate_relative_variance_floor::FT
+    cloud_inhomogeneity_model::CloudInhomogeneityModel
 end
 
 """

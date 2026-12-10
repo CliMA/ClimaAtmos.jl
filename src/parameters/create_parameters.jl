@@ -872,6 +872,9 @@ function SGSQuadratureParameters(
         # the liquid water path of overcast marine stratocumulus. Applied to all
         # cloud types; ice and convective clouds are likely more inhomogeneous.
         cloud_condensate_relative_variance_floor = FT(0.25),
+        # Shortwave subgrid cloud inhomogeneity closure: "truncated_gaussian"
+        # (default, bit-identical to baseline) or "boutle2014".
+        cloud_inhomogeneity_model = "truncated_gaussian",
         # Floor on the cloud-fraction width as a fraction of the subsaturation
         # deficit (`_sgs_augmented_sigma`): 0 = the absolute floor alone.
         # TODO: ClimaParams defines `cloud_fraction_eps_rel` with default 0.02
@@ -953,6 +956,22 @@ function SGSQuadratureParameters(
             "got $cf_floor",
         ),
     )
+    inhom_raw = parameters.cloud_inhomogeneity_model
+    inhom_model = if inhom_raw isa CAP.CloudInhomogeneityModel
+        inhom_raw
+    elseif inhom_raw == "truncated_gaussian"
+        CAP.TruncatedGaussianInhomogeneity
+    elseif inhom_raw == "boutle2014"
+        CAP.Boutle2014Inhomogeneity
+    else
+        throw(
+            ArgumentError(
+                "cloud_inhomogeneity_model must be \"truncated_gaussian\" or " *
+                "\"boutle2014\"; got $(repr(inhom_raw))",
+            ),
+        )
+    end
+    parameters = merge(parameters, (; cloud_inhomogeneity_model = inhom_model))
     CAP.SGSQuadratureParameters{FT}(; parameters...)
 end
 
