@@ -360,7 +360,12 @@ is clamped to `[0, ρʲ a_max]`. Writes `p.scratch.ᶜtemp_scalar`,
 NVTX.@annotate function predict_sgs_ρa!(Y, p, dtγ)
     (; turbconv_model) = p.atmos
     (; ᶜρʲs, sfc_mass_flux_sourceʲs, ᶜρ_diffʲs) = p.precomputed
-    (; ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs) = p.precomputed
+    (;
+        ᶜentr_vel_scaleʲs,
+        ᶜentr_nonvel_rateʲs,
+        ᶜdetr_buoy_scaleʲs,
+        ᶜdetr_nonbuoy_rateʲs,
+    ) = p.precomputed
     (; ᶠgradᵥ_ᶜΦ) = p.core
     FT = eltype(p.params)
     (zero_FT, one_FT) = (zero(FT), one(FT))
@@ -380,7 +385,12 @@ NVTX.@annotate function predict_sgs_ρa!(Y, p, dtγ)
         # `updraft_vertical_advection`); a downward part is left to Newton.
         @. ᶠu³ʲ = CT3(Y.f.sgsʲs.:($$j).u₃) +
                   upward_u³($compute_ᶠuₕ³(Y.c.uₕ, Y.c.ρ))
-        rates = (ᶜentr_vel_scaleʲs.:($j), ᶜentr_nonvel_rateʲs.:($j))
+        rates = (
+            ᶜentr_vel_scaleʲs.:($j),
+            ᶜentr_nonvel_rateʲs.:($j),
+            ᶜdetr_buoy_scaleʲs.:($j),
+            ᶜdetr_nonbuoy_rateʲs.:($j),
+        )
         DataLayouts.foreach_column(
             ᶜoffset, ᶜfactor, Y.c.sgsʲs.:($j).ρa, ᶠu³ʲ, ᶜρʲs.:($j),
             sfc_mass_flux_sourceʲs.:($j), Y.f.sgsʲs.:($j).u₃, ᶜρ_diffʲs.:($j),
@@ -388,7 +398,12 @@ NVTX.@annotate function predict_sgs_ρa!(Y, p, dtγ)
         ) do ᶜoffset, ᶜfactor, ᶜρaʲ, ᶠu³ʲ, ᶜρʲ, mass_flux_source, ᶠu₃ʲ,
         ᶜρ_diffʲ, rates, ᶠgradᵥ_ᶜΦ
             @inline
-            (ᶜentr_vel_scaleʲ, ᶜentr_nonvel_rateʲ) = rates
+            (
+                ᶜentr_vel_scaleʲ,
+                ᶜentr_nonvel_rateʲ,
+                ᶜdetr_buoy_scaleʲ,
+                ᶜdetr_nonbuoy_rateʲ,
+            ) = rates
             ᶜJ = Fields.local_geometry_field(axes(ᶜρaʲ)).J
             ᶠlg = Fields.local_geometry_field(axes(ᶠu³ʲ))
             ᶠJ = ᶠlg.J
@@ -427,6 +442,8 @@ NVTX.@annotate function predict_sgs_ρa!(Y, p, dtγ)
                             entr_detr_buoy_inv_tau_max,
                         ),
                     ),
+                    ᶜdetr_buoy_scaleʲ,
+                    ᶜdetr_nonbuoy_rateʲ,
                 ),
             )
             # `ᶜfactor` holds the denominator until the offset is computed.
@@ -757,6 +774,8 @@ function _sweep_sgs_updraft_tracers_with_hyd_detr!(
         ᶜentr_vel_scaleʲs,
         ᶜentr_nonvel_rateʲs,
         ᶜturb_entrʲs,
+        ᶜdetr_buoy_scaleʲs,
+        ᶜdetr_nonbuoy_rateʲs,
         sfc_mass_flux_sourceʲs,
         sfc_mse_buoyantʲs,
         sfc_q_tot_buoyantʲs,
@@ -813,6 +832,8 @@ function _sweep_sgs_updraft_tracers_with_hyd_detr!(
             ᶜentr_vel_scaleʲs.:($j),
             ᶜentr_nonvel_rateʲs.:($j),
             ᶜturb_entrʲs.:($j),
+            ᶜdetr_buoy_scaleʲs.:($j),
+            ᶜdetr_nonbuoy_rateʲs.:($j),
         )
         ᶜmp_tendencyʲ =
             isnothing(ᶜmp_tendencyʲs) ? zero_FT : ᶜmp_tendencyʲs.:($j)
@@ -842,7 +863,13 @@ function _sweep_sgs_updraft_tracers_with_hyd_detr!(
         ᶠlg,
         rates,
         ᶜmp_tendencyʲ
-            (ᶜentr_vel_scaleʲ, ᶜentr_nonvel_rateʲ, ᶜturb_entrʲ) = rates
+            (
+                ᶜentr_vel_scaleʲ,
+                ᶜentr_nonvel_rateʲ,
+                ᶜturb_entrʲ,
+                ᶜdetr_buoy_scaleʲ,
+                ᶜdetr_nonbuoy_rateʲ,
+            ) = rates
             ᶜJ = Fields.local_geometry_field(axes(ᶜρʲ)).J
             ᶠw = @. get_physical_w(ᶠu₃ʲ, ᶠlg)
             ᶜzero_first_cell =
@@ -881,6 +908,8 @@ function _sweep_sgs_updraft_tracers_with_hyd_detr!(
                 ᶜbuoy_inv_time_scale,
                 ᶜdivᵥ(ᶠbottom_bias_zero_bot(ᶜρaʲ) * ᶠu³ʲ_col),
                 detr_model,
+                ᶜdetr_buoy_scaleʲ,
+                ᶜdetr_nonbuoy_rateʲ,
             )
             @. ᶜD_tot = zero_FT
             @. ᶜD_mse = zero_FT
@@ -993,7 +1022,7 @@ function _sweep_sgs_updraft_tracers_with_hyd_detr!(
         (mass_flux_source, mse_sfc, q_tot_sfc),
         tail_fields,
         ᶜmp_tendencyʲ
-            (ᶜentr_vel_scaleʲ, ᶜentr_nonvel_rateʲ, ᶜturb_entrʲ) = rates
+            (ᶜentr_vel_scaleʲ, ᶜentr_nonvel_rateʲ, ᶜturb_entrʲ, _, _) = rates
             ᶜJ = Fields.local_geometry_field(axes(ᶜρʲ)).J
             ᶠw = @. get_physical_w(ᶠu₃ʲ, ᶠlg)
             ᶜone_first_cell =

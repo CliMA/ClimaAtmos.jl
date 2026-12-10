@@ -57,9 +57,12 @@ entrainment minus the limited buoyancy detrainment. Shared by
 @inline ρa_net_entr_detr_rate(
     entr_vel_scale, w, entr_nonvel_rate, lower_limiter_factor,
     detr_buoy_coeff, buoy_inv_time_scale,
+    detr_buoy_scale = one(entr_vel_scale),
+    detr_nonbuoy_rate = zero(entr_vel_scale),
 ) =
     entr_vel_scale * abs(w) + entr_nonvel_rate -
-    lower_limiter_factor * detr_buoy_coeff * buoy_inv_time_scale
+    lower_limiter_factor *
+    (detr_buoy_coeff * detr_buoy_scale * buoy_inv_time_scale + detr_nonbuoy_rate)
 
 """
     ρa_mass_flux_detr_prefactor(
@@ -266,7 +269,12 @@ function sgs_ρa_implicit_tendency!(
 )
     (; ᶜρ_diffʲs, ᶜρʲs, ᶠu³ʲs) = p.precomputed
     (; ᶠgradᵥ_ᶜΦ) = p.core
-    (; ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs) = p.precomputed
+    (;
+        ᶜentr_vel_scaleʲs,
+        ᶜentr_nonvel_rateʲs,
+        ᶜdetr_buoy_scaleʲs,
+        ᶜdetr_nonbuoy_rateʲs,
+    ) = p.precomputed
     FT = eltype(p.params)
     (zero_FT, one_FT) = (zero(FT), one(FT))
 
@@ -301,7 +309,12 @@ function sgs_ρa_implicit_tendency!(
             nonequilibrium_mp ? ᶜmass_source_rate :
             implicit_0m_mp ? p.precomputed.ᶜmp_tendencyʲs.:($j).dq_tot_dt :
             ()
-        rates = (ᶜentr_vel_scaleʲs.:($j), ᶜentr_nonvel_rateʲs.:($j))
+        rates = (
+            ᶜentr_vel_scaleʲs.:($j),
+            ᶜentr_nonvel_rateʲs.:($j),
+            ᶜdetr_buoy_scaleʲs.:($j),
+            ᶜdetr_nonbuoy_rateʲs.:($j),
+        )
         DataLayouts.foreach_column(
             Yₜ.c.sgsʲs.:($j).ρa, Y.c.sgsʲs.:($j).ρa, ᶠu³ʲs.:($j),
             ᶜρʲs.:($j), ᶜρ_diffʲs.:($j), rates, ᶜr_mass,
@@ -310,7 +323,12 @@ function sgs_ρa_implicit_tendency!(
         ) do ᶜρaₜʲ, ᶜρaʲ, ᶠu³ʲ, ᶜρʲ, ᶜρ_diffʲ, rates, ᶜr_mass_column,
         mass_flux_source, ᶠgradᵥ_ᶜΦ, ᶜdz, ᶠu₃ʲ, ᶜuₕ, ᶜρ
             @inline
-            (ᶜentr_vel_scaleʲ, ᶜentr_nonvel_rateʲ) = rates
+            (
+                ᶜentr_vel_scaleʲ,
+                ᶜentr_nonvel_rateʲ,
+                ᶜdetr_buoy_scaleʲ,
+                ᶜdetr_nonbuoy_rateʲ,
+            ) = rates
             ᶜr_massʲ = ᶜr_mass_column === () ? zero_FT : ᶜr_mass_column
             ᶠlg = Fields.local_geometry_field(axes(ᶠu³ʲ))
             # Physical vertical velocity of the updraft, from its covariant
@@ -351,6 +369,7 @@ function sgs_ρa_implicit_tendency!(
             ᶜexplicit_entr_minus_detr = @. ρa_net_entr_detr_rate(
                 ᶜentr_vel_scaleʲ, ᶜinterp(ᶠw), ᶜentr_nonvel_rateʲ,
                 ᶜlower_limiter_factor, detr_buoy_coeff, ᶜbuoy_inv_time_scale,
+                ᶜdetr_buoy_scaleʲ, ᶜdetr_nonbuoy_rateʲ,
             )
             # Volumetric surface mass-flux source (non-zero at first cell only).
             ᶜone_first_cell =

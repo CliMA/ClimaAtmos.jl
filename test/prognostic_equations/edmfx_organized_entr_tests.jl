@@ -165,7 +165,7 @@ end
     end
     entr_nonvel(p) = Array(parent(p.precomputed.ᶜentr_nonvel_rateʲs.:1))
 
-    for gp in (false,)
+    for gp in (true, false)
         sim0 = build_col_sim(Float32; gp, ω_org = 0.0)
         simO = build_col_sim(Float32; gp, ω_org = 1.0)
 

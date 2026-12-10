@@ -253,10 +253,6 @@ parameters are in `SGSQuadratureParameters`. `FT` is the float type; `VFT1`, `VF
   - `pressure_drag_plume_radius_slope`, `pressure_drag_plume_radius_max`: Slope
     `c_R` [-] and cap `R_max` [m] of the minimum updraft radius
     `min(c_R (z − z_sfc), R_max)` in `plume_radius`; `0` (default) is off.
-  - `edmf_organized_entr_weight`:
-    Weight `ω_org ∈ [0, 1]` on organized lateral inflow of ascending
-    environment air into rising, cloudy, buoyant updrafts
-    (`organized_entrainment_rate`); `0` (default) disables organized inflow [-].
   - `edmf_condensate_detr_coeff`:
     Non-negative lateral shedding factor `c_detr,cond ≥ 0` on excess updraft
     cloud liquid and cloud ice (`q_lcl`, `q_icl`) at fixed updraft mass; `0`
@@ -265,12 +261,23 @@ parameters are in `SGSQuadratureParameters`. `FT` is the float type; `VFT1`, `VF
     Non-negative lateral shedding factor `c_detr,prec ≥ 0` on excess updraft
     rain and snow (`q_rai`, `q_sno`) at fixed updraft mass; `0` (default)
     disables precipitation shedding [-].
+  - `edmf_detr_mix_coeff`:
+    Non-negative base coefficient `c_mix,0 ≥ 0` for GP-gated non-buoyant
+    lateral mixing detrainment in `GPBuoyancyDetrainment`; `0` (default) turns
+    the mixing term off [-].
   - `edmf_updraft_cloud_ice_number_max`:
     Upper cap `N_maxʲ ≥ 0` on `TemperatureDependentIceNumber`'s ice crystal
     number concentration inside `PrognosticEDMFX` convective updrafts; `0`
     (default) inherits `cloud_ice_number_max` [1/m³].
+  - `edmf_organized_entr_weight`:
+    Weight `ω_org ∈ [0, 1]` on organized lateral inflow of ascending
+    environment air into rising, cloudy, buoyant updrafts
+    (`organized_entrainment_rate`); `0` (default) disables organized inflow [-].
+  - `gp_entr_detr`:
+    Host-built `isbits` `SparseMultiHeadMaternGP32` parameter table shared by
+    `GPInvZEntrainment` and `GPBuoyancyDetrainment`.
 """
-Base.@kwdef struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
+Base.@kwdef struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3, GP} <: ATCP
     max_surface_area::FT
     max_area::FT
     min_area::FT
@@ -326,8 +333,10 @@ Base.@kwdef struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     pressure_drag_plume_radius_max::FT
     edmf_condensate_detr_coeff::FT
     edmf_precip_detr_coeff::FT
+    edmf_detr_mix_coeff::FT
     edmf_updraft_cloud_ice_number_max::FT
     edmf_organized_entr_weight::FT
+    gp_entr_detr::GP
 end
 
 """
