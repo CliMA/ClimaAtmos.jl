@@ -11,7 +11,11 @@ ir_interesting.py --explain <config.json> <module.bc> <dir>: compiles the module
 the window, keeps the PTX, cubins, SASS and hazard reports in <dir>, and prints a table.
 
 ir_interesting.py --cubin <nvdisasm> <file.cubin> <kernel substring>: checks a cubin, keeps its SASS
-and hazard report next to it, and prints the hazards."""
+and hazard report next to it, and prints the hazards.
+
+ir_interesting.py --sweep <config.json> <file.ptx> <dir>: compiles the PTX without a cap and under
+every cap of the window, prints the caps at which a slow path borrows registers and those with
+hazards, and keeps the files of the caps with hazards in <dir>."""
 import ctypes, fcntl, json, os, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -231,9 +235,45 @@ def explain(cfg, path, keep):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def compact(caps):
+    runs, out = [], []
+    for c in caps:
+        if runs and c == runs[-1][1] + 1:
+            runs[-1][1] = c
+        else:
+            runs.append([c, c])
+    return " ".join(f"{a}" if a == b else f"{a}-{b}" for a, b in runs) or "none"
+
+
+def sweep(cfg, path, keep):
+    ptx = open(path).read()
+    work = tempfile.mkdtemp()
+    try:
+        base = compile_cap(cfg, work, ptx, None)
+        if base is None or base[0] is None:
+            print("ptxas failed")
+            return
+        regs = base[0]
+        caps = sorted(window(cfg, regs))
+        with ThreadPoolExecutor(cfg["threads"]) as pool:
+            results = list(pool.map(lambda cap: compile_cap(cfg, work, ptx, cap), caps))
+        borrowing = [c for c, r in zip(caps, results) if r and r[2] > 0]
+        hits = ([(None, base[1][0])] if base[1] else []) + [(c, r[1][0]) for c, r in zip(caps, results) if r and r[1]]
+        if hits:
+            os.makedirs(keep, exist_ok=True)
+            for cap, _ in hits:
+                compile_cap(cfg, work, ptx, cap, keep)
+        print(f"{regs} registers; borrowing at {compact(borrowing)}; hazards at "
+              + ("; ".join(f"{'nocap' if c is None else c}: {h}" for c, h in hits) if hits else "none"))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "--explain":
         explain(json.load(open(sys.argv[2])), sys.argv[3], sys.argv[4])
+    elif sys.argv[1] == "--sweep":
+        sweep(json.load(open(sys.argv[2])), sys.argv[3], sys.argv[4])
     elif sys.argv[1] == "--cubin":
         if not os.path.exists(sys.argv[3]):
             print("no cubin")
