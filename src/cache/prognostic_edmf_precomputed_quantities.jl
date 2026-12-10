@@ -464,16 +464,35 @@ The reference density reads the environment cloud fraction, so this must run
 after `set_covariance_cache_and_cloud_fraction!`, which keeps the inputs at the
 current state and restarts reproducible. The total entrainment rate is not
 stored: it is assembled at each tendency call site by `compute_entrainment` from
-`ᶜentr_vel_scaleʲs` and the then-current updraft velocity. The environment
-velocity is passed to the coefficient model as `w⁰ = 0`; see the comment at the
-call site for why.
+`ᶜentr_vel_scaleʲs` and the then-current updraft velocity. The coefficient
+models take the environment velocity as `w⁰ = 0` (see the comment at the call
+site for why); when `edmf_organized_entr_weight > 0`,
+`organized_entrainment_rate` adds the inflow of ascending environment air,
+from `p.precomputed.ᶜu⁰`, to `ᶜentr_nonvel_rateʲs`.
 
 Reads `ᶜp`, the environment state (`ᶜT⁰`, `ᶜq_tot_nonneg⁰`, `ᶜq_liq⁰`,
-`ᶜq_ice⁰`), and the draft state (`ᶜuʲs`, `ᶜTʲs`, `ᶜq_*ʲs`, `ᶜρʲs`).
+`ᶜq_ice⁰`, `ᶜu⁰`), and the draft state (`ᶜuʲs`, `ᶜTʲs`, `ᶜq_*ʲs`, `ᶜρʲs`).
 """
+@inline _gp_updraft_cloud_condensate(
+    ᶜsgsʲ,
+    _,
+    _,
+    ::NonEquilibriumMicrophysics,
+) = @inline @. lazy(
+    max(zero(ᶜsgsʲ.q_lcl), ᶜsgsʲ.q_lcl) + max(zero(ᶜsgsʲ.q_icl), ᶜsgsʲ.q_icl),
+)
+@inline _gp_updraft_cloud_condensate(
+    _,
+    ᶜq_liqʲ,
+    ᶜq_iceʲ,
+    ::EquilibriumMicrophysics0M,
+) = @inline @. lazy(max(zero(ᶜq_liqʲ), ᶜq_liqʲ) + max(zero(ᶜq_iceʲ), ᶜq_iceʲ))
+@inline _gp_updraft_cloud_condensate(_, ᶜq_liqʲ, _, ::AbstractMicrophysicsModel) =
+    zero(eltype(ᶜq_liqʲ))
+
 NVTX.@annotate function set_prognostic_edmf_draft_closures!(Y, p)
     set_updraft_reference_density_excess!(Y, p)
-    (; turbconv_model) = p.atmos
+    (; turbconv_model, microphysics_model) = p.atmos
     (; params) = p
     (; ᶜgradᵥ_ᶠΦ) = p.core
     thermo_params = CAP.thermodynamics_params(params)
@@ -482,7 +501,7 @@ NVTX.@annotate function set_prognostic_edmf_draft_closures!(Y, p)
     n = n_mass_flux_subdomains(turbconv_model)
 
     (; ᶜp, ᶜρ_ref_excess) = p.precomputed
-    (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = p.precomputed
+    (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜu⁰) = p.precomputed
     (;
         ᶜuʲs,
         ᶜTʲs,
@@ -500,7 +519,8 @@ NVTX.@annotate function set_prognostic_edmf_draft_closures!(Y, p)
     z_sfc = Fields.level(Fields.coordinate_field(Y.f).z, Fields.half)
     ᶜlg = Fields.local_geometry_field(Y.c)
     ᶜtke = @. lazy(specific(Y.c.ρtke, Y.c.ρ))
-    # Updraft radius of the form drag, for the TKE-driven turbulent entrainment.
+    # Updraft radius of the form drag, shared by the turbulent entrainment and
+    # the organized inflow.
     scale_height = CAP.R_d(params) * CAP.T_surf_ref(params) / CAP.grav(params)
     a_min = CAP.min_area(turbconv_params)
     a_max = CAP.max_area(turbconv_params)
@@ -509,6 +529,7 @@ NVTX.@annotate function set_prognostic_edmf_draft_closures!(Y, p)
 
     entr_model = p.atmos.edmfx_model.entr_model
     zero_FT = FT(0)
+    use_org_entr = CAP.edmf_organized_entr_weight(turbconv_params) > zero_FT
     drafts = unrolled_map(StaticOneTo(n)) do j
         @inline
         (
@@ -522,9 +543,9 @@ NVTX.@annotate function set_prognostic_edmf_draft_closures!(Y, p)
     # turbulent entrainment of each draft in one fused column loop.
     DataLayouts.foreach_column(
         drafts, Y.c, ᶜz, z_sfc, ᶜp, ᶜlg, ᶜgradᵥ_ᶠΦ, ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰,
-        ᶜq_ice⁰, ᶜtke, ᶜρ_ref_excess,
+        ᶜq_ice⁰, ᶜu⁰, ᶜtke, ᶜρ_ref_excess,
     ) do drafts, Yc, ᶜz, z_sfc, ᶜp, ᶜlg, ᶜgradᵥ_ᶠΦ, ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰,
-    ᶜq_ice⁰, ᶜtke, ᶜρ_ref_excess
+    ᶜq_ice⁰, ᶜu⁰, ᶜtke, ᶜρ_ref_excess
         for (
                 ᶜentr_vel_scaleʲ,
                 ᶜentr_nonvel_rateʲ,
@@ -544,6 +565,7 @@ NVTX.@annotate function set_prognostic_edmf_draft_closures!(Y, p)
             ᶜbuoyʲ = @. vertical_buoyancy_acceleration(
                 Yc.ρ + ᶜρ_ref_excess, ᶜρʲ, ᶜgradᵥ_ᶠΦ, ᶜlg,
             )
+            ᶜRʲ = @. plume_radius(scale_height, ᶜaʲ, a_min, a_max, ᶜz, z_sfc, c_R, R_max)
             @. ᶜentr_vel_scaleʲ = entrainment_velocity_scale(
                 thermo_params,
                 turbconv_params,
@@ -586,13 +608,32 @@ NVTX.@annotate function set_prognostic_edmf_draft_closures!(Y, p)
                 zero_FT,
                 entr_model,
             )
+            if use_org_entr
+                ᶜw⁰ = @. get_physical_w(ᶜu⁰, ᶜlg)
+                ᶜρa⁰ = @. ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model)
+                ᶜq_condʲ = _gp_updraft_cloud_condensate(
+                    ᶜsgsʲ, ᶜq_liqʲ, ᶜq_iceʲ, microphysics_model,
+                )
+                @. ᶜentr_nonvel_rateʲ += organized_entrainment_rate(
+                    turbconv_params,
+                    ᶜaʲ,
+                    ᶜsgsʲ.ρa,
+                    Yc.ρ,
+                    ᶜρa⁰,
+                    ᶜwʲ,
+                    ᶜw⁰,
+                    ᶜq_condʲ,
+                    ᶜbuoyʲ,
+                    ᶜRʲ,
+                )
+            end
             @. ᶜturb_entrʲ = turbulent_entrainment(
                 turbconv_params,
                 ᶜaʲ,
                 ᶜz,
                 z_sfc,
                 ᶜtke,
-                plume_radius(scale_height, ᶜaʲ, a_min, a_max, ᶜz, z_sfc, c_R, R_max),
+                ᶜRʲ,
             )
             @. ᶜρ_diffʲ = (ᶜρʲ - Yc.ρ - ᶜρ_ref_excess) / ᶜρʲ
         end

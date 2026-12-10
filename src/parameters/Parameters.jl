@@ -238,6 +238,10 @@ parameters are in `SGSQuadratureParameters`. `FT` is the float type; `VFT1`, `VF
   - `pressure_drag_plume_radius_slope`, `pressure_drag_plume_radius_max`: Slope
     `c_R` [-] and cap `R_max` [m] of the minimum updraft radius
     `min(c_R (z − z_sfc), R_max)` in `plume_radius`; `0` (default) is off.
+  - `edmf_organized_entr_weight`:
+    Weight `ω_org ∈ [0, 1]` on organized lateral inflow of ascending
+    environment air into rising, cloudy, buoyant updrafts
+    (`organized_entrainment_rate`); `0` (default) disables organized inflow [-].
 """
 Base.@kwdef struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     max_surface_area::FT
@@ -289,6 +293,7 @@ Base.@kwdef struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     turb_entr_tke_coeff::FT
     pressure_drag_plume_radius_slope::FT
     pressure_drag_plume_radius_max::FT
+    edmf_organized_entr_weight::FT
 end
 
 """

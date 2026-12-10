@@ -702,6 +702,8 @@ function TurbulenceConvectionParameters(
         turb_entr_tke_coeff = FT(0),
         pressure_drag_plume_radius_slope = FT(0),
         pressure_drag_plume_radius_max = FT(0),
+        # Organized ascending-environment inflow weight ω_org ∈ [0, 1]; 0 = off.
+        edmf_organized_entr_weight = FT(0),
     )
     provisional_present = filter(collect(keys(provisional_defaults))) do name
         haskey(toml_dict.data, string(name))
@@ -733,6 +735,12 @@ function TurbulenceConvectionParameters(
     # the draft and environment humidities meet.
     entr_subsat_power >= 1 || throw(
         ArgumentError("entr_subsat_power must be at least 1; got $entr_subsat_power"),
+    )
+    ω_org = parameters.edmf_organized_entr_weight
+    (isfinite(ω_org) && zero(FT) <= ω_org <= one(FT)) || throw(
+        ArgumentError(
+            "edmf_organized_entr_weight must be finite and in [0, 1]; got $ω_org",
+        ),
     )
     parameters = to_svec(parameters)
     # Held in the type, which keeps it out of GPU kernel arguments.

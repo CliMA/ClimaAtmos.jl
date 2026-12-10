@@ -456,6 +456,77 @@ function entrainment_nonvel_rate(
     return area_limiter_factor * (buoy_rate + entr_inv_tau)
 end
 
+# Fixed scale constants for `organized_entrainment_rate`.
+const EDMF_ORG_ENTR_W_ENV_SCALE = 0.01     # w_s [m/s]: environment ascent ramp scale
+const EDMF_ORG_ENTR_W_UP_SCALE = 0.5       # w_r [m/s]: updraft velocity gate scale
+const EDMF_ORG_ENTR_QC_SCALE = 2.0e-6      # q_r [kg/kg]: updraft cloud condensate gate scale
+const EDMF_ORG_ENTR_B_SCALE = 5.0e-3       # b_r [m/s²]: updraft buoyancy gate scale
+const EDMF_ORG_ENTR_A_FLOOR = 0.01         # a_floor [-]: area floor on 1/ρa divergence
+const EDMF_ORG_ENTR_RATE_CAP = 2.0e-3      # ε_cap [1/s]: implicit-stability rate cap
+
+@inline function _edmf_org_smooth_gate(x::FT) where {FT}
+    # Evaluates S(x) = x₊² / (1 + x₊²) as 1 / (1 + x₊⁻²) for x > 0 to avoid
+    # Float32 overflow (`Inf / Inf = NaN`) at large x while remaining C¹ and exact.
+    xp = max(x, zero(FT))
+    inv_xp = inv(xp)
+    return ifelse(xp > zero(FT), one(FT) / (one(FT) + inv_xp * inv_xp), zero(FT))
+end
+
+"""
+    organized_entrainment_rate(
+        turbconv_params, aʲ, ρaʲ, ρ, ρa⁰_val, wʲ, w⁰, q_cʲ, bʲ, R,
+    )
+
+Organized lateral inflow rate `ε_org` [1/s] transferring ascending environment
+air (`w⁰ > 0`) into a rising, cloudy, positively buoyant convective updraft over
+one plume radius `R`:
+
+    r(w⁰)   = w⁰₊² / (w⁰₊ + w_s),
+    g_b     = S(wʲ / w_r) · S(q_cʲ / q_r) · S(bʲ / b_r),   S(x) = x₊² / (1 + x₊²),
+    ε_org   = ω_org · L_a(aʲ) · min(ε_cap, (1 − aʲ)₊² · g_b · ρa⁰₊ · r(w⁰) / (max(ρaʲ, ρ · a_floor) · R)),
+
+with weight `ω_org = CAP.edmf_organized_entr_weight(turbconv_params) ∈ [0, 1]`
+outside `min(ε_cap, …)` so intermediate weights act as proportional doses
+everywhere, `L_a = upper_area_limiter_factor`, and `q_cʲ` equal to updraft cloud
+liquid plus cloud ice (excluding rain and snow).
+"""
+@inline function organized_entrainment_rate(
+    turbconv_params,
+    aʲ,
+    ρaʲ,
+    ρ,
+    ρa⁰_val,
+    wʲ,
+    w⁰,
+    q_cʲ,
+    bʲ,
+    R,
+)
+    FT = typeof(aʲ)
+    ω_org = CAP.edmf_organized_entr_weight(turbconv_params)
+    w_s = FT(EDMF_ORG_ENTR_W_ENV_SCALE)
+    w_r = FT(EDMF_ORG_ENTR_W_UP_SCALE)
+    q_r = FT(EDMF_ORG_ENTR_QC_SCALE)
+    b_r = FT(EDMF_ORG_ENTR_B_SCALE)
+    a_floor = FT(EDMF_ORG_ENTR_A_FLOOR)
+    ε_cap = FT(EDMF_ORG_ENTR_RATE_CAP)
+
+    w0_pos = max(w⁰, zero(FT))
+    r_w0 = (w0_pos * w0_pos) / (w0_pos + w_s)
+    g_b =
+        _edmf_org_smooth_gate(wʲ / w_r) *
+        _edmf_org_smooth_gate(q_cʲ / q_r) *
+        _edmf_org_smooth_gate(bʲ / b_r)
+    one_minus_a = max(one(FT) - aʲ, zero(FT))
+    ρa0_pos = max(ρa⁰_val, zero(FT))
+    ρa_denom = max(ρaʲ, ρ * a_floor)
+    L_a = upper_area_limiter_factor(aʲ, turbconv_params)
+    raw_rate =
+        (one_minus_a * one_minus_a) * g_b * ρa0_pos * r_w0 /
+        max(ρa_denom * R, floatmin(FT))
+    return ω_org * L_a * min(ε_cap, raw_rate)
+end
+
 """
     compute_detrainment(turbconv_params, aʲ, ρaʲ, buoy_inv_time_scale,
                         massflux_vert_div, detr_model)
