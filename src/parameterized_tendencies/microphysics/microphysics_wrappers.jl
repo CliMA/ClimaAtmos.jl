@@ -4,6 +4,7 @@ import CloudMicrophysics.Parameters as CMP
 import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
 import CloudMicrophysics.Microphysics0M as CM0
 import CloudMicrophysics.Microphysics1M as CM1
+import CloudMicrophysics.Common as CMCO
 import CloudMicrophysics.AerosolModel as CMAM
 import CloudMicrophysics.AerosolActivation as CMAA
 
@@ -55,6 +56,71 @@ struct ColdIceSnowAccretion <: CMP.MicrophysicsOption end
         sd.v0_sno,
         sd.λ_inv_sno,
     )
+end
+
+"""
+    UpdraftColdSnowAutoconversion <: CMP.SnowAutoconversion
+
+Updraft-only monotonic cold-anvil cloud-ice to snow autoconversion option for
+1-moment microphysics. It scales the `NoSupersaturation` threshold
+autoconversion rate by
+
+    r_anv(T) = clamp(1 - beta_anv * g_cold(T), 0, 1),
+    g_cold(T) = 1 / (1 + exp(clamp((T - T_anv) / dT_anv, -20, 20))),
+
+so that freshly nucleated, numerous updraft crystals aggregate into snow more
+slowly below `T_anv`. `(; τ, q_threshold, k, trnslt, beta_anv, T_anv, dT_anv)`
+are stored once at startup in `mp.process_params.snow_autoconversion`, with
+`trnslt = CMCO.logistic_translation(k)` precomputed. Installed only in
+`microphysics_1m_updraft_params` (`_override_updraft_cold_snow_acnv`).
+"""
+struct UpdraftColdSnowAutoconversion <: CMP.SnowAutoconversion end
+@inline CMP.process_field(::UpdraftColdSnowAutoconversion) = :snow_autoconversion
+@inline CMP.expected_process_params(::Type{UpdraftColdSnowAutoconversion}) =
+    (:τ, :q_threshold, :k, :trnslt, :beta_anv, :T_anv, :dT_anv)
+
+"""
+    updraft_cold_snow_acnv_scale(T, beta_anv, T_anv, dT_anv)
+
+Return the monotonic cold-anvil autoconversion scale `r_anv(T) ∈ [0, 1]` of
+`UpdraftColdSnowAutoconversion`.
+"""
+@inline function updraft_cold_snow_acnv_scale(
+    T::FT,
+    beta_anv,
+    T_anv,
+    dT_anv,
+) where {FT}
+    x_hi = clamp((T - FT(T_anv)) / FT(dT_anv), FT(-20), FT(20))
+    g_cold = inv(one(FT) + exp(x_hi))
+    return clamp(one(FT) - FT(beta_anv) * g_cold, zero(FT), one(FT))
+end
+
+@inline function CM1.conv_q_icl_to_q_sno(
+    opt::UpdraftColdSnowAutoconversion,
+    mp,
+    tps,
+    micro,
+    thermo,
+    sd = nothing,
+)
+    pp = CMP.process_params(mp, opt)
+    T = thermo.T
+    FT = typeof(T)
+    rate =
+        CMCO.logistic_function_integral(
+            micro.q_icl,
+            FT(pp.q_threshold),
+            FT(pp.k),
+            FT(pp.trnslt),
+        ) / FT(pp.τ)
+    r = updraft_cold_snow_acnv_scale(
+        T,
+        pp.beta_anv,
+        pp.T_anv,
+        pp.dT_anv,
+    )
+    return r * rate
 end
 
 """

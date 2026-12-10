@@ -111,6 +111,7 @@ if TEST_GROUP in ("parameterizations", "all")
     @safetestset "WarmSnowDeposition tests" begin @time include("parameterized_tendencies/microphysics/warm_snow_dep_tests.jl") end
     @safetestset "Implicit microphysics split tests" begin @time include("parameterized_tendencies/microphysics/implicit_microphysics_split.jl") end
     @safetestset "Cold ice-snow accretion tests" begin @time include("parameterized_tendencies/microphysics/cold_ice_snow_accretion_tests.jl") end
+    @safetestset "Updraft cold-anvil snow autoconversion tests" begin @time include("parameterized_tendencies/microphysics/updraft_cold_snow_acnv_tests.jl") end
     @safetestset "Environment depth/LWP autoconversion tests" begin @time include("parameterized_tendencies/microphysics/env_depth_autoconversion_tests.jl") end
     @safetestset "Microphysics averaging window" begin @time include("parameterized_tendencies/microphysics/averaging_window.jl") end
     @safetestset "Terminal velocity tests" begin @time include("parameterized_tendencies/microphysics/terminal_velocity.jl") end

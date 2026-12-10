@@ -236,10 +236,18 @@ function ClimaAtmosParameters(
         microphysics_1m_implicit_params,
         n_max_up,
     )
+    # Cold-anvil snow autoconversion suppression in the explicit EDMF updraft
+    # bundle only (the implicit bundles carry no snow autoconversion, and the
+    # environment bundle stays untouched).
+    microphysics_1m_updraft_params = _override_updraft_cold_snow_acnv(
+        microphysics_1m_updraft_params,
+        _updraft_cold_snow_acnv_params(toml_dict)...,
+    )
     # Apply warm-subfreezing snow deposition attenuation uniformly across all
-    # four 1M bundles strictly after `_override_updraft_ice_number_max` so both
-    # environment and EDMF updrafts share `WarmSnowDeposition` while preserving
-    # `edmf_updraft_cloud_ice_number_max`.
+    # four 1M bundles strictly after `_override_updraft_ice_number_max` and
+    # `_override_updraft_cold_snow_acnv` so both environment and EDMF updrafts
+    # share `WarmSnowDeposition` while preserving
+    # `edmf_updraft_cloud_ice_number_max` and `UpdraftColdSnowAutoconversion`.
     microphysics_1m_params = _override_warm_snow_dep(
         microphysics_1m_params,
         sds_alpha,
@@ -812,6 +820,119 @@ function _override_updraft_ice_number_max(mp, N_max_up)
     return CM.Parameters.Microphysics1MParams(;
         mp.processes,
         process_params = pp_up,
+        mp.cloud,
+        mp.precip,
+        mp.air_properties,
+        mp.terminal_velocity,
+        mp.max_latent_heating_rate,
+        mp.temperature_rain_collision_snow,
+    )
+end
+
+"""
+    _updraft_cold_snow_acnv_params(toml_dict)
+
+Read and validate the provisional TOML parameters of
+`UpdraftColdSnowAutoconversion`: `edmf_updraft_cold_snow_acnv_sup` (`beta_anv`,
+`0` = default OFF, `[0, 0.95]`), `edmf_updraft_cold_snow_acnv_T_anv` (`242 K`),
+and `edmf_updraft_cold_snow_acnv_dT` (`3 K`). Reads all present keys
+unconditionally so `strict_params = true` marks them used even when
+`beta_anv == 0`. Returns `(beta_anv, T_anv, dT_anv)`.
+"""
+function _updraft_cold_snow_acnv_params(toml_dict::CP.ParamDict)
+    FT = CP.float_type(toml_dict)
+    defaults = (
+        edmf_updraft_cold_snow_acnv_sup = FT(0),
+        edmf_updraft_cold_snow_acnv_T_anv = FT(242),
+        edmf_updraft_cold_snow_acnv_dT = FT(3),
+    )
+    present = filter(collect(keys(defaults))) do name
+        haskey(toml_dict.data, string(name))
+    end
+    loaded =
+        isempty(present) ? (;) :
+        CP.get_parameter_values(toml_dict, String.(present), "ClimaAtmos")
+    p = merge(defaults, loaded)
+    beta_anv = FT(p.edmf_updraft_cold_snow_acnv_sup)
+    T_anv = FT(p.edmf_updraft_cold_snow_acnv_T_anv)
+    dT_anv = FT(p.edmf_updraft_cold_snow_acnv_dT)
+    (isfinite(beta_anv) && zero(FT) <= beta_anv <= FT(0.95)) || throw(
+        ArgumentError(
+            "edmf_updraft_cold_snow_acnv_sup must be finite and in " *
+            "[0, 0.95]; got $beta_anv",
+        ),
+    )
+    (isfinite(T_anv) && T_anv > zero(FT)) || throw(
+        ArgumentError(
+            "edmf_updraft_cold_snow_acnv_T_anv must be finite and positive; " *
+            "got $T_anv",
+        ),
+    )
+    (isfinite(dT_anv) && dT_anv > zero(FT)) || throw(
+        ArgumentError(
+            "edmf_updraft_cold_snow_acnv_dT must be finite and positive; " *
+            "got $dT_anv",
+        ),
+    )
+    return beta_anv, T_anv, dT_anv
+end
+
+"""
+    _override_updraft_cold_snow_acnv(mp, beta_anv, T_anv, dT_anv)
+
+Swap `mp.processes.snow_autoconversion` from `CMP.NoSupersaturation()` to
+`UpdraftColdSnowAutoconversion()`, storing
+`(; τ, q_threshold, k, trnslt, beta_anv, T_anv, dT_anv)` in
+`mp.process_params.snow_autoconversion` with
+`trnslt = CMCO.logistic_translation(k)`. All other processes and process
+parameters (including `ColdIceSnowAccretion` and the updraft `N_max`) are
+kept. Returns `mp` unchanged (`===`) when `mp === nothing`, `beta_anv == 0`, or
+`snow_autoconversion` is not `CMP.NoSupersaturation`.
+"""
+function _override_updraft_cold_snow_acnv(mp, beta_anv, T_anv, dT_anv)
+    (
+        isnothing(mp) ||
+        beta_anv == zero(beta_anv) ||
+        !(
+            mp.processes.snow_autoconversion isa
+            CM.Parameters.NoSupersaturation
+        )
+    ) && return mp
+    acnv = mp.process_params.snow_autoconversion
+    FT = typeof(acnv.τ)
+    procs = mp.processes
+    procs_T = CM.Parameters.Microphysics1MOptions(;
+        procs.cloud_liquid_formation,
+        procs.cloud_ice_formation,
+        procs.cloud_ice_melt,
+        procs.cloud_liquid_freezing,
+        procs.rain_autoconversion,
+        snow_autoconversion = UpdraftColdSnowAutoconversion(),
+        procs.rain_condensation_evaporation,
+        procs.snow_deposition_sublimation,
+        procs.snow_melt,
+        procs.cloud_liquid_rain_accretion,
+        procs.cloud_liquid_snow_accretion,
+        procs.cloud_ice_rain_accretion,
+        procs.cloud_ice_snow_accretion,
+        procs.rain_snow_accretion,
+        procs.vapor_relaxation,
+    )
+    pp_T = (;
+        mp.process_params...,
+        snow_autoconversion = (;
+            acnv.τ,
+            acnv.q_threshold,
+            acnv.k,
+            trnslt = FT(CM.Common.logistic_translation(acnv.k)),
+            beta_anv = FT(beta_anv),
+            T_anv = FT(T_anv),
+            dT_anv = FT(dT_anv),
+        ),
+    )
+    return CM.Parameters.Microphysics1MParams(;
+        processes = procs_T,
+        process_params = pp_T,
         mp.cloud,
         mp.precip,
         mp.air_properties,
