@@ -91,9 +91,11 @@ NVTX.@annotate function initialize_implicit_stage_problem!(Y, p, dtγ)
     # (ClimaTimeSteppers passes dtγ as Float64 even when the state is Float32).
     dtγ = FT(dtγ)
     zero_FT = zero(FT)
-    # `t` is unused by the core refresh.
+    # `t` is unused by the core refresh. The microphysics quantities of
+    # `update_implicit_microphysics_cache!` are set again at the predicted state,
+    # before the Newton solve reads them.
     set_implicit_precomputed_quantities_core!(
-        Y, p, zero_FT, p.precomputed.ᶜsgsʲs_stage_snapshot,
+        Y, p, zero_FT, false, p.precomputed.ᶜsgsʲs_stage_snapshot,
     )
     predict_sgs_u₃!(Y, p, dtγ)
     if !(p.atmos.prescribed_flow isa PrescribedFlow)
@@ -210,12 +212,8 @@ NVTX.@annotate function predict_sgs_u₃!(Y, p, dtγ)
         ᶜentr_vel_scaleʲs,
         ᶜentr_nonvel_rateʲs,
     ) = p.precomputed
-    FT = eltype(p.params)
-    (zero_FT, one_FT) = (zero(FT), one(FT))
     inv_dtγ = 1 / dtγ
 
-    (; α_b, α_d, a_min, a_max, c_R, R_max, scale_height) =
-        updraft_closure_consts(params)
     nh_pressure = p.atmos.edmfx_model.nh_pressure
     (sponge, ᶠz) =
         isnothing(rayleigh_sponge) ? ((), ()) :
@@ -226,7 +224,8 @@ NVTX.@annotate function predict_sgs_u₃!(Y, p, dtγ)
     ᶠdz = Fields.Δz_field(axes(Y.f))
     # Spacing of the face below; the bottom face has none, and its inflow
     # velocity is zero, so any positive value serves there.
-    ᶠface_below = Operators.BottomBiasedC2F(bottom = Operators.SetValue(one_FT))
+    ᶠface_below =
+        Operators.BottomBiasedC2F(bottom = Operators.SetValue(one(eltype(params))))
     ᶠdz_below = @. lazy(ᶠface_below(ᶜbottom_bias(ᶠdz)))
 
     # Face coefficients of the quadratic equation divided by a,
@@ -248,6 +247,9 @@ NVTX.@annotate function predict_sgs_u₃!(Y, p, dtγ)
         ᶠgradᵥ_ᶜΦ, ᶠdz, ᶠdz_below, ᶠz, ᶜz, z_sfc
             @inline
             (ᶜentr_vel_scaleʲ, ᶜentr_nonvel_rateʲ, ᶜturb_entrʲ) = rates
+            one_FT = one(eltype(ᶠdz))
+            (; α_b, α_d, a_min, a_max, c_R, R_max, scale_height) =
+                updraft_closure_consts(params)
             # Approximation factor used in w₀ - w ≈ -(1 / a⁰) w (single-updraft
             # case). Guard against an out-of-range stage-entering ρa.
             # Clamp a⁰ ∈ [1−a_max, 1].
@@ -310,7 +312,7 @@ NVTX.@annotate function predict_sgs_u₃!(Y, p, dtγ)
         Operators.column_accumulate!(
             ᶠu₃ʲ,
             input;
-            init = C3(zero_FT),
+            init = C3(zero(eltype(params))),
         ) do u₃_prev_face, (B_face, K_face, C_face)
             return C3(
                 -B_face +
@@ -359,14 +361,7 @@ NVTX.@annotate function predict_sgs_ρa!(Y, p, dtγ)
     (; ᶜρʲs, sfc_mass_flux_sourceʲs, ᶜρ_diffʲs) = p.precomputed
     (; ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs) = p.precomputed
     (; ᶠgradᵥ_ᶜΦ) = p.core
-    FT = eltype(p.params)
-    (zero_FT, one_FT) = (zero(FT), one(FT))
     turbconv_params = CAP.turbconv_params(p.params)
-    a_max = CAP.max_area(turbconv_params)
-    detr_massflux_vertdiv_coeff =
-        CAP.detr_massflux_vertdiv_coeff(turbconv_params)
-    detr_buoy_coeff = CAP.detr_buoy_coeff(turbconv_params)
-    entr_detr_buoy_inv_tau_max = CAP.entr_detr_buoy_inv_tau_max(turbconv_params)
     ᶜoffset = p.scratch.ᶜtemp_scalar
     ᶜfactor = p.scratch.ᶜtemp_scalar_2
     ᶠu³ʲ = p.scratch.ᶠtemp_CT3
@@ -386,6 +381,12 @@ NVTX.@annotate function predict_sgs_ρa!(Y, p, dtγ)
         ᶜρ_diffʲ, rates, ᶠgradᵥ_ᶜΦ
             @inline
             (ᶜentr_vel_scaleʲ, ᶜentr_nonvel_rateʲ) = rates
+            (zero_FT, one_FT) = (zero(eltype(ᶜρʲ)), one(eltype(ᶜρʲ)))
+            detr_massflux_vertdiv_coeff =
+                CAP.detr_massflux_vertdiv_coeff(turbconv_params)
+            detr_buoy_coeff = CAP.detr_buoy_coeff(turbconv_params)
+            entr_detr_buoy_inv_tau_max =
+                CAP.entr_detr_buoy_inv_tau_max(turbconv_params)
             ᶜJ = Fields.local_geometry_field(axes(ᶜρaʲ)).J
             ᶠlg = Fields.local_geometry_field(axes(ᶠu³ʲ))
             ᶠJ = ᶠlg.J
@@ -442,8 +443,9 @@ NVTX.@annotate function predict_sgs_ρa!(Y, p, dtγ)
         Operators.column_accumulate!(
             Y.c.sgsʲs.:($j).ρa,
             input;
-            init = zero_FT,
+            init = zero(eltype(p.params)),
         ) do ρa_prev, (offset, factor, ρʲ)
+            a_max = CAP.max_area(turbconv_params)
             return clamp(offset + factor * ρa_prev, zero(ρa_prev), a_max * ρʲ)
         end
     end

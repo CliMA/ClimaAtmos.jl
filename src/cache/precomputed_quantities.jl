@@ -201,6 +201,13 @@ function implicit_precomputed_quantities(Y, atmos)
         else
             (;)
         end
+    # The sedimentation mass source rate of the updraft. The implicit cache sets it for the
+    # residual and the Jacobian (`set_updraft_sedimentation_rate!`).
+    updraft_sedimentation_quantities =
+        turbconv_model isa PrognosticEDMFX &&
+        microphysics_model isa
+        Union{NonEquilibriumMicrophysics1M, NonEquilibriumMicrophysics2M} ?
+        (; ᶜupdraft_sedimentation_rate = similar(Y.c, FT)) : (;)
     # The Smagorinsky-Lilly eddy viscosity is refreshed by the implicit stage
     # when its vertical tendency is implicit, so autodiff needs Dual-typed
     # copies of these fields in that case (and only in that case).
@@ -217,6 +224,7 @@ function implicit_precomputed_quantities(Y, atmos)
         implicit_1m_moments...,
         implicit_1m_tendency_quantities...,
         implicit_sfc_precip_quantities...,
+        updraft_sedimentation_quantities...,
         implicit_smagorinsky_quantities...,
     )
 end
@@ -827,17 +835,18 @@ function eddy_diffusivity_coefficient(C_E, norm_v_a, z_a, p)
 end
 
 """
-    set_implicit_precomputed_quantities_core!(Y, p, t, ᶜsgsʲs_snapshot = nothing)
+    set_implicit_precomputed_quantities_core!(
+        Y, p, t, refresh_microphysics = true, ᶜsgsʲs_snapshot = nothing,
+    )
 
-The subset of the implicit precomputed quantities that depends only on `Y`,
-not on the SGS covariances. Updates the velocity fields (`ᶜu`, `ᶠu³`, `ᶜK`)
-and the thermodynamic fields (`ᶜT`, `ᶜq_tot_nonneg`, `ᶜq_liq`, `ᶜq_ice`,
-`ᶜh_tot`, `ᶜp`), plus their EDMFX subdomain versions when the
-`turbconv_model` is `PrognosticEDMFX`. Refreshes the density-weighted
-microphysics sources and surface precipitation fluxes via
-`update_implicit_microphysics_cache!`. Unless `ᶜsgsʲs_snapshot` is `nothing`,
-copies the drafts `Y.c.sgsʲs` into it. When `p.atmos.diff_mode == Implicit()`,
-also refreshes the Smagorinsky-Lilly eddy viscosity and diffusivity.
+The subset of the implicit precomputed quantities that depends only on `Y`, not on the SGS
+covariances. Updates the velocity fields (`ᶜu`, `ᶠu³`, `ᶜK`) and the thermodynamic fields
+(`ᶜT`, `ᶜq_tot_nonneg`, `ᶜq_liq`, `ᶜq_ice`, `ᶜh_tot`, `ᶜp`), plus their EDMFX subdomain
+versions when the `turbconv_model` is `PrognosticEDMFX`. If `refresh_microphysics` is
+`true`, refreshes the density-weighted microphysics sources and surface precipitation fluxes
+via `update_implicit_microphysics_cache!`. Unless `ᶜsgsʲs_snapshot` is `nothing`, copies the
+drafts `Y.c.sgsʲs` into it. When `p.atmos.diff_mode == Implicit()`, also refreshes the
+Smagorinsky-Lilly eddy viscosity and diffusivity.
 
 The 1M implicit tendency `ᶜmp_tendency_implicit*` is NOT refreshed here: it
 depends on the SGS covariances, which `set_explicit_precomputed_quantities!`
@@ -857,6 +866,7 @@ NVTX.@annotate function set_implicit_precomputed_quantities_core!(
     Y,
     p,
     t,
+    refresh_microphysics = true,
     ᶜsgsʲs_snapshot = nothing,
 )
     (; turbconv_model, microphysics_model) = p.atmos
@@ -939,12 +949,14 @@ NVTX.@annotate function set_implicit_precomputed_quantities_core!(
                 (; ᶜT′T′, ᶜq′q′, ᶜcorr_Tq) = p.precomputed
                 # Displacement coefficients of the curvature-aware condensate,
                 # zero where it is not configured.
-                ᶜlin, ᶜcurv = if p.atmos.sgs_variance_curvature
+                has_curvature = hasproperty(p.precomputed, :ᶜdisp_S)
+                ᶜlin, ᶜcurv = if has_curvature
                     (p.precomputed.ᶜdisp_S.lin, p.precomputed.ᶜdisp_S.curv)
                 else
                     (zero(eltype(ᶜT)), zero(eltype(ᶜT)))
                 end
-                c_trunc = equilibrium_condensate_truncation(p)
+                c_trunc =
+                    equilibrium_condensate_truncation(p.params, Val(has_curvature))
                 @. ᶜsa_result = compute_sgs_saturation_adjustment(
                     thermo_params,
                     $(sgs_quad),
@@ -993,7 +1005,8 @@ NVTX.@annotate function set_implicit_precomputed_quantities_core!(
     # ᶜρ_de_tot_dt (0M) and the surface precipitation fluxes so they track
     # the Newton iterate. The surface flux fields have Dual-typed copies in
     # `implicit_precomputed_quantities`, so AD can write into them safely.
-    update_implicit_microphysics_cache!(Y, p, microphysics_model, turbconv_model)
+    refresh_microphysics &&
+        update_implicit_microphysics_cache!(Y, p, microphysics_model, turbconv_model)
 
     # With implicit vertical diffusion, the vertical Smagorinsky-Lilly tendency
     # is part of `implicit_tendency!`, so its eddy viscosity has to follow the
@@ -1016,7 +1029,8 @@ Update all implicit precomputed quantities for `Y` at time `t`. Calls
 `has_implicit_1m_microphysics(p)` — refreshes the SGS moments (because Newton
 moves `q_lcl + q_icl`, and `λ_lagrange` in `ᶜsgs_moments` follows that sum)
 and overwrites the implicit 1M condensation / sublimation tendency
-`ᶜmp_tendency_implicit*` at `Y`. The Newton inner loop (`cache_imp!`) calls
+`ᶜmp_tendency_implicit*` at `Y`. Also sets the updraft sedimentation rate
+(`set_updraft_sedimentation_rate!`). The Newton inner loop (`cache_imp!`) calls
 `set_implicit_precomputed_quantities_deferred!`, which leaves the 1M part to
 its readers.
 
@@ -1035,6 +1049,7 @@ NVTX.@annotate function set_implicit_precomputed_quantities!(Y, p, t)
     end
     p.scratch.sgs_moments_are_stale[] = false
     p.scratch.implicit_1m_tendency_is_stale[] = false
+    set_updraft_sedimentation_rate!(Y, p)
     return nothing
 end
 
@@ -1045,8 +1060,9 @@ Update the implicit precomputed quantities for `Y` at time `t` and defer the
 SGS moments and the implicit 1M tendency to their first reader. This is the
 `cache_imp!` hook of the implicit stage.
 
-Calls `set_implicit_precomputed_quantities_core!` and marks `ᶜsgs_moments` and
-`ᶜmp_tendency_implicit*` out of date (`p.scratch.sgs_moments_are_stale`,
+Calls `set_implicit_precomputed_quantities_core!`, sets the updraft
+sedimentation rate (`set_updraft_sedimentation_rate!`), and marks `ᶜsgs_moments`
+and `ᶜmp_tendency_implicit*` out of date (`p.scratch.sgs_moments_are_stale`,
 `p.scratch.implicit_1m_tendency_is_stale`). `implicit_tendency!` and
 `update_jacobian!`, the Newton residual and Jacobian, evaluate them at the same
 `Y` (`ensure_1m_tendencies!`).
@@ -1064,6 +1080,7 @@ NVTX.@annotate function set_implicit_precomputed_quantities_deferred!(Y, p, t)
         p.scratch.sgs_moments_are_stale[] = true
         p.scratch.implicit_1m_tendency_is_stale[] = true
     end
+    set_updraft_sedimentation_rate!(Y, p)
     return nothing
 end
 
@@ -1183,10 +1200,10 @@ NVTX.@annotate function set_explicit_precomputed_quantities!(Y, p, t)
     # Cache precipitation terminal velocities for grid mean and prognostic EDMF
     # updrafts, unless `set_implicit_precomputed_quantities_core!` already set them
     # at this state. Velocities that read the cloud or precipitation fraction are
-    # set here from the update above, so that they depend on `Y` alone.
-    if !state_dependent_precipitation_velocities(p.atmos) ||
-       sedimentation_reads_cloud_fraction(p.atmos, p.params) ||
-       sedimentation_reads_precip_fraction(p.atmos, p.params)
+    # set here from the update above, so that they depend on `Y` alone. Equilibrium
+    # schemes only zero the precipitation energy flux at the surface.
+    if !(p.atmos.microphysics_model isa NonEquilibriumMicrophysics) ||
+       explicit_cache_sets_precipitation_velocities(p.atmos, p.params)
         set_precipitation_velocities!(
             Y,
             p,
@@ -1268,7 +1285,9 @@ the slab-plus-atmosphere water budget closes. Every other part of `Y` is left
 unchanged.
 """
 function set_precomputed_quantities!(Y, p, t)
-    set_implicit_precomputed_quantities_core!(Y, p, t)
+    set_implicit_precomputed_quantities_core!(
+        Y, p, t, !explicit_cache_sets_precipitation_velocities(p.atmos, p.params),
+    )
     set_explicit_precomputed_quantities!(Y, p, t)
     if has_implicit_1m_microphysics(p)
         update_implicit_1m_tendency!(
@@ -1298,7 +1317,9 @@ A reader that follows with no implicit stage in between (such as
 `set_precomputed_quantities!`.
 """
 function set_precomputed_quantities_deferred!(Y, p, t)
-    set_implicit_precomputed_quantities_core!(Y, p, t)
+    set_implicit_precomputed_quantities_core!(
+        Y, p, t, !explicit_cache_sets_precipitation_velocities(p.atmos, p.params),
+    )
     set_explicit_precomputed_quantities!(Y, p, t)
     # `set_explicit_precomputed_quantities!` evaluated `ᶜsgs_moments`.
     p.scratch.sgs_moments_are_stale[] = false

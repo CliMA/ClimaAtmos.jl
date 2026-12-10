@@ -1177,24 +1177,29 @@ the microphysics.
     )
     thermo = (; ρ, T)
     processes = cmp.processes
-    return ifelse(
-        phase isa TD.Liquid,
-        CMNe.τ_vap_to_q_lcl(
-            processes.cloud_liquid_formation,
-            cmp,
-            thermo_params,
-            micro,
-            thermo,
-        ),
-        CMNe.τ_vap_to_q_icl(
-            processes.cloud_ice_formation,
-            cmp,
-            thermo_params,
-            micro,
-            thermo,
-        ),
-    )
+    args = (cmp, thermo_params, micro, thermo)
+    return phase isa TD.Liquid ?
+           CMNe.τ_vap_to_q_lcl(processes.cloud_liquid_formation, args...) :
+           CMNe.τ_vap_to_q_icl(processes.cloud_ice_formation, args...)
 end
+
+# The relaxation time of the blend weight of `phase`. It is the constant timescale `τ_phase`
+# or the relaxation time of the 1M process of `phase`. The branch skips the process when the
+# constant timescales are used.
+@inline cloud_species_blend_time(
+    constant_timescales,
+    τ_phase,
+    cmp,
+    thermo_params,
+    T,
+    ρ,
+    q_tot,
+    q_liq,
+    q_ice,
+    phase,
+) =
+    constant_timescales ? τ_phase :
+    cloud_species_relaxation_time(cmp, thermo_params, T, ρ, q_tot, q_liq, q_ice, phase)
 
 """
     equilibrium_condensate_sensitivities(
@@ -1314,13 +1319,13 @@ end
 # the process; pick whichever 1M mp carries the active formation. With
 # `sgs_cloud_species_constant_timescales > 0`, the constant timescales of the
 # phases replace the relaxation times of the processes.
-cloud_species_blend_params(p) = (;
-    thermo_params = CAP.thermodynamics_params(p.params),
-    cmp = CAP.cloud_formation_1m_params(p.params),
-    c_d = tke_dissipation_coefficient(CAP.turbconv_params(p.params)),
-    constant_timescales = CAP.sgs_cloud_species_constant_timescales(p.params) > 0,
-    τ_liquid = CAP.condensation_evaporation_timescale(p.params),
-    τ_ice = CAP.sublimation_deposition_timescale(p.params),
+@inline cloud_species_blend_params(params) = (;
+    thermo_params = CAP.thermodynamics_params(params),
+    cmp = CAP.cloud_formation_1m_params(params),
+    c_d = tke_dissipation_coefficient(CAP.turbconv_params(params)),
+    constant_timescales = CAP.sgs_cloud_species_constant_timescales(params) > 0,
+    τ_liquid = CAP.condensation_evaporation_timescale(params),
+    τ_ice = CAP.sublimation_deposition_timescale(params),
 )
 
 """
@@ -1402,19 +1407,17 @@ twice.
                 ᶜl_mix,
                 ᶜtke,
                 c_d,
-                ifelse(
+                cloud_species_blend_time(
                     constant_timescales,
                     τ_phase,
-                    cloud_species_relaxation_time(
-                        cmp,
-                        thermo_params,
-                        ᶜT,
-                        ᶜρ_air,
-                        ᶜq_tot,
-                        ᶜq_liq,
-                        ᶜq_ice,
-                        phase,
-                    ),
+                    cmp,
+                    thermo_params,
+                    ᶜT,
+                    ᶜρ_air,
+                    ᶜq_tot,
+                    ᶜq_liq,
+                    ᶜq_ice,
+                    phase,
                 ),
             ),
         )),
@@ -1436,10 +1439,12 @@ twice.
         fused ? Base.materialize(ᶜsensitivities_lazy) : ᶜsensitivities_lazy
     ᶜc_qt = materialize_into!(ᶜc_qt_out, (@. lazy(first(ᶜsensitivities))))
     ᶜc_sl = materialize_into!(ᶜc_sl_out, (@. lazy(last(ᶜsensitivities))))
-    @. ᶜρχₜ -= ᶜdiffdivᵥ(
-        -((1 - ᶠinterp(ᶜλ)) * ᶠw * ᶠgradᵥ(ᶜq_μ)) +
-        ᶠinterp(ᶜλ) * (ᶠinterp(ᶜc_qt) * ᶠF_qt + ᶠinterp(ᶜc_sl) * ᶠF_sl),
-    )
+    ᶠλ_lazy = @. lazy(ᶠinterp(ᶜλ))
+    ᶠλ = fused ? Base.materialize(ᶠλ_lazy) : ᶠλ_lazy
+    ᶠF_eq_lazy =
+        @. lazy(ᶠλ * (ᶠinterp(ᶜc_qt) * ᶠF_qt + ᶠinterp(ᶜc_sl) * ᶠF_sl))
+    ᶠF_eq = fused ? Base.materialize(ᶠF_eq_lazy) : ᶠF_eq_lazy
+    @. ᶜρχₜ -= ᶜdiffdivᵥ(-((1 - ᶠλ) * ᶠw * ᶠgradᵥ(ᶜq_μ)) + ᶠF_eq)
     return nothing
 end
 
@@ -1631,7 +1636,7 @@ function add_blended_cloud_species_diffusionᵥ!(
     (; microphysics_model) = p.atmos
     (; ᶜT, ᶜq_liq, ᶜq_ice, ᶜl_mix, ᶜp, ᶜsgs_moments) = p.precomputed
     thermo_params = CAP.thermodynamics_params(p.params)
-    blend_params = cloud_species_blend_params(p)
+    blend_params = cloud_species_blend_params(p.params)
     cloud_names = unrolled_filter(
         ((χ_name, ρχ_name),) ->
             !isnothing(cloud_species_phase(χ_name)) &&

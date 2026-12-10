@@ -34,9 +34,10 @@ end
 Allocate the cache fields that hold the DSSed Laplacians (`∇²`) used by the
 hyperdiffusion tendencies.
 
-Returns an empty `NamedTuple` when `atmos.hyperdiff` is `nothing`. Otherwise, allocates one
-field per Laplacian. When the space requires DSS, also allocates one DSS buffer for all of
-them (`hyperdiffusion_ghost_buffer`), so that their halo exchange sends one message per
+Returns an empty `NamedTuple` when `atmos.hyperdiff` is `nothing` or `Y` is on a column
+space, where the hyperdiffusion tendencies vanish. Otherwise, allocates one field per
+Laplacian. When the space requires DSS, also allocates one DSS buffer for all of them
+(`hyperdiffusion_ghost_buffer`), so that their halo exchange sends one message per
 neighboring process.
 
 The `NamedTuple` `ᶜ∇²` groups the fields, so that one slab loop fills them and the DSS runs
@@ -59,6 +60,7 @@ is not DSSed. It holds the updraft total-water tendencies `ᶜq_tot_hyperdiffʲs
 function hyperdiffusion_cache(Y, atmos)
     (; hyperdiff, turbconv_model) = atmos
     isnothing(hyperdiff) && return (;)  # No hyperdiffiusion
+    iscolumn(axes(Y.c)) && return (;)
     hyperdiffusion_cache(Y, hyperdiff, turbconv_model)
 end
 
