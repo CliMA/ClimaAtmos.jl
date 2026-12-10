@@ -153,6 +153,9 @@ aerosol_radiation:
 aerosol_radiation_nd:
   help: "Diagnose liquid cloud droplet number concentration from prescribed submicron aerosols in radiation [`false` (default), `true`]"
   value: false
+rrtmgp_dust_ssa_550_min:
+  help: "Minimum dust single-scattering albedo at 550 nm enforced by uniformly scaling dust co-albedo (1 - SSA) across SW bands for bins below threshold; 0.0 keeps default RRTMGP MERRA-2 LUT [`0.0` (default)]"
+  value: 0.0
 config:
   help: "Spatial configuration [`sphere` (default), `column`, `box`, `plane`]"
   value: "sphere"
