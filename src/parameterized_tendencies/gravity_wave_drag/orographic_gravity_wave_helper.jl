@@ -199,7 +199,7 @@ function calc_velocity_potential(
     min_scale_lon = dlon_rad .* cosd.(lat)  # At least one longitude grid spacing (latitude-dependent)
     # Use the larger of the two to ensure proper smoothing in both directions
     min_scale_combined = max.(min_scale_lat, min_scale_lon)
-    scale = max.(scale, min_scale_combined)
+    scale .= max.(scale, min_scale_combined)
 
     # Compute window sizes for spatial running mean using Blackman kernel
     ilat_range = Int.(round.(scale ./ dlat_rad))
