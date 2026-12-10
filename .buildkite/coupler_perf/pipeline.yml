@@ -1,5 +1,6 @@
 # Temporary pipeline (not for merging): simplifies the minimal example of the ptxas restore race with
-# perf/mwe_reduce3.jl on a P100, and runs the simplified example on the P100 and on a V100. The jobs
+# perf/mwe_reduce4.jl on a P100 (each candidate runs its own cap sweep in a separate process), and
+# runs the simplified example on the P100 and on a V100. The jobs
 # use the CUDA-only environment perf/mwe_env. The pipeline is uploaded on clima, so each central job
 # sets its depot from the central build path, which the central jobs share.
 agents:
@@ -21,10 +22,10 @@ steps:
       - 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
       - "julia --project=perf/mwe_env -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'"
       - nvidia-smi -L
-      - 'julia -t 8 --color=no --project=perf/mwe_env perf/mwe_reduce3.jl || echo "the reducer failed"'
-      - 'echo "--- the simplified example"; julia --color=no --project=perf/mwe_env mwe_reduce3/reduced.jl || echo "the simplified example failed"'
-      - tar cJf mwe_reduce3.tar.xz mwe_reduce3
-    artifact_paths: "mwe_reduce3/reduced.jl;mwe_reduce3.tar.xz"
+      - 'julia -t 8 --color=no --project=perf/mwe_env perf/mwe_reduce4.jl || echo "the reducer failed"'
+      - 'echo "--- the simplified example"; julia --color=no --project=perf/mwe_env mwe_reduce4/reduced.jl || echo "the simplified example failed"'
+      - tar cJf mwe_reduce4.tar.xz mwe_reduce4
+    artifact_paths: "mwe_reduce4/reduced.jl;mwe_reduce4.tar.xz"
     agents:
       slurm_mem: 48GB
       slurm_cpus_per_task: 8
@@ -37,8 +38,8 @@ steps:
       - 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
       - "julia --project=perf/mwe_env -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'"
       - nvidia-smi -L
-      - buildkite-agent artifact download mwe_reduce3/reduced.jl .
-      - 'echo "--- the simplified example"; julia --color=no --project=perf/mwe_env mwe_reduce3/reduced.jl || echo "the simplified example failed"'
+      - buildkite-agent artifact download mwe_reduce4/reduced.jl .
+      - 'echo "--- the simplified example"; julia --color=no --project=perf/mwe_env mwe_reduce4/reduced.jl || echo "the simplified example failed"'
     agents:
       slurm_mem: 48GB
       slurm_cpus_per_task: 8
