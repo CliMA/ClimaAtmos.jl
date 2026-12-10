@@ -221,6 +221,13 @@ function ClimaAtmosParameters(
         microphysics_model isa NonEquilibriumMicrophysics2MP3 ||
             (microphysics_2mp3_params = nothing)
     end
+    e_is_slope, e_is_T_ref, e_is_min = _cold_ice_snow_accretion_params(toml_dict)
+    microphysics_1m_params = _override_cold_ice_snow_accretion(
+        microphysics_1m_params,
+        e_is_slope,
+        e_is_T_ref,
+        e_is_min,
+    )
     MP0M = typeof(microphysics_0m_params)
     MP1M = typeof(microphysics_1m_params)
     MP1MI = typeof(microphysics_1m_implicit_params)
@@ -489,6 +496,171 @@ microphys_1m_parameters(
     CM.Parameters.Microphysics1MParams(toml_dict; options_kwargs...)
 
 """
+<<<<<<< HEAD
+=======
+    _cold_ice_snow_accretion_params(toml_dict)
+
+Read and validate the provisional TOML parameters controlling temperature-gated
+ice-snow collection efficiency (`ColdIceSnowAccretion`):
+`cloud_ice_snow_collision_efficiency_temp_slope` (`0` = default OFF),
+`cloud_ice_snow_collision_efficiency_temp_ref` (`273.15 K`), and
+`cloud_ice_snow_collision_efficiency_min` (`0`). Reads all present keys
+unconditionally so `strict_params = true` marks them used even when `slope == 0`.
+"""
+function _cold_ice_snow_accretion_params(toml_dict::CP.ParamDict)
+    FT = CP.float_type(toml_dict)
+    defaults = (
+        cloud_ice_snow_collision_efficiency_temp_slope = FT(0),
+        cloud_ice_snow_collision_efficiency_temp_ref = FT(273.15),
+        cloud_ice_snow_collision_efficiency_min = FT(0),
+    )
+    present = filter(collect(keys(defaults))) do name
+        haskey(toml_dict.data, string(name))
+    end
+    loaded =
+        isempty(present) ? (;) :
+        CP.get_parameter_values(toml_dict, String.(present), "ClimaAtmos")
+    p = merge(defaults, loaded)
+    slope = FT(p.cloud_ice_snow_collision_efficiency_temp_slope)
+    T_ref = FT(p.cloud_ice_snow_collision_efficiency_temp_ref)
+    e_min = FT(p.cloud_ice_snow_collision_efficiency_min)
+    (isfinite(slope) && slope >= zero(FT)) || throw(
+        ArgumentError(
+            "cloud_ice_snow_collision_efficiency_temp_slope must be finite " *
+            "and non-negative; got $slope",
+        ),
+    )
+    (isfinite(T_ref) && T_ref > zero(FT)) || throw(
+        ArgumentError(
+            "cloud_ice_snow_collision_efficiency_temp_ref must be finite " *
+            "and positive; got $T_ref",
+        ),
+    )
+    (isfinite(e_min) && e_min >= zero(FT)) || throw(
+        ArgumentError(
+            "cloud_ice_snow_collision_efficiency_min must be finite and " *
+            "non-negative; got $e_min",
+        ),
+    )
+    return slope, T_ref, e_min
+end
+
+"""
+    _override_cold_ice_snow_accretion(mp, slope, T_ref, e_min)
+
+Swap `mp.processes.cloud_ice_snow_accretion` from `CMP.CloudIceSnowAccretion()`
+to `ColdIceSnowAccretion()` with `(; e, T_ref, slope, e_min)` stored in
+`mp.process_params.cloud_ice_snow_accretion`. Returns `mp` unchanged (`===`)
+when `mp === nothing`, `slope == 0`, or `cloud_ice_snow_accretion` is not
+`CMP.CloudIceSnowAccretion`.
+"""
+function _override_cold_ice_snow_accretion(mp, slope, T_ref, e_min)
+    (
+        isnothing(mp) ||
+        !(
+            mp.processes.cloud_ice_snow_accretion isa
+            CM.Parameters.CloudIceSnowAccretion
+        )
+    ) && return mp
+    e_0 = mp.process_params.cloud_ice_snow_accretion.e
+    FT = typeof(e_0)
+    (isfinite(e_0) && e_0 >= zero(FT)) || throw(
+        ArgumentError(
+            "cloud_ice_snow_collision_efficiency must be finite and " *
+            "non-negative; got $e_0",
+        ),
+    )
+    FT(e_min) <= e_0 || throw(
+        ArgumentError(
+            "cloud_ice_snow_collision_efficiency_min ($e_min) must not " *
+            "exceed cloud_ice_snow_collision_efficiency ($e_0)",
+        ),
+    )
+    slope == zero(slope) && return mp
+    procs = mp.processes
+    procs_T = CM.Parameters.Microphysics1MOptions(;
+        procs.cloud_liquid_formation,
+        procs.cloud_ice_formation,
+        procs.cloud_ice_melt,
+        procs.cloud_liquid_freezing,
+        procs.rain_autoconversion,
+        procs.snow_autoconversion,
+        procs.rain_condensation_evaporation,
+        procs.snow_deposition_sublimation,
+        procs.snow_melt,
+        procs.cloud_liquid_rain_accretion,
+        procs.cloud_liquid_snow_accretion,
+        procs.cloud_ice_rain_accretion,
+        cloud_ice_snow_accretion = ColdIceSnowAccretion(),
+        procs.rain_snow_accretion,
+        procs.vapor_relaxation,
+    )
+    pp_T = (;
+        mp.process_params...,
+        cloud_ice_snow_accretion = (;
+            e = e_0,
+            T_ref = FT(T_ref),
+            slope = FT(slope),
+            e_min = FT(e_min),
+        ),
+    )
+    return CM.Parameters.Microphysics1MParams(;
+        processes = procs_T,
+        process_params = pp_T,
+        mp.cloud,
+        mp.precip,
+        mp.air_properties,
+        mp.terminal_velocity,
+        mp.max_latent_heating_rate,
+        mp.temperature_rain_collision_snow,
+    )
+end
+
+"""
+    _override_updraft_ice_number_max(mp, N_max_up)
+
+Return `mp` with `TemperatureDependentIceNumber`'s `N_max` set to `N_max_up`.
+Returns `mp` unchanged (`===`) when `mp === nothing`, `N_max_up == 0`,
+`FT(N_max_up) == fit.N_max`, or `cloud_ice_formation` is not
+`TemperatureDependentIceNumber`.
+"""
+function _override_updraft_ice_number_max(mp, N_max_up)
+    (
+        isnothing(mp) ||
+        N_max_up == zero(N_max_up) ||
+        !(
+            mp.processes.cloud_ice_formation isa
+            CM.Parameters.TemperatureDependentIceNumber
+        )
+    ) && return mp
+    fit = mp.process_params.cloud_ice_formation
+    FT = typeof(fit.N_max)
+    N_max_ft = FT(N_max_up)
+    N_max_ft == fit.N_max && return mp
+    fit_up = CM.Parameters.IceNumberTemperatureFit(;
+        fit.N_ref,
+        fit.a,
+        fit.b,
+        N_max = N_max_ft,
+        fit.T_freeze,
+        fit.T_dep_max,
+        fit.T_vap_nuc,
+    )
+    pp_up = (; mp.process_params..., cloud_ice_formation = fit_up)
+    return CM.Parameters.Microphysics1MParams(;
+        mp.processes,
+        process_params = pp_up,
+        mp.cloud,
+        mp.precip,
+        mp.air_properties,
+        mp.terminal_velocity,
+        mp.max_latent_heating_rate,
+        mp.temperature_rain_collision_snow,
+    )
+end
+
+"""
+>>>>>>> 894652b5b (Add temperature-gated ColdIceSnowAccretion E_is(T) for 1M microphysics)
     microphys_2m_parameters(FT)
     microphys_2m_parameters(toml_dict)
 
