@@ -458,6 +458,20 @@ end
     @test CA.strain_rate_inner(S, Sₕ) ≈
           CA.strain_rate_inner(Sₕ, Sₕ) + (a * ∂ₓw + b * ∂ᵧw) / 2
     @test CA.strain_rate_inner(Sₕ, Sₕ) ≈ norm_sqr(Sₕ)
+
+    # The horizontal and vertical Smagorinsky norms partition |S|², and the
+    # vertical norm of a pure vertical shear is the shear itself
+    (; cent_space) = get_cartesian_spaces(; FT)
+    function norm_of(S, axis)
+        S_norm = Fields.Field(FT, cent_space)
+        S_norm .= CA.strain_rate_norm(fill(S, cent_space), axis)
+        return Array(parent(S_norm))[1]
+    end
+    @test norm_of(S, Geometry.UVAxis())^2 + norm_of(S, Geometry.WAxis())^2 ≈
+          norm_of(S, Geometry.UVWAxis())^2
+    S_shear = sym(Geometry.outer(UVW(0, 0, 1), UVW(a, b, 0)))
+    @test norm_of(S_shear, Geometry.WAxis()) ≈ hypot(a, b)
+    @test norm_of(S_shear, Geometry.UVAxis()) == 0
 end
 
 @testset "face shear production equals the momentum flux work" begin

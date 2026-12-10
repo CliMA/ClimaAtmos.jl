@@ -10,10 +10,10 @@ import ClimaCore: Geometry
 
 Return a lazy broadcast of the Lilly stratification correction factor
 `fb = (1 - Ri/Pr_t)^(1/4)` for `0 < Ri < Pr_t`, and `fb = 1` for `Ri ≤ 0`, where
-`Ri = N²/|S|²` is the local gradient Richardson number [-].
+`Ri = N²/|S|²` is the Richardson number of the resolved strain [-], following Lilly (1962).
 
 The buoyancy frequency `N²` is computed from the virtual potential temperature, and `|S|`
-is the vertical (`WAxis`) strain rate norm. The vertical gradient of `θ_v` is materialized
+is the full strain rate norm `√(2 S:S)`. The vertical gradient of `θ_v` is materialized
 into `p.scratch.ᶜtemp_scalar`, so the returned broadcast must be consumed before that
 scratch field is reused.
 
@@ -46,7 +46,7 @@ function lilly_stratification_correction(Y, p, ᶜS)
     )
     ᶜ∇ᵥθ = @. ᶜtemp_scalar = Geometry.WVector(ᶜgradᵥ(ᶠinterp(ᶜθ_v))).components.data.:1
     ᶜN² = @. lazy(grav / ᶜθ_v * ᶜ∇ᵥθ)
-    ᶜS_norm = strain_rate_norm(ᶜS, Geometry.WAxis())
+    ᶜS_norm = strain_rate_norm(ᶜS)
 
     ᶜRi = @. lazy(ᶜN² / (ᶜS_norm^2 + eps(FT)))  # Ri = N² / |S|²
     ᶜfb = @. lazy(ifelse(ᶜRi ≤ 0, FT(1), sqrt(sqrt(max(0, 1 - ᶜRi / Pr_t)))))
@@ -198,7 +198,9 @@ end
 Add the vertical Smagorinsky-Lilly subgrid-scale flux divergences to `Yₜ` in place;
 return `nothing`.
 
-Momentum receives `-∇ᵥ·(ρ τ)/ρ` with the SGS momentum flux tensor `τ = -2 νₜ_v S`. Total
+Momentum receives `-∇ᵥ·(ρ τ)/ρ` with the SGS momentum flux tensor `τ = -2 νₜ_v S`, with
+zero flux through the top and bottom faces (surface momentum fluxes are separate
+tendencies). Total
 energy receives the divergence of the enthalpy flux
 `-ρ D_v [c_p ∇ᵥT + ∇ᵥΦ + (h_v + Φ) ∇ᵥq_tot + (h_l - h_v) ∇ᵥq_liq + (h_i - h_v) ∇ᵥq_ice]`,
 where `c_p` is the heat capacity of the diffusing mixture
@@ -238,8 +240,10 @@ function vertical_smagorinsky_lilly_tendency!(Yₜ, Y, p, t, model::SmagorinskyL
     ᶠρD = @. lazy(ᶠρ * ᶠD_smag)
 
     # Apply to tendencies
-    ## Horizontal momentum tendency
-    @. Yₜ.c.uₕ -= C12(ᶜdivᵥ(ᶠρ * ᶠτ_smag) / ᶜρ)
+    ## Horizontal momentum tendency, with zero flux through the top and bottom faces
+    τ₀ = Operators.SetValue(Geometry.outer(UVW(0, 0, 0), UVW(0, 0, 0)))
+    ᶜdivᵥ_τ = Operators.DivergenceF2C(bottom = τ₀, top = τ₀)
+    @. Yₜ.c.uₕ -= C12(ᶜdivᵥ_τ(ᶠρ * ᶠτ_smag) / ᶜρ)
     ## Vertical momentum tendency
     @. Yₜ.f.u₃ -= C3(ᶠdiffdivᵥ_u₃(ᶜρ * ᶜτ_smag) / ᶠρ)
 

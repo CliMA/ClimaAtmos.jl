@@ -450,20 +450,28 @@ end
 
 Return a lazy representation of the strain rate norm `|S| = √(2 S:S)` [1/s].
 
-The tensor `S` is first projected onto `axis`, so that
+  - `axis = Geometry.UVWAxis()` gives the full norm,
+  - `axis = Geometry.UVAxis()` gives the horizontal norm, from `S₁₁`, `S₁₂`, and
+    `S₂₂`, and
+  - `axis = Geometry.WAxis()` gives the vertical norm
+    `√(2 (S₃₃² + 2 S₁₃² + 2 S₂₃²))`, from every component with a vertical index,
+    which includes the vertical shear of the horizontal wind.
 
-  - `axis = Geometry.UVAxis()` gives the horizontal strain rate norm, and
-  - `axis = Geometry.WAxis()` gives the vertical strain rate norm.
+The horizontal and vertical norms partition the full one: `|S|² = |S|_UV² + |S|_W²`.
 
 # Arguments
 
   - `S`: Strain-rate tensor field [1/s].
-  - `axis = Geometry.UVWAxis()`: Axis to project onto before taking the norm.
+  - `axis = Geometry.UVWAxis()`: `UVWAxis`, `UVAxis`, or `WAxis`.
 """
 function strain_rate_norm(S, axis = Geometry.UVWAxis())
     S_proj = @. lazy(Geometry.project((axis,), S, (axis,)))
     S_norm = @. lazy(sqrt(2 * norm_sqr(S_proj)))
     return S_norm
+end
+function strain_rate_norm(S, axis::Geometry.WAxis)
+    S₃₃ = @. lazy(Geometry.project((axis,), S, (axis,)))
+    return @. lazy(sqrt(2 * (norm_sqr(S₃₃) + vertical_shear_norm_sqr(S))))
 end
 
 """
