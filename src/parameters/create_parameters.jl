@@ -418,6 +418,14 @@ A `NamedTuple` with:
     for `aerosol_N_cloud_liquid_droplets` (default `9.0e7`).
   - `aerosol_nd_mass_exponent`: Power-law exponent `β_N` [-] on ambient
     submicron CCN mass in `aerosol_N_cloud_liquid_droplets` (default `0.41`).
+  - `cloud_ice_sed_number_cold_ratio`: Cold-TTL asymptotic ratio
+    `r_cold = N_{0,cold} / N_{0,base}` [-] in `cloud_ice_sed_number_ratio` for
+    environment/grid-scale 1M `Chen2022` cloud-ice sedimentation (default `1`,
+    disabled; must lie in `[0.01, 1]`). Never applied to EDMF updrafts.
+  - `cloud_ice_sed_number_temp_mid`, `cloud_ice_sed_number_temp_width`:
+    Midpoint temperature `T_c` [K] (default `208`) and logistic transition width
+    `ΔT` [K] (default `4`) for `cloud_ice_sed_number_ratio` (both finite and
+    positive).
   - `activation`: `CloudMicrophysics` aerosol-activation parameters.
 """
 cloud_parameters(::Type{FT}) where {FT <: AbstractFloat} =
@@ -436,6 +444,43 @@ function cloud_parameters(toml_dict::CP.ParamDict)
         isempty(nd_present) ? (;) :
         CP.get_parameter_values(toml_dict, String.(nd_present), "ClimaAtmos")
     nd_params = merge(nd_defaults, nd_overrides)
+
+    # Read all present cold-TTL ice sedimentation number keys unconditionally so
+    # `strict_params = true` marks them used even when disabled (`r_cold = 1`).
+    sed_defaults = (
+        cloud_ice_sed_number_cold_ratio = FT(1),
+        cloud_ice_sed_number_temp_mid = FT(208),
+        cloud_ice_sed_number_temp_width = FT(4),
+    )
+    sed_present = filter(collect(keys(sed_defaults))) do name
+        haskey(toml_dict.data, string(name))
+    end
+    sed_overrides =
+        isempty(sed_present) ? (;) :
+        CP.get_parameter_values(toml_dict, String.(sed_present), "ClimaAtmos")
+    sed_params = merge(sed_defaults, sed_overrides)
+    r_cold = FT(sed_params.cloud_ice_sed_number_cold_ratio)
+    T_c = FT(sed_params.cloud_ice_sed_number_temp_mid)
+    ΔT = FT(sed_params.cloud_ice_sed_number_temp_width)
+    (isfinite(r_cold) && FT(0.01) <= r_cold <= one(FT)) || throw(
+        ArgumentError(
+            "cloud_ice_sed_number_cold_ratio must be finite and in [0.01, 1]; " *
+            "got $r_cold",
+        ),
+    )
+    (isfinite(T_c) && T_c > zero(FT)) || throw(
+        ArgumentError(
+            "cloud_ice_sed_number_temp_mid must be finite and positive; " *
+            "got $T_c",
+        ),
+    )
+    (isfinite(ΔT) && ΔT > zero(FT)) || throw(
+        ArgumentError(
+            "cloud_ice_sed_number_temp_width must be finite and positive; " *
+            "got $ΔT",
+        ),
+    )
+
     return (;
         liquid = CM.Parameters.CloudLiquid(toml_dict),
         ice = CM.Parameters.CloudIce(toml_dict),
@@ -448,6 +493,9 @@ function cloud_parameters(toml_dict::CP.ParamDict)
         ).prescribed_cloud_droplet_number_concentration,
         nd_params.aerosol_nd_reference_number,
         nd_params.aerosol_nd_mass_exponent,
+        cloud_ice_sed_number_cold_ratio = r_cold,
+        cloud_ice_sed_number_temp_mid = T_c,
+        cloud_ice_sed_number_temp_width = ΔT,
         activation = CM.Parameters.AerosolActivationParameters(toml_dict),
     )
 end

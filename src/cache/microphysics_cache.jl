@@ -213,6 +213,9 @@ function set_precipitation_velocities!(
     ᶜρwₕhₜ = p.scratch.ᶜtemp_scalar
     @. ᶜρwₕhₜ = 0
 
+    r_cold = cmc.cloud_ice_sed_number_cold_ratio
+    T_c = cmc.cloud_ice_sed_number_temp_mid
+    ΔT_sed = cmc.cloud_ice_sed_number_temp_width
     terminal_velocity_function(name, ρ, q) = terminal_velocity(
         microphysics_model,
         velocity_mode(atmos, name),
@@ -222,6 +225,20 @@ function set_precipitation_velocities!(
         vcmp,
         ρ,
         q,
+    )
+    env_tv_function(name, ρ, q, T) = env_terminal_velocity(
+        microphysics_model,
+        velocity_mode(atmos, name),
+        name,
+        params,
+        vcmc,
+        vcmp,
+        ρ,
+        q,
+        T,
+        r_cold,
+        T_c,
+        ΔT_sed,
     )
     (; β_p, a_floor, shaft_placement) = precip_shaft_options(atmos, params)
     shaft_terminal_velocity_function(name, ρ, q, a_p) =
@@ -243,10 +260,11 @@ function set_precipitation_velocities!(
         ᶜρχ = MatrixFields.get_field(Y.c, get_ρχ_name(χ_name))
         ᶜw = MatrixFields.get_field(p.precomputed, w_name)
         if use_incloud && is_cloud_condensate(χ_name)
-            @. ᶜw = terminal_velocity_function(
+            @. ᶜw = env_tv_function(
                 χ_name,
                 ᶜρ,
                 incloud_specific_humidity(ᶜρχ / ᶜρ, ᶜcloud_fraction, cf_floor),
+                ᶜT,
             )
         elseif shaft_placement && on_precip_shaft(χ_name)
             (; ᶜprecip_frac) = p.precomputed
@@ -254,7 +272,7 @@ function set_precipitation_velocities!(
                 χ_name, ᶜρ, ᶜρχ / ᶜρ, ᶜprecip_frac,
             )
         else
-            @. ᶜw = terminal_velocity_function(χ_name, ᶜρ, max(zero(ᶜρ), ᶜρχ / ᶜρ))
+            @. ᶜw = env_tv_function(χ_name, ᶜρ, max(zero(ᶜρ), ᶜρχ / ᶜρ), ᶜT)
         end
 
         # The energy flux carries the same clamped mass as the sedimentation
@@ -302,6 +320,9 @@ function set_precipitation_velocities!(
     end
     draft_indices = StaticOneTo(n_mass_flux_subdomains(turbconv_model))
 
+    r_cold = cmc.cloud_ice_sed_number_cold_ratio
+    T_c = cmc.cloud_ice_sed_number_temp_mid
+    ΔT_sed = cmc.cloud_ice_sed_number_temp_width
     terminal_velocity_function(name, ρ, q) = terminal_velocity(
         microphysics_model,
         velocity_mode(water, name),
@@ -311,6 +332,22 @@ function set_precipitation_velocities!(
         vcmp,
         ρ,
         q,
+    )
+    # Environment-only wrapper (convective updraft `ᶜwʲ` stays on the unmodified
+    # `terminal_velocity_function` for consistency with updraft `N_i`).
+    env_tv_function(name, ρ, q, T) = env_terminal_velocity(
+        microphysics_model,
+        velocity_mode(water, name),
+        name,
+        params,
+        vcmc,
+        vcmp,
+        ρ,
+        q,
+        T,
+        r_cold,
+        T_c,
+        ΔT_sed,
     )
     (; β_p, a_floor, shaft_placement) =
         precip_shaft_options(p.atmos, params)
@@ -368,10 +405,11 @@ function set_precipitation_velocities!(
             ᶜρχ = @. ᶜρa⁰χ⁰
             if use_incloud && is_cloud_condensate(χ_name)
                 @. ᶜw =
-                    ᶜρa⁰χ⁰ * terminal_velocity_function(
+                    ᶜρa⁰χ⁰ * env_tv_function(
                         χ_name,
                         ᶜρ⁰,
                         incloud_specific_humidity(ᶜχ⁰, ᶜcloud_fraction⁰, cf_floor),
+                        ᶜT⁰,
                     )
             elseif shaft_placement && on_precip_shaft(χ_name)
                 @. ᶜw =
@@ -380,7 +418,7 @@ function set_precipitation_velocities!(
             else
                 @. ᶜw =
                     ᶜρa⁰χ⁰ *
-                    terminal_velocity_function(χ_name, ᶜρ⁰, max(zero(Yc.ρ), ᶜχ⁰))
+                    env_tv_function(χ_name, ᶜρ⁰, max(zero(Yc.ρ), ᶜχ⁰), ᶜT⁰)
             end
             ᶜimplied_env_mass_flux = @. zero(Yc.ρ)
 

@@ -147,6 +147,83 @@ terminal_velocity(
         CMNe.terminal_velocity(cmc.ice, cmc.Ch2022.small_ice, ρ, q)
     end
 
+"""
+    cloud_ice_sed_number_ratio(T, r_cold, T_c, ΔT)
+
+Return the dimensionless cold-TTL environment cloud-ice sedimentation number
+ratio `N_{0,sed}(T) / N_{0,base}` in `[r_cold, 1]`:
+
+    g_cold(T) = 1 / (1 + exp(clamp((T - T_c) / max(ΔT, eps(FT)), -20, 20))),
+    ratio(T)  = 1 - (1 - r_cold) * g_cold(T).
+
+Returns `1` when `r_cold == 1` (default-off).
+"""
+@inline function cloud_ice_sed_number_ratio(
+    T::FT,
+    r_cold::FT,
+    T_c::FT,
+    ΔT::FT,
+) where {FT}
+    one_FT = one(FT)
+    x = clamp((T - T_c) / max(ΔT, eps(FT)), FT(-20), FT(20))
+    g_cold = one_FT / (one_FT + exp(x))
+    return one_FT - (one_FT - r_cold) * g_cold
+end
+
+"""
+    env_terminal_velocity(mm, mode, name, params, cmc, cmp, ρ, q, T, r_cold, T_c, ΔT)
+
+Environment/grid-scale sedimentation velocity wrapper. For 1M `Chen2022` cloud
+ice (`q_icl`) when `r_cold < 1`, scales `q` by
+`1 / cloud_ice_sed_number_ratio(T, r_cold, T_c, ΔT)` (algebraically equivalent
+to replacing fixed `N_0` by `N_{0,sed}(T)` in `CMNe.terminal_velocity`), while
+retaining the unscaled `q > ϵ_numerics(FT)` gate so sub-epsilon noise never
+produces a nonzero fall speed. All other species/modes (and `r_cold == 1`) call
+the unmodified 8-argument `terminal_velocity` verbatim (0-ULP).
+"""
+@inline env_terminal_velocity(
+    mm,
+    mode,
+    name,
+    params,
+    cmc,
+    cmp,
+    ρ,
+    q,
+    T,
+    r_cold,
+    T_c,
+    ΔT,
+) = terminal_velocity(mm, mode, name, params, cmc, cmp, ρ, q)
+
+@inline function env_terminal_velocity(
+    ::NonEquilibriumMicrophysics1M,
+    ::Chen2022TerminalVelocity,
+    ::MatrixFields.FieldName{(:q_icl,)},
+    params,
+    cmc,
+    cmp,
+    ρ::FT,
+    q::FT,
+    T::FT,
+    r_cold::FT,
+    T_c::FT,
+    ΔT::FT,
+) where {FT}
+    cmc_u = _unwrapped(cmc)
+    if r_cold == one(FT)
+        return CMNe.terminal_velocity(cmc_u.ice, cmc_u.Ch2022.small_ice, ρ, q)
+    end
+    scale = one(FT) / cloud_ice_sed_number_ratio(T, r_cold, T_c, ΔT)
+    above_eps = q > CM.Utilities.ϵ_numerics(FT)
+    q_eff = ifelse(above_eps, q * scale, zero(FT))
+    return ifelse(
+        above_eps,
+        CMNe.terminal_velocity(cmc_u.ice, cmc_u.Ch2022.small_ice, ρ, q_eff),
+        zero(FT),
+    )
+end
+
 # Rain, 1M
 terminal_velocity(
     ::NonEquilibriumMicrophysics1M,

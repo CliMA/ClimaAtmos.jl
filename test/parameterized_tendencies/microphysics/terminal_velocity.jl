@@ -12,6 +12,8 @@ import ClimaComms
 ClimaComms.@import_required_backends
 import ClimaAtmos as CA
 import ClimaAtmos.Parameters as CAP
+import ClimaParams as CP
+import CloudMicrophysics as CM
 import CloudMicrophysics.Microphysics1M as CM1
 import CloudMicrophysics.MicrophysicsNonEq as CMNe
 import Thermodynamics as TD
@@ -394,5 +396,260 @@ end
         test_cloud_velocities(
             Y, p, environment_density(p), ᶜcloud_fraction⁰, FT(0.5),
         )
+    end
+end
+
+@testset "Cold-TTL environment cloud-ice sedimentation number N_0,sed(T)" begin
+    function write_sed_toml(r_cold, T_c = 208.0, ΔT = 4.0; cf_floor = nothing)
+        p = joinpath(mktempdir(), "ttlsed.toml")
+        txt = """
+        [cloud_ice_sed_number_cold_ratio]
+        value = $r_cold
+        type = "float"
+
+        [cloud_ice_sed_number_temp_mid]
+        value = $T_c
+        type = "float"
+
+        [cloud_ice_sed_number_temp_width]
+        value = $ΔT
+        type = "float"
+        """
+        if cf_floor !== nothing
+            txt *= """
+
+            [sgs_cloud_sedimentation_cf_floor]
+            value = $cf_floor
+            type = "float"
+            """
+        end
+        write(p, txt)
+        return p
+    end
+
+    @testset "Parameters, validators, strict_params, same_params_type ($FT)" for FT in (
+        Float32,
+        Float64,
+    )
+        p_def = CA.ClimaAtmosParameters(FT)
+        cmc_def = CAP.microphysics_cloud_params(p_def)
+        @test isbits(cmc_def)
+        @test cmc_def.cloud_ice_sed_number_cold_ratio === FT(1)
+        @test cmc_def.cloud_ice_sed_number_temp_mid === FT(208)
+        @test cmc_def.cloud_ice_sed_number_temp_width === FT(4)
+
+        for r in (1.0, 0.30, 0.10, 0.01)
+            td = CA.create_toml_dict(FT; override_file = write_sed_toml(r))
+            ps = CA.ClimaAtmosParameters(td)
+            @test typeof(ps) === typeof(p_def)
+            @test CAP.microphysics_cloud_params(ps).cloud_ice_sed_number_cold_ratio ===
+                  FT(r)
+            if r == 1.0
+                @test ps === p_def
+            end
+            mktempdir() do d
+                CP.log_parameter_information(td, joinpath(d, "log.toml"); strict = true)
+            end
+        end
+
+        for (r, tc, dt) in (
+            (0.0, 208.0, 4.0),
+            (0.009, 208.0, 4.0),
+            (-0.1, 208.0, 4.0),
+            (1.01, 208.0, 4.0),
+            (NaN, 208.0, 4.0),
+            (0.1, 0.0, 4.0),
+            (0.1, -200.0, 4.0),
+            (0.1, NaN, 4.0),
+            (0.1, 208.0, 0.0),
+            (0.1, 208.0, -4.0),
+            (0.1, 208.0, Inf),
+        )
+            td = CA.create_toml_dict(FT)
+            td.data["cloud_ice_sed_number_cold_ratio"] =
+                Dict("value" => r, "type" => "float")
+            td.data["cloud_ice_sed_number_temp_mid"] =
+                Dict("value" => tc, "type" => "float")
+            td.data["cloud_ice_sed_number_temp_width"] =
+                Dict("value" => dt, "type" => "float")
+            @test_throws ArgumentError CA.cloud_parameters(td)
+        end
+    end
+
+    @testset "Scalar formula, @inferred, 0-ULP off, ε -> 0+, and sub-epsilon guard ($FT)" for FT in
+                                                                                              (
+        Float32,
+        Float64,
+    )
+        cfg = CA.AtmosConfig(
+            Dict(
+                "microphysics_model" => "1M",
+                "FLOAT_TYPE" => string(FT),
+                "output_default_diagnostics" => false,
+            );
+            job_id = "ttlsed_scalar_$FT",
+        )
+        params = CA.ClimaAtmosParameters(cfg)
+        water = CA.AtmosWater(cfg, params, FT)
+        mm = water.microphysics_model
+        cmc = CAP.microphysics_cloud_params(params)
+        cmp = CAP.microphysics_1m_params(params)
+        chen = CA.Chen2022TerminalVelocity()
+        T_c, ΔT = FT(208), FT(4)
+        ρ = FT(0.175)
+        q = FT(1.24e-6)
+        ϵ = CM.Utilities.ϵ_numerics(FT)
+
+        # Ratio midpoint and monotonicity across r_cold = 1.0 > 0.30 > 0.10
+        @test (@inferred CA.cloud_ice_sed_number_ratio(T_c, FT(0.10), T_c, ΔT)) ≈ FT(0.55)
+        for T in (FT(190), FT(198.6), FT(202.4), FT(208), FT(220.2), FT(258))
+            r30 = CA.cloud_ice_sed_number_ratio(T, FT(0.30), T_c, ΔT)
+            r10 = CA.cloud_ice_sed_number_ratio(T, FT(0.10), T_c, ΔT)
+            @test FT(0.10) <= r10 < r30 < FT(1)
+        end
+
+        # (a) r_cold == 1.0 exact 0-ULP vs baseline
+        v_base = CA.terminal_velocity(mm, chen, @name(q_icl), params, cmc, cmp, ρ, q)
+        v_off = @inferred CA.env_terminal_velocity(
+            mm, chen, @name(q_icl), params, cmc, cmp, ρ, q, FT(198.6), FT(1), T_c, ΔT,
+        )
+        @test v_off === v_base
+
+        # (b) ε -> 0+ active-path continuity (r_cold = 1 - 1e-5 vs 1.0)
+        v_eps = CA.env_terminal_velocity(
+            mm, chen, @name(q_icl), params, cmc, cmp, ρ, q, FT(198), FT(1) - FT(1e-5),
+            T_c, ΔT,
+        )
+        @test abs(v_eps - v_base) / v_base <= FT(1e-4)
+
+        # (c) Exact zero at q = 0 and q = 0.5 * ϵ_numerics (unscaled gate!)
+        for q_tiny in (zero(FT), FT(0.5) * ϵ, ϵ)
+            @test CA.env_terminal_velocity(
+                mm, chen, @name(q_icl), params, cmc, cmp, ρ, q_tiny, FT(190), FT(0.10), T_c,
+                ΔT,
+            ) === zero(FT)
+            @test CA.env_terminal_velocity(
+                mm, chen, @name(q_icl), params, cmc, cmp, ρ, q_tiny, FT(190),
+                FT(1) - FT(1e-5), T_c, ΔT,
+            ) === zero(FT)
+        end
+
+        # Exact algebraic match with CMNe.terminal_velocity at q_eff = q / ratio
+        ratio10 = CA.cloud_ice_sed_number_ratio(FT(198.6), FT(0.10), T_c, ΔT)
+        v10 = CA.env_terminal_velocity(
+            mm, chen, @name(q_icl), params, cmc, cmp, ρ, q, FT(198.6), FT(0.10), T_c, ΔT,
+        )
+        @test v10 === CMNe.terminal_velocity(
+            cmc.ice,
+            cmc.Ch2022.small_ice,
+            ρ,
+            q * (one(FT) / ratio10),
+        )
+        @test v10 > FT(2.5) * v_base
+        # Liquid, rain, snow untouched (0-ULP)
+        v_liq = CA.terminal_velocity(
+            mm,
+            CA.StokesTerminalVelocity(),
+            @name(q_lcl),
+            params,
+            cmc,
+            cmp,
+            ρ,
+            q,
+        )
+        @test CA.env_terminal_velocity(
+            mm, CA.StokesTerminalVelocity(), @name(q_lcl), params, cmc, cmp, ρ, q, FT(190),
+            FT(0.10), T_c, ΔT,
+        ) === v_liq
+        # 0 B allocation on scalar call
+        @test (@allocated CA.env_terminal_velocity(
+            mm, chen, @name(q_icl), params, cmc, cmp, ρ, q, FT(198.6), FT(0.10), T_c, ΔT,
+        )) == 0
+    end
+
+    @testset "End-to-end: env both use_incloud branches active, updraft ᶜwᵢʲ 0-ULP, 0 B allocs" begin
+        FT = Float32
+        for (mode_tag, use_edmf) in (("grid_mean", false), ("edmfx", true)),
+            (ic_tag, cf_floor) in (("no_incloud", 1.0), ("incloud", 0.2))
+
+            function make_col(r_cold)
+                td = mktempdir()
+                d = Dict{String, Any}(
+                    "FLOAT_TYPE" => "Float32",
+                    "initial_condition" => "Bomex",
+                    "config" => "column",
+                    "microphysics_model" => "1M",
+                    "cloud_model" => "quadrature",
+                    "z_max" => 3000.0,
+                    "z_elem" => 12,
+                    "z_stretch" => false,
+                    "dt" => "60secs",
+                    "t_end" => "60secs",
+                    "output_default_diagnostics" => false,
+                    "output_dir" => td,
+                    "toml" => [write_sed_toml(r_cold; cf_floor)],
+                )
+                if use_edmf
+                    d["turbconv"] = "prognostic_edmfx"
+                    d["prognostic_tke"] = true
+                    d["use_sgs_quadrature"] = true
+                end
+                cfg = CA.AtmosConfig(d; job_id = "ttlsed_$(mode_tag)_$(ic_tag)_$(r_cold)")
+                sim = generate_test_simulation(cfg)
+                (; Y, p) = sim
+                @. Y.c.ρq_icl = Y.c.ρ * FT(2.0e-6)
+                @. Y.c.ρq_lcl = Y.c.ρ * FT(1.0e-4)
+                @. p.precomputed.ᶜT = FT(198.6)
+                @. p.precomputed.ᶜcloud_fraction = FT(0.4)
+                if use_edmf
+                    @. Y.c.sgsʲs.:(1).ρa = FT(0.05) * Y.c.ρ
+                    @. Y.c.sgsʲs.:(1).q_icl = FT(2.0e-6)
+                    @. p.precomputed.ᶜT⁰ = FT(198.6)
+                    @. p.precomputed.ᶜTʲs.:(1) = FT(198.6)
+                    @. p.precomputed.ᶜcloud_fraction⁰ = FT(0.4)
+                end
+                CA.set_precipitation_velocities!(
+                    Y, p, p.atmos.microphysics_model, p.atmos.turbconv_model,
+                )
+                return sim
+            end
+
+            s_off = make_col(1.0)
+            s_on = make_col(0.10)
+            @test typeof(s_off.p.params) === typeof(s_on.p.params)
+            # Environment/grid-mean ice velocity increases markedly at 198.6 K
+            wi_off = vec(Array(parent(s_off.p.precomputed.ᶜwᵢ)))
+            wi_on = vec(Array(parent(s_on.p.precomputed.ᶜwᵢ)))
+            @test all(wi_on .> FT(1.8) .* wi_off)
+            if !use_edmf
+                cmc = CAP.microphysics_cloud_params(s_on.p.params)
+                ratio = CA.cloud_ice_sed_number_ratio(FT(198.6), FT(0.10), FT(208), FT(4))
+                ρv = vec(Array(parent(s_on.Y.c.ρ)))
+                q_base = ic_tag == "incloud" ? FT(2.0e-6) / FT(0.4) : FT(2.0e-6)
+                wi_exp = [
+                    CMNe.terminal_velocity(
+                        cmc.ice,
+                        cmc.Ch2022.small_ice,
+                        r,
+                        q_base * (one(FT) / ratio),
+                    )
+                    for r in ρv
+                ]
+                @test isapprox(wi_on, wi_exp; rtol = FT(1e-6))
+            end
+            # Cloud-liquid velocity strictly 0-ULP untouched
+            @test isequal(parent(s_on.p.precomputed.ᶜwₗ), parent(s_off.p.precomputed.ᶜwₗ))
+            if use_edmf
+                # Updraft cloud-ice velocity strictly 0-ULP untouched!
+                @test isequal(
+                    parent(s_on.p.precomputed.ᶜwᵢʲs.:(1)),
+                    parent(s_off.p.precomputed.ᶜwᵢʲs.:(1)),
+                )
+            end
+            # 0 B allocations on warm call (default bounds)
+            @test (@allocated CA.set_precipitation_velocities!(
+                s_on.Y, s_on.p, s_on.p.atmos.microphysics_model, s_on.p.atmos.turbconv_model,
+            )) == 0
+        end
     end
 end
