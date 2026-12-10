@@ -1,6 +1,7 @@
 # Temporary pipeline (not for merging): on a P100, perf/mwe_reduce.jl reduces the plain-Julia
 # microphysics kernel of perf/mwe_base.jl step by step while it keeps the ptxas hazard, in both
-# orders, and runs the reduced kernel with and without each cap that has a hazard (see the script).
+# orders and a shuffled one, keeping only steps after which the kernel still gives wrong results
+# under a cap (see the script).
 # The jobs use the CUDA-only environment perf/mwe_env. The pipeline is uploaded on clima, so each
 # central job sets its depot from the central build path, which the central jobs share.
 agents:
@@ -39,6 +40,18 @@ steps:
     env:
       ORDER: "reverse"
       SWEEP_OUT: "mwe_reverse"
+    agents:
+      slurm_mem: 48GB
+      slurm_cpus_per_task: 8
+      slurm_gres: "gpu:p100:1"
+
+  - label: ":scissors: reduce the plain-Julia microphysics kernel while the hazard stays, in a shuffled order (P100)"
+    soft_fail: true
+    command: *reduce
+    artifact_paths: "mwe_*.tar.xz"
+    env:
+      ORDER: "shuffle"
+      SWEEP_OUT: "mwe_shuffle"
     agents:
       slurm_mem: 48GB
       slurm_cpus_per_task: 8

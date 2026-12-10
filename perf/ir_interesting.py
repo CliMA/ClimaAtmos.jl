@@ -107,7 +107,8 @@ def slow_path_hazards(report, owner):
         if not m:
             continue
         kind, source, use, consumer = m.group(1), int(m.group(2), 16), int(m.group(5), 16), m.group(6)
-        if kind == "WAW" and (consumer.startswith(("LDL", "LD.")) or consumer == "LD"):
+        # a memory load that writes the register completes after the local load, so its value stays
+        if kind == "WAW" and (consumer.startswith(("LDL", "LDG", "LDS", "LDC", "LD.")) or consumer == "LD"):
             continue
         if "slowpath" in (owner.get(source) or "") and "slowpath" not in (owner.get(use) or ""):
             found.append(line.strip())

@@ -2,13 +2,15 @@
 # microphysics written out in plain Julia, which build 1016 found to give wrong results under
 # register caps 29 to 38 on a P100). Each step of STEPS rewrites the source; a step stays if, after
 # compiling the kernel to PTX once, some cap from 24 below its register count to one below it still
-# has a hazard (see perf/ir_interesting.py). ORDER=reverse tries the steps in reverse order. The
-# reduced kernel then runs with and without each cap that has a hazard, three times each, on inputs
-# that make divisions take their slow path, and its source is printed.
+# has a hazard (see perf/ir_interesting.py), and if the kernel under one of the first three such caps
+# gives results that differ from the uncapped ones, in three runs on inputs that make divisions take
+# their slow path. ORDER=reverse tries the steps in reverse order, and ORDER=shuffle in a fixed
+# random order. The source of the reduced kernel is printed.
 #
 # Usage: julia -t 8 --project=perf/mwe_env perf/mwe_reduce.jl
 import CUDA
 using CUDA: @cuda, CuArray, blockIdx, blockDim, gridDim, threadIdx
+using Random: Xoshiro, shuffle!
 
 loaded(name) = only(filter(m -> nameof(m) === name, collect(values(Base.loaded_modules))))
 const GPUC = loaded(:GPUCompiler)
@@ -65,6 +67,11 @@ const STEPS = [
     "only the third output" => ["        @inbounds out[1, i] = r[1]\n" => "", "        @inbounds out[2, i] = r[2]\n" => "",
         "        @inbounds out[4, i] = r[4]\n" => ""],
     "one point per thread" => ["    while i <= size(out, 2)\n" => "    if i <= size(out, 2)\n", "        i += stride\n" => ""],
+    "linear log1pexp" => ["@inline log1pexp(x::Float32) = log1p(exp(x))\n" => "@inline log1pexp(x::Float32) = max(x, 0.0f0)\n"],
+    "latent heating without the division" => [
+        "@inline latent_heating(Δ) = (2.5008f6 * (Δ[1] + Δ[3]) + 2.8344f6 * (Δ[2] + Δ[4])) / 1004.5f0\n" =>
+        "@inline latent_heating(Δ) = 2.5008f6 * (Δ[1] + Δ[3]) + 2.8344f6 * (Δ[2] + Δ[4])\n"],
+    "no autoconversion" => ["    S_acnv = autoconversion(q_lcl, w)\n" => "    S_acnv = 0.0f0\n"],
 ]
 
 function ptx(f, args)
@@ -80,19 +87,6 @@ function kernel_of(source)
     Core.eval(m, :(using CUDA: blockIdx, blockDim, gridDim, threadIdx))
     Base.include_string(m, source)
     return Base.invokelatest(getproperty, m, :mwe_flat!)
-end
-
-const TRIES = Ref(0)
-function hazard_caps(source)
-    TRIES[] += 1
-    f = kernel_of(source)
-    code = Base.invokelatest(ptx, f, (CUDA.zeros(Float32, 4, 1), CUDA.zeros(Float32, 8, 1), 10.0f0, 3))
-    file = joinpath(OUT, "try$(TRIES[]).ptx")
-    write(file, code)
-    report = strip(read(`python3 $TEST --sweep $CONFIG $file $(joinpath(OUT, "try$(TRIES[])"))`, String))
-    rm(file)
-    caps = [parse(Int, m[1]) for m in eachmatch(r"(?:^|; )(\d+): ", split(report, "hazards at ")[end])]
-    return caps, "$(count("div.rn.f32", code)) divisions; $report"
 end
 
 # The extreme inputs of perf/cm_grid.jl.
@@ -122,25 +116,55 @@ function results(f, maxregs, out, x)
 end
 ndiff(a, b) = count(i -> a[i] !== b[i], eachindex(a, b))
 
+const X = inputs(2^20)
+const Y = CUDA.zeros(Float32, 4, 2^20)
+
+# The caps among the first three with hazards under which the kernel gives wrong results.
+function wrong_caps(f, caps)
+    reference = results(f, nothing, Y, X)
+    return filter(caps[1:min(end, 3)]) do cap
+        counts = map(r -> ndiff(r, reference[1]), results(f, cap, Y, X))
+        println("    cap $cap: results differ from the uncapped ones at $(join(counts, ' ')) of $(length(reference[1])) values")
+        any(>(0), counts)
+    end
+end
+
+const TRIES = Ref(0)
+function hazard_caps(source)
+    TRIES[] += 1
+    f = kernel_of(source)
+    code = Base.invokelatest(ptx, f, (CUDA.zeros(Float32, 4, 1), CUDA.zeros(Float32, 8, 1), 10.0f0, 3))
+    file = joinpath(OUT, "try$(TRIES[]).ptx")
+    write(file, code)
+    report = strip(read(`python3 $TEST --sweep $CONFIG $file $(joinpath(OUT, "try$(TRIES[])"))`, String))
+    rm(file)
+    caps = [parse(Int, m[1]) for m in eachmatch(r"(?:^|; )(\d+): ", split(report, "hazards at ")[end])]
+    println("  $(count("div.rn.f32", code)) divisions; $report")
+    return isempty(caps) ? caps : Base.invokelatest(wrong_caps, f, caps)
+end
+
 println(CUDA.name(CUDA.device()), ", compute capability ", CUDA.capability(CUDA.device()))
 source = read(joinpath(@__DIR__, "mwe_base.jl"), String)
-(caps, report) = hazard_caps(source)
-println("base: $report")
+println("base:")
+caps = hazard_caps(source)
 order = collect(eachindex(STEPS))
 get(ENV, "ORDER", "") == "reverse" && reverse!(order)
+get(ENV, "ORDER", "") == "shuffle" && shuffle!(Xoshiro(1), order)
 for k in order
     (name, replacements) = STEPS[k]
     if !all(((a, _),) -> occursin(a, source), replacements)
         println("$name: does not apply")
         continue
     end
+    println("$name:")
     candidate = replace(source, replacements...)
-    (trial_caps, trial_report) = try
+    trial_caps = try
         hazard_caps(candidate)
     catch err
-        (Int[], "failed: $(sprint(showerror, err)[1:min(end, 300)])")
+        println("  failed: $(sprint(showerror, err)[1:min(end, 300)])")
+        Int[]
     end
-    println("$name: $trial_report")
+    println("  ", isempty(trial_caps) ? "dropped" : "kept, wrong results under caps $(join(trial_caps, ' '))")
     flush(stdout)
     if !isempty(trial_caps)
         global source = candidate
@@ -148,14 +172,4 @@ for k in order
     end
 end
 write(joinpath(OUT, "reduced.jl"), source)
-println("\n--- reduced kernel, hazards at caps $(join(caps, ' ')):\n$source")
-f = kernel_of(source)
-Base.invokelatest() do
-    (x, out) = (inputs(2^20), CUDA.zeros(Float32, 4, 2^20))
-    reference = results(f, nothing, out, x)
-    for cap in caps
-        counts = map(r -> ndiff(r, reference[1]), results(f, cap, out, x))
-        println("cap $cap: results differ from the uncapped ones at $(join(counts, ' ')) of $(length(reference[1])) values; ",
-            "reruns without a cap differ at $(ndiff(reference[2], reference[1])) $(ndiff(reference[3], reference[1]))")
-    end
-end
+println("\n--- reduced kernel, wrong results under caps $(join(caps, ' ')):\n$source")
