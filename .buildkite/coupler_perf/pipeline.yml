@@ -1,8 +1,8 @@
-# Temporary pipeline (not for merging): on a P100, perf/flat_variants.jl compiles the point-loop
-# kernel with the two-process microphysics written out without CloudMicrophysics, next to the kernel
-# with CloudMicrophysics, and simpler variants, under register caps (see the script). The pipeline is
-# uploaded on clima, so each central job sets its depot from the central build path, which the
-# central jobs share.
+# Temporary pipeline (not for merging): on a P100, perf/mwe_reduce.jl reduces the plain-Julia
+# microphysics kernel of perf/mwe_base.jl step by step while it keeps the ptxas hazard, in both
+# orders, and runs the reduced kernel with and without each cap that has a hazard (see the script).
+# The jobs use the CUDA-only environment perf/mwe_env. The pipeline is uploaded on clima, so each
+# central job sets its depot from the central build path, which the central jobs share.
 agents:
   queue: central
   slurm_time: "2:00:00"
@@ -11,24 +11,34 @@ agents:
 env:
   JULIA_MAX_NUM_PRECOMPILE_FILES: 100
   JULIA_NUM_PRECOMPILE_TASKS: 8
-  CLIMACOMMS_DEVICE: "CUDA"
-  CONFIG: "--config_file config/common_configs/numerics_sphere_he16ze79.yml --config_file config/perf_configs/bm_aquaplanet_progedmf_1m.yml --config_file perf/cap_survey_small.yml"
 
 timeout_in_minutes: 120
 
 steps:
-  - label: ":pencil: the two-process microphysics written out, and simpler variants, under register caps (P100)"
+  - label: ":scissors: reduce the plain-Julia microphysics kernel while the hazard stays, in order (P100)"
     soft_fail: true
-    command:
+    command: &reduce
       - 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
-      - "julia --project=.buildkite -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'"
+      - "julia --project=perf/mwe_env -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'"
       - nvidia-smi -L
-      - 'julia -t 8 --color=no --project=.buildkite perf/flat_variants.jl $$CONFIG --job_id $$SWEEP_OUT || echo "the process failed"'
+      - 'julia -t 8 --color=no --project=perf/mwe_env perf/mwe_reduce.jl || echo "the process failed"'
       - tar cJf $$SWEEP_OUT.tar.xz $$SWEEP_OUT
       - ls -l $$SWEEP_OUT.tar.xz
-    artifact_paths: "flat_variants.tar.xz"
+    artifact_paths: "mwe_*.tar.xz"
     env:
-      SWEEP_OUT: "flat_variants"
+      SWEEP_OUT: "mwe_forward"
+    agents:
+      slurm_mem: 48GB
+      slurm_cpus_per_task: 8
+      slurm_gres: "gpu:p100:1"
+
+  - label: ":scissors: reduce the plain-Julia microphysics kernel while the hazard stays, in reverse order (P100)"
+    soft_fail: true
+    command: *reduce
+    artifact_paths: "mwe_*.tar.xz"
+    env:
+      ORDER: "reverse"
+      SWEEP_OUT: "mwe_reverse"
     agents:
       slurm_mem: 48GB
       slurm_cpus_per_task: 8
