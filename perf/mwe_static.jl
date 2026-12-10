@@ -1,8 +1,8 @@
 # Temporary check (not for merging): the hazards that perf/ir_interesting.py finds in the kernels of
-# perf/mwe_a.jl, perf/mwe_b.jl and perf/mwe_c.jl, under every cap from 24 below their register count
-# to one below it.
+# the given examples (perf/mwe_a.jl, perf/mwe_b.jl and perf/mwe_c.jl by default), under every cap
+# from 24 below their register count to one below it.
 #
-# Usage: julia -t 8 --project=perf/mwe_env perf/mwe_static.jl
+# Usage: julia -t 8 --project=perf/mwe_env perf/mwe_static.jl [mwe_final mwe_final_nozero]
 import CUDA
 using CUDA: CuArray, blockIdx, blockDim, gridDim, threadIdx
 
@@ -25,13 +25,13 @@ function ptx(f, args)
     end
 end
 
-for name in ("mwe_a", "mwe_b", "mwe_c")
+for name in (isempty(ARGS) ? ("mwe_a", "mwe_b", "mwe_c") : ARGS)
     src = read(joinpath(@__DIR__, "$name.jl"), String)
     kernel = src[findfirst("@inline function autoconversion", src)[1]:(findfirst("# Inputs:", src)[1] - 1)]
     m = Module()
     Core.eval(m, :(using CUDA: blockIdx, blockDim, gridDim, threadIdx))
     Base.include_string(m, kernel)
-    nrows = occursin("Val(8)", kernel) ? 8 : 6
+    nrows = parse(Int, match(r"Val\((\d+)\)", kernel)[1])
     out = occursin("length(out)", kernel) ? CUDA.zeros(Float32, 1) : CUDA.zeros(Float32, 4, 1)
     f = Base.invokelatest(getproperty, m, :kernel!)
     code = Base.invokelatest(ptx, f, (out, CUDA.zeros(Float32, nrows, 1), 10.0f0, 3))
