@@ -36,25 +36,25 @@ steps:
       slurm_cpus_per_task: 8
       slurm_gres: "gpu:p100:1"
 
-  - label: ":mag: register caps: plain microphysics kernel with a point loop, grid_bmt (P100)"
+  - label: ":mag: register caps: plain microphysics kernel with a point loop, grid_inline (P100)"
     soft_fail: true
     command: *grid
     artifact_paths: "grid_*.tar.xz"
     env:
-      VARIANT: "grid_bmt"
-      SWEEP_OUT: "grid_grid_bmt"
+      VARIANT: "grid_inline"
+      SWEEP_OUT: "grid_grid_inline"
     agents:
       slurm_mem: 48GB
       slurm_cpus_per_task: 8
       slurm_gres: "gpu:p100:1"
 
-  - label: ":mag: register caps: plain microphysics kernel with a point loop, grid_soa (P100)"
+  - label: ":mag: register caps: plain microphysics kernel with a point loop, grid_inline_default (P100)"
     soft_fail: true
     command: *grid
     artifact_paths: "grid_*.tar.xz"
     env:
-      VARIANT: "grid_soa"
-      SWEEP_OUT: "grid_grid_soa"
+      VARIANT: "grid_inline_default"
+      SWEEP_OUT: "grid_grid_inline_default"
     agents:
       slurm_mem: 48GB
       slurm_cpus_per_task: 8
