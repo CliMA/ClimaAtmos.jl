@@ -27,3 +27,4 @@ netcdf_interpolation_num_points: [320, 4, 90]
 diagnostics:
   - short_name: [thetaa, ua, va, wa]
     period: 60secs
+output_dir: "/resnick/scratch/asridhar/dg_tests"

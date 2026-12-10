@@ -25,3 +25,4 @@ mesh_warp_type: "SLEVE"
 diagnostics:
   - short_name: [pfull, ua, wa, va, rv, ta, pr, hus, cli, clw, ke]
     period: 1days
+output_dir: "/resnick/scratch/asridhar/dg_tests"

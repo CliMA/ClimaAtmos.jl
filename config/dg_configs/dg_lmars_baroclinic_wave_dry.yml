@@ -21,3 +21,4 @@ initial_condition: "DryBaroclinicWave"
 diagnostics:
   - short_name: [pfull, ua, wa, va, rv, ta, ke]
     period: 1days
+output_dir: "/resnick/scratch/asridhar/dg_tests"
