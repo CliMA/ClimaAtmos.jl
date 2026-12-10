@@ -8,7 +8,8 @@
 #   grid_inline: the clamps of microphysics_tendencies_1m written out, then BMT, with the parameters
 #                of the ClimaAtmos configuration;
 #   grid_inline_default: the same with the default parameters of CloudMicrophysics and
-#                Thermodynamics, so that the kernel uses no ClimaAtmos code.
+#                Thermodynamics, so that the kernel uses no ClimaAtmos code;
+#   grid_inst:   grid_inline with the instantaneous tendencies of BMT, which have no substep loop.
 # The kernel runs without a register cap, and then under each cap from 30 below its register count to
 # one below it. Each cap runs three times on each of two sets of inputs, and each result is compared
 # with the uncapped one. A wrapper keeps the cubin of each compiled kernel, and perf/sm60_hazards.py
@@ -39,6 +40,17 @@ load(xs::Tuple, i) = map(x -> @inbounds(x[i]), xs)
     CA.microphysics_tendencies_1m(ρ, q_tot, q_lcl, q_icl, q_rai, q_sno, T, w, cmp, thp, dt, nsubs)
 @inline tendencies((ρ, T, w, q_tot, q_lcl, q_icl, q_rai, q_sno), cmp, thp, dt, nsubs, ::Val{:bmt}) =
     bmt_tendencies(ρ, T, w, q_tot, q_lcl, q_icl, q_rai, q_sno, cmp, thp, dt, nsubs)
+@inline function tendencies((ρ, T, w, q_tot, q_lcl, q_icl, q_rai, q_sno), cmp, thp, dt, nsubs, ::Val{:inst})
+    q_lcl = max(0.0f0, q_lcl)
+    q_icl = max(0.0f0, q_icl)
+    q_rai = max(0.0f0, q_rai)
+    q_sno = max(0.0f0, q_sno)
+    q_tot = max(0.0f0, q_tot, q_lcl + q_icl + q_rai + q_sno)
+    return BMT.bulk_microphysics_tendencies(
+        BMT.Instantaneous(), BMT.Microphysics1Moment(), cmp, thp,
+        ρ, T, w, q_tot, q_lcl, q_icl, q_rai, q_sno,
+    )
+end
 # The clamps of CA.microphysics_tendencies_1m, then BMT.
 @inline function tendencies((ρ, T, w, q_tot, q_lcl, q_icl, q_rai, q_sno), cmp, thp, dt, nsubs, ::Val{:inline})
     q_lcl = max(0.0f0, q_lcl)
@@ -167,7 +179,7 @@ end
 args = (cmp, thp, 10.0f0, config.parsed_args["microphysics_n_substeps"])
 println(CUDA.name(CUDA.device()), ", compute capability ", CUDA.capability(CUDA.device()), ", ",
     typeof(cmp).name.name, " ", sizeof(cmp), " bytes, nsubs ", args[4])
-mode = Val(variant == "grid_bmt" ? :bmt : startswith(variant, "grid_inline") ? :inline : :ca)
+mode = Val(variant == "grid_bmt" ? :bmt : variant == "grid_inst" ? :inst : startswith(variant, "grid_inline") ? :inline : :ca)
 soa(x) = variant == "grid_soa" ? Tuple(CuArray(Array(x)[k, :]) for k in 1:8) : x
 n = 2^20
 sets = (; profile = soa(inputs(n; extreme = false)), extreme = soa(inputs(n; extreme = true)))

@@ -1,9 +1,9 @@
-# Temporary pipeline (not for merging): perf/cm_grid.jl runs the plain CUDA.jl kernel of
-# perf/cm_repro.jl with the loop over points of a ClimaCore point loop, on a P100. Each variant runs
-# without a register cap and under each cap below its register count, and each result is compared
-# with the uncapped one (see the script). Each variant runs in its own job. The pipeline is uploaded
-# on clima, so each central job sets its depot from the central build path, which the central jobs
-# share.
+# Temporary pipeline (not for merging): on a P100, perf/div_nested.jl sweeps the register caps of
+# minimal kernels with the loop structure of the updraft microphysics, for pairs (N, M) of carried
+# values and divisions, and perf/cm_grid.jl sweeps those of the point-loop microphysics kernel with
+# the instantaneous tendencies of CloudMicrophysics. Each result is compared with the uncapped one
+# (see the scripts). The pipeline is uploaded on clima, so each central job sets its depot from the
+# central build path, which the central jobs share.
 agents:
   queue: central
   slurm_time: "2:00:00"
@@ -18,9 +18,51 @@ env:
 timeout_in_minutes: 120
 
 steps:
-  - label: ":mag: register caps: plain microphysics kernel with a point loop, grid (P100)"
+  - label: ":mag: register caps: nested-loop division kernels, pairs 4:8 4:16 (P100)"
     soft_fail: true
-    command: &grid
+    command: &nested
+      - 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
+      - "julia --project=.buildkite -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'"
+      - nvidia-smi -L
+      - 'julia --color=no --project=.buildkite perf/div_nested.jl || echo "$$PAIRS: the process failed"'
+      - tar cJf $$SWEEP_OUT.tar.xz $$SWEEP_OUT
+      - ls -l $$SWEEP_OUT.tar.xz
+    artifact_paths: "nested_*.tar.xz"
+    env:
+      PAIRS: "4:8 4:16"
+      SWEEP_OUT: "nested_4x8_4x16"
+    agents:
+      slurm_mem: 48GB
+      slurm_cpus_per_task: 8
+      slurm_gres: "gpu:p100:1"
+
+  - label: ":mag: register caps: nested-loop division kernels, pairs 8:16 8:32 (P100)"
+    soft_fail: true
+    command: *nested
+    artifact_paths: "nested_*.tar.xz"
+    env:
+      PAIRS: "8:16 8:32"
+      SWEEP_OUT: "nested_8x16_8x32"
+    agents:
+      slurm_mem: 48GB
+      slurm_cpus_per_task: 8
+      slurm_gres: "gpu:p100:1"
+
+  - label: ":mag: register caps: nested-loop division kernels, pairs 2:16 12:36 (P100)"
+    soft_fail: true
+    command: *nested
+    artifact_paths: "nested_*.tar.xz"
+    env:
+      PAIRS: "2:16 12:36"
+      SWEEP_OUT: "nested_2x16_12x36"
+    agents:
+      slurm_mem: 48GB
+      slurm_cpus_per_task: 8
+      slurm_gres: "gpu:p100:1"
+
+  - label: ":mag: register caps: plain microphysics kernel with a point loop, grid_inst (P100)"
+    soft_fail: true
+    command:
       - 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
       - "julia --project=.buildkite -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'"
       - nvidia-smi -L
@@ -29,32 +71,8 @@ steps:
       - ls -l $$SWEEP_OUT.tar.xz
     artifact_paths: "grid_*.tar.xz"
     env:
-      VARIANT: "grid"
-      SWEEP_OUT: "grid_grid"
-    agents:
-      slurm_mem: 48GB
-      slurm_cpus_per_task: 8
-      slurm_gres: "gpu:p100:1"
-
-  - label: ":mag: register caps: plain microphysics kernel with a point loop, grid_inline (P100)"
-    soft_fail: true
-    command: *grid
-    artifact_paths: "grid_*.tar.xz"
-    env:
-      VARIANT: "grid_inline"
-      SWEEP_OUT: "grid_grid_inline"
-    agents:
-      slurm_mem: 48GB
-      slurm_cpus_per_task: 8
-      slurm_gres: "gpu:p100:1"
-
-  - label: ":mag: register caps: plain microphysics kernel with a point loop, grid_inline_default (P100)"
-    soft_fail: true
-    command: *grid
-    artifact_paths: "grid_*.tar.xz"
-    env:
-      VARIANT: "grid_inline_default"
-      SWEEP_OUT: "grid_grid_inline_default"
+      VARIANT: "grid_inst"
+      SWEEP_OUT: "grid_grid_inst"
     agents:
       slurm_mem: 48GB
       slurm_cpus_per_task: 8
