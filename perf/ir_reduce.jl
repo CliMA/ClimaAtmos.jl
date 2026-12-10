@@ -13,9 +13,10 @@ const IN = ENV["REDUCE_IN"]
 const OUT = mkpath(ENV["REDUCE_OUT"])
 const PYTHON = Sys.which("python3")
 const TEST = joinpath(@__DIR__, "ir_interesting.py")
-const BIN = joinpath(LLVM_full_jll.artifact_dir, "bin")
-tool(name) = joinpath(BIN, name)
-println("LLVM_full_jll tools: ", join(readdir(BIN), ' '))
+const TOOLS = joinpath(LLVM_full_jll.artifact_dir, "tools")
+tool(name) = joinpath(TOOLS, name)
+println("LLVM_full_jll tools: ", join(readdir(TOOLS), ' '))
+foreach(name -> isfile(tool(name)) || error("LLVM_full_jll has no $name"), ("llvm-reduce", "llvm-as", "llvm-dis"))
 
 const CHECKPOINT = abspath(joinpath(OUT, "best.bc"))
 const LOG = touch(abspath(joinpath(OUT, "progress.log")))

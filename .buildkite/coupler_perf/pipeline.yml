@@ -1,7 +1,7 @@
-# Temporary pipeline (not for merging): on a P100, perf/ir_dump.jl saves the bitcode of the
-# point-loop microphysics kernel that CUDA.jl compiles under register cap 67, where the kernel gives
-# wrong results. On a CPU node, perf/ir_reduce.jl then reduces it with llvm-reduce to the smallest
-# module that keeps the ptxas hazard under some cap (see perf/ir_interesting.py). The pipeline is
+# Temporary pipeline (not for merging): on a CPU node, perf/ir_reduce.jl reduces the bitcode of the
+# point-loop microphysics kernel that perf/ir_dump.jl saved in build 1007, with llvm-reduce, to the
+# smallest module that keeps the ptxas hazard under some cap (see perf/ir_interesting.py). The
+# paths in the saved configuration point into the depot of build 1007. The pipeline is
 # uploaded on clima, so each central job sets its depot from the central build path, which the
 # central jobs share.
 agents:
@@ -18,29 +18,11 @@ env:
 timeout_in_minutes: 120
 
 steps:
-  - label: ":scissors: bitcode of the point-loop microphysics kernel under cap 67 (P100)"
-    key: "ir_dump"
-    command:
-      - 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
-      - "julia --project=.buildkite -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'"
-      - nvidia-smi -L
-      - 'julia --color=no --project=.buildkite perf/ir_dump.jl $$CONFIG --job_id $$REDUCE_OUT'
-      - tar cJf $$REDUCE_OUT.tar.xz $$REDUCE_OUT
-    artifact_paths: "ir_dump.tar.xz"
-    env:
-      REDUCE_OUT: "ir_dump"
-      REDUCE_CAP: "67"
-    agents:
-      slurm_mem: 48GB
-      slurm_cpus_per_task: 8
-      slurm_gres: "gpu:p100:1"
-
   - label: ":scissors: llvm-reduce the kernel to the smallest module that keeps the hazard"
-    depends_on: "ir_dump"
     timeout_in_minutes: 330
     command:
       - 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
-      - buildkite-agent artifact download ir_dump.tar.xz .
+      - buildkite-agent artifact download ir_dump.tar.xz . --build $$DUMP_BUILD
       - tar xJf ir_dump.tar.xz
       - nproc
       - 'julia --color=no perf/ir_reduce.jl || echo "llvm-reduce failed"'
@@ -48,9 +30,10 @@ steps:
       - ls -l $$REDUCE_OUT.tar.xz
     artifact_paths: "ir_reduce.tar.xz"
     env:
+      DUMP_BUILD: "01a26006-dfe7-4311-8764-717d08c63cd8"
       REDUCE_IN: "ir_dump"
       REDUCE_OUT: "ir_reduce"
-      REDUCE_TIMEOUT: "260m"
+      REDUCE_TIMEOUT: "270m"
       REDUCE_JOBS: "8"
     agents:
       slurm_mem: 64GB
