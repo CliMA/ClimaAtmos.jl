@@ -1,8 +1,8 @@
-# Temporary pipeline (not for merging): on a P100, perf/div_fuzz.jl compiles random kernels with
-# divisions in a loop, sweeps the register caps of each with ptxas and perf/ir_interesting.py, and
-# runs the kernels with hazards with and without the cap (see the script). The jobs use the
-# CUDA-only environment perf/mwe_env. The pipeline is uploaded on clima, so each central job sets
-# its depot from the central build path, which the central jobs share.
+# Temporary pipeline (not for merging): on a P100, perf/cm_knockout.jl switches off the processes of
+# the 1M microphysics in the point-loop kernel one by one while it keeps the ptxas hazard, in both
+# orders, and runs the kernel without the processes that are off (see the script). The pipeline is
+# uploaded on clima, so each central job sets its depot from the central build path, which the
+# central jobs share.
 agents:
   queue: central
   slurm_time: "2:00:00"
@@ -11,35 +11,36 @@ agents:
 env:
   JULIA_MAX_NUM_PRECOMPILE_FILES: 100
   JULIA_NUM_PRECOMPILE_TASKS: 8
+  CLIMACOMMS_DEVICE: "CUDA"
+  CONFIG: "--config_file config/common_configs/numerics_sphere_he16ze79.yml --config_file config/perf_configs/bm_aquaplanet_progedmf_1m.yml --config_file perf/cap_survey_small.yml"
 
 timeout_in_minutes: 120
 
 steps:
-  - label: ":game_die: random division kernels under register caps, seeds 1-120 (P100)"
+  - label: ":knife: microphysics processes off while the hazard stays, in order (P100)"
     soft_fail: true
-    command: &fuzz
+    command: &knockout
       - 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
-      - "julia --project=perf/mwe_env -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'"
+      - "julia --project=.buildkite -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'"
       - nvidia-smi -L
-      - 'julia -t 8 --color=no --project=perf/mwe_env perf/div_fuzz.jl || echo "the process failed"'
+      - 'julia -t 8 --color=no --project=.buildkite perf/cm_knockout.jl $$CONFIG --job_id $$SWEEP_OUT || echo "the process failed"'
       - tar cJf $$SWEEP_OUT.tar.xz $$SWEEP_OUT
       - ls -l $$SWEEP_OUT.tar.xz
-    artifact_paths: "fuzz_*.tar.xz"
+    artifact_paths: "knockout_*.tar.xz"
     env:
-      SEEDS: "1:120"
-      SWEEP_OUT: "fuzz_a"
+      SWEEP_OUT: "knockout_forward"
     agents:
       slurm_mem: 48GB
       slurm_cpus_per_task: 8
       slurm_gres: "gpu:p100:1"
 
-  - label: ":game_die: random division kernels under register caps, seeds 121-240 (P100)"
+  - label: ":knife: microphysics processes off while the hazard stays, in reverse order (P100)"
     soft_fail: true
-    command: *fuzz
-    artifact_paths: "fuzz_*.tar.xz"
+    command: *knockout
+    artifact_paths: "knockout_*.tar.xz"
     env:
-      SEEDS: "121:240"
-      SWEEP_OUT: "fuzz_b"
+      ORDER: "reverse"
+      SWEEP_OUT: "knockout_reverse"
     agents:
       slurm_mem: 48GB
       slurm_cpus_per_task: 8
