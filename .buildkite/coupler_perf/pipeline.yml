@@ -1,9 +1,9 @@
-# Temporary pipeline (not for merging): on a P100, perf/div_nested.jl sweeps the register caps of
-# minimal kernels with the loop structure of the updraft microphysics, for pairs (N, M) of carried
-# values and divisions, and perf/cm_grid.jl sweeps those of the point-loop microphysics kernel with
-# the instantaneous tendencies of CloudMicrophysics. Each result is compared with the uncapped one
-# (see the scripts). The pipeline is uploaded on clima, so each central job sets its depot from the
-# central build path, which the central jobs share.
+# Temporary pipeline (not for merging): on a P100, perf/ir_dump.jl saves the bitcode of the
+# point-loop microphysics kernel that CUDA.jl compiles under register cap 67, where the kernel gives
+# wrong results. On a CPU node, perf/ir_reduce.jl then reduces it with llvm-reduce to the smallest
+# module that keeps the ptxas hazard under some cap (see perf/ir_interesting.py). The pipeline is
+# uploaded on clima, so each central job sets its depot from the central build path, which the
+# central jobs share.
 agents:
   queue: central
   slurm_time: "2:00:00"
@@ -18,62 +18,41 @@ env:
 timeout_in_minutes: 120
 
 steps:
-  - label: ":mag: register caps: nested-loop division kernels, pairs 4:8 4:16 (P100)"
-    soft_fail: true
-    command: &nested
-      - 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
-      - "julia --project=.buildkite -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'"
-      - nvidia-smi -L
-      - 'julia --color=no --project=.buildkite perf/div_nested.jl || echo "$$PAIRS: the process failed"'
-      - tar cJf $$SWEEP_OUT.tar.xz $$SWEEP_OUT
-      - ls -l $$SWEEP_OUT.tar.xz
-    artifact_paths: "nested_*.tar.xz"
-    env:
-      PAIRS: "4:8 4:16"
-      SWEEP_OUT: "nested_4x8_4x16"
-    agents:
-      slurm_mem: 48GB
-      slurm_cpus_per_task: 8
-      slurm_gres: "gpu:p100:1"
-
-  - label: ":mag: register caps: nested-loop division kernels, pairs 8:16 8:32 (P100)"
-    soft_fail: true
-    command: *nested
-    artifact_paths: "nested_*.tar.xz"
-    env:
-      PAIRS: "8:16 8:32"
-      SWEEP_OUT: "nested_8x16_8x32"
-    agents:
-      slurm_mem: 48GB
-      slurm_cpus_per_task: 8
-      slurm_gres: "gpu:p100:1"
-
-  - label: ":mag: register caps: nested-loop division kernels, pairs 2:16 12:36 (P100)"
-    soft_fail: true
-    command: *nested
-    artifact_paths: "nested_*.tar.xz"
-    env:
-      PAIRS: "2:16 12:36"
-      SWEEP_OUT: "nested_2x16_12x36"
-    agents:
-      slurm_mem: 48GB
-      slurm_cpus_per_task: 8
-      slurm_gres: "gpu:p100:1"
-
-  - label: ":mag: register caps: plain microphysics kernel with a point loop, grid_inst (P100)"
-    soft_fail: true
+  - label: ":scissors: bitcode of the point-loop microphysics kernel under cap 67 (P100)"
+    key: "ir_dump"
     command:
       - 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
       - "julia --project=.buildkite -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'"
       - nvidia-smi -L
-      - 'julia --color=no --project=.buildkite perf/cm_grid.jl $$CONFIG --job_id $$SWEEP_OUT || echo "$$VARIANT: the process failed"'
-      - tar cJf $$SWEEP_OUT.tar.xz $$SWEEP_OUT
-      - ls -l $$SWEEP_OUT.tar.xz
-    artifact_paths: "grid_*.tar.xz"
+      - 'julia --color=no --project=.buildkite perf/ir_dump.jl $$CONFIG --job_id $$REDUCE_OUT'
+      - tar cJf $$REDUCE_OUT.tar.xz $$REDUCE_OUT
+    artifact_paths: "ir_dump.tar.xz"
     env:
-      VARIANT: "grid_inst"
-      SWEEP_OUT: "grid_grid_inst"
+      REDUCE_OUT: "ir_dump"
+      REDUCE_CAP: "67"
     agents:
       slurm_mem: 48GB
       slurm_cpus_per_task: 8
       slurm_gres: "gpu:p100:1"
+
+  - label: ":scissors: llvm-reduce the kernel to the smallest module that keeps the hazard"
+    depends_on: "ir_dump"
+    timeout_in_minutes: 330
+    command:
+      - 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
+      - buildkite-agent artifact download ir_dump.tar.xz .
+      - tar xJf ir_dump.tar.xz
+      - nproc
+      - 'julia --color=no perf/ir_reduce.jl || echo "llvm-reduce failed"'
+      - tar cJf $$REDUCE_OUT.tar.xz $$REDUCE_OUT
+      - ls -l $$REDUCE_OUT.tar.xz
+    artifact_paths: "ir_reduce.tar.xz"
+    env:
+      REDUCE_IN: "ir_dump"
+      REDUCE_OUT: "ir_reduce"
+      REDUCE_TIMEOUT: "260m"
+      REDUCE_JOBS: "8"
+    agents:
+      slurm_mem: 64GB
+      slurm_cpus_per_task: 32
+      slurm_time: "5:30:00"
