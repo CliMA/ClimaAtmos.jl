@@ -1,9 +1,9 @@
-# Temporary pipeline (not for merging): perf/cm_live.jl runs the plain CUDA.jl kernel of
-# perf/cm_repro.jl with K more values that stay live across the microphysics call, on a P100. For each
-# K, the kernel runs without a register cap and under each cap below its register count. Each result
-# is compared with the uncapped one (see the script). Each job checks two values of K. The pipeline is
-# uploaded on clima, so each central job sets its depot from the central build path, which the
-# central jobs share.
+# Temporary pipeline (not for merging): perf/cm_grid.jl runs the plain CUDA.jl kernel of
+# perf/cm_repro.jl with the loop over points of a ClimaCore point loop, on a P100. Each variant runs
+# without a register cap and under each cap below its register count, and each result is compared
+# with the uncapped one (see the script). Each variant runs in its own job. The pipeline is uploaded
+# on clima, so each central job sets its depot from the central build path, which the central jobs
+# share.
 agents:
   queue: central
   slurm_time: "2:00:00"
@@ -18,55 +18,43 @@ env:
 timeout_in_minutes: 120
 
 steps:
-  - label: ":mag: register caps: plain microphysics kernel with K = 0 2 more live values (P100)"
+  - label: ":mag: register caps: plain microphysics kernel with a point loop, grid (P100)"
     soft_fail: true
-    command: &live
+    command: &grid
       - 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
       - "julia --project=.buildkite -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'"
       - nvidia-smi -L
-      - 'julia --color=no --project=.buildkite perf/cm_live.jl $$CONFIG --job_id $$SWEEP_OUT || echo "$$LIVE: the process failed"'
+      - 'julia --color=no --project=.buildkite perf/cm_grid.jl $$CONFIG --job_id $$SWEEP_OUT || echo "$$VARIANT: the process failed"'
       - tar cJf $$SWEEP_OUT.tar.xz $$SWEEP_OUT
       - ls -l $$SWEEP_OUT.tar.xz
-    artifact_paths: "live_*.tar.xz"
+    artifact_paths: "grid_*.tar.xz"
     env:
-      LIVE: "0 2"
-      SWEEP_OUT: "live_0_2"
+      VARIANT: "grid"
+      SWEEP_OUT: "grid_grid"
     agents:
       slurm_mem: 48GB
       slurm_cpus_per_task: 8
       slurm_gres: "gpu:p100:1"
 
-  - label: ":mag: register caps: plain microphysics kernel with K = 4 6 more live values (P100)"
+  - label: ":mag: register caps: plain microphysics kernel with a point loop, grid_bmt (P100)"
     soft_fail: true
-    command: *live
-    artifact_paths: "live_*.tar.xz"
+    command: *grid
+    artifact_paths: "grid_*.tar.xz"
     env:
-      LIVE: "4 6"
-      SWEEP_OUT: "live_4_6"
+      VARIANT: "grid_bmt"
+      SWEEP_OUT: "grid_grid_bmt"
     agents:
       slurm_mem: 48GB
       slurm_cpus_per_task: 8
       slurm_gres: "gpu:p100:1"
 
-  - label: ":mag: register caps: plain microphysics kernel with K = 8 10 more live values (P100)"
+  - label: ":mag: register caps: plain microphysics kernel with a point loop, grid_soa (P100)"
     soft_fail: true
-    command: *live
-    artifact_paths: "live_*.tar.xz"
+    command: *grid
+    artifact_paths: "grid_*.tar.xz"
     env:
-      LIVE: "8 10"
-      SWEEP_OUT: "live_8_10"
-    agents:
-      slurm_mem: 48GB
-      slurm_cpus_per_task: 8
-      slurm_gres: "gpu:p100:1"
-
-  - label: ":mag: register caps: plain microphysics kernel with K = 12 16 more live values (P100)"
-    soft_fail: true
-    command: *live
-    artifact_paths: "live_*.tar.xz"
-    env:
-      LIVE: "12 16"
-      SWEEP_OUT: "live_12_16"
+      VARIANT: "grid_soa"
+      SWEEP_OUT: "grid_grid_soa"
     agents:
       slurm_mem: 48GB
       slurm_cpus_per_task: 8
