@@ -521,15 +521,71 @@ end
         @test @inferred(invz_vel_scale(thp, tc_on, z, one(FT), FT(0.35))) ≈
               base + U_a * (FT(5) / ref_H) * FT(0.65)^2
         @test CA.subsaturation_entrainment_inv_length(
-            thp, tc_on, p, ρ, one(FT), zero(FT),
+            thp, tc_on, z, p, ρ, one(FT), zero(FT),
         ) ≈ FT(5) / ref_H
         tc_linear = CA.TurbulenceConvectionParameters(
             FT,
             (; entr_subsat_coeff = FT(5), entr_subsat_power = one(FT)),
         )
         @test CA.subsaturation_entrainment_inv_length(
-            thp, tc_linear, p, ρ, one(FT), FT(0.35),
+            thp, tc_linear, z, p, ρ, one(FT), FT(0.35),
         ) ≈ FT(5) / ref_H * FT(0.65)
+
+        # The height gate is off by default. With a width, it vanishes up to
+        # the onset and is 1/2 one half-width above it.
+        @test CAP.entr_subsat_height_min(tc_off) == zero(FT)
+        @test CAP.entr_subsat_height_width(tc_off) == zero(FT)
+        @test CA.subsaturation_height_gate(tc_on, FT(0.05)) === one(FT)
+        tc_gate = CA.TurbulenceConvectionParameters(
+            FT,
+            (;
+                entr_subsat_coeff = FT(5),
+                entr_subsat_height_min = FT(0.2),
+                entr_subsat_height_width = FT(0.1),
+            ),
+        )
+        @test CA.subsaturation_height_gate(tc_gate, FT(0.1)) === zero(FT)
+        @test CA.subsaturation_height_gate(tc_gate, FT(0.2)) === zero(FT)
+        @test @inferred(CA.subsaturation_height_gate(tc_gate, FT(0.3))) ≈
+              FT(0.5)
+        @test FT(0.99) < CA.subsaturation_height_gate(tc_gate, FT(2)) < one(FT)
+        @test @inferred(
+            CA.subsaturation_entrainment_inv_length(
+                thp, tc_gate, FT(0.3) * ref_H, p, ρ, one(FT), zero(FT),
+            )
+        ) ≈ FT(0.5) * FT(5) / ref_H
+        @test CA.subsaturation_entrainment_inv_length(
+            thp, tc_gate, FT(0.1) * ref_H, p, ρ, one(FT), zero(FT),
+        ) === zero(FT)
+
+        # With `edmf_subsat_uses_grid_mean_rh`, the humidity factor is the
+        # environment deficit, independent of the draft humidity.
+        @test CAP.edmf_subsat_uses_grid_mean_rh(tc_off) === false
+        tc_env = CA.TurbulenceConvectionParameters(
+            FT,
+            (; entr_subsat_coeff = FT(5), edmf_subsat_uses_grid_mean_rh = true),
+        )
+        for RHʲ in (FT(0.2), one(FT))
+            @test @inferred(
+                CA.subsaturation_entrainment_inv_length(
+                    thp, tc_env, z, p, ρ, RHʲ, FT(0.35),
+                )
+            ) ≈ FT(5) / ref_H * FT(0.65)^2
+        end
+        tc_env_gate = CA.TurbulenceConvectionParameters(
+            FT,
+            (;
+                entr_subsat_coeff = FT(5),
+                entr_subsat_height_min = FT(0.2),
+                entr_subsat_height_width = FT(0.1),
+                edmf_subsat_uses_grid_mean_rh = true,
+            ),
+        )
+        Π₅ = z / ref_H
+        δΠ₅ = max(zero(FT), Π₅ - FT(0.2))
+        G_z = δΠ₅^2 / (δΠ₅^2 + FT(0.1)^2)
+        @test invz_vel_scale(thp, tc_env_gate, z, FT(0.2), FT(0.35)) ≈
+              base + U_a * (FT(5) / ref_H) * G_z * FT(0.65)^2
 
         # Below freezing, a condensate-free environment is measured against
         # saturation over the updraft condensate phase.
@@ -547,7 +603,27 @@ end
             thp, T, p, q_tot, zero(FT), zero(FT), zero(FT), zero(FT),
         ) ≈ TD.relative_humidity(thp, T, p, q_tot)
 
-        for (name, value) in ((:entr_subsat_coeff, -1), (:entr_subsat_power, 0.5))
+        # The entrainment closures take the draft-phase reference by default
+        # and the environment's own condensate phase with the switch.
+        @test @inferred(
+            CA.entrainment_environment_relative_humidity(
+                thp, tc_on, T, p, q_tot, zero(FT), zero(FT), q_c, zero(FT),
+            )
+        ) === RH⁰_liq
+        @test @inferred(
+            CA.entrainment_environment_relative_humidity(
+                thp, tc_env, T, p, q_tot, zero(FT), zero(FT), q_c, zero(FT),
+            )
+        ) === TD.relative_humidity(thp, T, p, q_tot, zero(FT), zero(FT))
+
+        @test CAP.edmf_shallow_support_height_scale(tc_off) == zero(FT)
+        for (name, value) in (
+            (:entr_subsat_coeff, -1),
+            (:entr_subsat_power, 0.5),
+            (:entr_subsat_height_min, -1),
+            (:entr_subsat_height_width, -1),
+            (:edmf_shallow_support_height_scale, -1),
+        )
             @test_throws ArgumentError CA.TurbulenceConvectionParameters(
                 FT,
                 NamedTuple{(name,)}((FT(value),)),

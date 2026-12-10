@@ -223,12 +223,27 @@ parameters are in `SGSQuadratureParameters`. `FT` is the float type; `VFT1`, `VF
     condensate and its latent heat, with `cf⁰` the environment cloud fraction
     of the SGS closure. `1` (default) gives the clear-fraction blend; `0`
     references the grid-mean density [-].
+  - `edmf_shallow_support_height_scale`: Gaussian height scale `H_sup` of the
+    taper `exp(-((z - z_sfc) / H_sup)²)` of `edmf_buoyancy_clear_env_weight`
+    (`set_updraft_reference_density_excess!`); `0` (default) is no taper [m].
   - `entr_subsat_coeff`: Coefficient `c_subsat ≥ 0` of the subsaturation term
-    `(c_subsat / ref_H) max(0, RHʲ - RH⁰ʲ)^p` of the `InvZEntrainment`
+    `(c_subsat / ref_H) G_z max(0, RHʲ - RH⁰ʲ)^p` of the `InvZEntrainment`
     velocity-scaling prefactor (`subsaturation_entrainment_inv_length`), with
     `ref_H` the pressure scale height; `0` (default) turns the term off [-].
   - `entr_subsat_power`: Exponent `p ≥ 1` on the draft–environment
     relative-humidity contrast `max(0, RHʲ - RH⁰ʲ)` (`2` by default) [-].
+  - `entr_subsat_height_min`: Onset `Π₅_min ≥ 0` of the height gate `G_z` of
+    the subsaturation term (`subsaturation_height_gate`), in the height above
+    the surface in pressure scale heights `Π₅` (`0` by default) [-].
+  - `entr_subsat_height_width`: Half-width `ΔΠ₅ ≥ 0` of the height gate
+    `G_z = δΠ₅² / (δΠ₅² + ΔΠ₅²)`, with `δΠ₅ = max(0, Π₅ - Π₅_min)`; `0`
+    (default) sets `G_z = 1` [-].
+  - `edmf_subsat_uses_grid_mean_rh`: Whether the entrainment closures take
+    the environment relative humidity against saturation over the environment
+    condensate (`entrainment_environment_relative_humidity`) and the
+    subsaturation term takes the environment deficit `max(0, 1 - RH⁰)`;
+    `false` (default) takes the updraft condensate as the saturation
+    reference and the draft–environment contrast.
   - `turb_entr_height_scale`: Gaussian height scale `H_t` of the taper
     `exp(-((z - z_sfc) / H_t)²)` of `turbulent_entrainment`; `0` (default) is
     no taper [m].
@@ -299,8 +314,12 @@ Base.@kwdef struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     edmfx_updraft_kh_diffusion_factor::FT
     edmf_tail_entr_fraction::FT
     edmf_buoyancy_clear_env_weight::FT
+    edmf_shallow_support_height_scale::FT
     entr_subsat_coeff::FT
     entr_subsat_power::FT
+    entr_subsat_height_min::FT
+    entr_subsat_height_width::FT
+    edmf_subsat_uses_grid_mean_rh::Bool
     turb_entr_height_scale::FT
     turb_entr_tke_coeff::FT
     pressure_drag_plume_radius_slope::FT

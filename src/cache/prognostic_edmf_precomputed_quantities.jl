@@ -373,6 +373,11 @@ environment cloud condensate of `Y`, and the environment cloud fraction
 `ᶜcloud_fraction⁰` of the last `set_covariance_cache_and_cloud_fraction!`.
 Otherwise, it sets `ᶜρ_ref_excess` to zero. Returns `nothing`.
 
+With `edmf_shallow_support_height_scale = H_sup > 0`, the clear-environment
+weight `edmf_buoyancy_clear_env_weight` decays with height above the surface
+as `exp(-((z - z_sfc) / H_sup)²)` (`gaussian_height_taper`), which confines
+the clear-air reference to the lower troposphere.
+
 The updraft buoyancy is taken against `ρ_ref = ρ + Δρ`, in
 `ᶜρ_diffʲs = (ρʲ − ρ − Δρ) / ρʲ`: updrafts rise through the clear part of the
 environment, which is cooler and denser than the environment mean, whose
@@ -390,13 +395,24 @@ function set_updraft_reference_density_excess!(Y, p)
     end
     thermo_params = CAP.thermodynamics_params(p.params)
     f_ev = CAP.edmf_buoyancy_clear_env_weight(p.params)
+    H_sup = CAP.edmf_shallow_support_height_scale(p.params)
     (; ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜcloud_fraction⁰) = p.precomputed
     ᶜq_lcl⁰ = ᶜspecific_env_value(@name(q_lcl), Y, p)
     ᶜq_icl⁰ = ᶜspecific_env_value(@name(q_icl), Y, p)
-    @. ᶜρ_ref_excess = updraft_reference_density_excess(
-        thermo_params, f_ev, ᶜcloud_fraction⁰, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰,
-        ᶜq_ice⁰, ᶜq_lcl⁰, ᶜq_icl⁰,
-    )
+    if H_sup > 0
+        ᶜz = Fields.coordinate_field(Y.c).z
+        z_sfc = Fields.level(Fields.coordinate_field(Y.f).z, Fields.half)
+        ᶜf_ev = @. lazy(f_ev * gaussian_height_taper(ᶜz, z_sfc, H_sup))
+        @. ᶜρ_ref_excess = updraft_reference_density_excess(
+            thermo_params, ᶜf_ev, ᶜcloud_fraction⁰, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰,
+            ᶜq_liq⁰, ᶜq_ice⁰, ᶜq_lcl⁰, ᶜq_icl⁰,
+        )
+    else
+        @. ᶜρ_ref_excess = updraft_reference_density_excess(
+            thermo_params, f_ev, ᶜcloud_fraction⁰, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰,
+            ᶜq_liq⁰, ᶜq_ice⁰, ᶜq_lcl⁰, ᶜq_icl⁰,
+        )
+    end
     return nothing
 end
 
@@ -585,8 +601,9 @@ NVTX.@annotate function set_prognostic_edmf_draft_closures!(Y, p)
                 ),
                 ᶜbuoyʲ,
                 zero_FT,
-                environment_relative_humidity_draft_phase(
+                entrainment_environment_relative_humidity(
                     thermo_params,
+                    turbconv_params,
                     ᶜT⁰,
                     ᶜp,
                     ᶜq_tot_nonneg⁰,
