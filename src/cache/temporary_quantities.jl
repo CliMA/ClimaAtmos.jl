@@ -225,6 +225,12 @@ function temporary_quantities(
         # Lifted vertical vorticity of the horizontal advection on DG spaces (`dg_ω³!`)
         ᶜdg_ω³ = is_dg_horizontal(center_space) ?
                  Fields.Field(CT3{FT}, center_space) : nothing,
+        # Cartesian-rotated stress of the DG horizontal stress divergence
+        # (`dg_horizontal_stress_divergence!`); `nothing` on CG spaces
+        ᶜdg_tensor = is_dg_horizontal(center_space) ?
+                     Fields.Field(typeof(uvw_vec * uvw_vec'), center_space) : nothing,
+        ᶠdg_tensor = is_dg_horizontal(face_space) ?
+                     Fields.Field(typeof(uvw_vec * uvw_vec'), face_space) : nothing,
         ᶠtemp_CT3 = Fields.Field(CT3{FT}, face_space), # ᶠuₕ³
         ᶠtemp_CT12 = Fields.Field(CT12{FT}, face_space), # ᶠω¹²
         ᶠtemp_CT12ʲs = Fields.Field(

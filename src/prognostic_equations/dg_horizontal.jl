@@ -830,13 +830,13 @@ face stress `ᶠτ` from `uₕ` and `u₃` on a DG space; `ᶜτ` and `ᶠτ` ar
 overwritten with `ρτ`.
 """
 function dg_horizontal_stress_divergence!(Yₜ, Y, p, ᶜτ, ᶠτ, ᶠρ)
-    (; ᶜtemp_strain, ᶠtemp_strain, ᶜtemp_UVW, ᶠtemp_UVW) = p.scratch
+    (; ᶜdg_tensor, ᶠdg_tensor, ᶜtemp_UVW, ᶠtemp_UVW) = p.scratch
     ᶜρ = Y.c.ρ
     numflux = Operators.CentralNumericalFlux(identity)
     @. ᶜτ = ᶜρ * ᶜτ
     ᶜdivρτ = Operators.cartesian_tensor_divergence!(
         ᶜtemp_UVW,
-        ᶜtemp_strain,
+        ᶜdg_tensor,
         ᶜτ,
         Operators.tendency_completion(ᶜtemp_UVW; numflux),
     )
@@ -844,7 +844,7 @@ function dg_horizontal_stress_divergence!(Yₜ, Y, p, ᶜτ, ᶠτ, ᶠρ)
     @. ᶠτ = ᶠρ * ᶠτ
     ᶠdivρτ = Operators.cartesian_tensor_divergence!(
         ᶠtemp_UVW,
-        ᶠtemp_strain,
+        ᶠdg_tensor,
         ᶠτ,
         Operators.tendency_completion(ᶠtemp_UVW; numflux),
     )
