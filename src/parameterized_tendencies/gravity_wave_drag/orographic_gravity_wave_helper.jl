@@ -271,24 +271,18 @@ function calc_velocity_potential(
             end
         end
 
-        # Now loop over all longitudes at this latitude
-        for i in 1:nlon
-            # Determine longitude window with PERIODIC boundaries
-            ia = i - ilon_range[j]
-            ib = i + ilon_range[j]
-
-            sum_val = FT(0)
-
-            # Accumulate weighted sum over window
-            # Note: Fortran uses ja+1:jb and ia+1:ib (skips first elements)
-            for (j1_idx, j1) in enumerate((ja + 1):jb)
-                for i1 in (ia + 1):ib
-                    sum_val +=
-                        wt[abs(i1 - i) + 1, j1_idx] * elev_padded[max_ilon_offset + i1, j1]
-                end
+        # The window of longitude i: rows ja + 1:jb and offsets −ilon + 1:ilon (Fortran
+        # skips the first row and column).
+        ioffsets = (1 - ilon_range[j]):ilon_range[j]
+        sum_val = zeros(FT, nlon)
+        for (j1_idx, j1) in enumerate((ja + 1):jb)
+            row = view(elev_padded, :, j1)
+            for ioffset in ioffsets
+                w = wt[abs(ioffset) + 1, j1_idx]
+                add_window_term!(sum_val, w, row, max_ilon_offset + ioffset, nlon)
             end
-            χ[i, j] = sum_val
         end
+        χ[:, j] .= sum_val
     end
 
     # Apply area element scaling
@@ -557,21 +551,29 @@ function calc_hpoz_latlon(
             ) for ioffset in ioffsets, j1 in jrange
         ]
         wt = sum(w)
-        for i in eachindex(lon)
-            # hpos = (weighted mean of (h − mean h)⁴)^(1/4), as in Garner's get_hmax.f90.
-            # Pass 1: weighted mean elevation
-            hmn = FT(0)
-            for (b, j1) in enumerate(jrange), (a, ioffset) in enumerate(ioffsets)
-                hmn += w[a, b] * elev_padded[pad + i + ioffset, j1]
+        # hpos = (weighted mean of (h − mean h)⁴)^(1/4), as in Garner's get_hmax.f90.
+        # Pass 1: weighted mean elevation
+        hmn = zeros(FT, nlon)
+        for (b, j1) in enumerate(jrange)
+            row = view(elev_padded, :, j1)
+            for (a, ioffset) in enumerate(ioffsets)
+                add_window_term!(hmn, w[a, b], row, pad + ioffset, nlon)
             end
-            hmn = hmn / wt
-            # Pass 2: weighted 4th moment about it. `abs2(abs2(d))` is d⁴ in two
-            # multiplications; `d^4` calls Base's compensated power for every term.
-            var = FT(0)
-            for (b, j1) in enumerate(jrange), (a, ioffset) in enumerate(ioffsets)
-                var += w[a, b] * abs2(abs2(elev_padded[pad + i + ioffset, j1] - hmn))
+        end
+        @. hmn = hmn / wt
+        # Pass 2: weighted 4th moment about it. `abs2(abs2(d))` is d⁴ in two
+        # multiplications, which vectorize; `d^4` calls Base's compensated power for every
+        # term.
+        var = zeros(FT, nlon)
+        for (b, j1) in enumerate(jrange), (a, ioffset) in enumerate(ioffsets)
+            wab = w[a, b]
+            h = view(elev_padded, (pad + ioffset + 1):(pad + ioffset + nlon), j1)
+            @inbounds for i in 1:nlon
+                var[i] += wab * abs2(abs2(h[i] - hmn[i]))
             end
-            hmax[i, j] = (var / wt)^FT(0.25)
+        end
+        for i in 1:nlon
+            hmax[i, j] = (var[i] / wt)^FT(0.25)
         end
     end
 
@@ -581,6 +583,14 @@ end
 # `A` with longitude (the first dimension) extended periodically by `pad` points on both
 # sides: `A[i, j]`, for `i` from 1 − pad to nlon + pad, is at `[pad + i, j]`.
 pad_periodic(A, pad) = A[mod1.((1 - pad):(size(A, 1) + pad), size(A, 1)), :]
+
+# Add `w · row[k + i]` to `acc[i]` for the `i` in 1:n.
+function add_window_term!(acc, w, row, k, n)
+    @inbounds for i in 1:n
+        acc[i] += w * row[k + i]
+    end
+    return acc
+end
 
 """
     OGW_TOPOGRAPHY_SAMPLE_SPACING
