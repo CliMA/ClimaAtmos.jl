@@ -565,10 +565,11 @@ function calc_hpoz_latlon(
                 hmn += w[a, b] * elev_padded[pad + i + ioffset, j1]
             end
             hmn = hmn / wt
-            # Pass 2: weighted 4th moment about it
+            # Pass 2: weighted 4th moment about it. `abs2(abs2(d))` is d⁴ in two
+            # multiplications; `d^4` calls Base's compensated power for every term.
             var = FT(0)
             for (b, j1) in enumerate(jrange), (a, ioffset) in enumerate(ioffsets)
-                var += w[a, b] * (elev_padded[pad + i + ioffset, j1] - hmn)^4
+                var += w[a, b] * abs2(abs2(elev_padded[pad + i + ioffset, j1] - hmn))
             end
             hmax[i, j] = (var / wt)^FT(0.25)
         end
