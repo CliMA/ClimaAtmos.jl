@@ -274,12 +274,14 @@ function calc_velocity_potential(
         # The window of longitude i: rows ja + 1:jb and offsets −ilon + 1:ilon (Fortran
         # skips the first row and column).
         ioffsets = (1 - ilon_range[j]):ilon_range[j]
+        window = max_ilon_offset .+ ((first(ioffsets) + 1):(last(ioffsets) + nlon))
         sum_val = zeros(FT, nlon)
         for (j1_idx, j1) in enumerate((ja + 1):jb)
             row = view(elev_padded, :, j1)
+            land = nonzero_span(row, window)
             for ioffset in ioffsets
                 w = wt[abs(ioffset) + 1, j1_idx]
-                add_window_term!(sum_val, w, row, max_ilon_offset + ioffset, nlon)
+                add_window_term!(sum_val, w, row, max_ilon_offset + ioffset, nlon, land)
             end
         end
         χ[:, j] .= sum_val
@@ -551,25 +553,30 @@ function calc_hpoz_latlon(
             ) for ioffset in ioffsets, j1 in jrange
         ]
         wt = sum(w)
+        window = pad .+ ((first(ioffsets) + 1):(last(ioffsets) + nlon))
         # hpos = (weighted mean of (h − mean h)⁴)^(1/4), as in Garner's get_hmax.f90.
         # Pass 1: weighted mean elevation
         hmn = zeros(FT, nlon)
         for (b, j1) in enumerate(jrange)
             row = view(elev_padded, :, j1)
+            land = nonzero_span(row, window)
             for (a, ioffset) in enumerate(ioffsets)
-                add_window_term!(hmn, w[a, b], row, pad + ioffset, nlon)
+                add_window_term!(hmn, w[a, b], row, pad + ioffset, nlon, land)
             end
         end
         @. hmn = hmn / wt
-        # Pass 2: weighted 4th moment about it. `abs2(abs2(d))` is d⁴ in two
-        # multiplications, which vectorize; `d^4` calls Base's compensated power for every
-        # term.
+        # Pass 2: weighted 4th moment about it. A zero mean means a window at sea level,
+        # whose moment is zero. `abs2(abs2(d))` is d⁴ in two multiplications, which
+        # vectorize; `d^4` calls Base's compensated power for every term.
         var = zeros(FT, nlon)
-        for (b, j1) in enumerate(jrange), (a, ioffset) in enumerate(ioffsets)
-            wab = w[a, b]
-            h = view(elev_padded, (pad + ioffset + 1):(pad + ioffset + nlon), j1)
-            @inbounds for i in 1:nlon
-                var[i] += wab * abs2(abs2(h[i] - hmn[i]))
+        land = nonzero_span(hmn, 1:nlon)
+        if !isempty(land)
+            for (b, j1) in enumerate(jrange), (a, ioffset) in enumerate(ioffsets)
+                wab = w[a, b]
+                h = view(elev_padded, (pad + ioffset + 1):(pad + ioffset + nlon), j1)
+                @inbounds for i in land
+                    var[i] += wab * abs2(abs2(h[i] - hmn[i]))
+                end
             end
         end
         for i in 1:nlon
@@ -584,9 +591,17 @@ end
 # sides: `A[i, j]`, for `i` from 1 − pad to nlon + pad, is at `[pad + i, j]`.
 pad_periodic(A, pad) = A[mod1.((1 - pad):(size(A, 1) + pad), size(A, 1)), :]
 
-# Add `w · row[k + i]` to `acc[i]` for the `i` in 1:n.
-function add_window_term!(acc, w, row, k, n)
-    @inbounds for i in 1:n
+# The indices in `cols` from the first to the last nonzero of `x` (empty if there is none).
+# A zero elevation (sea level) adds nothing to the window sums, so they skip the rest.
+function nonzero_span(x, cols)
+    ia = findfirst(!iszero, view(x, cols))
+    isnothing(ia) && return 1:0
+    return cols[ia]:cols[findlast(!iszero, view(x, cols))]
+end
+
+# Add `w · row[k + i]` to `acc[i]` for the `i` in 1:n with `k + i` in `span`.
+function add_window_term!(acc, w, row, k, n, span)
+    @inbounds for i in max(1, first(span) - k):min(n, last(span) - k)
         acc[i] += w * row[k + i]
     end
     return acc
