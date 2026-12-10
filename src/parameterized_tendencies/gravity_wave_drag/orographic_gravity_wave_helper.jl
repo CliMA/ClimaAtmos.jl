@@ -218,6 +218,7 @@ function calc_velocity_potential(
 
     # Initialize output
     χ = zeros(FT, nlon, nlat)
+    elev_padded = pad_periodic(elev, max_ilon_offset)
 
     # Main convolution loop: latitude (outer) then longitude (inner). Rows are
     # independent and run on separate threads.
@@ -282,18 +283,8 @@ function calc_velocity_potential(
             # Note: Fortran uses ja+1:jb and ia+1:ib (skips first elements)
             for (j1_idx, j1) in enumerate((ja + 1):jb)
                 for i1 in (ia + 1):ib
-                    # Handle periodic longitude boundaries
-                    i1_wrapped = mod1(i1, nlon)  # Julia's mod1 handles periodic wrapping
-
-                    # Compute offset distance
-                    i2 = abs(i - i1_wrapped)
-                    # Handle wrap-around: min(i2, nlon - i2) for shortest path
-                    i2 = min(i2, nlon - i2)
-
-                    # Only use pre-computed weights within range
-                    if i2 <= max_i_offset
-                        sum_val += wt[i2 + 1, j1_idx] * elev[i1_wrapped, j1]
-                    end
+                    sum_val +=
+                        wt[abs(i1 - i) + 1, j1_idx] * elev_padded[max_ilon_offset + i1, j1]
                 end
             end
             χ[i, j] = sum_val
@@ -547,11 +538,13 @@ function calc_hpoz_latlon(
     cosphi = cosd.(lat)
 
     # Each row's window spans ±ilon_range[j] columns and ±ilat_range[j] rows (fewer next
-    # to a pole). Longitude wraps around (mod1), as in `calc_velocity_potential`; the
-    # nlon/8 cap keeps the window shorter than the circle, so no column is counted twice.
-    # The weights depend only on the offsets and the row, so each row builds them once.
-    # Rows run on separate threads.
+    # to a pole). Longitude wraps around (`pad_periodic`), as in `calc_velocity_potential`.
+    # The nlon/8 cap keeps the window shorter than the circle, so no column is counted
+    # twice. The weights depend only on the offsets and the row, so each row builds them
+    # once. Rows run on separate threads.
     nlon = length(lon)
+    pad = maximum(ilon_range)
+    elev_padded = pad_periodic(elev, pad)
     Threads.@threads for j in eachindex(lat)
         ioffsets = (-ilon_range[j]):ilon_range[j]
         jrange = max(j - ilat_range[j], 1):min(j + ilat_range[j], length(lat))
@@ -569,13 +562,13 @@ function calc_hpoz_latlon(
             # Pass 1: weighted mean elevation
             hmn = FT(0)
             for (b, j1) in enumerate(jrange), (a, ioffset) in enumerate(ioffsets)
-                hmn += w[a, b] * elev[mod1(i + ioffset, nlon), j1]
+                hmn += w[a, b] * elev_padded[pad + i + ioffset, j1]
             end
             hmn = hmn / wt
             # Pass 2: weighted 4th moment about it
             var = FT(0)
             for (b, j1) in enumerate(jrange), (a, ioffset) in enumerate(ioffsets)
-                var += w[a, b] * (elev[mod1(i + ioffset, nlon), j1] - hmn)^4
+                var += w[a, b] * (elev_padded[pad + i + ioffset, j1] - hmn)^4
             end
             hmax[i, j] = (var / wt)^FT(0.25)
         end
@@ -583,6 +576,10 @@ function calc_hpoz_latlon(
 
     return hmax
 end
+
+# `A` with longitude (the first dimension) extended periodically by `pad` points on both
+# sides: `A[i, j]`, for `i` from 1 − pad to nlon + pad, is at `[pad + i, j]`.
+pad_periodic(A, pad) = A[mod1.((1 - pad):(size(A, 1) + pad), size(A, 1)), :]
 
 """
     OGW_TOPOGRAPHY_SAMPLE_SPACING
