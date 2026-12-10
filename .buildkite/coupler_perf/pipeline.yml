@@ -1,8 +1,7 @@
-# Temporary pipeline (not for merging): the minimal example of the ptxas restore race,
-# perf/mwe_final.jl, and its variant with no zero inputs, perf/mwe_final_nozero.jl, on a P100 (with
-# the hazards that perf/mwe_static.jl finds in their cubins) and on a V100. The jobs use the
-# CUDA-only environment perf/mwe_env. The pipeline is uploaded on clima, so each central job sets its
-# depot from the central build path, which the central jobs share.
+# Temporary pipeline (not for merging): simplifies the minimal example of the ptxas restore race with
+# perf/mwe_reduce3.jl on a P100, and runs the simplified example on the P100 and on a V100. The jobs
+# use the CUDA-only environment perf/mwe_env. The pipeline is uploaded on clima, so each central job
+# sets its depot from the central build path, which the central jobs share.
 agents:
   queue: central
   slurm_time: "2:00:00"
@@ -15,30 +14,31 @@ env:
 timeout_in_minutes: 120
 
 steps:
-  - label: ":microscope: minimal example of the ptxas restore race (P100)"
+  - label: ":microscope: simplify the minimal example of the ptxas restore race (P100)"
+    key: reduce
     soft_fail: true
     command:
       - 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
       - "julia --project=perf/mwe_env -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'"
       - nvidia-smi -L
-      - 'julia -t 8 --color=no --project=perf/mwe_env perf/mwe_static.jl mwe_final mwe_final_nozero || echo "the static check failed"'
-      - 'echo "--- mwe_final"; julia --color=no --project=perf/mwe_env perf/mwe_final.jl || echo "mwe_final failed"'
-      - 'echo "--- mwe_final_nozero"; julia --color=no --project=perf/mwe_env perf/mwe_final_nozero.jl || echo "mwe_final_nozero failed"'
-      - tar cJf mwe_static.tar.xz mwe_static
-    artifact_paths: "mwe_static.tar.xz"
+      - 'julia -t 8 --color=no --project=perf/mwe_env perf/mwe_reduce3.jl || echo "the reducer failed"'
+      - 'echo "--- the simplified example"; julia --color=no --project=perf/mwe_env mwe_reduce3/reduced.jl || echo "the simplified example failed"'
+      - tar cJf mwe_reduce3.tar.xz mwe_reduce3
+    artifact_paths: "mwe_reduce3/reduced.jl;mwe_reduce3.tar.xz"
     agents:
       slurm_mem: 48GB
       slurm_cpus_per_task: 8
       slurm_gres: "gpu:p100:1"
 
-  - label: ":microscope: minimal example of the ptxas restore race (V100)"
+  - label: ":microscope: the simplified minimal example (V100)"
+    depends_on: reduce
     soft_fail: true
     command:
       - 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
       - "julia --project=perf/mwe_env -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'"
       - nvidia-smi -L
-      - 'echo "--- mwe_final"; julia --color=no --project=perf/mwe_env perf/mwe_final.jl || echo "mwe_final failed"'
-      - 'echo "--- mwe_final_nozero"; julia --color=no --project=perf/mwe_env perf/mwe_final_nozero.jl || echo "mwe_final_nozero failed"'
+      - buildkite-agent artifact download mwe_reduce3/reduced.jl .
+      - 'echo "--- the simplified example"; julia --color=no --project=perf/mwe_env mwe_reduce3/reduced.jl || echo "the simplified example failed"'
     agents:
       slurm_mem: 48GB
       slurm_cpus_per_task: 8
