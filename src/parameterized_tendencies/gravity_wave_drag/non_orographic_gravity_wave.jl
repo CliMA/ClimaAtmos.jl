@@ -729,8 +729,8 @@ function compute_beres_convective_heating!(Y, p, ᶜN)
         # `implicit_microphysics: false`). The sum is the full latent heating
         # regardless of which stage integrates cond/subl, without double-
         # counting (the two sets are process-disjoint by construction).
-        mp_bulk = CAP.microphysics_1m_params(p.params)
-        mp_imp = CAP.microphysics_1m_implicit_params(p.params)
+        mp_bulk = CAP.microphysics_1m_updraft_params(p.params)
+        mp_imp = CAP.microphysics_1m_implicit_updraft_params(p.params)
         thp = CAP.thermodynamics_params(p.params)
         ᶜq_tot_nonnegʲs = p.precomputed.ᶜq_tot_nonnegʲs
         gw_Q_conv_ic .= FT(0)

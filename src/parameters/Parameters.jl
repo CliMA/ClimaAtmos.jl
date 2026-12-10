@@ -250,6 +250,10 @@ parameters are in `SGSQuadratureParameters`. `FT` is the float type; `VFT1`, `VF
     Non-negative lateral shedding factor `c_detr,prec ≥ 0` on excess updraft
     rain and snow (`q_rai`, `q_sno`) at fixed updraft mass; `0` (default)
     disables precipitation shedding [-].
+  - `edmf_updraft_cloud_ice_number_max`:
+    Upper cap `N_maxʲ ≥ 0` on `TemperatureDependentIceNumber`'s ice crystal
+    number concentration inside `PrognosticEDMFX` convective updrafts; `0`
+    (default) inherits `cloud_ice_number_max` [1/m³].
 """
 Base.@kwdef struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     max_surface_area::FT
@@ -303,6 +307,7 @@ Base.@kwdef struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     pressure_drag_plume_radius_max::FT
     edmf_condensate_detr_coeff::FT
     edmf_precip_detr_coeff::FT
+    edmf_updraft_cloud_ice_number_max::FT
     edmf_organized_entr_weight::FT
 end
 
@@ -704,6 +709,16 @@ accessors generated at the bottom of this module, e.g.
     enabled (everything else `nothing`), consumed by a second CM BMT call
     to isolate the implicit condensation / sublimation tendency. `nothing`
     outside 1M configurations.
+  - `microphysics_1m_updraft_params`: Copy of `microphysics_1m_params` with
+    `TemperatureDependentIceNumber`'s `N_max` set to
+    `edmf_updraft_cloud_ice_number_max` for `PrognosticEDMFX` convective
+    updrafts; identical to `microphysics_1m_params` when
+    `edmf_updraft_cloud_ice_number_max == 0`.
+  - `microphysics_1m_implicit_updraft_params`: Copy of
+    `microphysics_1m_implicit_params` with `TemperatureDependentIceNumber`'s
+    `N_max` set to `edmf_updraft_cloud_ice_number_max` for `PrognosticEDMFX`
+    convective updrafts; identical to `microphysics_1m_implicit_params` when
+    `edmf_updraft_cloud_ice_number_max == 0`.
   - `microphysics_2m_params`: `CloudMicrophysics` 2-moment warm-rain parameters,
     or `nothing`.
   - `microphysics_2mp3_params`: `CloudMicrophysics` 2-moment plus P3-ice
@@ -780,6 +795,8 @@ Base.@kwdef struct ClimaAtmosParameters{
     MP0M,
     MP1M,
     MP1MI,
+    MP1MU,
+    MP1MIU,
     MP2M,
     MP2MP3,
     SFP,
@@ -801,6 +818,8 @@ Base.@kwdef struct ClimaAtmosParameters{
     microphysics_0m_params::MP0M
     microphysics_1m_params::MP1M
     microphysics_1m_implicit_params::MP1MI
+    microphysics_1m_updraft_params::MP1MU
+    microphysics_1m_implicit_updraft_params::MP1MIU
     microphysics_2m_params::MP2M
     microphysics_2mp3_params::MP2MP3
     surface_fluxes_params::SFP
@@ -962,6 +981,24 @@ function cloud_formation_1m_params(ps::ACAP)
         return imp
     end
     return microphysics_1m_params(ps)
+end
+
+"""
+    cloud_formation_1m_updraft_params(ps)
+
+Updraft-subdomain counterpart of `cloud_formation_1m_params(ps)`: prefers
+`microphysics_1m_implicit_updraft_params` when it carries cloud liquid or ice
+formation, otherwise falls back to `microphysics_1m_updraft_params`.
+"""
+function cloud_formation_1m_updraft_params(ps::ACAP)
+    imp = microphysics_1m_implicit_updraft_params(ps)
+    if !isnothing(imp) && (
+        !isnothing(imp.processes.cloud_liquid_formation) ||
+        !isnothing(imp.processes.cloud_ice_formation)
+    )
+        return imp
+    end
+    return microphysics_1m_updraft_params(ps)
 end
 
 end

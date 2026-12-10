@@ -178,8 +178,8 @@ The four-argument form dispatches jointly on `cache.atmos.microphysics_model` an
 humidities, so the tendencies are in-draft rather than area-weighted.
 """
 function compute_mp1m_source_updraft(state, cache, ::Val{F}) where {F}
-    cmp = CAP.microphysics_1m_params(cache.params)
-    cmp_i = CAP.microphysics_1m_implicit_params(cache.params)
+    cmp = CAP.microphysics_1m_updraft_params(cache.params)
+    cmp_i = CAP.microphysics_1m_implicit_updraft_params(cache.params)
     thp = CAP.thermodynamics_params(cache.params)
     ᶜρʲ = cache.precomputed.ᶜρʲs.:1
     ᶜTʲ = cache.precomputed.ᶜTʲs.:1

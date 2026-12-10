@@ -565,3 +565,252 @@ end
               ρa_jq .* diag_entries(mat_q[up_row, qt_up]) rtol = 1e-12
     end
 end
+
+@testset "`edmf_updraft_cloud_ice_number_max` updraft-only 1M ceiling" begin
+    import CloudMicrophysics.MicrophysicsNonEq as CMNe
+
+    for FT in (Float32, Float64)
+        @testset "FT = $FT" begin
+            # Validation: N_max_up must be finite and non-negative.
+            @test CAP.edmf_updraft_cloud_ice_number_max(
+                CA.TurbulenceConvectionParameters(FT),
+            ) == zero(FT)
+            for bad in (FT(-1), FT(-1e-6), FT(NaN), FT(Inf), FT(-Inf))
+                @test_throws ArgumentError CA.TurbulenceConvectionParameters(
+                    FT,
+                    (; edmf_updraft_cloud_ice_number_max = bad),
+                )
+            end
+
+            mp_temp = CA.NonEquilibriumMicrophysics1M(;
+                cloud_ice_formation = CMP.TemperatureDependentIceNumber(),
+            )
+            mp_const = CA.NonEquilibriumMicrophysics1M(;
+                cloud_ice_formation = CMP.ConstantTimescale(),
+            )
+
+            # Default-off (0): identical objects (0-ULP bypass).
+            for is_implicit in (false, true)
+                p_def = CA.ClimaAtmosParameters(
+                    CP.create_toml_dict(FT);
+                    microphysics_model = mp_temp,
+                    implicit_microphysics = is_implicit,
+                )
+                @test CAP.microphysics_1m_updraft_params(p_def) ===
+                      CAP.microphysics_1m_params(p_def)
+                @test CAP.microphysics_1m_implicit_updraft_params(p_def) ===
+                      CAP.microphysics_1m_implicit_params(p_def)
+                @test CAP.cloud_formation_1m_updraft_params(p_def) ===
+                      CAP.cloud_formation_1m_params(p_def)
+            end
+
+            # Non-TemperatureDependentIceNumber: unchanged even when > 0.
+            toml_eq = tempname() * ".toml"
+            write(
+                toml_eq,
+                """
+                [cloud_ice_number_max]
+                value = 2.4e5
+                type = "float"
+
+                [edmf_updraft_cloud_ice_number_max]
+                value = 2.4e5
+                type = "float"
+                """,
+            )
+            try
+                td_eq = CP.create_toml_dict(FT; override_file = toml_eq)
+                for is_implicit in (false, true)
+                    p_eq = CA.ClimaAtmosParameters(
+                        td_eq;
+                        microphysics_model = mp_temp,
+                        implicit_microphysics = is_implicit,
+                    )
+                    @test CAP.microphysics_1m_updraft_params(p_eq) ===
+                          CAP.microphysics_1m_params(p_eq)
+                    @test CAP.microphysics_1m_implicit_updraft_params(p_eq) ===
+                          CAP.microphysics_1m_implicit_params(p_eq)
+                end
+                p_const = CA.ClimaAtmosParameters(
+                    td_eq;
+                    microphysics_model = mp_const,
+                    implicit_microphysics = true,
+                )
+                @test CAP.microphysics_1m_updraft_params(p_const) ===
+                      CAP.microphysics_1m_params(p_const)
+                @test CAP.microphysics_1m_implicit_updraft_params(p_const) ===
+                      CAP.microphysics_1m_implicit_params(p_const)
+            finally
+                rm(toml_eq; force = true)
+            end
+
+            # Active N_max_up = 1e7 vs env N_max = 2.4e5 across implicit flag.
+            toml_path = tempname() * ".toml"
+            write(
+                toml_path,
+                """
+                [cloud_ice_number_temperature_fit_prefactor]
+                value = 3000.0
+                type = "float"
+
+                [cloud_ice_number_max]
+                value = 2.4e5
+                type = "float"
+
+                [edmf_updraft_cloud_ice_number_max]
+                value = 1.0e7
+                type = "float"
+                """,
+            )
+            try
+                for is_implicit in (false, true)
+                    td = CP.create_toml_dict(FT; override_file = toml_path)
+                    ps = CA.ClimaAtmosParameters(
+                        td;
+                        microphysics_model = mp_temp,
+                        implicit_microphysics = is_implicit,
+                    )
+                    @test CAP.edmf_updraft_cloud_ice_number_max(ps) == FT(1.0e7)
+
+                    bulk_env = CAP.microphysics_1m_params(ps)
+                    bulk_up = CAP.microphysics_1m_updraft_params(ps)
+                    impl_env = CAP.microphysics_1m_implicit_params(ps)
+                    impl_up = CAP.microphysics_1m_implicit_updraft_params(ps)
+                    @test bulk_up isa CMP.Microphysics1MParams
+                    @test impl_up isa CMP.Microphysics1MParams
+                    @test isbitstype(typeof(bulk_up))
+                    @test isbitstype(typeof(impl_up))
+                    @test sizeof(bulk_up) == sizeof(bulk_env)
+                    @test sizeof(impl_up) == sizeof(impl_env)
+
+                    env_cf = CAP.cloud_formation_1m_params(ps)
+                    up_cf = CAP.cloud_formation_1m_updraft_params(ps)
+                    if is_implicit
+                        @test bulk_up === bulk_env
+                        @test up_cf === impl_up
+                        @test env_cf === impl_env
+                    else
+                        @test impl_up === impl_env
+                        @test up_cf === bulk_up
+                        @test env_cf === bulk_env
+                    end
+
+                    fit_env = env_cf.process_params.cloud_ice_formation
+                    fit_up = up_cf.process_params.cloud_ice_formation
+                    @test fit_env.N_max == FT(2.4e5)
+                    @test fit_up.N_max == FT(1.0e7)
+                    @test fit_up.N_ref == fit_env.N_ref
+                    @test fit_up.a == fit_env.a
+                    @test fit_up.b == fit_env.b
+                    @test fit_up.T_freeze == fit_env.T_freeze
+                    @test fit_up.T_dep_max == fit_env.T_dep_max
+                    @test fit_up.T_vap_nuc == fit_env.T_vap_nuc
+
+                    thp = CAP.thermodynamics_params(ps)
+                    micro = (;
+                        q_tot = FT(3e-3),
+                        q_lcl = FT(2e-4),
+                        q_icl = FT(1e-4),
+                        q_rai = FT(0),
+                        q_sno = FT(0),
+                    )
+                    # Warm mixed-phase T = 255 K (N_ice < 2.4e5): 0-ULP parity.
+                    τ_env_warm = @inferred CMNe.τ_vap_to_q_icl(
+                        env_cf.processes.cloud_ice_formation,
+                        env_cf,
+                        thp,
+                        micro,
+                        (; ρ = FT(0.75), T = FT(255)),
+                    )
+                    τ_up_warm = @inferred CMNe.τ_vap_to_q_icl(
+                        up_cf.processes.cloud_ice_formation,
+                        up_cf,
+                        thp,
+                        micro,
+                        (; ρ = FT(0.75), T = FT(255)),
+                    )
+                    @test τ_up_warm == τ_env_warm
+
+                    # Cold cirrus T = 220 K: N_ice hits N_max;
+                    # τ_up / τ_env = (1e7 / 2.4e5)^(-2/3).
+                    τ_env_cold = @inferred CMNe.τ_vap_to_q_icl(
+                        env_cf.processes.cloud_ice_formation,
+                        env_cf,
+                        thp,
+                        micro,
+                        (; ρ = FT(0.32), T = FT(220)),
+                    )
+                    τ_up_cold = @inferred CMNe.τ_vap_to_q_icl(
+                        up_cf.processes.cloud_ice_formation,
+                        up_cf,
+                        thp,
+                        micro,
+                        (; ρ = FT(0.32), T = FT(220)),
+                    )
+                    ratio_expected = (FT(1.0e7) / FT(2.4e5))^(-FT(2) / FT(3))
+                    @test τ_up_cold / τ_env_cold ≈ ratio_expected rtol =
+                        10 * eps(FT)
+
+                    # Vapor-coupling helper consistency: warm T = 255 K
+                    # is 0-ULP identical; cold T = 220 K scales inversely with τ.
+                    tend_dep = FT(1e-6)
+                    c_env_warm = @inferred CA._implicit_mp_icl_vapor_coupling(
+                        env_cf,
+                        thp,
+                        FT(0.75),
+                        FT(255),
+                        micro.q_tot,
+                        micro.q_lcl,
+                        micro.q_icl,
+                        micro.q_rai,
+                        micro.q_sno,
+                        tend_dep,
+                    )
+                    c_up_warm = @inferred CA._implicit_mp_icl_vapor_coupling(
+                        up_cf,
+                        thp,
+                        FT(0.75),
+                        FT(255),
+                        micro.q_tot,
+                        micro.q_lcl,
+                        micro.q_icl,
+                        micro.q_rai,
+                        micro.q_sno,
+                        tend_dep,
+                    )
+                    @test c_up_warm == c_env_warm
+
+                    c_env_cold = @inferred CA._implicit_mp_icl_vapor_coupling(
+                        env_cf,
+                        thp,
+                        FT(0.32),
+                        FT(220),
+                        micro.q_tot,
+                        micro.q_lcl,
+                        micro.q_icl,
+                        micro.q_rai,
+                        micro.q_sno,
+                        tend_dep,
+                    )
+                    c_up_cold = @inferred CA._implicit_mp_icl_vapor_coupling(
+                        up_cf,
+                        thp,
+                        FT(0.32),
+                        FT(220),
+                        micro.q_tot,
+                        micro.q_lcl,
+                        micro.q_icl,
+                        micro.q_rai,
+                        micro.q_sno,
+                        tend_dep,
+                    )
+                    @test c_up_cold < c_env_cold < zero(FT)
+                    @test c_up_cold / c_env_cold ≈ inv(ratio_expected) rtol =
+                        10 * eps(FT)
+                end
+            finally
+                rm(toml_path; force = true)
+            end
+        end
+    end
+end

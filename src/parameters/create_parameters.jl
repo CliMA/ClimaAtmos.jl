@@ -228,9 +228,18 @@ function ClimaAtmosParameters(
         e_is_T_ref,
         e_is_min,
     )
+    n_max_up = turbconv_params.edmf_updraft_cloud_ice_number_max
+    microphysics_1m_updraft_params =
+        _override_updraft_ice_number_max(microphysics_1m_params, n_max_up)
+    microphysics_1m_implicit_updraft_params = _override_updraft_ice_number_max(
+        microphysics_1m_implicit_params,
+        n_max_up,
+    )
     MP0M = typeof(microphysics_0m_params)
     MP1M = typeof(microphysics_1m_params)
     MP1MI = typeof(microphysics_1m_implicit_params)
+    MP1MU = typeof(microphysics_1m_updraft_params)
+    MP1MIU = typeof(microphysics_1m_implicit_updraft_params)
     MP2M = typeof(microphysics_2m_params)
     MP2MP3 = typeof(microphysics_2mp3_params)
 
@@ -266,6 +275,8 @@ function ClimaAtmosParameters(
         MP0M,
         MP1M,
         MP1MI,
+        MP1MU,
+        MP1MIU,
         MP2M,
         MP2MP3,
         SFP,
@@ -288,6 +299,8 @@ function ClimaAtmosParameters(
         microphysics_0m_params,
         microphysics_1m_params,
         microphysics_1m_implicit_params,
+        microphysics_1m_updraft_params,
+        microphysics_1m_implicit_updraft_params,
         microphysics_2m_params,
         microphysics_2mp3_params,
         surface_fluxes_params,
@@ -496,8 +509,6 @@ microphys_1m_parameters(
     CM.Parameters.Microphysics1MParams(toml_dict; options_kwargs...)
 
 """
-<<<<<<< HEAD
-=======
     _cold_ice_snow_accretion_params(toml_dict)
 
 Read and validate the provisional TOML parameters controlling temperature-gated
@@ -660,7 +671,6 @@ function _override_updraft_ice_number_max(mp, N_max_up)
 end
 
 """
->>>>>>> 894652b5b (Add temperature-gated ColdIceSnowAccretion E_is(T) for 1M microphysics)
     microphys_2m_parameters(FT)
     microphys_2m_parameters(toml_dict)
 
@@ -876,6 +886,10 @@ function TurbulenceConvectionParameters(
         pressure_drag_plume_radius_max = FT(0),
         edmf_condensate_detr_coeff = FT(0),
         edmf_precip_detr_coeff = FT(0),
+        # Upper cap on TemperatureDependentIceNumber's N_ice inside
+        # PrognosticEDMFX convective updrafts [1/m³]; 0 inherits
+        # cloud_ice_number_max.
+        edmf_updraft_cloud_ice_number_max = FT(0),
         # Organized ascending-environment inflow weight ω_org ∈ [0, 1]; 0 = off.
         edmf_organized_entr_weight = FT(0),
     )
@@ -918,6 +932,13 @@ function TurbulenceConvectionParameters(
     parameters.edmf_precip_detr_coeff >= 0 || throw(
         ArgumentError(
             "edmf_precip_detr_coeff must be non-negative; got $(parameters.edmf_precip_detr_coeff)",
+        ),
+    )
+    n_max_up = parameters.edmf_updraft_cloud_ice_number_max
+    (isfinite(n_max_up) && n_max_up >= 0) || throw(
+        ArgumentError(
+            "edmf_updraft_cloud_ice_number_max must be finite and " *
+            "non-negative; got $n_max_up",
         ),
     )
     ω_org = parameters.edmf_organized_entr_weight

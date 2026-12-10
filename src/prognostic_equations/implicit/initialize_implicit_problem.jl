@@ -483,7 +483,7 @@ function predict_sgs_tracers!(Y, p, dtγ)
     (; ᶜρʲs, ᶜTʲs, ᶜq_tot_nonnegʲs, ᶜmp_tendency_implicitʲs) = p.precomputed
     FT = eltype(p.params)
     thp = CAP.thermodynamics_params(p.params)
-    cmp_i = CAP.microphysics_1m_implicit_params(p.params)
+    cmp_i = CAP.microphysics_1m_implicit_updraft_params(p.params)
     dev = ClimaComms.device(Y.c)
     vcmp_i, vthp = _fold(dev, cmp_i), _fold(dev, thp)
     nsubs = microphysics_model.n_substeps

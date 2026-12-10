@@ -160,6 +160,7 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
     microphysics_model = p.atmos.microphysics_model
     microphysics_model isa NonEquilibriumMicrophysics1M || return nothing
     mp_i = CAP.microphysics_1m_implicit_params(p.params)
+    mp_i_up = CAP.microphysics_1m_implicit_updraft_params(p.params)
     procs = mp_i.processes
     has_cond = !isnothing(procs.cloud_liquid_formation)
     has_subl = !isnothing(procs.cloud_ice_formation)
@@ -362,7 +363,7 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
             @. ᶜrʲ =
                 -inv(
                     _implicit_mp_τ_icl(
-                        mp_i, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
+                        mp_i_up, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
                         sgsʲ.q_lcl, sgsʲ.q_icl, sgsʲ.q_rai, sgsʲ.q_sno,
                         ᶜtendʲ.dq_icl_dt,
                     ),
@@ -376,7 +377,7 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
             if has_sgs_qt
                 @. ᶜcʲ =
                     -_implicit_mp_icl_vapor_coupling(
-                        mp_i, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
+                        mp_i_up, thp, ᶜρʲ, ᶜTʲ, ᶜq_tot_nonnegʲ,
                         sgsʲ.q_lcl, sgsʲ.q_icl, sgsʲ.q_rai, sgsʲ.q_sno,
                         ᶜtendʲ.dq_icl_dt,
                     )

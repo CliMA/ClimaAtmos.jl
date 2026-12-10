@@ -1127,8 +1127,9 @@ function update_implicit_1m_tendency!(
 
     thp = CAP.thermodynamics_params(p.params)
     cmp_i = CAP.microphysics_1m_implicit_params(p.params)
+    cmp_i_up = CAP.microphysics_1m_implicit_updraft_params(p.params)
     dev = ClimaComms.device(Y.c)
-    vcmp_i, vthp = _fold(dev, cmp_i), _fold(dev, thp)
+    vcmp_i_up, vthp = _fold(dev, cmp_i_up), _fold(dev, thp)
     nsubs = mp1m.n_substeps
     nsubs_quad = mp1m.n_substeps_quad
     mode = BMT.Instantaneous()
@@ -1147,7 +1148,7 @@ function update_implicit_1m_tendency!(
                 ᶜρʲs.:($$j), ᶜq_tot_nonnegʲs.:($$j),
                 Yc.sgsʲs.:($$j).q_lcl, Yc.sgsʲs.:($$j).q_icl,
                 Yc.sgsʲs.:($$j).q_rai, Yc.sgsʲs.:($$j).q_sno,
-                ᶜTʲs.:($$j), ᶜwʲ_air, vcmp_i, vthp, dt, nsubs, mode,
+                ᶜTʲs.:($$j), ᶜwʲ_air, vcmp_i_up, vthp, dt, nsubs, mode,
             )
         end
     end
@@ -1739,9 +1740,9 @@ function set_updraft_microphysics_tendency_cache!(
     (; ᶜρʲs, ᶜTʲs, ᶜuʲs, ᶜq_tot_nonnegʲs, ᶜmp_tendencyʲs) = p.precomputed
 
     thp = CAP.thermodynamics_params(p.params)
-    cmp = CAP.microphysics_1m_params(p.params)
+    cmp_up = CAP.microphysics_1m_updraft_params(p.params)
     dev = ClimaComms.device(Y.c)
-    vcmp, vthp = _fold(dev, cmp), _fold(dev, thp)
+    vcmp, vthp = _fold(dev, cmp_up), _fold(dev, thp)
     nsubs = mp1m.n_substeps
 
     DataLayouts.foreach_point(
