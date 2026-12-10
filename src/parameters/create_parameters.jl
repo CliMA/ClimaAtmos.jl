@@ -614,6 +614,8 @@ function TurbulenceConvectionParameters(
         pressure_drag_plume_radius_max = FT(0),
         edmf_condensate_detr_coeff = FT(0),
         edmf_precip_detr_coeff = FT(0),
+        # Organized ascending-environment inflow weight ω_org ∈ [0, 1]; 0 = off.
+        edmf_organized_entr_weight = FT(0),
     )
     provisional_present = filter(collect(keys(provisional_defaults))) do name
         haskey(toml_dict.data, string(name))
@@ -654,6 +656,10 @@ function TurbulenceConvectionParameters(
     parameters.edmf_precip_detr_coeff >= 0 || throw(
         ArgumentError(
             "edmf_precip_detr_coeff must be non-negative; got $(parameters.edmf_precip_detr_coeff)",
+    ω_org = parameters.edmf_organized_entr_weight
+    (isfinite(ω_org) && zero(FT) <= ω_org <= one(FT)) || throw(
+        ArgumentError(
+            "edmf_organized_entr_weight must be finite and in [0, 1]; got $ω_org",
         ),
     )
     parameters = to_tuple(parameters)
