@@ -51,11 +51,13 @@ end
     return q[3]
 end
 
+@inline load(x, i, ::Val{N}) where {N} = ntuple(k -> @inbounds(x[k, i]), Val(N))
+
 function kernel!(out, x, Δt, nsub)
     stride = gridDim().x * blockDim().x
     i = (blockIdx().x - 1) * blockDim().x + threadIdx().x
     while i <= length(out)
-        (ρ, T, q_lcl, q_icl, q_rai, q_sno) = ntuple(k -> @inbounds(x[k, i]), Val(6))
+        (ρ, T, q_lcl, q_icl, q_rai, q_sno) = load(x, i, Val(6))
         @inbounds out[i] = rain(ρ, T, (q_lcl, q_icl, q_rai, q_sno), Δt, nsub)
         i += stride
     end
