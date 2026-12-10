@@ -1,6 +1,6 @@
-# Temporary pipeline (not for merging): on a P100, perf/cm_override.jl simplifies functions of
-# CloudMicrophysics in the point-loop kernel with two processes one by one while it keeps the ptxas
-# hazard, in both orders, and runs the kernel with the simplifications that stay (see the script). The pipeline is
+# Temporary pipeline (not for merging): on a P100, perf/flat_variants.jl compiles the point-loop
+# kernel with the two-process microphysics written out without CloudMicrophysics, next to the kernel
+# with CloudMicrophysics, and simpler variants, under register caps (see the script). The pipeline is
 # uploaded on clima, so each central job sets its depot from the central build path, which the
 # central jobs share.
 agents:
@@ -17,30 +17,18 @@ env:
 timeout_in_minutes: 120
 
 steps:
-  - label: ":knife: microphysics functions simplified while the hazard stays, in order (P100)"
+  - label: ":pencil: the two-process microphysics written out, and simpler variants, under register caps (P100)"
     soft_fail: true
-    command: &knockout
+    command:
       - 'export JULIA_DEPOT_PATH="$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/$$BUILDKITE_BUILD_NUMBER/depot:$$BUILDKITE_BUILD_PATH/$$BUILDKITE_PIPELINE_SLUG/depot/shared"'
       - "julia --project=.buildkite -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'"
       - nvidia-smi -L
-      - 'julia -t 8 --color=no --project=.buildkite perf/cm_override.jl $$CONFIG --job_id $$SWEEP_OUT || echo "the process failed"'
+      - 'julia -t 8 --color=no --project=.buildkite perf/flat_variants.jl $$CONFIG --job_id $$SWEEP_OUT || echo "the process failed"'
       - tar cJf $$SWEEP_OUT.tar.xz $$SWEEP_OUT
       - ls -l $$SWEEP_OUT.tar.xz
-    artifact_paths: "override_*.tar.xz"
+    artifact_paths: "flat_variants.tar.xz"
     env:
-      SWEEP_OUT: "override_forward"
-    agents:
-      slurm_mem: 48GB
-      slurm_cpus_per_task: 8
-      slurm_gres: "gpu:p100:1"
-
-  - label: ":knife: microphysics functions simplified while the hazard stays, in reverse order (P100)"
-    soft_fail: true
-    command: *knockout
-    artifact_paths: "override_*.tar.xz"
-    env:
-      ORDER: "reverse"
-      SWEEP_OUT: "override_reverse"
+      SWEEP_OUT: "flat_variants"
     agents:
       slurm_mem: 48GB
       slurm_cpus_per_task: 8
