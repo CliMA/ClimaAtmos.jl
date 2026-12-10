@@ -1,6 +1,7 @@
 # Temporary check (not for merging): random kernels for the ptxas miscompilation on sm_60 under
 # register caps. Each thread of one wave of blocks takes the points i, i + stride, ..., as a
-# ClimaCore point loop does. For each point, the kernel loads P inputs and C carried values, and an
+# ClimaCore point loop does. For each point, the kernel loads P inputs and C carried values, through
+# a function that is not inlined, as the kernel of perf/cm_grid.jl does, and an
 # inner loop of `nsub` iterations clamps the carried values at zero, evaluates S random statements,
 # and carries C of their values to the next iteration. Each statement defines a new value from
 # earlier ones, mostly recent ones: a division `a / (1 + b * b)`, a weighted mean, a minimum, a
@@ -25,6 +26,8 @@ const CONFIG = joinpath(OUT, "config.json")
 write(CONFIG, """{"ptxas": "$PTXAS", "nvdisasm": "$(joinpath(dirname(PTXAS), "nvdisasm"))",
     "ptxas_flags": ["--generate-line-info", "--verbose", "--gpu-name", "sm_60"],
     "kernel": "mwe_", "window": 24, "min_cap": 16, "threads": $(Threads.nthreads())}""")
+
+@noinline load(x, i, ::Val{M}) where {M} = ntuple(k -> @inbounds(x[k, i]), Val(M))
 
 struct Program
     P::Int
@@ -59,7 +62,7 @@ value(p, id) = id <= p.P ? Symbol(:p, id) : id <= p.P + p.C ? Symbol(:c, id - p.
 
 function statement(p, s)
     (op, a, w) = (p.ops[s], map(id -> value(p, id), p.args[s]), p.weights[s])
-    rhs = op === :div ? :($(a[1]) / (1.0f0 + $(a[2]) * $(a[2]))) :
+    rhs = op === :copy ? a[1] : op === :div ? :($(a[1]) / (1.0f0 + $(a[2]) * $(a[2]))) :
         op === :mean ? :($w * $(a[1]) + $(1 - w) * $(a[2])) :
         op === :max ? :(max($(a[1]), $(a[2]))) :
         op === :min ? :(min($(a[1]), $(a[2]))) : :(ifelse($(a[1]) < $(a[2]), $(a[3]), $(a[4])))
@@ -68,7 +71,8 @@ end
 
 function kernel_expr(p, name)
     carried = [Symbol(:c, j) for j in 1:p.C]
-    loads = [:($(value(p, k)) = @inbounds x[$k, i]) for k in 1:(p.P + p.C)]
+    loaded = [value(p, k) for k in 1:(p.P + p.C)]
+    loads = [:(($(loaded...),) = load(x, i, Val($(p.P + p.C))))]
     clamps = [:($c = max($c, 0.0f0)) for c in carried]
     body = [statement(p, s) for s in eachindex(p.ops)]
     updates = [:($(carried[j]) = $(value(p, p.updates[j]))) for j in 1:p.C]
