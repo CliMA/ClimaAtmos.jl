@@ -1,0 +1,29 @@
+# Dry density current (Straka et al. 1993) in a quasi-2D periodic box: one
+# element in y, as wide as an x element, so the y-independent initial state
+# stays two-dimensional. Flux-form DG: Kennedy-Gruber KPEP volume flux, LMARS
+# interface flux, full-flux vertical momentum.
+horizontal_discretization: "DG"
+dg_equation_form: "fddg"
+dg_volume_flux: "kg_kpep"
+dg_interface_flux: "lmars"
+dg_lmars_floor: 0.05
+dg_fddg_vertical: "full_flux"
+hyperdiff: ~
+config: "box"
+x_max: 51200.0
+x_elem: 80
+y_max: 640.0
+y_elem: 1
+z_max: 6400.0
+z_elem: 90
+z_stretch: false
+dt: "0.3secs"
+t_end: "900secs"
+initial_condition: "DryDensityCurrentProfile"
+disable_surface_flux_tendency: true
+dt_save_state_to_disk: "3600secs"
+output_default_diagnostics: false
+netcdf_interpolation_num_points: [320, 4, 90]
+diagnostics:
+  - short_name: [thetaa, ua, va, wa]
+    period: 60secs

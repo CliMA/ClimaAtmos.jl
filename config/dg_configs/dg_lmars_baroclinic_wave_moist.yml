@@ -1,0 +1,24 @@
+# Moist baroclinic wave (Ullrich et al. 2014) on the sphere, 0M microphysics, with
+# flux-form DG: Kennedy-Gruber KPEP volume flux, LMARS interface flux,
+# full-flux vertical momentum.
+horizontal_discretization: "DG"
+dg_equation_form: "fddg"
+dg_volume_flux: "kg_kpep"
+dg_interface_flux: "lmars"
+dg_lmars_floor: 0.05
+dg_fddg_vertical: "full_flux"
+hyperdiff: ~
+config: "sphere"
+h_elem: 16
+z_elem: 30
+z_max: 30000.0
+dz_bottom: 100.0
+dt: "120secs"
+t_end: "10days"
+disable_surface_flux_tendency: true
+dt_save_state_to_disk: "2days"
+initial_condition: "MoistBaroclinicWave"
+microphysics_model: "0M"
+diagnostics:
+  - short_name: [pfull, ua, wa, va, rv, ta, pr, hus, cli, clw, ke]
+    period: 1days
