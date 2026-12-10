@@ -702,6 +702,8 @@ function TurbulenceConvectionParameters(
         turb_entr_tke_coeff = FT(0),
         pressure_drag_plume_radius_slope = FT(0),
         pressure_drag_plume_radius_max = FT(0),
+        edmf_condensate_detr_coeff = FT(0),
+        edmf_precip_detr_coeff = FT(0),
         # Organized ascending-environment inflow weight ω_org ∈ [0, 1]; 0 = off.
         edmf_organized_entr_weight = FT(0),
     )
@@ -735,6 +737,16 @@ function TurbulenceConvectionParameters(
     # the draft and environment humidities meet.
     entr_subsat_power >= 1 || throw(
         ArgumentError("entr_subsat_power must be at least 1; got $entr_subsat_power"),
+    )
+    parameters.edmf_condensate_detr_coeff >= 0 || throw(
+        ArgumentError(
+            "edmf_condensate_detr_coeff must be non-negative; got $(parameters.edmf_condensate_detr_coeff)",
+        ),
+    )
+    parameters.edmf_precip_detr_coeff >= 0 || throw(
+        ArgumentError(
+            "edmf_precip_detr_coeff must be non-negative; got $(parameters.edmf_precip_detr_coeff)",
+        ),
     )
     ω_org = parameters.edmf_organized_entr_weight
     (isfinite(ω_org) && zero(FT) <= ω_org <= one(FT)) || throw(

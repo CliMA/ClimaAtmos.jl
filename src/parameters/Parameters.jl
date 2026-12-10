@@ -242,6 +242,14 @@ parameters are in `SGSQuadratureParameters`. `FT` is the float type; `VFT1`, `VF
     Weight `ω_org ∈ [0, 1]` on organized lateral inflow of ascending
     environment air into rising, cloudy, buoyant updrafts
     (`organized_entrainment_rate`); `0` (default) disables organized inflow [-].
+  - `edmf_condensate_detr_coeff`:
+    Non-negative lateral shedding factor `c_detr,cond ≥ 0` on excess updraft
+    cloud liquid and cloud ice (`q_lcl`, `q_icl`) at fixed updraft mass; `0`
+    (default) disables condensate shedding [-].
+  - `edmf_precip_detr_coeff`:
+    Non-negative lateral shedding factor `c_detr,prec ≥ 0` on excess updraft
+    rain and snow (`q_rai`, `q_sno`) at fixed updraft mass; `0` (default)
+    disables precipitation shedding [-].
 """
 Base.@kwdef struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     max_surface_area::FT
@@ -293,6 +301,8 @@ Base.@kwdef struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     turb_entr_tke_coeff::FT
     pressure_drag_plume_radius_slope::FT
     pressure_drag_plume_radius_max::FT
+    edmf_condensate_detr_coeff::FT
+    edmf_precip_detr_coeff::FT
     edmf_organized_entr_weight::FT
 end
 
