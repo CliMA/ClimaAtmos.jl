@@ -201,10 +201,10 @@ and `ᶜT` from `p.precomputed` and writes `p.scratch` scalar fields.
 
 Applied from `additional_tendency!` when `p.atmos.diff_mode == Explicit()`, and from
 `implicit_tendency!` when it is `Implicit()`. In the implicit case the Jacobian
-(`update_diffusion_jacobian!`) linearizes the enthalpy flux in the same form, and the
-water-species, tracer, and `uₕ` flux divergences, with a frozen eddy viscosity; the `u₃` term and the
-horizontal-gradient part of `τ` are omitted from the Jacobian, which
-affects the Newton convergence rate but not the tendency.
+(`update_diffusion_and_sgs_mass_flux_jacobian!`) linearizes the enthalpy flux in the same
+form, as well as the water-species, tracer, and `uₕ` flux divergences, with a frozen eddy
+viscosity. The `u₃` term and the horizontal-gradient part of `τ` are omitted from the
+Jacobian, which affects the Newton convergence rate but not the tendency.
 
 It is a no-op unless the model's axes include the vertical direction
 (`is_smagorinsky_vertical`); the `::Nothing` method is a no-op. See also

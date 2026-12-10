@@ -3,7 +3,12 @@ import LinearAlgebra: I, Adjoint
 using ClimaCore.MatrixFields
 import ClimaCore.MatrixFields: @name
 import UnrolledUtilities:
-    unrolled_any, unrolled_filter, unrolled_flatmap, unrolled_map, unrolled_unique
+    unrolled_any,
+    unrolled_filter,
+    unrolled_flatmap,
+    unrolled_map,
+    unrolled_reduce,
+    unrolled_unique
 import CloudMicrophysics.Common as CMC
 import CloudMicrophysics.MicrophysicsNonEq as CMNe
 import CloudMicrophysics.Microphysics1M as CM1
@@ -83,7 +88,9 @@ ManualSparseJacobian(; approximate_solve_iters::Int = 2) =
 
 Return the `DerivativeFlag`s that specialize the manual Jacobian cache
 at build time, as a `NamedTuple` with fields `topography_flag` (set from
-`has_topography(axes(Y.c))`) and `diffusion_flag` (set from `atmos.diff_mode`).
+`has_topography(axes(Y.c))`), `diffusion_flag` (set from `atmos.diff_mode`),
+and `sgs_mass_flux_flag` (whether `atmos.turbconv_model` is a `PrognosticEDMFX`
+with `edmfx_model.sgs_mass_flux`).
 
 The SGS modes (advection, entrainment/detrainment, mass flux, nonhydrostatic
 pressure, and vertical diffusion) are always implicit, so they need no flags.
@@ -93,6 +100,10 @@ function _derivative_flags(atmos, Y)
     return (;
         topography_flag = DerivativeFlag(has_topography(axes(Y.c))),
         diffusion_flag = DerivativeFlag(atmos.diff_mode),
+        sgs_mass_flux_flag = DerivativeFlag(
+            atmos.turbconv_model isa PrognosticEDMFX &&
+                atmos.edmfx_model.sgs_mass_flux,
+        ),
     )
 end
 
@@ -229,14 +240,13 @@ function diffusion_jacobian_blocks(Y, atmos, diffusion_flag)
     ρtke_if_available =
         is_in_Y(@name(c.ρtke)) ? (@name(c.ρtke),) : ()
     return (
-        # (·, ρ) blocks exist only where they receive values: (ρtke, ρ) holds
-        # the dissipation derivative. The diffusive fluxes' own ρ-dependence —
-        # through χ = ρχ/ρ and the ρ factor in ρ K ∇χ, and through the Yₜ.c.ρ
-        # counterpart of the ρq_tot diffusion — is neglected everywhere (like
-        # the other ∂K/∂state terms), and so is that of the SGS mass flux
-        # (`update_sgs_massflux_jacobian!`), so ρe_tot and the water tracers
-        # carry no (·, ρ) blocks. The condensate-mass rows must in any case
-        # precede ρ in the scalar solve because the ρ row holds their
+        # (·, ρ) blocks exist only where they receive values: (ρtke, ρ) holds the
+        # dissipation derivative. The diffusive fluxes' own ρ-dependence — through χ = ρχ/ρ
+        # and the ρ factor in ρ K ∇χ, and through the Yₜ.c.ρ counterpart of the ρq_tot
+        # diffusion — is neglected everywhere (like the other ∂K/∂state terms), and so is
+        # that of the SGS mass flux (`update_diffusion_and_sgs_mass_flux_jacobian!`). So
+        # ρe_tot and the water tracers carry no (·, ρ) blocks. The condensate-mass rows must
+        # in any case precede ρ in the scalar solve because the ρ row holds their
         # sedimentation derivatives (see `sedimentation_jacobian_blocks` and
         # `jacobian_solver_algorithm`).
         map(
@@ -286,8 +296,8 @@ by `update_sedimentation_jacobian!`).
 
 Also allocates the `ρe_tot` and `ρq_tot` diagonal blocks and the
 `(ρe_tot, ρq_tot)` coupling in moist configurations, which
-`update_sedimentation_jacobian!` initializes and which diffusion and SGS mass
-flux accumulate into. For `DryModel`, returns the `(ρtke, ρtke)` block when
+`update_diffusion_and_sgs_mass_flux_jacobian!` assigns with their diffusion and
+SGS mass-flux parts. For `DryModel`, returns the `(ρtke, ρtke)` block when
 `c.ρtke` is present and `()` otherwise.
 
 # Returns
@@ -340,10 +350,9 @@ couplings of the sedimenting SGS condensate masses to the updraft `q_tot` and
 `(grid-mean condensate, updraft condensate)` blocks coupled by
 `update_implicit_microphysics_jacobian!`.
 
-These diagonals are shared by all of the implicit SGS processes: advection and
-sedimentation (`update_sgs_advection_jacobian!`), diffusion and entrainment
-(`update_sgs_diffusion_and_entr_detr_jacobian!`), and the surface boundary
-condition (`update_sgs_boundary_condition_jacobian!`). Returns `()` unless
+These diagonals hold all of the implicit SGS processes of the updraft scalars: advection and
+sedimentation, diffusion and entrainment, and the surface boundary condition.
+`update_sgs_advection_jacobian!` assigns them together. Returns `()` unless
 `atmos.turbconv_model` is a `PrognosticEDMFX`.
 
 # Returns
@@ -477,9 +486,7 @@ function sgs_massflux_jacobian_blocks(Y, atmos)
         (@name(c.ρe_tot), @name(c.sgsʲs.:(1).mse)) =>
             similar(Y.c, TridiagonalRow),
         # ∂(grid-mean scalar)/∂(f.u₃ʲ): sensitivity of the mass-flux correction
-        # to the updraft vertical velocity. Accumulated in
-        # `update_sgs_massflux_jacobian!` on top of the grid-mean advection
-        # derivative already set by `update_advection_jacobian!`.
+        # to the updraft vertical velocity. Set by `update_advection_jacobian!`.
         (
             has_u₃ʲ ?
             (
@@ -501,7 +508,7 @@ function sgs_massflux_jacobian_blocks(Y, atmos)
             ) : ()
         )...,
         # ∂(grid-mean scalar)/∂(c.ρaʲ): sensitivity of the mass-flux correction
-        # to the updraft area. Accumulated in `update_sgs_massflux_jacobian!`.
+        # to the updraft area. Set by `update_advection_jacobian!`.
         (
             has_ρaʲ ?
             (
@@ -827,34 +834,63 @@ end
 # using unrolled_foreach allocates (breaks the flame tests)
 
 """
-    update_advection_jacobian!(matrix, Y, p, dtγ, topography_flag)
+    assign_sum!(block, parts...)
+
+Assign the sum of `parts` to the slice `block` in the body of a column loop. The parts are
+added from left to right. Parts that are `nothing` (those of inactive processes) are
+skipped. A part is a lazy broadcast, a Field (`block` itself, to accumulate into it), or a
+matrix row in a 1-tuple.
+"""
+@inline function assign_sum!(block, parts...)
+    present_parts = unrolled_filter(!isnothing, parts)
+    total = unrolled_reduce(
+        @inline((sum, part) -> (@. lazy(sum + part))),
+        present_parts,
+    )
+    @. block = total
+end
+
+"""
+    update_advection_jacobian!(matrix, Y, p, dtγ, topography_flag, sgs_mass_flux_flag)
 
 Update the Jacobian blocks for implicit vertical advection of the active
-scalars and sedimenting tracers with respect to velocity, and for the vertical
-momentum equation (pressure gradient, buoyancy, and Rayleigh sponge).
+scalars and sedimenting tracers with respect to velocity, for the vertical
+momentum equation (pressure gradient, buoyancy, and Rayleigh sponge), and for
+the dependence of the SGS mass flux of the grid-mean scalars on the velocities
+and on the updraft area.
 
-All of these blocks are assigned, not accumulated, so this update must run
-first. The velocity derivatives of `ρe_tot`, `ρq_tot`, and the sedimenting
-tracers use central face values (`ᶠinterp`, with face energy flux per unit
-contravariant velocity `ᶠρ ᶠinterp(ᶜe_tot) + ᶠinterp(ᶜp)` and `ᶜp` frozen,
-omitting the `O(w²)` kinetic-energy derivative `∂p/∂u₃`), keeping their
-velocity blocks independent of `sign(u³)` while preserving affine relations
-among material scalars at fixed pressure and geopotential. (`ρtke` omits
-velocity blocks entirely, and `ρe_tot`/`ρq_tot`/sedimenting tracers keep
-central velocity blocks, because switching to upwinded face values would
-introduce sign-dependent discontinuities. Their diagonal blocks, set in
-`update_sedimentation_jacobian!`, carry no grid-mean advection operator: an
-upwinded one would make the effective sound speed of the linear solve
-inconsistent and can make the preconditioner singular. Newton iterations
-correct the mismatch with the upwinded residual of `implicit_tendency!` as a
-fixed-point iteration, which converges for grid-mean Courant numbers
-`dtγ |w| / Δz < 1/2`; see `implicit_tendency!` for the stability and
-positivity bounds.)
-The `(ρ, uₕ)` and `(scalar, uₕ)` blocks are written
-in a separate column loop when `topography_flag` is `UseDerivative()`, keeping
-each GPU kernel within the 4 KiB parameter limit on multi-moment microphysics.
-The `(f.u₃, f.u₃)` block includes the `-I` term of the residual, and the
+All of these blocks are assigned, not accumulated. No other update writes them. The velocity
+derivatives of `ρe_tot`, `ρq_tot`, and the sedimenting tracers use central face values
+(`ᶠinterp`, with face energy flux per unit contravariant velocity
+`ᶠρ ᶠinterp(ᶜe_tot) + ᶠinterp(ᶜp)` and `ᶜp` frozen, omitting the `O(w²)` kinetic-energy
+derivative `∂p/∂u₃`), keeping their velocity blocks independent of `sign(u³)` while
+preserving affine relations among material scalars at fixed pressure and geopotential.
+(`ρtke` omits velocity blocks entirely, and `ρe_tot`/`ρq_tot`/sedimenting tracers keep
+central velocity blocks, because switching to upwinded face values would introduce
+sign-dependent discontinuities. Their diagonal blocks, set in
+`update_diffusion_and_sgs_mass_flux_jacobian!` and `update_sedimentation_jacobian!`, carry
+no grid-mean advection operator: an upwinded one would make the effective sound speed of the
+linear solve inconsistent and can make the preconditioner singular. Newton iterations
+correct the mismatch with the upwinded residual of `implicit_tendency!` as a fixed-point
+iteration, which converges for grid-mean Courant numbers `dtγ |w| / Δz < 1/2`; see
+`implicit_tendency!` for the stability and positivity bounds.) The `(ρ, uₕ)` and
+`(scalar, uₕ)` blocks are written in a separate column loop when `topography_flag` is
+`UseDerivative()`, keeping each GPU kernel within the 4 KiB parameter limit on multi-moment
+microphysics. The `(f.u₃, f.u₃)` block includes the `-I` term of the residual, and the
 Rayleigh sponge damping when `p.atmos.rayleigh_sponge` is a `RayleighSponge`.
+
+With `sgs_mass_flux_flag` set to `UseDerivative()`, the implicit mass flux
+`-∂ᵥ(D (χ̂ʲ - χ̂⁰) + R (χ̂⁰ - χ̂))` also depends on the velocities and on the updraft area. This
+flux acts on `ρe_tot`, `ρq_tot`, and the sedimenting tracers that the updraft carries. See
+`update_diffusion_and_sgs_mass_flux_jacobian!` for the notation and for the derivatives with
+respect to the scalars. The loop over the `(scalar, f.u₃)` blocks adds the `u₃` derivative
+of the mass flux, `-dtγ ∂ᵥ(ρ̂ (χ̂⁰ - χ̂) g³³)`, to them. It also assigns the blocks with
+respect to `f.sgsʲs.:(1).u₃` and `c.sgsʲs.:(1).ρa`. The `u₃ʲ` blocks are
+`-dtγ ∂ᵥ(ρ̂aʲ (χ̂ʲ - χ̂⁰) g³³)` where `u₃ʲ > 0`. The `ρaʲ` blocks come from the face value of
+`ρaʲ` in `D` and from `χ⁰`. They are
+`-dtγ ∂ᵥ(u³ʲ (χ̂ʲ - χ̂⁰) U) - dtγ ∂ᵥ((D - R) B_0) (χʲ - χ⁰)/ρ⁰`, where `U` is the first-order
+upwind matrix of `ρaʲ`. For the energy, the draft and environment values are `h - Φ - p/ρ`
+(`h = mse + K`). The grid-mean value is `e_tot - Φ`.
 
 The linearization of the Exner-form pressure gradient is exact: the reference
 profile terms cancel identically, and the thermal and pressure buoyancy
@@ -866,10 +902,16 @@ for the algebra.
 Runs in two column loops without topography (three with topography), mutates
 `matrix`, and returns `nothing`.
 """
-function update_advection_jacobian!(matrix, Y, p, dtγ, topography_flag)
+function update_advection_jacobian!(
+    matrix,
+    Y,
+    p,
+    dtγ,
+    topography_flag,
+    sgs_mass_flux_flag,
+)
     (; params) = p
-    (; ᶜΦ) = p.core
-    (; ᶜK, ᶜp, ᶜT) = p.precomputed
+    (; ᶜp, ᶜT) = p.precomputed
     (; ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice) = p.precomputed
     rs = p.atmos.rayleigh_sponge
 
@@ -894,15 +936,59 @@ function update_advection_jacobian!(matrix, Y, p, dtγ, topography_flag)
     zmax = Spaces.z_max(axes(Y.f))
     has_q_tot = MatrixFields.has_field(Y, @name(c.ρq_tot))
 
-    # Scalar rows with respect to u₃ and, in a second loop when terrain is
-    # active, to uₕ (through the terrain-following contravariant velocity).
+    # Loop 1: the scalar rows with respect to u₃ and, with the SGS mass flux,
+    # to u₃ʲ and ρaʲ. In a second loop when terrain is active, the scalar rows
+    # with respect to uₕ (through the terrain-following contravariant velocity).
     sedimenting_names = sedimenting_tracer_names(Y)
     central_tracer_names = (
         (has_q_tot ? (@name(c.ρq_tot),) : ())...,
         unrolled_map(center_state_name, sedimenting_names)...,
     )
+    central_tracer_specific_names = (
+        (has_q_tot ? (@name(q_tot),) : ())...,
+        unrolled_map(specific_tracer_name, sedimenting_names)...,
+    )
     ∂ᶜρχ_err_∂ᶠu₃s =
         unrolled_map(n -> matrix[n, @name(f.u₃)], central_tracer_names)
+    # The mass flux transports ρe_tot, ρq_tot, and the sedimenting tracers of the 1M and 2M
+    # schemes that the updraft also carries. The mass-flux blocks of each transported scalar
+    # row are `(u₃ʲ blocks, ρaʲ blocks)`. The other rows have `()`.
+    has_sgs_mass_flux = use_derivative(sgs_mass_flux_flag)
+    carries_tracers =
+        p.atmos.microphysics_model isa
+        Union{NonEquilibriumMicrophysics1M, NonEquilibriumMicrophysics2M}
+    sgs_mass_flux_cols(name) = (
+        MatrixFields.has_field(Y, @name(f.sgsʲs.:(1).u₃)) ?
+        (matrix[name, @name(f.sgsʲs.:(1).u₃)],) : (),
+        MatrixFields.has_field(Y, @name(c.sgsʲs.:(1).ρa)) ?
+        (matrix[name, @name(c.sgsʲs.:(1).ρa)],) : (),
+    )
+    ρe_tot_mass_flux_cols =
+        has_sgs_mass_flux ? sgs_mass_flux_cols(@name(c.ρe_tot)) : ()
+    tracer_mass_flux_cols = unrolled_map(central_tracer_names) do name
+        has_sgs_mass_flux && (name == @name(c.ρq_tot) || carries_tracers) &&
+        MatrixFields.has_field(Y, get_χʲ_name_from_ρχ_name(name)) ?
+        sgs_mass_flux_cols(name) : ()
+    end
+    mass_flux_inputs =
+        has_sgs_mass_flux ?
+        (
+            p.precomputed.ᶜρʲs.:(1),
+            p.precomputed.ᶜh_tot,
+            p.precomputed.ᶜK,
+            p.precomputed.ᶜK⁰,
+            p.core.ᶜΦ,
+            Y.f.sgsʲs.:(1).u₃,
+            p.precomputed.ᶠu³,
+            p.precomputed.ᶠu³⁰,
+        ) : ()
+    a_max = CAP.max_area(CAP.turbconv_params(params))
+    turbconv_model = p.atmos.turbconv_model
+    draft_upwinding = p.atmos.numerics.edmfx_upwinding
+    draft_jacobian_upwinding = jacobian_sgs_upwinding(draft_upwinding)
+    env_upwinding = jacobian_sgs_upwinding(p.atmos.numerics.grid_mean_upwinding)
+    ᶠset_upwind_matrix_bcs =
+        sgs_upwinding_operators(FT, Val(:first_order)).ᶠset_upwind_matrix_bcs
     DataLayouts.foreach_column(
         matrix[@name(c.ρ), @name(f.u₃)],
         matrix[@name(c.ρe_tot), @name(f.u₃)],
@@ -912,6 +998,9 @@ function update_advection_jacobian!(matrix, Y, p, dtγ, topography_flag)
         ᶠJ,
         ᶠgⁱʲ,
         ∂ᶜρχ_err_∂ᶠu₃s,
+        ρe_tot_mass_flux_cols,
+        tracer_mass_flux_cols,
+        mass_flux_inputs,
     ) do ∂ᶜρ_err_∂ᶠu₃,
     ∂ᶜρe_tot_err_∂ᶠu₃,
     Yc,
@@ -919,32 +1008,121 @@ function update_advection_jacobian!(matrix, Y, p, dtγ, topography_flag)
     ᶜJ,
     ᶠJ,
     ᶠgⁱʲ,
-    u₃_blocks
-        ᶜχs = (
-            (
-                MatrixFields.has_field(Yc, @name(ρq_tot)) ?
-                ((@. lazy(specific(Yc.ρq_tot, Yc.ρ))),) : ()
-            )...,
-            unrolled_map(sedimenting_names) do n
-                @inline
-                return @. lazy(specific(MatrixFields.get_field(Yc, n), Yc.ρ))
-            end...,
+    u₃_blocks,
+    ρe_tot_mass_flux_cols,
+    tracer_mass_flux_cols,
+    mass_flux_inputs
+        ᶜρχs = (
+            (MatrixFields.has_field(Yc, @name(ρq_tot)) ? (Yc.ρq_tot,) : ())...,
+            unrolled_map(n -> MatrixFields.get_field(Yc, n), sedimenting_names)...,
         )
         ᶠρ = @. lazy(ᶠinterp(Yc.ρ * ᶜJ) / ᶠJ)
         ᶜe_tot = @. lazy(specific(Yc.ρe_tot, Yc.ρ))
         ᶜadv_mat = @. -(ᶜadvdivᵥ_matrix()) * DiagonalMatrixRow(ᶠρ)
         @. ∂ᶜρ_err_∂ᶠu₃ = dtγ * ᶜadv_mat * DiagonalMatrixRow(g³³(ᶠgⁱʲ))
+        if isempty(mass_flux_inputs)
+            @. ∂ᶜρe_tot_err_∂ᶠu₃ =
+                dtγ *
+                (-(ᶜadvdivᵥ_matrix())) *
+                DiagonalMatrixRow((ᶠρ * ᶠinterp(ᶜe_tot) + ᶠinterp(ᶜp)) * g³³(ᶠgⁱʲ))
+            MatrixFields.unrolled_foreach(u₃_blocks, ᶜρχs) do ∂ᶜρχ_err_∂ᶠu₃, ᶜρχ
+                @inline
+                ᶜχ = @. lazy(specific(ᶜρχ, Yc.ρ))
+                @. ∂ᶜρχ_err_∂ᶠu₃ =
+                    dtγ * ᶜadv_mat * DiagonalMatrixRow(ᶠinterp(ᶜχ) * g³³(ᶠgⁱʲ))
+            end
+            return
+        end
+        (ᶜρʲ, ᶜh_tot, ᶜK, ᶜK⁰, ᶜΦ, ᶠu₃ʲ, ᶠu³, ᶠu³⁰) = mass_flux_inputs
+        ᶜsgsʲ = Yc.sgsʲs.:(1)
+        ᶠuₕ³ = compute_ᶠuₕ³(Yc.uₕ, Yc.ρ)
+        (; ᶠρaʲ, ᶠu³ʲ_up, ᶠflux_env, ᶜa⁰) = sgs_massflux_jacobian_fluxes(
+            Yc, ᶜρʲ, ᶠu₃ʲ, ᶠuₕ³, ᶠu³, ᶠu³⁰, a_max, draft_upwinding, env_upwinding,
+            ᶠset_upwind_matrix_bcs,
+        )
+        ᶜinv_ρ⁰ = @. lazy(1 / (Yc.ρ * ᶜa⁰))
+        ᶜtridiag_env = @. lazy(dtγ * ᶜadvdivᵥ_matrix() * ᶠflux_env)
+        ᶠupward_g³³ = @. lazy(upward_g³³(ᶠu₃ʲ, ᶠgⁱʲ))
+        ᶜρa⁰ = @. lazy(ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model))
+        # Assign the (u₃ʲ, ρaʲ) blocks of a row with the draft, environment, and grid-mean
+        # values ᶜχʲ, ᶜχ⁰, and ᶜχ, and return the mass-flux term of its u₃ block. ρaʲ enters
+        # D through the upwinded face values of its two parts, linearized without the
+        # clipping at ρaʲ = 0. It also enters χ⁰ = (ρχ - ρaʲχʲ)/ρ⁰, with
+        # ∂χ⁰/∂ρaʲ = -(χʲ - χ⁰)/ρ⁰.
+        @inline function set_mass_flux_cols!((u₃ʲ_cols, ρaʲ_cols), ᶜχʲ, ᶜχ⁰, ᶜχ)
+            ᶠχʲ = sgs_face_value(ᶠu³ʲ_up, ᶜχʲ, draft_jacobian_upwinding)
+            ᶠχʲ_wind = sgs_face_value(ᶠuₕ³, ᶜχʲ, draft_jacobian_upwinding)
+            ᶠχ⁰ = sgs_face_value(ᶠu³⁰, ᶜχ⁰, env_upwinding)
+            ᶠχ = sgs_face_value(ᶠu³, ᶜχ, env_upwinding)
+            MatrixFields.unrolled_foreach(u₃ʲ_cols) do ∂ᶜχ_err_∂ᶠu₃ʲ
+                @inline
+                @. ∂ᶜχ_err_∂ᶠu₃ʲ =
+                    -dtγ * ᶜadvdivᵥ_matrix() *
+                    DiagonalMatrixRow(ᶠρaʲ * (ᶠχʲ - ᶠχ⁰) * ᶠupward_g³³)
+            end
+            ᶠflux_per_ρa_draft = sgs_flux_matrix(
+                (@. lazy(upward_u³(CT3(ᶠu₃ʲ)) * (ᶠχʲ - ᶠχ⁰))),
+                ᶠu³ʲ_up,
+                Val(:first_order),
+                ᶠset_upwind_matrix_bcs,
+            )
+            ᶠflux_per_ρa_wind = sgs_flux_matrix(
+                (@. lazy(ᶠuₕ³ * (ᶠχʲ_wind - ᶠχ⁰))),
+                ᶠuₕ³,
+                Val(:first_order),
+                ᶠset_upwind_matrix_bcs,
+            )
+            MatrixFields.unrolled_foreach(ρaʲ_cols) do ∂ᶜχ_err_∂ᶜρaʲ
+                @inline
+                @. ∂ᶜχ_err_∂ᶜρaʲ =
+                    -dtγ * ᶜadvdivᵥ_matrix() * (ᶠflux_per_ρa_draft + ᶠflux_per_ρa_wind) -
+                    ᶜtridiag_env * DiagonalMatrixRow((ᶜχʲ - ᶜχ⁰) * ᶜinv_ρ⁰)
+            end
+            return @. lazy(
+                dtγ * ᶜadvdivᵥ_matrix() * DiagonalMatrixRow(ᶠρ * (ᶠχ⁰ - ᶠχ) * g³³(ᶠgⁱʲ)),
+            )
+        end
+        # The energies h - Φ - p/ρ of the draft and the environment (h = mse + K),
+        # and e_tot - Φ of the grid mean
+        ᶜp_over_ρ_plus_Φ = @. lazy(ᶜp / Yc.ρ + ᶜΦ)
+        ᶜKʲ = compute_kinetic(Yc.uₕ, ᶠu₃ʲ)
+        ᶜmse⁰ = @. lazy(
+            specific_env_mse(Yc.ρ, Yc.sgsʲs, ᶜh_tot, ᶜK, ᶜρa⁰, turbconv_model),
+        )
+        ᶜρe_tot_mass_flux = set_mass_flux_cols!(
+            ρe_tot_mass_flux_cols,
+            (@. lazy(ᶜsgsʲ.mse + ᶜKʲ - ᶜp_over_ρ_plus_Φ)),
+            (@. lazy(ᶜmse⁰ + ᶜK⁰ - ᶜp_over_ρ_plus_Φ)),
+            (@. lazy(ᶜe_tot - ᶜΦ)),
+        )
         @. ∂ᶜρe_tot_err_∂ᶠu₃ =
             dtγ *
             (-(ᶜadvdivᵥ_matrix())) *
-            DiagonalMatrixRow((ᶠρ * ᶠinterp(ᶜe_tot) + ᶠinterp(ᶜp)) * g³³(ᶠgⁱʲ))
-        MatrixFields.unrolled_foreach(u₃_blocks, ᶜχs) do ∂ᶜρχ_err_∂ᶠu₃, ᶜχ
+            DiagonalMatrixRow((ᶠρ * ᶠinterp(ᶜe_tot) + ᶠinterp(ᶜp)) * g³³(ᶠgⁱʲ)) -
+            ᶜρe_tot_mass_flux
+        MatrixFields.unrolled_foreach(
+            u₃_blocks,
+            ᶜρχs,
+            tracer_mass_flux_cols,
+            central_tracer_specific_names,
+        ) do ∂ᶜρχ_err_∂ᶠu₃, ᶜρχ, mass_flux_cols, χ_name
             @inline
+            ᶜχ = @. lazy(specific(ᶜρχ, Yc.ρ))
+            if isempty(mass_flux_cols)
+                @. ∂ᶜρχ_err_∂ᶠu₃ =
+                    dtγ * ᶜadv_mat * DiagonalMatrixRow(ᶠinterp(ᶜχ) * g³³(ᶠgⁱʲ))
+                return
+            end
+            ᶜχ_mass_flux = set_mass_flux_cols!(
+                mass_flux_cols,
+                MatrixFields.get_field(ᶜsgsʲ, χ_name),
+                ᶜspecific_env_value(χ_name, Yc, ᶜρa⁰, turbconv_model),
+                ᶜχ,
+            )
             @. ∂ᶜρχ_err_∂ᶠu₃ =
-                dtγ * ᶜadv_mat * DiagonalMatrixRow(ᶠinterp(ᶜχ) * g³³(ᶠgⁱʲ))
-            return nothing
+                dtγ * ᶜadv_mat * DiagonalMatrixRow(ᶠinterp(ᶜχ) * g³³(ᶠgⁱʲ)) -
+                ᶜχ_mass_flux
         end
-        return nothing
     end
 
     if use_derivative(topography_flag)
@@ -1048,10 +1226,10 @@ function update_advection_jacobian!(matrix, Y, p, dtγ, topography_flag)
         matrix[@name(f.u₃), @name(f.u₃)],
         Y.c,
         Y.f.u₃,
-        ᶜK,
+        p.precomputed.ᶜK,
         ᶜp,
         ᶜT,
-        ᶜΦ,
+        p.core.ᶜΦ,
         ᶜq_tot_nonneg,
         ᶜq_liq,
         ᶜq_ice,
@@ -1079,17 +1257,17 @@ function update_advection_jacobian!(matrix, Y, p, dtγ, topography_flag)
         (ᶠu₃, ᶜK, ᶜp, ᶜT, ᶜΦ, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice, ᶠz, ᶜgⁱʲ) = register_copy((
             ᶠu₃, ᶜK, ᶜp, ᶜT, ᶜΦ, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice, ᶠz, ᶜgⁱʲ,
         ))
-        ᶜkappa_m = @inline @. lazy(
+        ᶜkappa_m = @. lazy(
             TD.gas_constant_air(thermo_params, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice) /
             TD.cv_m(thermo_params, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice),
         )
         ᶠp_grad = @. DiagonalMatrixRow(-1 / ᶠinterp(Yc.ρ)) * ᶠgradᵥ_matrix()
 
-        ᶜθ_v = @inline @. lazy(
+        ᶜθ_v = @. lazy(
             theta_v(thermo_params, ᶜT, ᶜp, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice),
         )
-        ᶜΠ = @inline @. lazy(TD.exner_given_pressure(thermo_params, ᶜp))
-        ᶜ∂p∂ρ = @inline @. lazy(
+        ᶜΠ = @. lazy(TD.exner_given_pressure(thermo_params, ᶜp))
+        ᶜ∂p∂ρ = @. lazy(
             ᶜkappa_m * (T_0 * cp_d - ᶜK - ᶜΦ) + (R_d - ᶜkappa_m * cv_d) * ᶜT,
         )
         @. ∂ᶠu₃_err_∂ᶜρ =
@@ -1102,7 +1280,7 @@ function update_advection_jacobian!(matrix, Y, p, dtγ, topography_flag)
         @. ∂ᶠu₃_err_∂ᶜρe_tot = dtγ * ᶠp_grad * DiagonalMatrixRow(ᶜkappa_m)
 
         if !isempty(q_tot_cols)
-            ᶜ∂p∂ρq_tot = @inline @. lazy(
+            ᶜ∂p∂ρq_tot = @. lazy(
                 ᶜkappa_m * (-e_int_v0 - R_d * T_0 - Δcv_v * (ᶜT - T_0)) +
                 ΔR_v * ᶜT,
             )
@@ -1121,7 +1299,7 @@ function update_advection_jacobian!(matrix, Y, p, dtγ, topography_flag)
         ) do (cols, (e_int_q, ∂cv∂q))
             @inline
             isempty(cols) && return nothing
-            ᶜ∂p∂ρq = @inline @. lazy(ᶜkappa_m * (e_int_q - ∂cv∂q * (ᶜT - T_0)) - R_v * ᶜT)
+            ᶜ∂p∂ρq = @. lazy(ᶜkappa_m * (e_int_q - ∂cv∂q * (ᶜT - T_0)) - R_v * ᶜT)
             ᶠblock = @. dtγ * ᶠp_grad * DiagonalMatrixRow(ᶜ∂p∂ρq)
             MatrixFields.unrolled_foreach(cols) do ∂ᶠu₃_err_∂ᶜρq
                 @inline
@@ -1133,12 +1311,12 @@ function update_advection_jacobian!(matrix, Y, p, dtγ, topography_flag)
         # ∂K/∂uₕ, with the terrain-following part of u³ with topography
         ᶜ∂K∂uₕ =
             use_derivative(topography_flag) ?
-            (@inline @. lazy(adjoint(CT12(Yc.uₕ)) + adjoint(ᶜinterp(ᶠu₃)) * g³ʰ(ᶜgⁱʲ))) :
-            (@inline @. lazy(adjoint(CT12(Yc.uₕ))))
+            (@. lazy(adjoint(CT12(Yc.uₕ)) + adjoint(ᶜinterp(ᶠu₃)) * g³ʰ(ᶜgⁱʲ))) :
+            (@. lazy(adjoint(CT12(Yc.uₕ))))
         @. ∂ᶠu₃_err_∂ᶜuₕ =
             dtγ * ᶠp_grad * DiagonalMatrixRow(-(ᶜkappa_m) * Yc.ρ) *
             DiagonalMatrixRow(ᶜ∂K∂uₕ)
-        ∂ᶜK_∂ᶠu₃ = @inline @. lazy(
+        ∂ᶜK_∂ᶠu₃ = @. lazy(
             ᶜinterp_matrix() * DiagonalMatrixRow(adjoint(CT3(ᶠu₃))) +
             DiagonalMatrixRow(adjoint(CT3(Yc.uₕ))) * ᶜinterp_matrix(),
         )
@@ -1167,27 +1345,22 @@ end
 
 Update the Jacobian blocks for implicit sedimentation of the condensate
 tracers, including the couplings of the sedimenting condensate masses to
-`ρq_tot`, `ρe_tot`, and `ρ`.
+`ρq_tot`, `ρe_tot`, and `ρ`, and the `ρtke` diagonal.
 
-Each sedimenting tracer's diagonal is initialized to its downward-biased
-`ᶜprecipdivᵥ` sedimentation operator minus `I`; Newton iterations correct the
-mismatch when the residual uses upwind advection. Each condensate mass
-additionally contributes the sedimentation operator to the `ρq_tot` and `ρ`
-rows — sedimentation moves moist-air mass — and, weighted by the specific
-energy `e_int + Φ + K`, to the `ρe_tot` row. The EDMFX subdomain corrections
-to the sedimentation energy flux are treated explicitly and have no Jacobian
-counterpart.
+Each sedimenting tracer's diagonal is initialized to its downward-biased `ᶜprecipdivᵥ`
+sedimentation operator minus `I`; Newton iterations correct the mismatch when the residual
+uses upwind advection. Each condensate mass additionally contributes the sedimentation
+operator to the `ρq_tot` and `ρ` rows — sedimentation moves moist-air mass — and, weighted
+by the specific energy `e_int + Φ + K`, to the `ρe_tot` row. The EDMFX subdomain corrections
+to the sedimentation energy flux are treated explicitly and have no Jacobian counterpart.
+These blocks are assigned here. Diffusion and the SGS mass flux then accumulate into the
+condensate diagonals and `ρe_tot` columns.
 
 Also initializes the `ρtke` diagonal (when `c.ρtke` is present, in both dry
 and moist configurations) to its first-order upwind vertical advection operator
-minus `I`, and in moist configurations initializes the `ρe_tot` and `ρq_tot`
-diagonal blocks to `-I` and the `(ρe_tot, ρq_tot)` block to zero (diffusion
-and SGS mass flux accumulate into these). Mutates `matrix` and returns `nothing`.
+minus `I`. Runs in one column loop, mutates `matrix`, and returns `nothing`.
 """
 function update_sedimentation_jacobian!(matrix, Y, p, dtγ)
-    ᶜρ = Y.c.ρ
-    ᶜJ = Fields.local_geometry_field(Y.c).J
-    ᶠJ = Fields.local_geometry_field(Y.f).J
     FT = Spaces.undertype(axes(Y.c))
     # Zero boundary conditions for the upwind1 matrix: no flux through the top
     # and bottom faces. Used only by the ρtke diagonal block.
@@ -1195,105 +1368,33 @@ function update_sedimentation_jacobian!(matrix, Y, p, dtγ)
         top = Operators.SetValue(zero(BidiagonalMatrixRow{CT3{FT}})),
         bottom = Operators.SetValue(zero(BidiagonalMatrixRow{CT3{FT}})),
     )
-    (; ᶠu³) = p.precomputed
+    ρtke_args =
+        MatrixFields.has_field(Y, @name(c.ρtke)) ?
+        (matrix[@name(c.ρtke), @name(c.ρtke)], p.precomputed.ᶠu³) : ()
+    ρχ_names =
+        p.atmos.microphysics_model isa DryModel ? () :
+        sedimenting_tracer_names(Y)
+    isempty(ρtke_args) && isempty(ρχ_names) && return nothing
 
-    if MatrixFields.has_field(Y, @name(c.ρtke))
-        # Advection derivative with respect to `ρtke` at fixed `ρ`; the
-        # `ρ`-dependence of `ᶠρ` and `tke = ρtke / ρ` is omitted from
-        # `(ρtke, ρ)`, matching the frozen-`ρ` diffusion blocks.
-        DataLayouts.foreach_column(
-            matrix[@name(c.ρtke), @name(c.ρtke)],
-            ᶜρ,
-            ᶜJ,
-            ᶠJ,
-            ᶠu³,
-        ) do ∂ᶜρtke_diag, ᶜρ_col, ᶜJ_col, ᶠJ_col, ᶠu³_col
-            ᶠρ_col = @. ᶠinterp(ᶜρ_col * ᶜJ_col) / ᶠJ_col
-            @. ∂ᶜρtke_diag =
-                dtγ *
-                (-(ᶜadvdivᵥ_matrix())) *
-                (
-                    DiagonalMatrixRow(ᶠρ_col) *
-                    ᶠset_upwind1_bcs(ᶠupwind1_matrix(ᶠu³_col))
-                ) *
-                DiagonalMatrixRow(1 / ᶜρ_col) - (I,)
-            return nothing
-        end
-    end
+    thermo_params = CAP.thermodynamics_params(p.params)
 
-    p.atmos.microphysics_model isa DryModel && return nothing
-
-    ∂ᶜρe_tot_err_∂ᶜρe_tot = matrix[@name(c.ρe_tot), @name(c.ρe_tot)]
-    ∂ᶜρe_tot_err_∂ᶜρq_tot = matrix[@name(c.ρe_tot), @name(c.ρq_tot)]
-    ∂ᶜρq_tot_err_∂ᶜρq_tot = matrix[@name(c.ρq_tot), @name(c.ρq_tot)]
-    zero_row = zero(eltype(∂ᶜρe_tot_err_∂ᶜρe_tot))
-    DataLayouts.foreach_column(
-        ∂ᶜρe_tot_err_∂ᶜρe_tot,
-        ∂ᶜρe_tot_err_∂ᶜρq_tot,
-        ∂ᶜρq_tot_err_∂ᶜρq_tot,
-    ) do ∂ᶜρe_tot_err_∂ᶜρe_tot,
-    ∂ᶜρe_tot_err_∂ᶜρq_tot,
-    ∂ᶜρq_tot_err_∂ᶜρq_tot
-        @. ∂ᶜρe_tot_err_∂ᶜρe_tot = (zero_row,) - (I,)
-        @. ∂ᶜρe_tot_err_∂ᶜρq_tot = (zero_row,)
-        @. ∂ᶜρq_tot_err_∂ᶜρq_tot = (zero_row,) - (I,)
-        return nothing
-    end
-
-    ρχ_names = sedimenting_tracer_names(Y)
-    isempty(ρχ_names) && return nothing
-
-    (; params) = p
-    (; ᶜΦ, ᶠ∂ξ³∂x³) = p.core
-    (; ᶜu, ᶜT) = p.precomputed
-    thermo_params = CAP.thermodynamics_params(params)
-
-    # Condensate masses carry their diagonal and their ρq_tot, ρ, and ρe_tot
-    # columns into the loop; the other sedimenting tracers only their diagonal.
-    # `ᶜwₚ_jac` is the running column max of `ᶜwₚ` for cloud ice (including P3
-    # rime mass/volume and ice number), rain mass, snow mass, and rain number
-    # (so the super-diagonal does not collapse where the species is empty or
-    # negative under `Chen2022` / P3 fall speeds), and the pointwise `ᶜwₚ` for
-    # cloud liquid and cloud-liquid number, which fall in the Stokes/fixed
-    # regime (`CFL_sed ≪ 1`). The pointwise `ᶜwₚ` is passed separately for the
-    # sedimentation kinetic energy carried into `ρe_tot`.
+    # Condensate masses carry their diagonal and their ρq_tot, ρ, and ρe_tot columns into
+    # the loop; the other sedimenting tracers only their diagonal. `ᶜwₚ_jac` is the running
+    # column max of `ᶜwₚ` for cloud ice (including P3 rime mass/volume and ice number), rain
+    # mass, snow mass, and rain number (so the super-diagonal does not collapse where the
+    # species is empty or negative under `Chen2022` / P3 fall speeds), and the pointwise
+    # `ᶜwₚ` for cloud liquid and cloud-liquid number, which fall in the Stokes/fixed regime
+    # (`CFL_sed ≪ 1`). The column loop computes `ᶜwₚ_jac` as `face_velocity(ᶜwₚ)`. The
+    # pointwise `ᶜwₚ` also gives the sedimentation kinetic energy carried into `ρe_tot`.
     mass_names = unrolled_filter(n -> !isnothing(condensate_phase(n)), ρχ_names)
     other_names = unrolled_filter(n -> isnothing(condensate_phase(n)), ρχ_names)
     ᶜw(ρχ_name) =
         MatrixFields.get_field(p.precomputed, sedimentation_velocity_name(ρχ_name))
-    # Borrow `ᶜtemp_scalar_2`..`ᶜtemp_scalar_6` (all free until later
-    # diffusion-Jacobian work) for the column maxes of `ᶜwᵣ`, `ᶜwₛ`, `ᶜwₙᵣ`,
-    # `ᶜwᵢ`, and `ᶜwnᵢ`.
-    ᶜwᵣ_max = p.scratch.ᶜtemp_scalar_3
-    ᶜwₛ_max = p.scratch.ᶜtemp_scalar_4
-    ᶜwₙᵣ_max = p.scratch.ᶜtemp_scalar_5
-    ᶜwᵢ_max = p.scratch.ᶜtemp_scalar_6
-    ᶜwnᵢ_max = p.scratch.ᶜtemp_scalar_2
-    if MatrixFields.has_field(Y.c, @name(ρq_rai))
-        fill_column_max!(ᶜwᵣ_max, p.precomputed.ᶜwᵣ)
-    end
-    if MatrixFields.has_field(Y.c, @name(ρq_sno))
-        fill_column_max!(ᶜwₛ_max, p.precomputed.ᶜwₛ)
-    end
-    if MatrixFields.has_field(Y.c, @name(ρn_rai))
-        fill_column_max!(ᶜwₙᵣ_max, p.precomputed.ᶜwₙᵣ)
-    end
-    if MatrixFields.has_field(Y.c, @name(ρq_icl))
-        fill_column_max!(ᶜwᵢ_max, p.precomputed.ᶜwᵢ)
-    end
-    if MatrixFields.has_field(Y.c, @name(ρn_ice))
-        fill_column_max!(ᶜwnᵢ_max, p.precomputed.ᶜwnᵢ)
-    end
-    ᶜw_jac(ρχ_name) =
-        ρχ_name == @name(ρq_rai) ? ᶜwᵣ_max :
-        ρχ_name == @name(ρq_sno) ? ᶜwₛ_max :
-        ρχ_name == @name(ρn_rai) ? ᶜwₙᵣ_max :
-        (
-            ρχ_name == @name(ρq_icl) ||
-            ρχ_name == @name(ρq_rim) ||
-            ρχ_name == @name(ρb_rim)
-        ) ? ᶜwᵢ_max :
-        ρχ_name == @name(ρn_ice) ? ᶜwnᵢ_max : ᶜw(ρχ_name)
+    face_velocity_of(ρχ_name) =
+        ρχ_name == @name(ρq_rai) || ρχ_name == @name(ρq_sno) ||
+        ρχ_name == @name(ρq_icl) || ρχ_name == @name(ρq_rim) ||
+        ρχ_name == @name(ρb_rim) || ρχ_name == @name(ρn_rai) ||
+        ρχ_name == @name(ρn_ice) ? running_column_max : register_copy
     mass_args = unrolled_map(mass_names) do ρχ_name
         s = center_state_name(ρχ_name)
         (
@@ -1302,38 +1403,46 @@ function update_sedimentation_jacobian!(matrix, Y, p, dtγ)
             matrix[@name(c.ρ), s],
             matrix[@name(c.ρe_tot), s],
             ᶜw(ρχ_name),
-            ᶜw_jac(ρχ_name),
         )
     end
     other_args = unrolled_map(other_names) do ρχ_name
         s = center_state_name(ρχ_name)
-        (matrix[s, s], ᶜw_jac(ρχ_name))
+        (matrix[s, s], ᶜw(ρχ_name))
     end
+    mass_face_velocities = unrolled_map(face_velocity_of, mass_names)
+    other_face_velocities = unrolled_map(face_velocity_of, other_names)
+    sedimentation_args =
+        isempty(ρχ_names) ? () :
+        (
+            (p.precomputed.ᶜT, p.core.ᶜΦ, p.precomputed.ᶜu, p.core.ᶠ∂ξ³∂x³),
+            mass_args,
+            other_args,
+        )
 
     DataLayouts.foreach_column(
-        ᶜρ,
-        ᶜJ,
-        ᶠJ,
-        ᶜT,
-        ᶜΦ,
-        ᶜu,
-        ᶠ∂ξ³∂x³,
-        mass_args,
-        other_args,
-    ) do ᶜρ_col,
-    ᶜJ_col,
-    ᶠJ_col,
-    ᶜT_col,
-    ᶜΦ_col,
-    ᶜu_col,
-    ᶠ∂ξ³∂x³_col,
-    mass_groups,
-    other_groups
-        (ᶜρ_col, ᶜJ_col, ᶠJ_col, ᶜT_col, ᶜΦ_col, ᶜu_col, ᶠ∂ξ³∂x³_col) = register_copy((
-            ᶜρ_col, ᶜJ_col, ᶠJ_col, ᶜT_col, ᶜΦ_col, ᶜu_col, ᶠ∂ξ³∂x³_col,
-        ))
-        ᶠρ_col = @. ᶠinterp(ᶜρ_col * ᶜJ_col) / ᶠJ_col
-        ᶜbidiag = @. dtγ * (-(ᶜprecipdivᵥ_matrix())) * DiagonalMatrixRow(ᶠρ_col)
+        Y.c.ρ,
+        Fields.local_geometry_field(Y.c).J,
+        Fields.local_geometry_field(Y.f).J,
+        ρtke_args,
+        sedimentation_args,
+    ) do ᶜρ, ᶜJ, ᶠJ, ρtke_args, sedimentation_args
+        (ᶜρ, ᶜJ, ᶠJ) = register_copy((ᶜρ, ᶜJ, ᶠJ))
+        ᶠρ = @. ᶠinterp(ᶜρ * ᶜJ) / ᶠJ
+        if !isempty(ρtke_args)
+            # Advection derivative with respect to `ρtke` at fixed `ρ`. The `ρ`-dependence
+            # of `ᶠρ` and `tke = ρtke / ρ` is omitted from `(ρtke, ρ)`, matching the
+            # frozen-`ρ` diffusion blocks.
+            (∂ᶜρtke_diag, ᶠu³) = ρtke_args
+            @. ∂ᶜρtke_diag =
+                dtγ *
+                (-(ᶜadvdivᵥ_matrix())) *
+                (DiagonalMatrixRow(ᶠρ) * ᶠset_upwind1_bcs(ᶠupwind1_matrix(ᶠu³))) *
+                DiagonalMatrixRow(1 / ᶜρ) - (I,)
+        end
+        isempty(sedimentation_args) && return
+        (state_fields, mass_groups, other_groups) = sedimentation_args
+        (ᶜT, ᶜΦ, ᶜu, ᶠ∂ξ³∂x³) = register_copy(state_fields)
+        ᶜbidiag = @. dtγ * (-(ᶜprecipdivᵥ_matrix())) * DiagonalMatrixRow(ᶠρ)
         # Although the residual clamps the sedimentation flux of a negative cell
         # to zero (`specific_nonneg`, zero exact derivative), `ᶠband` keeps
         # `ᶜwₚ_jac` in empty and negative cells — including level 1, where
@@ -1345,25 +1454,29 @@ function update_sedimentation_jacobian!(matrix, Y, p, dtγ)
         # `0` where `ρq_1^g ≤ 0` (matching `_precip_lin_nt`) so subcloud
         # evaporation cannot drive `F_sfc` upward, once multi-cell shaft arrival
         # into an empty bottom cell is verified on coupled 3D runs.
-        @inline ᶠband(ᶜwₚ_jac) = @inline @. lazy(
-            DiagonalMatrixRow(CT3(ᶠ∂ξ³∂x³_col)) *
-            (ᶠtop_bias_matrix() * DiagonalMatrixRow(-(ᶜwₚ_jac) / ᶜρ_col)),
+        @inline ᶠband(ᶜwₚ_jac) = @. lazy(
+            DiagonalMatrixRow(CT3(ᶠ∂ξ³∂x³)) *
+            (ᶠtop_bias_matrix() * DiagonalMatrixRow(-(ᶜwₚ_jac) / ᶜρ)),
         )
-        MatrixFields.unrolled_foreach(other_groups) do (∂ᶜρχ_diag, ᶜwₚ_jac)
+        MatrixFields.unrolled_foreach(
+            other_groups,
+            other_face_velocities,
+        ) do (∂ᶜρχ_diag, ᶜwₚ), face_velocity
             @inline
-            ᶜwₚ_jac = register_copy(ᶜwₚ_jac)
+            ᶜwₚ_jac = face_velocity(ᶜwₚ)
             @. ∂ᶜρχ_diag = ᶜbidiag * $(ᶠband(ᶜwₚ_jac)) - (I,)
             return nothing
         end
-        ᶜuvw = @. Geometry.UVWVector(ᶜu_col) # converted once for every species
+        ᶜuvw = @. Geometry.UVWVector(ᶜu) # converted once for every species
         MatrixFields.unrolled_foreach(
-            map(tuple, mass_names, mass_groups),
+            map(tuple, mass_names, mass_groups, mass_face_velocities),
         ) do (
             ρχ_name,
-            (∂ᶜρχ_diag, ∂ᶜρq_tot_col, ∂ᶜρ_col, ∂ᶜρe_tot_col, ᶜwₚ, ᶜwₚ_jac),
+            (∂ᶜρχ_diag, ∂ᶜρq_tot_col, ∂ᶜρ_col, ∂ᶜρe_tot_col, ᶜwₚ),
+            face_velocity,
         )
             @inline
-            ᶜwₚ_jac = register_copy(ᶜwₚ_jac)
+            ᶜwₚ_jac = face_velocity(ᶜwₚ)
             e_int_func = internal_energy_function(condensate_phase(ρχ_name))
             ᶜsed_op = @. ᶜbidiag * $(ᶠband(ᶜwₚ_jac))
             @. ∂ᶜρχ_diag = ᶜsed_op - (I,)
@@ -1382,7 +1495,7 @@ function update_sedimentation_jacobian!(matrix, Y, p, dtγ)
             # max substitution is Jacobian-only and never enters the tendency.
             @. ∂ᶜρe_tot_col =
                 ᶜsed_op * DiagonalMatrixRow(
-                    e_int_func(thermo_params, ᶜT_col) + ᶜΦ_col + $(Kin(ᶜwₚ, ᶜuvw)),
+                    e_int_func(thermo_params, ᶜT) + ᶜΦ + $(Kin(ᶜwₚ, ᶜuvw)),
                 )
             return nothing
         end
@@ -1401,8 +1514,8 @@ May write to `p.scratch.ᶜtemp_scalar_3`. For the Smagorinsky closure it reads 
 current Newton iterate (this function only runs with `diff_mode == Implicit()`).
 Both fields are `nothing` for `AbstractEDMF` configurations, whose grid-mean
 diffusion Jacobian instead uses the face-native `ᶠK_h` and `ᶠK_u` from
-`set_face_diffusivities!` (see `update_diffusion_jacobian!` and
-`update_sgs_diffusion_and_entr_detr_jacobian!`).
+`set_face_diffusivities!` (see `update_diffusion_and_sgs_mass_flux_jacobian!`
+and `update_sgs_advection_jacobian!`).
 """
 function eddy_diffusivity_coefficients!(Y, p)
     (; vertical_diffusion, smagorinsky_lilly) = p.atmos
@@ -1424,23 +1537,33 @@ function eddy_diffusivity_coefficients!(Y, p)
 end
 
 """
-    update_diffusion_jacobian!(matrix, Y, p, dtγ, diffusion_flag, eddy_diffusivities)
+    update_diffusion_and_sgs_mass_flux_jacobian!(
+        matrix, Y, p, dtγ, diffusion_flag, sgs_mass_flux_flag, eddy_diffusivities,
+    )
 
-Update the Jacobian blocks for implicit vertical diffusion of the grid-scale
-scalars (including TKE dissipation) and of `uₕ`.
+Update the Jacobian blocks for implicit vertical diffusion of the grid-scale scalars
+(including TKE dissipation) and of `uₕ`, in one column loop. The same loop updates the SGS
+mass-flux blocks of the grid-mean scalar rows with respect to the scalars.
 
-No-op when `diffusion_flag` is `IgnoreDerivative()`. `eddy_diffusivities` is
-the `NamedTuple` returned by `eddy_diffusivity_coefficients!`; its center
-diffusivities are used only for the non-EDMF closures, since `AbstractEDMF`
-configurations use the face-native `ᶠK_h` and `ᶠK_u`. The face
-interpolation of the diffusivity matches the corresponding tendency in each
-case (harmonic mean for `VerticalDiffusion` and `DecayWithHeightDiffusion`,
-arithmetic for Smagorinsky, face-native for EDMF).
+In moist configurations, it assigns the `ρe_tot` and `ρq_tot` diagonals (`-I` plus both
+parts) and the `(ρe_tot, ρq_tot)` block. It adds both parts to the sedimenting-tracer
+diagonals and the `ρe_tot` columns of the condensates. It adds the diffusion to
+`(ρtke, ρtke)`. `update_sedimentation_jacobian!` assigns these blocks first. No-op in dry
+configurations with explicit diffusion.
 
-The blocks accumulate into the diagonals initialized by
-`update_sedimentation_jacobian!` (including `(ρtke, ρtke)`), except for the
-`(ρtke, ρ)` block, the passive tracer diagonals, the `(uₕ, uₕ)` block, and — in dry configurations —
-the `ρe_tot` diagonal, which are assigned here. The diffusive enthalpy flux
+# Diffusion
+
+The diffusion parts are updated when `diffusion_flag` is `UseDerivative()`.
+`eddy_diffusivities` is the `NamedTuple` returned by `eddy_diffusivity_coefficients!`; its
+center diffusivities are used only for the non-EDMF closures, since `AbstractEDMF`
+configurations use the face-native `ᶠK_h` and `ᶠK_u`. The face interpolation of the
+diffusivity matches the corresponding tendency in each case (harmonic mean for
+`VerticalDiffusion` and `DecayWithHeightDiffusion`, arithmetic for Smagorinsky, face-native
+for EDMF).
+
+The `(ρtke, ρ)` block, the passive tracer diagonals, the `(uₕ, uₕ)` block, and
+— in dry configurations — the `ρe_tot` diagonal are assigned with the diffusion
+alone. The diffusive enthalpy flux
 `F_h = -ρ K_h [c_p ∇T + ∇Φ + (h_v + Φ) ∇q_t + (h_l - h_v) ∇q_l + (h_i - h_v) ∇q_i]`
 (`add_sensible_heat_diffusionᵥ!`, `add_water_enthalpy_diffusionᵥ!`) is
 differentiated with its heat-capacity and enthalpy coefficients frozen, holding
@@ -1451,28 +1574,68 @@ snow diffuse and enter as liquid and ice water. The
 TKE dissipation derivative are likewise neglected; these are convergence-rate
 approximations only, since the tendencies themselves are exact.
 
+# SGS mass flux
+
+The SGS mass-flux parts are updated when `sgs_mass_flux_flag` is `UseDerivative()`. The
+implicit mass flux is `-∂ᵥF`, with `F = D (χ̂ʲ - χ̂⁰) + R (χ̂⁰ - χ̂)`
+(`edmfx_sgs_mass_flux_tendency!`), the draft flux `D` of the draft continuity
+(`updraft_ρa_fluxes`), and the resolved flux `R = ρ̂ u³` of the grid-mean advection. The
+scheme of the face values is `edmfx_upwinding` for the draft and `grid_mean_upwinding` for
+the environment and the grid mean. The face values are linearized as first-order upwinding
+(`B_j`, `B_0`, and `B`, `sgs_flux_matrix`), or as central interpolation where the scheme is
+`none`. The draft is taken as upward. The environment and grid-mean values are upwinded with
+their own velocities `u³⁰` and `u³`, as in the residual. So the resolved-flux terms of `B_0`
+and `B` cancel as the draft vanishes. In that limit, `χ⁰ = χ` and `u³⁰ = u³` make
+`R (χ̂⁰ - χ̂)` vanish identically (`sgs_massflux_jacobian_fluxes`). The environment scalar is
+`χ⁰ = (ρχ - ρaʲχʲ) / ρ⁰`. The loop assigns the derivatives with respect to the updraft
+scalars (`mseʲ`, `q_totʲ`, and the tracers), `-dtγ ∂ᵥ(D B_j + (D - R) B_0 ρaʲ/ρ⁰)`. It
+accumulates the derivatives with respect to the grid-mean `ρe_tot`, `ρq_tot`, condensates,
+and tracers. These are `dtγ ∂ᵥ((D - R) B_0) / ρ⁰` through `χ⁰` (with `p` and `h_tot`) and
+`dtγ ∂ᵥ(R B) / ρ` through the grid-mean `χ`. For the energy, the subdomain scalars
+`h - Φ - p/ρ` are differentiated as `h`. The environment mass is `ρ⁰ = ρ (1 - aʲ)`, with
+`1 - aʲ` clamped to `[1 - a_max, 1]` as in the `u₃` drag. The clamp bounds the blocks of an
+iterate above `a_max`. `update_advection_jacobian!` assigns the derivatives with respect to
+`f.u₃`, `f.sgsʲs.:(1).u₃`, and `c.sgsʲs.:(1).ρa`.
+
+The derivatives with respect to `ρ` (through `χ` and `h_tot` at fixed `ρχ` and `ρe_tot`) are
+neglected, so there are no `(ρe_tot, ρ)` or `(ρq_tot, ρ)` blocks. The `(ρe_tot, ρ)` block
+would have the coefficient `(-h_tot + ∂p/∂ρ) / ρ`, of about 1e5 J/kg. Once `aʲ/(1 - aʲ)` is
+of order one, this block changes the effective `∂p/∂ρ` of the acoustic solve by an order-one
+factor. The Newton update of `ρ` and `ρe_tot` then blows up.
+
 Runs in one column loop, mutates `matrix`, and returns `nothing`.
 """
-function update_diffusion_jacobian!(
+function update_diffusion_and_sgs_mass_flux_jacobian!(
     matrix,
     Y,
     p,
     dtγ,
     diffusion_flag,
+    sgs_mass_flux_flag,
     eddy_diffusivities,
 )
-    use_derivative(diffusion_flag) || return nothing
     (; params, dt) = p
     (; ᶜΦ) = p.core
     (; ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice) = p.precomputed
     (; turbconv_model, microphysics_model, vertical_diffusion) = p.atmos
-    (; ᶜK_u, ᶜK_h) = eddy_diffusivities
+    has_diffusion = use_derivative(diffusion_flag)
+    microphysics_model isa DryModel && !has_diffusion && return nothing
+    has_sgs_mass_flux = use_derivative(sgs_mass_flux_flag)
     FT = Spaces.undertype(axes(Y.c))
+    cv_d = FT(CAP.cv_d(params))
+    Δcv_v = FT(CAP.cv_v(params)) - cv_d
     T_0 = FT(CAP.T_0(params))
-    Δcv_v = FT(CAP.cv_v(params)) - FT(CAP.cv_d(params))
+    R_d = FT(CAP.R_d(params))
+    R_v = FT(CAP.R_v(params))
+    ΔR_v = R_v - R_d
     e_int_v0 = FT(CAP.e_int_v0(params))
     thermo_params = CAP.thermodynamics_params(params)
-    c_d = tke_dissipation_coefficient(CAP.turbconv_params(params))
+    turbconv_params = CAP.turbconv_params(params)
+    c_d = tke_dissipation_coefficient(turbconv_params)
+    a_max = CAP.max_area(turbconv_params)
+    one_FT = one(FT)
+    zero_row = zero(eltype(matrix[@name(c.ρe_tot), @name(c.ρe_tot)]))
+    minus_identity_row = zero_row - I
     is_in_Y(name) = MatrixFields.has_field(Y, name)
     # The vertical LES closure also diffuses precipitation, as liquid and ice
     # water in the enthalpy flux (see ᶜdiffusing_water_phases).
@@ -1496,131 +1659,242 @@ function update_diffusion_jacobian!(
     # ᶠK_h/ᶠK_u exist only for AbstractEDMF (see precomputed_quantities);
     # the other closures use the center ᶜK_h/ᶜK_u.
     ϵK = eps(FT)
-    (K_h, K_u, ᶠρK) =
+    ᶠρK =
         if turbconv_model isa AbstractEDMF
-            (
-                p.precomputed.ᶠK_h,
-                p.precomputed.ᶠK_u,
-                @inline((ᶠρ, ᶠK) -> @inline @. lazy(ᶠρ * ᶠK)),
-            )
+            @inline((ᶠρ, ᶠK) -> @. lazy(ᶠρ * ᶠK))
         elseif precipitation
-            (ᶜK_h, ᶜK_u, @inline((ᶠρ, ᶜK) -> @inline @. lazy(ᶠρ * ᶠinterp(ᶜK))))
+            @inline((ᶠρ, ᶜK) -> @. lazy(ᶠρ * ᶠinterp(ᶜK)))
         else
-            (
-                ᶜK_h,
-                ᶜK_u,
-                @inline((ᶠρ, ᶜK) -> @inline @. lazy(ᶠρ / ᶠinterp(1 / max(ᶜK, ϵK)))),
-            )
+            @inline((ᶠρ, ᶜK) -> @. lazy(ᶠρ / ᶠinterp(1 / max(ᶜK, ϵK))))
         end
+    diffusivities =
+        !has_diffusion ? () :
+        turbconv_model isa AbstractEDMF ?
+        (p.precomputed.ᶠK_h, p.precomputed.ᶠK_u) :
+        (eddy_diffusivities.ᶜK_h, eddy_diffusivities.ᶜK_u)
 
     # The cloud condensates enter ρe_tot through the temperature and the water
     # enthalpy; the diffusing water species and the passive tracers diffuse down
     # their own gradients.
-    cond_names =
-        microphysics_model isa NonEquilibriumMicrophysics ?
+    nonequilibrium_diffusion =
+        has_diffusion && microphysics_model isa NonEquilibriumMicrophysics
+    diffused_cond_names =
+        nonequilibrium_diffusion ?
         unrolled_filter(
             n -> MatrixFields.has_field(Y.c, n),
             precipitation ? gs_sedimenting_mass_candidates :
             (@name(ρq_lcl), @name(ρq_icl)),
         ) : ()
-    cond_cols = unrolled_map(
-        n -> matrix[@name(c.ρe_tot), center_state_name(n)],
-        cond_names,
-    )
-    cond_consts = unrolled_map(cond_names) do ρq_name
-        phase = condensate_phase(ρq_name)
-        (
-            condensate_e_int_offset(phase, params),
-            condensate_cv_difference(phase, params),
-            enthalpy_function(phase),
-        )
-    end
-    self_block(n) = matrix[center_state_name(n), center_state_name(n)]
-    water_diags = unrolled_map(
-        self_block,
+    diffused_water_names =
+        nonequilibrium_diffusion ?
         unrolled_filter(
             n -> MatrixFields.has_field(Y.c, n),
-            (
-                @name(ρq_tot),
-                (
-                    microphysics_model isa NonEquilibriumMicrophysics ?
-                    unrolled_map(last, diffused_water_species(precipitation)) :
-                    ()
-                )...,
-            ),
-        ),
-    )
-    q_tot_blocks =
-        is_in_Y(@name(c.ρq_tot)) ?
-        (matrix[@name(c.ρe_tot), @name(c.ρq_tot)],) : ()
+            unrolled_map(last, diffused_water_species(precipitation)),
+        ) : ()
+    passive_diags =
+        has_diffusion ?
+        unrolled_map(
+            n -> matrix[center_state_name(n), center_state_name(n)],
+            passive_gs_tracer_names(Y),
+        ) : ()
     tke_args =
-        is_in_Y(@name(c.ρtke)) ?
+        has_diffusion && is_in_Y(@name(c.ρtke)) ?
         (
             matrix[@name(c.ρtke), @name(c.ρ)],
             matrix[@name(c.ρtke), @name(c.ρtke)],
             p.precomputed.ᶜl_mix,
         ) : ()
     uₕ_blocks =
-        !isnothing(turbconv_model) ||
-        !disable_momentum_vertical_diffusion(vertical_diffusion) ?
-        (matrix[@name(c.uₕ), @name(c.uₕ)],) : ()
+        has_diffusion && (
+            !isnothing(turbconv_model) ||
+            !disable_momentum_vertical_diffusion(vertical_diffusion)
+        ) ? (matrix[@name(c.uₕ), @name(c.uₕ)],) : ()
+
+    # The mass flux transports the grid-mean sedimenting tracers of the 1M and 2M schemes
+    # that the updraft also carries. The condensate masses also enter ρe_tot through the
+    # pressure.
+    carries_tracers =
+        has_sgs_mass_flux &&
+        microphysics_model isa
+        Union{NonEquilibriumMicrophysics1M, NonEquilibriumMicrophysics2M}
+    carried_tracer_names =
+        carries_tracers ?
+        unrolled_filter(
+            n -> MatrixFields.has_field(
+                Y,
+                get_χʲ_name_from_ρχ_name(center_state_name(n)),
+            ),
+            sedimenting_tracer_names(Y),
+        ) : ()
+    carried_mass_names = carries_tracers ? sedimenting_mass_names(Y) : ()
+    mass_flux_inputs =
+        has_sgs_mass_flux ?
+        (
+            p.precomputed.ᶜρʲs.:(1),
+            Y.f.sgsʲs.:(1).u₃,
+            p.precomputed.ᶠu³,
+            p.precomputed.ᶠu³⁰,
+        ) : ()
+    draft_upwinding = p.atmos.numerics.edmfx_upwinding
+    env_upwinding = jacobian_sgs_upwinding(p.atmos.numerics.grid_mean_upwinding)
+    ᶠset_upwind_matrix_bcs =
+        sgs_upwinding_operators(FT, Val(:first_order)).ᶠset_upwind_matrix_bcs
+    mass_flux_blocks =
+        has_sgs_mass_flux ?
+        (
+            matrix[@name(c.ρe_tot), @name(c.sgsʲs.:(1).mse)],
+            matrix[@name(c.ρq_tot), @name(c.sgsʲs.:(1).q_tot)],
+        ) : ()
+
+    # The blocks that both processes can update: the ρq_tot diagonal and the
+    # (ρe_tot, ρq_tot) block, the diagonals of the diffusing water species and of the
+    # carried tracers (with the (tracer, updraft tracer) blocks of the latter), and the
+    # ρe_tot columns of the condensates.
+    q_tot_blocks =
+        !(microphysics_model isa DryModel) && is_in_Y(@name(c.ρq_tot)) ?
+        (
+            matrix[@name(c.ρe_tot), @name(c.ρq_tot)],
+            matrix[@name(c.ρq_tot), @name(c.ρq_tot)],
+        ) : ()
+    tracer_names = unrolled_unique((diffused_water_names..., carried_tracer_names...))
+    tracer_groups = unrolled_map(tracer_names) do n
+        s = center_state_name(n)
+        (
+            matrix[s, s],
+            unrolled_any(==(n), carried_tracer_names) ?
+            (matrix[s, get_χʲ_name_from_ρχ_name(s)],) : (),
+        )
+    end
+    tracer_diffusions =
+        unrolled_map(n -> Val(unrolled_any(==(n), diffused_water_names)), tracer_names)
+    cond_names = unrolled_unique((diffused_cond_names..., carried_mass_names...))
+    cond_cols = unrolled_map(
+        n -> matrix[@name(c.ρe_tot), center_state_name(n)],
+        cond_names,
+    )
+    cond_consts = unrolled_map(cond_names) do n
+        phase = condensate_phase(n)
+        (
+            Val(unrolled_any(==(n), diffused_cond_names)),
+            Val(unrolled_any(==(n), carried_mass_names)),
+            condensate_e_int_offset(phase, params),
+            condensate_cv_difference(phase, params),
+            enthalpy_function(phase),
+        )
+    end
 
     DataLayouts.foreach_column(
         matrix[@name(c.ρe_tot), @name(c.ρe_tot)],
         q_tot_blocks,
-        uₕ_blocks,
+        mass_flux_blocks,
         Y.c,
-        K_h,
-        K_u,
         ᶜT,
         ᶜΦ,
         ᶜq_tot_nonneg,
         ᶜq_liq,
         ᶜq_ice,
+        diffusivities,
+        mass_flux_inputs,
+        tracer_groups,
         cond_cols,
-        water_diags,
-        unrolled_map(self_block, passive_gs_tracer_names(Y)),
+        passive_diags,
         tke_args,
+        uₕ_blocks,
+        ; maxregs = Val(56),
     ) do ∂ᶜρe_tot_err_∂ᶜρe_tot,
-    q_tot_group,
-    uₕ_group,
+    q_tot_blocks,
+    mass_flux_blocks,
     Yc,
-    K_h,
-    K_u,
     ᶜT,
     ᶜΦ,
     ᶜq_tot_nonneg,
     ᶜq_liq,
     ᶜq_ice,
-    cond_col_group,
-    water_group,
-    passive_group,
-    tke_group
-        ᶠρ = @. ᶠinterp(Yc.ρ)
-        ᶠρK_h = ᶠρK(ᶠρ, K_h)
-        ᶠdif_h = @inline @. lazy(DiagonalMatrixRow(ᶠρK_h) * ᶠgradᵥ_matrix())
-        ᶜdif_h_mat = @. ᶜadvdivᵥ_matrix() * ᶠdif_h
-        # The sensible-heat operator ∇·(ρ K_h c_p ∇·), with c_p the heat
-        # capacity of the diffusing mixture (ᶜcp_diffusing!, the constant c_pd in
-        # dry configurations) interpolated to faces as in
-        # add_sensible_heat_diffusionᵥ!.
-        ᶜcp = ᶜcp_diffusing!(
-            nothing,
-            thermo_params,
-            diffusing_water_phases(
-                Yc, ᶜq_liq, ᶜq_ice, microphysics_model, precipitation_val,
-            ),
-        )
-        ᶠdif_T =
-            ᶜcp isa Number ? (@inline @. lazy(ᶜcp * ᶠdif_h)) :
-            (@inline @. lazy(DiagonalMatrixRow(ᶠinterp(ᶜcp)) * ᶠdif_h))
-        ᶜdif_T_mat = @. ᶜadvdivᵥ_matrix() * ᶠdif_T
-        ᶠρK_u = ᶠρK(ᶠρ, K_u)
-        ᶠdif_u = @inline @. lazy(DiagonalMatrixRow(ᶠρK_u) * ᶠgradᵥ_matrix())
-        ᶜdif_u_mat = @. ᶜadvdivᵥ_matrix() * ᶠdif_u
-        ᶜcv_m = @inline @. lazy(
+    diffusivities,
+    mass_flux_inputs,
+    tracer_groups,
+    cond_cols,
+    passive_diags,
+    tke_group,
+    uₕ_group
+        ᶜcv_m = @. lazy(
             TD.cv_m(thermo_params, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice),
         )
+        ᶜh_vap = @. lazy(TD.enthalpy_vapor(thermo_params, ᶜT))
+
+        # Diffusion: the operator ∇·(ρ K_h ∇·) and the sensible-heat operator
+        # ∇·(ρ K_h c_p ∇·), with c_p the heat capacity of the diffusing mixture
+        # (ᶜcp_diffusing!, the constant c_pd in dry configurations) interpolated
+        # to faces as in add_sensible_heat_diffusionᵥ!.
+        (ᶠρ, ᶜdif_h_mat, ᶜdif_T_mat, ᶜdif_q_diag) = if isempty(diffusivities)
+            (nothing, nothing, nothing, nothing)
+        else
+            ᶠρ_face = @. ᶠinterp(Yc.ρ)
+            ᶠρK_h = ᶠρK(ᶠρ_face, first(diffusivities))
+            ᶠdif_h = @. lazy(DiagonalMatrixRow(ᶠρK_h) * ᶠgradᵥ_matrix())
+            ᶜdif_h_operator = @. ᶜadvdivᵥ_matrix() * ᶠdif_h
+            ᶜcp = ᶜcp_diffusing!(
+                nothing,
+                thermo_params,
+                diffusing_water_phases(
+                    Yc, ᶜq_liq, ᶜq_ice, microphysics_model, precipitation_val,
+                ),
+            )
+            ᶠdif_T =
+                ᶜcp isa Number ? (@. lazy(ᶜcp * ᶠdif_h)) :
+                (@. lazy(DiagonalMatrixRow(ᶠinterp(ᶜcp)) * ᶠdif_h))
+            (
+                ᶠρ_face,
+                ᶜdif_h_operator,
+                (@. ᶜadvdivᵥ_matrix() * ᶠdif_T),
+                # ρq_tot and the diffusing microphysics species diffuse down their own
+                # gradients with ρ·K_h (see add_moisture_diffusionᵥ!). The blended
+                # cloud-species flux (add_cloud_species_diffusionᵥ!) has a self-diagonal of
+                # (1 - λ) + λ C χ γ_μ / (1 + C γ) ≤ 1 times this one. For that flux, the
+                # self-diffusion diagonal is an upper bound of the same sign.
+                (@. dtγ * ᶜdif_h_operator * DiagonalMatrixRow(1 / Yc.ρ)),
+            )
+        end
+
+        # SGS mass flux: the transport operators of the draft values (ᶜtridiag), of the
+        # environment values (ᶜtridiag_env), and of the grid-mean values (ᶜtridiag_gm), and
+        # the inverse environment mass 1/ρ⁰. The draft operator takes `ρaʲ/ρ⁰ ≈ aʲ/a⁰`, with
+        # the environment area `a⁰` clamped. The operators are the same for every scalar
+        # that the updraft flux carries. A pressure derivative enters the energy through the
+        # environment `mse⁰`, with `ρ⁰ mse⁰ = ρe_tot + p - ...`, and through the grid-mean
+        # `-p/ρ`. So it carries the factor `1/ρ⁰ - 1/ρ`, which vanishes with the drafts.
+        (ᶜρʲ, ᶠu₃ʲ, ᶠu³, ᶠu³⁰) =
+            isempty(mass_flux_inputs) ? ntuple(Returns(nothing), 4) :
+            mass_flux_inputs
+        (ᶜtridiag, ᶜtridiag_env, ᶜtridiag_gm, ᶜinv_ρ⁰, ᶜinv_ρ⁰_minus_inv_ρ, ᶜkappa_m) =
+            if isempty(mass_flux_inputs)
+                ntuple(Returns(nothing), 6)
+            else
+                (; ᶠflux_env, ᶠflux_draft, ᶠflux_gm, ᶜa⁰) =
+                    sgs_massflux_jacobian_fluxes(
+                        Yc, ᶜρʲ, ᶠu₃ʲ, compute_ᶠuₕ³(Yc.uₕ, Yc.ρ), ᶠu³, ᶠu³⁰, a_max,
+                        draft_upwinding, env_upwinding, ᶠset_upwind_matrix_bcs,
+                    )
+                ᶜρ⁰_inv = @. lazy(1 / (Yc.ρ * ᶜa⁰))
+                ᶜenv_operator = @. dtγ * ᶜadvdivᵥ_matrix() * ᶠflux_env
+                (
+                    (@. dtγ * ᶜadvdivᵥ_matrix() * ᶠflux_draft +
+                        ᶜenv_operator *
+                        DiagonalMatrixRow(draft_area(Yc.sgsʲs.:(1).ρa, ᶜρʲ) / ᶜa⁰)),
+                    ᶜenv_operator,
+                    (@. lazy(
+                        dtγ * ᶜadvdivᵥ_matrix() * ᶠflux_gm * DiagonalMatrixRow(1 / Yc.ρ),
+                    )),
+                    ᶜρ⁰_inv,
+                    (@. lazy(ᶜρ⁰_inv - 1 / Yc.ρ)),
+                    (@. TD.gas_constant_air(
+                        thermo_params,
+                        ᶜq_tot_nonneg,
+                        ᶜq_liq,
+                        ᶜq_ice,
+                    ) / TD.cv_m(thermo_params, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice)),
+                )
+            end
 
         # Jacobian of the diffusive enthalpy flux
         #   F_h = -ρ K_h [c_p ∇T + ∇Φ + (h_v + Φ) ∇q_tot_eff + (h_l - h_v) ∇q_lcl +
@@ -1631,79 +1905,136 @@ function update_diffusion_jacobian!(
         # (ρe_tot, ρq_tot) and (ρe_tot, ρq_lcl / ρq_icl) cross-terms from both
         # the temperature sensitivity at fixed e_tot (through the sensible-heat
         # operator ᶜdif_T_mat) and the water-phase enthalpy transport, while
-        # treating c_p and q_tot_eff's rain/snow terms as frozen. The SGS
-        # mass-flux enthalpy Jacobian (update_sgs_massflux_jacobian!) is
-        # separate and transports whole parcels at h_tot.
+        # treating c_p and q_tot_eff's rain/snow terms as frozen. The mass-flux
+        # Jacobian differentiates the subdomain energies h - Φ - p/ρ as h.
         #
-        # The diffusive fluxes' own ρ-dependence — through χ = ρχ/ρ and the ρ
-        # factor in ρ K ∇χ, and through the Yₜ.c.ρ counterpart of the ρq_tot
-        # diffusion — is neglected, like the other frozen-coefficient
-        # approximations in this Jacobian (convergence-rate impact only; the
-        # tendencies are exact), so there are no (ρe_tot, ρ) or (ρq_tot, ρ)
-        # blocks.
-        # In dry configurations, the ρe_tot diagonal is initialized here (moist
-        # configurations initialize it in update_sedimentation_jacobian!).
+        # The diffusive fluxes' own ρ-dependence — through χ = ρχ/ρ and the ρ factor in
+        # ρ K ∇χ, and through the Yₜ.c.ρ counterpart of the ρq_tot diffusion — is neglected,
+        # like the other frozen-coefficient approximations in this Jacobian
+        # (convergence-rate impact only; the tendencies are exact). The ρ-dependence of the
+        # mass flux is neglected too. So there are no (ρe_tot, ρ) or (ρq_tot, ρ) blocks.
         if microphysics_model isa DryModel
             @. ∂ᶜρe_tot_err_∂ᶜρe_tot =
                 dtγ * ᶜdif_T_mat * DiagonalMatrixRow(1 / (ᶜcv_m * Yc.ρ)) - (I,)
         else
-            @. ∂ᶜρe_tot_err_∂ᶜρe_tot +=
-                dtγ * ᶜdif_T_mat * DiagonalMatrixRow(1 / (ᶜcv_m * Yc.ρ))
+            assign_sum!(
+                ∂ᶜρe_tot_err_∂ᶜρe_tot,
+                (minus_identity_row,),
+                isnothing(ᶜdif_T_mat) ? nothing :
+                (@. lazy(dtγ * ᶜdif_T_mat * DiagonalMatrixRow(1 / (ᶜcv_m * Yc.ρ)))),
+                isnothing(ᶜtridiag) ? nothing :
+                (@. lazy(
+                    ᶜtridiag_env *
+                    DiagonalMatrixRow(ᶜinv_ρ⁰ + ᶜkappa_m * ᶜinv_ρ⁰_minus_inv_ρ) +
+                    ᶜtridiag_gm,
+                )),
+            )
         end
-        ᶜh_vap = @inline @. lazy(TD.enthalpy_vapor(thermo_params, ᶜT))
-        if !isempty(q_tot_group)
-            (∂ᶜρe_tot_err_∂ᶜρq_tot,) = q_tot_group
+        if !isempty(q_tot_blocks)
+            (∂ᶜρe_tot_err_∂ᶜρq_tot, ∂ᶜρq_tot_err_∂ᶜρq_tot) = q_tot_blocks
             # ∂F/∂q_tot: T changes at fixed e_tot (through cv_m and e_int_v0),
             # and the vapor-gradient term carries h_tot,v = h_v + Φ.
-            ᶜh_coeff_q_tot = @. (ᶜh_vap + ᶜΦ) / Yc.ρ
-            ᶜT_coeff_q_tot = @. -(e_int_v0 + Δcv_v * (ᶜT - T_0)) / (ᶜcv_m * Yc.ρ)
-            @. ∂ᶜρe_tot_err_∂ᶜρq_tot +=
-                dtγ * (
-                    ᶜdif_h_mat * DiagonalMatrixRow(ᶜh_coeff_q_tot) +
-                    ᶜdif_T_mat * DiagonalMatrixRow(ᶜT_coeff_q_tot)
-                )
+            assign_sum!(
+                ∂ᶜρe_tot_err_∂ᶜρq_tot,
+                (zero_row,),
+                isnothing(ᶜdif_h_mat) ? nothing :
+                (@. lazy(
+                    dtγ * (
+                        ᶜdif_h_mat * DiagonalMatrixRow((ᶜh_vap + ᶜΦ) / Yc.ρ) +
+                        ᶜdif_T_mat * DiagonalMatrixRow(
+                            -(e_int_v0 + Δcv_v * (ᶜT - T_0)) / (ᶜcv_m * Yc.ρ),
+                        )
+                    ),
+                )),
+                isnothing(ᶜtridiag) ? nothing :
+                (@. lazy(
+                    ᶜtridiag_env * DiagonalMatrixRow(
+                        (
+                            ᶜkappa_m * (-e_int_v0 - R_d * T_0 - Δcv_v * (ᶜT - T_0)) +
+                            ΔR_v * ᶜT
+                        ) * ᶜinv_ρ⁰_minus_inv_ρ,
+                    ),
+                )),
+            )
+            assign_sum!(
+                ∂ᶜρq_tot_err_∂ᶜρq_tot,
+                (minus_identity_row,),
+                ᶜdif_q_diag,
+                isnothing(ᶜtridiag) ? nothing :
+                (@. lazy(ᶜtridiag_env * DiagonalMatrixRow(ᶜinv_ρ⁰) + ᶜtridiag_gm)),
+            )
         end
-        # ρq_tot and the diffusing microphysics species diffuse down their own
-        # gradients with ρ·K_h (see add_moisture_diffusionᵥ!); accumulate onto
-        # the diagonals initialized by update_sedimentation_jacobian!. For the
-        # blended cloud-species flux (add_cloud_species_diffusionᵥ!), whose
-        # self-diagonal is (1 - λ) + λ C χ γ_μ / (1 + C γ) ≤ 1 times this one,
-        # the self-diffusion diagonal is an upper bound of the same sign.
-        ᶜdif_q_diag = @. dtγ * ᶜdif_h_mat * DiagonalMatrixRow(1 / Yc.ρ)
-        MatrixFields.unrolled_foreach(water_group) do ∂ᶜρχ_err_∂ᶜρχ
+        MatrixFields.unrolled_foreach(mass_flux_blocks) do ∂ᶜχ_err_∂ᶜχʲ
             @inline
-            @. ∂ᶜρχ_err_∂ᶜρχ += ᶜdif_q_diag
+            @. ∂ᶜχ_err_∂ᶜχʲ = -(ᶜtridiag)
+        end
+        MatrixFields.unrolled_foreach(
+            tracer_groups,
+            tracer_diffusions,
+        ) do (∂ᶜρχ_err_∂ᶜρχ, updraft_cols), diffuses
+            @inline
+            assign_sum!(
+                ∂ᶜρχ_err_∂ᶜρχ,
+                ∂ᶜρχ_err_∂ᶜρχ,
+                diffuses isa Val{true} ? ᶜdif_q_diag : nothing,
+                isempty(updraft_cols) ? nothing :
+                (@. lazy(ᶜtridiag_env * DiagonalMatrixRow(ᶜinv_ρ⁰) + ᶜtridiag_gm)),
+            )
+            MatrixFields.unrolled_foreach(updraft_cols) do ∂ᶜρχ_err_∂ᶜχʲ
+                @inline
+                @. ∂ᶜρχ_err_∂ᶜχʲ = -(ᶜtridiag)
+            end
+        end
+        # ∂F/∂q_cond at fixed q_tot: vapor→condensate conversion changes T
+        # (latent heating enters the sensible-heat flux) and moves
+        # water-gradient enthalpy from h_tot,v to h_tot,cond (the Φ parts
+        # cancel). The mass flux depends on the condensates through the
+        # pressure, by phase.
+        MatrixFields.unrolled_foreach(
+            cond_cols,
+            cond_consts,
+        ) do ∂ᶜρe_tot_err_∂ᶜρq, (diffuses, carried, e_int_q, ∂cv∂q, h_cond_func)
+            @inline
+            assign_sum!(
+                ∂ᶜρe_tot_err_∂ᶜρq,
+                ∂ᶜρe_tot_err_∂ᶜρq,
+                diffuses isa Val{true} ?
+                (@. lazy(
+                    dtγ * (
+                        ᶜdif_h_mat * DiagonalMatrixRow(
+                            (h_cond_func(thermo_params, ᶜT) - ᶜh_vap) / Yc.ρ,
+                        ) +
+                        ᶜdif_T_mat * DiagonalMatrixRow(
+                            (e_int_q - ∂cv∂q * (ᶜT - T_0)) / (ᶜcv_m * Yc.ρ),
+                        )
+                    ),
+                )) : nothing,
+                carried isa Val{true} ?
+                (@. lazy(
+                    ᶜtridiag_env * DiagonalMatrixRow(
+                        (ᶜkappa_m * (e_int_q - ∂cv∂q * (ᶜT - T_0)) - R_v * ᶜT) *
+                        ᶜinv_ρ⁰_minus_inv_ρ,
+                    ),
+                )) : nothing,
+            )
         end
         # Passive (non-water) grid-scale tracers are diffused with ρ·K_h under
         # both EDMF and non-EDMF vertical diffusion (see
         # edmfx_sgs_diffusive_flux_tendency! and
         # vertical_diffusion_boundary_layer_tendency!). Their diagonals receive
         # no other implicit contributions, so they are initialized here.
-        MatrixFields.unrolled_foreach(passive_group) do ∂ᶜρχ_err_∂ᶜρχ
+        MatrixFields.unrolled_foreach(passive_diags) do ∂ᶜρχ_err_∂ᶜρχ
             @inline
             @. ∂ᶜρχ_err_∂ᶜρχ = ᶜdif_q_diag - (I,)
         end
 
-        # ∂F/∂q_cond at fixed q_tot: vapor→condensate conversion changes T
-        # (latent heating enters the sensible-heat flux) and moves
-        # water-gradient enthalpy from h_tot,v to h_tot,cond (the Φ parts
-        # cancel).
-        MatrixFields.unrolled_foreach(
-            map(tuple, cond_consts, cond_col_group),
-        ) do ((e_int_q, ∂cv∂q, h_cond_func), ∂ᶜρe_tot_err_∂ᶜρq)
-            @inline
-            ᶜh_coeff = @. (h_cond_func(thermo_params, ᶜT) - ᶜh_vap) / Yc.ρ
-            ᶜT_coeff = @. (e_int_q - ∂cv∂q * (ᶜT - T_0)) / (ᶜcv_m * Yc.ρ)
-            @. ∂ᶜρe_tot_err_∂ᶜρq +=
-                dtγ * (
-                    ᶜdif_h_mat * DiagonalMatrixRow(ᶜh_coeff) +
-                    ᶜdif_T_mat * DiagonalMatrixRow(ᶜT_coeff)
-                )
-        end
-
+        (isempty(tke_group) && isempty(uₕ_group)) && return
+        ᶠρK_u = ᶠρK(ᶠρ, last(diffusivities))
+        ᶠdif_u = @. lazy(DiagonalMatrixRow(ᶠρK_u) * ᶠgradᵥ_matrix())
+        ᶜdif_u_mat = @. ᶜadvdivᵥ_matrix() * ᶠdif_u
         if !isempty(tke_group)
             (∂ᶜρtke_err_∂ᶜρ, ∂ᶜρtke_err_∂ᶜρtke, ᶜl_mix) = tke_group
-            ᶜtke = @inline @. lazy(specific(Yc.ρtke, Yc.ρ))
+            ᶜtke = @. lazy(specific(Yc.ρtke, Yc.ρ))
             # The dissipation derivative differentiates c_d √tke / l_mix with
             # respect to tke at the frozen master mixing length (see
             # set_precomputed_quantities!), although l_mix itself depends on
@@ -1823,9 +2154,9 @@ is at rest and the buoyancy is not positive (an updraft top): the residual
 carries no updraft mass into the cells above it, so the Jacobian does not
 couple them to the updraft below.
 
-A whole-field sweep, outside any column loop: `column_accumulate!` launches its
-own kernel. No-op unless `p.atmos.turbconv_model` is a `PrognosticEDMFX`.
-Mutates `p.precomputed.ᶠwʲ_maxs` and returns `nothing`.
+One column loop per draft computes the velocity of each face and sweeps it. No-op unless
+`p.atmos.turbconv_model` is a `PrognosticEDMFX`. Mutates `p.precomputed.ᶠwʲ_maxs` and
+returns `nothing`.
 """
 function fill_jacobian_updraft_velocity!(Y, p, dtγ)
     (; turbconv_model) = p.atmos
@@ -1837,67 +2168,66 @@ function fill_jacobian_updraft_velocity!(Y, p, dtγ)
     FT = Spaces.undertype(axes(Y.c))
     dtγ = FT(dtγ)
     (zero_FT, one_FT) = (zero(FT), one(FT))
-    turbconv_params = CAP.turbconv_params(params)
-    α_b = CAP.pressure_normalmode_buoy_coeff1(turbconv_params)
-    α_d = CAP.pressure_normalmode_drag_coeff(turbconv_params)
-    a_min = CAP.min_area(turbconv_params)
-    a_max = CAP.max_area(turbconv_params)
-    c_R = CAP.pressure_drag_plume_radius_slope(turbconv_params)
-    R_max = CAP.pressure_drag_plume_radius_max(turbconv_params)
-    scale_height = CAP.R_d(params) * CAP.T_surf_ref(params) / CAP.grav(params)
     nh_pressure = p.atmos.edmfx_model.nh_pressure
     ᶜz = Fields.coordinate_field(Y.c).z
     z_sfc = Fields.level(Fields.coordinate_field(Y.f).z, Fields.half)
     ᶠlg = Fields.local_geometry_field(Y.f)
     ᶠdz = Fields.Δz_field(axes(Y.f))
     for j in 1:n_mass_flux_subdomains(turbconv_model)
-        ᶠw_max = ᶠwʲ_maxs.:($j)
-        ᶠu₃ʲ = Y.f.sgsʲs.:($j).u₃
-        ᶜρʲ = ᶜρʲs.:($j)
-        ᶜρaʲ = Y.c.sgsʲs.:($j).ρa
-        ᶜentr_vel_scaleʲ = ᶜentr_vel_scaleʲs.:($j)
-        ᶜentr_nonvel_rateʲ = ᶜentr_nonvel_rateʲs.:($j)
-        ᶜturb_entrʲ = ᶜturb_entrʲs.:($j)
-        # Same a⁰ clamp and drag rates as `sgs_u₃_implicit_tendency!`.
-        ᶜa⁰ = @. lazy(
-            clamp(a⁰(Y.c.sgsʲs, ᶜρʲs, turbconv_model), 1 - a_max, one_FT),
+        rates = (
+            ᶜentr_vel_scaleʲs.:($j),
+            ᶜentr_nonvel_rateʲs.:($j), ᶜturb_entrʲs.:($j),
         )
-        ᶜlinear_rate = @. lazy(
-            u₃_linear_sink_rate(ᶜentr_nonvel_rateʲ, ᶜturb_entrʲ, one_FT / ᶜa⁰),
-        )
-        ᶜquadratic_rate = @. lazy(
-            u₃_quadratic_sink_rate(
+        DataLayouts.foreach_column(
+            ᶠwʲ_maxs.:($j), Y.f.sgsʲs.:($j).u₃, Y.c.sgsʲs.:($j).ρa, ᶜρʲs.:($j),
+            Y.c.sgsʲs, ᶜρʲs, Y.c.ρ, ᶜρ_ref_excess, rates, ᶠgradᵥ_ᶜΦ, ᶠlg, ᶠdz, ᶜz,
+            z_sfc,
+            ; maxregs = Val(40),
+        ) do ᶠw_max, ᶠu₃ʲ, ᶜρaʲ, ᶜρʲ, ᶜsgsʲs, ᶜρʲs, ᶜρ, ᶜρ_ref_excess, rates,
+        ᶠgradᵥ_ᶜΦ, ᶠlg, ᶠdz, ᶜz, z_sfc
+            @inline
+            (ᶜentr_vel_scaleʲ, ᶜentr_nonvel_rateʲ, ᶜturb_entrʲ) = rates
+            (; α_b, α_d, a_min, a_max, c_R, R_max, scale_height) =
+                updraft_closure_consts(params)
+            # Same a⁰ clamp and drag rates as `sgs_u₃_implicit_tendency!`. They are loop
+            # temporaries, so each face interpolates them without evaluating them at both of
+            # its cells.
+            ᶜa⁰ = @. clamp(a⁰(ᶜsgsʲs, ᶜρʲs, turbconv_model), 1 - a_max, one_FT)
+            ᶜlinear_rate = @. u₃_linear_sink_rate(
+                ᶜentr_nonvel_rateʲ, ᶜturb_entrʲ, one_FT / ᶜa⁰,
+            )
+            ᶜquadratic_rate = @. u₃_quadratic_sink_rate(
                 ᶜentr_vel_scaleʲ, draft_area(ᶜρaʲ, ᶜρʲ), ᶜa⁰, one_FT / ᶜa⁰,
                 nh_pressure, α_d, scale_height, a_min, a_max, ᶜz, z_sfc, c_R,
                 R_max,
-            ),
-        )
-        # Buoyancy of the `u₃` equation (`sgs_u₃_implicit_tendency!`), in m/s².
-        ᶜρ_diff = @. lazy((ᶜρʲ - Y.c.ρ - ᶜρ_ref_excess) / ᶜρʲ)
-        ᶠb = @. lazy(
-            (1 - α_b) *
-            vertical_buoyancy_acceleration(ᶠinterp(ᶜρ_diff), ᶠgradᵥ_ᶜΦ, ᶠlg),
-        )
-        ᶠw = @. lazy(max(get_physical_w(ᶠu₃ʲ, ᶠlg), zero_FT))
-        @. ᶠw_max =
-            ᶠw +
-            dtγ * max(ᶠb, zero_FT) / (
-                1 +
-                dtγ * (
-                    ᶠinterp(ᶜlinear_rate) + 2 * ᶠinterp(ᶜquadratic_rate) * ᶠw
-                )
             )
-        # A face inherits the velocity that the face below carries into it in
-        # one implicit upwind step, and nothing across an updraft top, where
-        # the predicted velocity vanishes. Sweeping in place is safe, since each
-        # level is read before it is written.
-        ᶠinput = @. lazy(tuple(ᶠw_max, ᶠdz / dtγ))
-        Operators.column_accumulate!(
-            segmented_carried_velocity,
-            ᶠw_max,
-            ᶠinput;
-            init = zero_FT,
-        )
+            # Buoyancy of the `u₃` equation (`sgs_u₃_implicit_tendency!`), in m/s².
+            ᶜρ_diff = @. lazy((ᶜρʲ - ᶜρ - ᶜρ_ref_excess) / ᶜρʲ)
+            ᶠb = @. lazy(
+                (1 - α_b) *
+                vertical_buoyancy_acceleration(ᶠinterp(ᶜρ_diff), ᶠgradᵥ_ᶜΦ, ᶠlg),
+            )
+            ᶠw = @. lazy(max(get_physical_w(ᶠu₃ʲ, ᶠlg), zero_FT))
+            @. ᶠw_max =
+                ᶠw +
+                dtγ * max(ᶠb, zero_FT) / (
+                    1 +
+                    dtγ * (
+                        ᶠinterp(ᶜlinear_rate) + 2 * ᶠinterp(ᶜquadratic_rate) * ᶠw
+                    )
+                )
+            # A face inherits the velocity that the face below carries into it in one
+            # implicit upwind step. Nothing is carried across an updraft top, where the
+            # predicted velocity vanishes. Sweeping in place is safe, since each level is
+            # read before it is written.
+            ᶠinput = @. lazy(tuple(ᶠw_max, ᶠdz / dtγ))
+            Operators.column_accumulate!(
+                segmented_carried_velocity,
+                ᶠw_max,
+                ᶠinput;
+                init = zero_FT,
+            )
+        end
     end
     return nothing
 end
@@ -1927,20 +2257,20 @@ state is diagnosed (`draft_thermo_state`).
 )
 
 """
-    update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
+    update_sgs_advection_jacobian!(matrix, Y, p, dtγ, diffusion_flag)
 
-Update the Jacobian blocks for implicit vertical advection of the updraft
-scalars with the updraft velocity, and for implicit sedimentation of the SGS
-condensate tracers (including their couplings to the updraft `q_tot` and `mse`).
+Update the Jacobian blocks of the updraft scalar rows: implicit vertical
+advection of the updraft scalars with the updraft velocity, implicit
+sedimentation of the SGS condensate tracers (including their couplings to the
+updraft `q_tot` and `mse`), implicit vertical diffusion and entrainment
+relaxation of the updraft scalars, and the surface mass-flux boundary
+condition, in one column loop that assigns each diagonal once.
 
-The advective-form derivative `∂ᵥ(u³ʲ) - ∂ᵥ(upwind(u³ʲ, ⋅))`, together with
-the advection by the updraft mass flux of `updraft_mass_flux_advection` with
-the same weights as the residual, uses the upwind
-matrix from `sgs_upwinding_operators` with `edmfx_upwinding` for every draft
-scalar, matching
-`edmfx_sgs_vertical_advection_tendency!`. These diagonals are assigned
-(including the `-I` residual term), so this update must run before the other
-SGS updates, which accumulate into them.
+The advective-form derivative `∂ᵥ(u³ʲ) - ∂ᵥ(upwind(u³ʲ, ⋅))`, together with the advection by
+the updraft mass flux of `updraft_mass_flux_advection` with the same weights as the
+residual, uses the upwind matrix from `sgs_upwinding_operators` with `edmfx_upwinding` for
+every draft scalar, matching `edmfx_sgs_vertical_advection_tendency!`. It includes the `-I`
+residual term.
 
 The mass-flux advection divides by `ρaʲ`, but its `ρaʲ` columns are omitted.
 Where the draft rises into nearly empty cells, `ρaʲ` grows by orders of
@@ -1977,21 +2307,46 @@ blocks are zeroed, accumulate the flux of their own species, and then receive
 the enthalpy fluxes of all species, as the sum over the species of their
 `(mse, mse)` parts times `L_ν(Tʲ)`.
 
-No-op unless `p.atmos.turbconv_model` is a `PrognosticEDMFX`. Runs one column
-loop that assigns the advection diagonal blocks, accumulates the sedimentation
-of each species with the operator `M_μ` of `updraft_sedimentation_rate!`, and
-completes the `(mse, q_ν)` blocks; the running column max of the cloud ice,
-rain, and snow terminal velocities is written to scratch fields before that loop.
-Mutates `matrix` and returns `nothing`.
+The diffusion is active with `diffusion_flag` set to `UseDerivative()` and both
+`edmfx_model.sgs_diffusive_flux` and `edmfx_model.vertical_diffusion` enabled (the gates of
+`edmfx_sgs_diffusive_flux_tendency!`). Then each updraft scalar `χʲ` (`mse`, `q_tot`, the
+`suspended_cloud_species` it carries, and passive SGS tracers) diffuses down its own
+vertical gradient. Its operator is that of the tendency: the harmonic face weight of
+`ᶠupdraft_diffusion_weight!` divided by `max(ρaʲ, ε)`.
+
+The tendency in `edmfx_entr_detr_tendency!` relaxes each advected updraft scalar `χʲ` toward
+the environment value at the rate `ε + ε_turb`. So the diagonal receives
+`-dtγ (ε + ε_turb) (1 + w ρaʲ/ρa⁰)`: the direct dependence plus the feedback through the
+relaxation target, `∂χ⁰/∂χʲ = -w ρaʲ/ρa⁰`. The entrainment rates themselves are treated
+explicitly (frozen).
+
+The surface boundary condition contributes
+`∂F_BC/∂mse[1] = ∂F_BC/∂q_tot[1] = -mass_flux_source/ρa_floor` to the first cell of the
+`mse` and `q_tot` diagonals. Here `ρa_floor = max(ρa, ρʲ·a_min)`
+(`edmfx_sfc_relaxation_rate`).
+
+Each diagonal is the sum of its advection and sedimentation parts, its
+diffusion, minus its entrainment relaxation, minus its surface term, in that
+order. The `(χʲ, u₃ʲ)` blocks hold the derivative of the advection with respect
+to the updraft velocity.
+
+No-op unless `p.atmos.turbconv_model` is a `PrognosticEDMFX`. The column loop computes the
+face flux velocities of the sedimentation operators `M_μ` of `updraft_sedimentation_rate!`,
+with the running maxima (`running_column_max`) of the terminal velocities of cloud ice,
+rain, snow, and rain number. Mutates `matrix` and returns `nothing`.
 """
-function update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
+function update_sgs_advection_jacobian!(matrix, Y, p, dtγ, diffusion_flag)
     p.atmos.turbconv_model isa PrognosticEDMFX || return nothing
     (; ᶜρʲs, ᶠwʲ_maxs) = p.precomputed
+    (; ᶜturb_entrʲs, ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs) = p.precomputed
     (; ᶠ∂ξ³∂x³) = p.core
     FT = Spaces.undertype(axes(Y.c))
     turbconv_model = p.atmos.turbconv_model
+    turbconv_params = CAP.turbconv_params(p.params)
     thermo_params = CAP.thermodynamics_params(p.params)
     (zero_FT, one_FT, ε_area) = (zero(FT), one(FT), eps(FT))
+    a_min = FT(CAP.min_area(turbconv_params))
+    updraft_kh_factor = CAP.edmfx_updraft_kh_diffusion_factor(turbconv_params)
 
     # The upwinding of every draft scalar
     (; ᶠupwind_matrix, ᶠset_upwind_matrix_bcs) =
@@ -2006,36 +2361,22 @@ function update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
     sed_names = sediments ? sedimenting_sgs_tracer_names(Y) : ()
     mass_names = sediments ? sedimenting_sgs_mass_names(Y) : ()
     mse_cols = unrolled_map(∂ᶜmseʲ_∂ᶜχʲ, mass_names)
+    passive_names = passive_sgs_tracer_names(Y)
 
-    # The running column max of the terminal velocity of cloud ice, rain mass,
-    # snow mass, and rain number, the face flux velocity of their sedimentation
-    # operators, so that the super-diagonal does not collapse where the species
-    # is empty; cloud liquid and cloud-liquid number, which stay in the
-    # Stokes/fixed regime (`CFL_sed ≪ 1`), and the lateral diagonals use the
-    # pointwise velocity. The scratch fields are free after
-    # `update_diffusion_jacobian!`.
-    # (diagonal, ᶜχʲ, ᶜρχ, ᶜwʲ, face flux velocity, ᶜw_gs, mass blocks) of each
-    # sedimenting species, where the mass blocks of a condensate are its (q_tot,
-    # χ) and (mse, χ) blocks
+    # The column loop computes the face flux velocity of each species from `ᶜwʲ`. The
+    # lateral diagonals use the pointwise velocity.
+    face_velocities =
+        unrolled_map(χ_name -> sgs_sedimentation_face_velocity(p.atmos, χ_name), sed_names)
+    # (diagonal, ᶜwʲ, ᶜw_gs, mass blocks) of each sedimenting species, where the
+    # mass blocks of a condensate are its (q_tot, χ) and (mse, χ) blocks
     species = unrolled_map(sed_names) do χ_name
-        ᶜwʲ = MatrixFields.get_field(
-            p.precomputed,
-            sgs_sedimentation_velocity_name(χ_name),
-        )
-        ᶜwʲ_max =
-            χ_name == @name(q_icl) ? p.scratch.ᶜtemp_scalar_6 :
-            χ_name == @name(q_rai) ? p.scratch.ᶜtemp_scalar_3 :
-            χ_name == @name(q_sno) ? p.scratch.ᶜtemp_scalar_4 :
-            χ_name == @name(n_rai) ? p.scratch.ᶜtemp_scalar_5 : nothing
-        isnothing(ᶜwʲ_max) || fill_column_max!(ᶜwʲ_max, ᶜwʲ)
-        ρχ_name = get_ρχ_name(χ_name)
         (
             sgs_diag(χ_name),
-            MatrixFields.get_field(Y.c.sgsʲs.:(1), χ_name),
-            MatrixFields.get_field(Y.c, ρχ_name),
-            ᶜwʲ,
-            something(ᶜwʲ_max, ᶜwʲ),
-            MatrixFields.get_field(p.precomputed, sedimentation_velocity_name(ρχ_name)),
+            MatrixFields.get_field(p.precomputed, sgs_sedimentation_velocity_name(χ_name)),
+            MatrixFields.get_field(
+                p.precomputed,
+                sedimentation_velocity_name(get_ρχ_name(χ_name)),
+            ),
             isnothing(condensate_phase(χ_name)) ? () :
             (
                 matrix[@name(c.sgsʲs.:(1).q_tot), sgs_state_name(χ_name)],
@@ -2049,15 +2390,45 @@ function update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
     inv_cp_m(stateʲ) =
         1 / TD.cp_m(thermo_params, stateʲ.q_tot_nonneg, stateʲ.q_liq, stateʲ.q_ice)
 
-    # One column loop: the advection of every updraft scalar, then the
-    # sedimentation of each microphysics tracer (in the order of
-    # `sedimenting_sgs_tracer_names`), with the updraft area, its gradient, and
-    # the regularized inverse density shared by the species, and then the
-    # dependence of the sedimentation fluxes on the condensates through the
-    # enthalpy. The advection part assigns the diagonals, which the
-    # sedimentation part accumulates into, and zeroes the (mse, q_μ) blocks;
-    # with sedimenting condensate, the mse diagonal starts from zero, so that it
-    # holds the sedimentation part when the advection part is added at the end.
+    # The scalars that diffuse when the SGS diffusion is implicit, with the
+    # diffusivity in `diffusion_inputs`
+    diffusing_names = (
+        @name(mse),
+        @name(q_tot),
+        unrolled_filter(
+            χ_name -> MatrixFields.has_field(Y.c.sgsʲs.:(1), χ_name),
+            unrolled_map(first, suspended_cloud_species),
+        )...,
+        passive_names...,
+    )
+    diffusion_inputs =
+        use_derivative(diffusion_flag) && p.atmos.edmfx_model.sgs_diffusive_flux &&
+        p.atmos.edmfx_model.vertical_diffusion ? (p.precomputed.ᶠK_h,) : ()
+    diffuses(χ_name) = Val(unrolled_any(==(χ_name), diffusing_names))
+    sed_diffuses = unrolled_map(diffuses, sed_names)
+    passive_diffuses = unrolled_map(diffuses, passive_names)
+    entrainment_inputs = (
+        ᶜturb_entrʲs.:(1),
+        ᶜentr_vel_scaleʲs.:(1),
+        ᶜentr_nonvel_rateʲs.:(1),
+        Y.f.sgsʲs.:(1).u₃,
+    )
+    u₃ʲ_names =
+        MatrixFields.has_field(Y, @name(f.sgsʲs.:(1).u₃)) ?
+        advected_sgs_scalar_names(Y) : ()
+    u₃ʲ_cols = unrolled_map(
+        χ_name -> matrix[sgs_state_name(χ_name), @name(f.sgsʲs.:(1).u₃)],
+        u₃ʲ_names,
+    )
+
+    # One column loop. It first computes the diffusion and entrainment operators shared by
+    # the scalars, the advection of every updraft scalar, and the derivative of the
+    # advection with respect to the updraft velocity. It then computes the sedimentation of
+    # each microphysics tracer, in the order of `sedimenting_sgs_tracer_names`. The species
+    # share the updraft area, its gradient, and the regularized inverse density. Last, it
+    # computes the dependence of the sedimentation fluxes on the condensates through the
+    # enthalpy. With sedimenting condensate, the mse diagonal holds its sedimentation part
+    # until the (mse, q_μ) blocks are complete.
     DataLayouts.foreach_column(
         sgs_diag(@name(mse)),
         sgs_diag(@name(q_tot)),
@@ -2065,19 +2436,103 @@ function update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
         ᶜρʲs.:(1),
         ᶠwʲ_maxs.:(1),
         ᶠ∂ξ³∂x³,
-        unrolled_map(sgs_diag, sed_names),
-        unrolled_map(sgs_diag, passive_sgs_tracer_names(Y)),
+        unrolled_map(sgs_diag, passive_names),
         mse_cols,
         species,
         thermo_inputs,
-    ) do ∂ᶜmseʲ_diag, ∂ᶜq_totʲ_diag, Yc, ᶜρʲ, ᶠwʲ_max, ᶠ∂ξ³∂x³,
-    water_diags, passive_diags, mse_col_blocks, species, thermo_inputs
+        u₃ʲ_cols,
+        entrainment_inputs,
+        diffusion_inputs,
+        p.precomputed.sfc_mass_flux_sourceʲs.:(1),
+        ; maxregs = Val(72),
+    ) do ∂ᶜmseʲ_diag,
+    ∂ᶜq_totʲ_diag,
+    Yc,
+    ᶜρʲ,
+    ᶠwʲ_max,
+    ᶠ∂ξ³∂x³,
+    passive_diags,
+    mse_col_blocks,
+    species,
+    thermo_inputs,
+    u₃ʲ_cols,
+    entrainment_inputs,
+    diffusion_inputs,
+    mass_flux_source
+        ᶠlgʲ = Fields.local_geometry_field(axes(ᶠwʲ_max))
+        ᶜlg = Fields.local_geometry_field(axes(ᶜρʲ))
+        ᶜsgsʲ = Yc.sgsʲs.:(1)
+        # Diffusion with the harmonic face weight of the tendency
+        ᶜsgs_diff_contrib = if isempty(diffusion_inputs)
+            nothing
+        else
+            ᶜρaʲ = ᶜsgsʲ.ρa
+            ᶠK_h = first(diffusion_inputs)
+            ϵ_FT = eps(eltype(ᶠK_h))
+            ᶠwʲ_col = ᶠupdraft_diffusion_weight!(nothing, ᶜρaʲ, ᶠK_h, updraft_kh_factor)
+            ᶠp_grad = @. lazy(DiagonalMatrixRow(ᶠwʲ_col) * ᶠgradᵥ_matrix())
+            @. dtγ * (
+                DiagonalMatrixRow(1 / max(ᶜρaʲ, ϵ_FT)) *
+                (ᶜadvdivᵥ_matrix() * ᶠp_grad)
+            )
+        end
+        # Entrainment relaxation, the same for all updraft scalars. The feedback through the
+        # relaxation target, ∂χ⁰/∂χʲ = -w ρaʲ/ρa⁰, is the exact derivative of the
+        # regularized `specific` that diagnoses χ⁰ from the domain decomposition.
+        (ᶜturb_entrʲ, ᶜentr_vel_scaleʲ, ᶜentr_nonvel_rateʲ, ᶠu₃ʲ) = entrainment_inputs
+        ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, ᶠu₃ʲ)
+        ᶜentrʲ = @. lazy(
+            compute_entrainment(
+                ᶜentr_vel_scaleʲ,
+                ᶜentr_nonvel_rateʲ,
+                get_physical_w(ᶜuʲ, ᶜlg),
+            ),
+        )
+        ᶜrelax_row = @. DiagonalMatrixRow(
+            dtγ * (
+                (ᶜentrʲ + ᶜturb_entrʲ) * (
+                    1 + env_relaxation_feedback(
+                        Yc.sgsʲs.:(1).ρa,
+                        ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model),
+                        Yc.ρ,
+                        turbconv_model,
+                    )
+                )
+            ),
+        )
+        # The surface boundary condition, in the first cell
+        ᶜone_first_cell = Operators.SetBoundaryOperator(
+            bottom = Operators.SetValue(one_FT),
+        )
+        ᶜsfc_row = @. lazy(
+            dtγ * DiagonalMatrixRow(
+                ifelse(
+                    ᶜone_first_cell(zero_FT * ᶜρʲ) > zero_FT,
+                    edmfx_sfc_relaxation_rate(mass_flux_source, ᶜsgsʲ.ρa, ᶜρʲ, a_min),
+                    zero_FT,
+                ),
+            ),
+        )
+        # Assign a diagonal from its advection and sedimentation part `ᶜpart`,
+        # with the diffusion of the scalars that diffuse, the entrainment
+        # relaxation, and, for mse and q_tot, the surface boundary condition
+        @inline function set_diagonal!(∂ᶜχʲ_diag, ᶜpart, χ_diffuses, ::Val{sfc}) where {sfc}
+            ᶜwith_diffusion =
+                χ_diffuses isa Val{true} && !isempty(diffusion_inputs) ?
+                (@. lazy(ᶜpart + ᶜsgs_diff_contrib)) : ᶜpart
+            ᶜwith_relaxation = @. lazy(ᶜwith_diffusion - ᶜrelax_row)
+            if sfc
+                @. ∂ᶜχʲ_diag = ᶜwith_relaxation - ᶜsfc_row
+            else
+                @. ∂ᶜχʲ_diag = ᶜwith_relaxation
+            end
+        end
+
         # Advect with the Jacobian updraft velocity (`jacobian_updraft_u³`),
         # an upper bound on the residual's, so each
         # Newton step stays monotone when the updraft accelerates within the
         # solve, plus the horizontal wind's component across sloping levels,
         # which the residual upwinds separately (`updraft_vertical_advection`).
-        ᶠlgʲ = Fields.local_geometry_field(axes(ᶠwʲ_max))
         ᶠu³ʲ_jac = @. lazy(jacobian_updraft_u³(ᶠwʲ_max, ᶠlgʲ))
         ᶠuₕ³ = compute_ᶠuₕ³(Yc.uₕ, Yc.ρ)
         # With `updraft_mass_flux_advection`, the residual is the velocity
@@ -2108,29 +2563,50 @@ function update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
                 )
             )
         ) - (I,)
-        @. ∂ᶜq_totʲ_diag = ᶜadv_q_tot
+        set_diagonal!(∂ᶜq_totʲ_diag, ᶜadv_q_tot, Val(true), Val(true))
         if isempty(mse_col_blocks)
-            @. ∂ᶜmseʲ_diag = ᶜadv_q_tot
+            set_diagonal!(∂ᶜmseʲ_diag, ᶜadv_q_tot, Val(true), Val(true))
         else
             @. ∂ᶜmseʲ_diag = zero(∂ᶜmseʲ_diag)
         end
-        MatrixFields.unrolled_foreach(water_diags) do ∂ᶜχʲ_diag
+        MatrixFields.unrolled_foreach(
+            passive_diags,
+            passive_diffuses,
+        ) do ∂ᶜχʲ_diag, χ_diffuses
             @inline
-            @. ∂ᶜχʲ_diag = ᶜadv_q_tot
-        end
-        MatrixFields.unrolled_foreach(passive_diags) do ∂ᶜχʲ_diag
-            @inline
-            @. ∂ᶜχʲ_diag = ᶜadv_q_tot
+            set_diagonal!(∂ᶜχʲ_diag, ᶜadv_q_tot, χ_diffuses, Val(false))
         end
         MatrixFields.unrolled_foreach(mse_col_blocks) do ∂ᶜmseʲ_∂ᶜqʲ
             @inline
             @. ∂ᶜmseʲ_∂ᶜqʲ = zero(∂ᶜmseʲ_∂ᶜqʲ)
         end
-        isempty(species) && return nothing
+        # ∂(χʲ)/∂(u₃ʲ): derivative of the updraft scalar advection residual with respect to
+        # the updraft vertical velocity. The residual upwinds the draft's own velocity apart
+        # from the horizontal wind (`updraft_vertical_advection`) as its upward part
+        # `max(0, u₃ʲ)`. So the block vanishes on faces where `u₃ʲ ≤ 0`. The upwind face
+        # value is bottom-biased. For all draft areas, every upwinded scalar shares the
+        # derivative of the velocity form,
+        #   dtγ * B * DiagRow(g³³ [u₃ʲ > 0]),
+        # with `B = DiagRow(χ) * divᵥ_m - divᵥ_m * DiagRow(ᶠbottom_bias(χ))`. The mass-flux
+        # form of the residual scales this derivative by the upwind `ρaʲ` over the cell's
+        # `ρaʲ`. From an iterate with no upward flow into a nearly empty cell, Newton would
+        # extrapolate that sensitivity linearly far past the bounded transport. The diagonal
+        # keeps the mass-flux coefficient, so it limits the update once the flow exists.
+        ᶠupward_g³³ = @. lazy(upward_g³³(ᶠu₃ʲ, ᶠlgʲ.gⁱʲ))
+        MatrixFields.unrolled_foreach(u₃ʲ_cols, u₃ʲ_names) do u₃ʲ_col, χ_name
+            @inline
+            ᶜχʲ = MatrixFields.get_field(ᶜsgsʲ, χ_name)
+            @. u₃ʲ_col =
+                dtγ *
+                (
+                    DiagonalMatrixRow(ᶜχʲ) * ᶜadvdivᵥ_matrix() -
+                    ᶜadvdivᵥ_matrix() * DiagonalMatrixRow(ᶠbottom_bias(ᶜχʲ))
+                ) * DiagonalMatrixRow(ᶠupward_g³³)
+        end
+        isempty(species) && return
 
-        ᶜJ = Fields.local_geometry_field(axes(ᶜρʲ)).J
-        ᶠJ = Fields.local_geometry_field(axes(ᶠ∂ξ³∂x³)).J
-        ᶜsgsʲ = Yc.sgsʲs.:(1)
+        ᶜJ = ᶜlg.J
+        ᶠJ = ᶠlgʲ.J
         ᶜa = @. draft_area(max(zero_FT, ᶜsgsʲ.ρa), ᶜρʲ)
         ᶜ∂a∂z = @. ᶜprecipdivᵥ(CT3(ᶠ∂ξ³∂x³ * (ᶠinterp(ᶜJ) / ᶠJ * ᶠtop_bias(ᶜa))))
         ᶜinv_ρ̂ = @. specific(one_FT, ᶜsgsʲ.ρa, zero_FT, ᶜρʲ, turbconv_model)
@@ -2141,9 +2617,17 @@ function update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
             (@. inv_cp_m(draft_state(ᶜsgsʲ, ᶜΦ, ᶜp)))
 
         MatrixFields.unrolled_foreach(
-            map(tuple, sed_names, species),
-        ) do (χ_name, (∂ᶜχʲ_diag, ᶜχʲ, ᶜρχ_gs, ᶜwʲ, ᶜwʲ_jac, ᶜw_gs, mass_blocks))
+            map(tuple, sed_names, species, face_velocities, sed_diffuses),
+        ) do (
+            χ_name,
+            (∂ᶜχʲ_diag, ᶜwʲ, ᶜw_gs, mass_blocks),
+            face_velocity,
+            χ_diffuses,
+        )
             @inline
+            ᶜχʲ = MatrixFields.get_field(ᶜsgsʲ, χ_name)
+            ᶜρχ_gs = MatrixFields.get_field(Yc, get_ρχ_name(χ_name))
+            ᶜwʲ_jac = face_velocity(ᶜwʲ)
             # The sedimentation operator `M_μ` of `updraft_sedimentation_rate!`,
             # with its lateral diagonal, which vanishes where the residual environment flux is
             # clamped at zero.
@@ -2155,23 +2639,33 @@ function update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
                 ᶜ∂a∂z * ᶜa * ᶜρʲ * ᶜwʲ / max(1 - ᶜa, ε_area),
                 zero_FT,
             )
-            ᶠsed = @inline @. lazy(
+            ᶠsed = @. lazy(
                 DiagonalMatrixRow(ᶠinterp(ᶜρʲ * ᶜJ) / ᶠJ) *
                 ᶠtop_bias_matrix() *
                 DiagonalMatrixRow(-(ᶜwʲ_jac)),
             )
-            ᶠsed_ct3 = @inline @. lazy(DiagonalMatrixRow(CT3(ᶠ∂ξ³∂x³)) * ᶠsed)
+            ᶠsed_ct3 = @. lazy(DiagonalMatrixRow(CT3(ᶠ∂ξ³∂x³)) * ᶠsed)
             ᶜM = @. dtγ * ifelse(ᶜ∂a∂z < 0,
                 -(ᶜprecipdivᵥ_matrix()) * ᶠsed_ct3 * DiagonalMatrixRow(ᶜa),
                 -DiagonalMatrixRow(ᶜa) * ᶜprecipdivᵥ_matrix() * ᶠsed_ct3,
             ) + DiagonalMatrixRow(ᶜlateral_coeff)
 
             if isempty(mass_blocks)
-                @. ∂ᶜχʲ_diag += DiagonalMatrixRow(ᶜinv_ρ̂) * ᶜM
+                set_diagonal!(
+                    ∂ᶜχʲ_diag,
+                    (@. lazy(ᶜadv_q_tot + DiagonalMatrixRow(ᶜinv_ρ̂) * ᶜM)),
+                    χ_diffuses,
+                    Val(false),
+                )
                 return nothing
             end
             (∂ᶜq_totʲ_∂ᶜχʲ, ∂ᶜmseʲ_∂ᶜχʲ_col) = mass_blocks
-            @. ∂ᶜχʲ_diag += DiagonalMatrixRow(ᶜinv_ρ̂ * (1 - ᶜχʲ)) * ᶜM
+            set_diagonal!(
+                ∂ᶜχʲ_diag,
+                (@. lazy(ᶜadv_q_tot + DiagonalMatrixRow(ᶜinv_ρ̂ * (1 - ᶜχʲ)) * ᶜM)),
+                χ_diffuses,
+                Val(false),
+            )
             @. ∂ᶜq_totʲ_∂ᶜχʲ =
                 DiagonalMatrixRow(ᶜinv_ρ̂ * (1 - ᶜsgsʲ.q_tot)) * ᶜM
 
@@ -2200,12 +2694,9 @@ function update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
                 (ᶜM - DiagonalMatrixRow(ᶜlateral_coeff)) *
                 DiagonalMatrixRow(max(zero_FT, ᶜχʲ) * c_μ * ᶜinv_cp_mʲ)
         end
-        isempty(mse_col_blocks) && return nothing
-
-        # The dependence of the sedimentation fluxes of all species on each
-        # condensate q_ν through h_μ(Tʲ) is their dependence on mse, accumulated
-        # above into the mse diagonal, times L_ν(Tʲ); then the advection part is
-        # added to the mse diagonal.
+        # The dependence of the sedimentation fluxes of all species on each condensate q_ν
+        # through h_μ(Tʲ) is their dependence on mse, accumulated above into the mse
+        # diagonal, times L_ν(Tʲ). Then the mse diagonal is completed with its other parts.
         MatrixFields.unrolled_foreach(
             map(tuple, mass_names, mse_col_blocks),
         ) do (ν_name, ∂ᶜmseʲ_∂ᶜq_νʲ)
@@ -2214,175 +2705,12 @@ function update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
             @. ∂ᶜmseʲ_∂ᶜq_νʲ +=
                 ∂ᶜmseʲ_diag * DiagonalMatrixRow(L_ν(thermo_params, ᶜTʲ))
         end
-        @. ∂ᶜmseʲ_diag += ᶜadv_q_tot
-    end
-
-    # ∂(χʲ)/∂(u₃ʲ): derivative of the updraft scalar advection residual with
-    # respect to the updraft vertical velocity. The residual upwinds the draft's
-    # own velocity apart from the horizontal wind (`updraft_vertical_advection`)
-    # as its upward part `max(0, u₃ʲ)`, so the block vanishes on faces where
-    # `u₃ʲ ≤ 0`, and the upwind face value is bottom-biased. The block is the
-    # derivative of the velocity form, with
-    # `B = DiagRow(χ) * divᵥ_m - divᵥ_m * DiagRow(ᶠbottom_bias(χ))`,
-    #   dtγ * B * DiagRow(g³³ [u₃ʲ > 0]),
-    # for all draft areas. The mass-flux form of the residual scales it by the
-    # upwind `ρaʲ` over the cell's `ρaʲ`: from an iterate with no upward flow
-    # into a nearly empty cell, Newton would extrapolate that sensitivity
-    # linearly far past the bounded transport, while the diagonal, which keeps
-    # the mass-flux coefficient, limits the update once the flow exists.
-    MatrixFields.has_field(Y, @name(f.sgsʲs.:(1).u₃)) || return nothing
-    ᶠgⁱʲ = Fields.local_geometry_field(Y.f).gⁱʲ
-    sgs_u₃ʲ_col(χ_name) = matrix[sgs_state_name(χ_name), @name(f.sgsʲs.:(1).u₃)]
-    # All upwinded draft scalars share the same block form.
-    u₃ʲ_names = advected_sgs_scalar_names(Y)
-    DataLayouts.foreach_column(
-        Y.c,
-        Y.f.sgsʲs.:(1).u₃,
-        ᶠgⁱʲ,
-        unrolled_map(sgs_u₃ʲ_col, u₃ʲ_names),
-    ) do Yc, ᶠu₃ʲ, ᶠgⁱʲ, u₃ʲ_cols
-        ᶜsgsʲ = Yc.sgsʲs.:(1)
-        ᶠupward_g³³ = @. lazy(upward_g³³(ᶠu₃ʲ, ᶠgⁱʲ))
-        MatrixFields.unrolled_foreach(
-            map(tuple, u₃ʲ_names, u₃ʲ_cols),
-        ) do (χ_name, u₃ʲ_col)
-            @inline
-            ᶜχʲ = MatrixFields.get_field(ᶜsgsʲ, χ_name)
-            @. u₃ʲ_col =
-                dtγ *
-                (
-                    DiagonalMatrixRow(ᶜχʲ) * ᶜadvdivᵥ_matrix() -
-                    ᶜadvdivᵥ_matrix() * DiagonalMatrixRow(ᶠbottom_bias(ᶜχʲ))
-                ) * DiagonalMatrixRow(ᶠupward_g³³)
-        end
-    end
-
-    return nothing
-end
-
-"""
-    update_sgs_diffusion_and_entr_detr_jacobian!(matrix, Y, p, dtγ, diffusion_flag)
-
-Update the Jacobian blocks for the implicit vertical diffusion and the implicit
-entrainment relaxation of the updraft scalars, in one column loop.
-
-With `diffusion_flag` `UseDerivative()` and both `edmfx_model.sgs_diffusive_flux`
-and `edmfx_model.vertical_diffusion` enabled (the gates of
-`edmfx_sgs_diffusive_flux_tendency!`), each updraft scalar `χʲ` (`mse`, `q_tot`,
-the `suspended_cloud_species` it carries, and passive SGS tracers) diffuses down
-its own vertical gradient with the harmonic face weight of
-`ᶠupdraft_diffusion_weight!` divided by `max(ρaʲ, ε)`, the same operator as the
-tendency.
-
-The tendency in `edmfx_entr_detr_tendency!` relaxes each advected updraft
-scalar `χʲ` toward the environment value at the rate `ε + ε_turb`, so the
-diagonal receives `-dtγ (ε + ε_turb) (1 + w ρaʲ/ρa⁰)`: the direct dependence
-plus the feedback through the relaxation target, `∂χ⁰/∂χʲ = -w ρaʲ/ρa⁰`. The
-entrainment rates themselves are treated explicitly (frozen).
-
-No-op unless `p.atmos.turbconv_model` is a `PrognosticEDMFX`. Accumulates into
-the diagonals set by `update_sgs_advection_jacobian!`, the diffusion before the
-entrainment, mutates `matrix`, and returns `nothing`.
-"""
-function update_sgs_diffusion_and_entr_detr_jacobian!(matrix, Y, p, dtγ, diffusion_flag)
-    p.atmos.turbconv_model isa PrognosticEDMFX || return nothing
-    ϵ_FT = eps(Spaces.undertype(axes(Y.c)))
-    updraft_kh_factor =
-        CAP.edmfx_updraft_kh_diffusion_factor(CAP.turbconv_params(p.params))
-    diffusion_args =
-        use_derivative(diffusion_flag) && p.atmos.edmfx_model.sgs_diffusive_flux &&
-        p.atmos.edmfx_model.vertical_diffusion ?
-        (
-            p.precomputed.ᶠK_h,
-            unrolled_map(
-                χ_name -> matrix[sgs_state_name(χ_name), sgs_state_name(χ_name)],
-                (
-                    @name(mse),
-                    unrolled_filter(
-                        χ_name -> MatrixFields.has_field(Y.c.sgsʲs.:(1), χ_name),
-                        (@name(q_tot), unrolled_map(first, suspended_cloud_species)...),
-                    )...,
-                    passive_sgs_tracer_names(Y)...,
-                ),
-            ),
-        ) : ()
-    (;
-        ᶜturb_entrʲs,
-        ᶜentr_vel_scaleʲs,
-        ᶜentr_nonvel_rateʲs,
-    ) = p.precomputed
-    ᶜlg = Fields.local_geometry_field(Y.c)
-    turbconv_model = p.atmos.turbconv_model
-
-    # Entrainment relaxation of updraft scalars: the implicit tendency
-    # (edmfx_entr_detr_tendency!) applies (ε + ε_turb) * (χ⁰ - χʲ) to each
-    # updraft scalar χʲ. The diagonal includes both the direct dependence,
-    # ∂/∂χʲ = -(ε + ε_turb), and the feedback through the relaxation target,
-    # ∂χ⁰/∂χʲ = -w ρaʲ/ρa⁰ (the exact derivative of the regularized `specific`
-    # that diagnoses χ⁰ from the domain decomposition), which scales the
-    # diagonal by (1 + w ρaʲ/ρa⁰). Only the entrainment rates themselves are
-    # treated explicitly.
-    # All advected updraft scalars are entrained the same way: q_tot, mse,
-    # sedimenting tracers (masses and number concentrations), and passive
-    # tracers (e.g. chemistry tracers).
-    scalar_names = advected_sgs_scalar_names(Y)
-    state_names = unrolled_map(sgs_state_name, scalar_names)
-    ∂ᶜχʲ_diags = unrolled_map(s -> matrix[s, s], state_names)
-    DataLayouts.foreach_column(
-        Y.c,
-        ᶜlg,
-        ᶜturb_entrʲs.:(1),
-        ᶜentr_vel_scaleʲs.:(1),
-        ᶜentr_nonvel_rateʲs.:(1),
-        Y.f.sgsʲs.:(1).u₃,
-        ∂ᶜχʲ_diags,
-        diffusion_args,
-    ) do Yc,
-    ᶜlg_col,
-    ᶜturb_entrʲ,
-    ᶜentr_vel_scaleʲ,
-    ᶜentr_nonvel_rateʲ,
-    ᶠu₃ʲ,
-    ∂ᶜχʲ_diags,
-    diffusion_args
-        if !isempty(diffusion_args)
-            (ᶠK_h, ∂ᶜχʲ_diff_diags) = diffusion_args
-            ᶜρaʲ = Yc.sgsʲs.:(1).ρa
-            ᶠwʲ_col = ᶠupdraft_diffusion_weight!(nothing, ᶜρaʲ, ᶠK_h, updraft_kh_factor)
-            ᶠp_grad = @inline @. lazy(DiagonalMatrixRow(ᶠwʲ_col) * ᶠgradᵥ_matrix())
-            ᶜsgs_diff_contrib = @. dtγ * (
-                DiagonalMatrixRow(1 / max(ᶜρaʲ, ϵ_FT)) *
-                (ᶜadvdivᵥ_matrix() * ᶠp_grad)
-            )
-            MatrixFields.unrolled_foreach(∂ᶜχʲ_diff_diags) do ∂ᶜχʲ_diag
-                @inline
-                @. ∂ᶜχʲ_diag += ᶜsgs_diff_contrib
-            end
-        end
-        ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, ᶠu₃ʲ)
-        ᶜentrʲ = @inline @. lazy(
-            compute_entrainment(
-                ᶜentr_vel_scaleʲ,
-                ᶜentr_nonvel_rateʲ,
-                get_physical_w(ᶜuʲ, ᶜlg_col),
-            ),
+        isempty(mse_col_blocks) || set_diagonal!(
+            ∂ᶜmseʲ_diag,
+            (@. lazy(∂ᶜmseʲ_diag + ᶜadv_q_tot)),
+            Val(true),
+            Val(true),
         )
-        ᶜrelax_row = @. DiagonalMatrixRow(
-            dtγ * (
-                (ᶜentrʲ + ᶜturb_entrʲ) * (
-                    1 + env_relaxation_feedback(
-                        Yc.sgsʲs.:(1).ρa,
-                        ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model),
-                        Yc.ρ,
-                        turbconv_model,
-                    )
-                )
-            ),
-        )
-        MatrixFields.unrolled_foreach(∂ᶜχʲ_diags) do ∂ᶜχʲ_diag
-            @inline
-            @. ∂ᶜχʲ_diag -= ᶜrelax_row
-        end
     end
     return nothing
 end
@@ -2401,80 +2729,6 @@ large and the step small. The `ρa` analogue of the Patankar barrier on `u₃`.
 """
 @inline sfc_mass_source_barrier_rate(mass_flux_source, ρaʲ, ρʲ, a_min, a_max) =
     mass_flux_source / max(ρʲ * a_max - ρaʲ, ρʲ * a_min)
-
-"""
-    update_sgs_boundary_condition_jacobian!(matrix, Y, p, dtγ)
-
-Update the Jacobian blocks for the surface mass-flux boundary condition at
-the first interior level.
-
-The boundary condition contributes
-`∂F_BC/∂mse[1] = ∂F_BC/∂q_tot[1] = -mass_flux_source/ρa_floor`, where
-`ρa_floor = max(ρa, ρʲ·a_min)` (`edmfx_sfc_relaxation_rate`). Subtracted directly
-from the level-1 slices of the updraft `mse` and `q_tot` diagonals. The level-1
-`ρa` diagonal gets the Patankar barrier `sfc_mass_source_barrier_rate`, which
-keeps the Newton iterate below `ρʲ a_max` against the surface mass source; it
-accumulates into the diagonal that `update_sgs_u₃_and_ρa_jacobian!` assigns, so
-it must run after that update.
-
-No-op unless `p.atmos.turbconv_model` is a `PrognosticEDMFX`. Mutates `matrix`
-and returns `nothing`.
-"""
-function update_sgs_boundary_condition_jacobian!(matrix, Y, p, dtγ)
-    p.atmos.turbconv_model isa PrognosticEDMFX || return nothing
-    (; params) = p
-    (; ᶜρʲs) = p.precomputed
-    FT = Spaces.undertype(axes(Y.c))
-
-    turbconv_params = CAP.turbconv_params(params)
-    a_min = FT(CAP.min_area(turbconv_params))
-    a_max = FT(CAP.max_area(turbconv_params))
-    ρʲ_int_val = Fields.field_values(Fields.level(ᶜρʲs.:(1), 1))
-    ρaʲ_int_val = Fields.field_values(Fields.level(Y.c.sgsʲs.:(1).ρa, 1))
-    mass_flux_source_val = Fields.field_values(
-        Fields.level(p.precomputed.sfc_mass_flux_sourceʲs.:(1), 1),
-    )
-
-    ∂ᶜmseʲ_lvl1 = Fields.field_values(
-        Fields.level(
-            matrix[@name(c.sgsʲs.:(1).mse), @name(c.sgsʲs.:(1).mse)],
-            1,
-        ),
-    )
-    ∂ᶜq_totʲ_lvl1 = Fields.field_values(
-        Fields.level(
-            matrix[@name(c.sgsʲs.:(1).q_tot), @name(c.sgsʲs.:(1).q_tot)],
-            1,
-        ),
-    )
-    @. ∂ᶜmseʲ_lvl1 -=
-        dtγ * DiagonalMatrixRow(
-            edmfx_sfc_relaxation_rate(
-                mass_flux_source_val, ρaʲ_int_val, ρʲ_int_val, a_min,
-            ),
-        )
-    @. ∂ᶜq_totʲ_lvl1 -=
-        dtγ * DiagonalMatrixRow(
-            edmfx_sfc_relaxation_rate(
-                mass_flux_source_val, ρaʲ_int_val, ρʲ_int_val, a_min,
-            ),
-        )
-    if MatrixFields.has_field(Y, @name(c.sgsʲs.:(1).ρa))
-        ∂ᶜρaʲ_lvl1 = Fields.field_values(
-            Fields.level(
-                matrix[@name(c.sgsʲs.:(1).ρa), @name(c.sgsʲs.:(1).ρa)],
-                1,
-            ),
-        )
-        @. ∂ᶜρaʲ_lvl1 -=
-            dtγ * DiagonalMatrixRow(
-                sfc_mass_source_barrier_rate(
-                    mass_flux_source_val, ρaʲ_int_val, ρʲ_int_val, a_min, a_max,
-                ),
-            )
-    end
-    return nothing
-end
 
 # The upward unit contravariant velocity, with which the Jacobian reconstructs
 # the draft face values: as in the Jacobian of the draft advection, the draft is
@@ -2510,356 +2764,23 @@ Returns a lazy face matrix field.
 )
 
 """
-    update_sgs_massflux_jacobian!(matrix, Y, p, dtγ)
-
-Update the Jacobian blocks for the contributions of the SGS mass flux to the
-grid-mean scalars.
-
-The implicit mass flux is `-∂ᵥF`, with
-`F = D (χ̂ʲ - χ̂⁰) + R (χ̂⁰ - χ̂)` (`edmfx_sgs_mass_flux_tendency!`), the draft
-flux `D` of the draft continuity (`updraft_ρa_fluxes`), and the resolved
-flux `R = ρ̂ u³` of the grid-mean advection. The face values are linearized
-as first-order upwinding (`B_j`, `B_0`, and `B`, `sgs_flux_matrix`) unless the
-scheme, which is `edmfx_upwinding` for the draft and
-`grid_mean_upwinding` for the environment and the grid mean, is `none`,
-for which they are central. The draft is taken as upward; the environment and
-grid-mean values are upwinded with their own velocities `u³⁰` and `u³`, as in
-the residual, so that the resolved-flux terms of `B_0` and `B` cancel as the
-draft vanishes, where `χ⁰ = χ` and `u³⁰ = u³` make `R (χ̂⁰ - χ̂)` vanish
-identically (`sgs_massflux_jacobian_fluxes`). With the environment scalar
-`χ⁰ = (ρχ - ρaʲχʲ) / ρ⁰`, the first column loop assigns the derivatives with
-respect to the updraft scalars `mseʲ`, `q_totʲ`, and the updraft tracers,
-`-dtγ ∂ᵥ(D B_j + (D - R) B_0 ρaʲ/ρ⁰)`, and accumulates those with respect to the
-grid-mean `ρe_tot`, `ρq_tot`, condensates, and tracers, through `χ⁰` (with `p`
-and `h_tot`), `dtγ ∂ᵥ((D - R) B_0) / ρ⁰`, and through the grid-mean `χ`,
-`dtγ ∂ᵥ(R B) / ρ`. For the energy, the subdomain scalars `h - Φ - p/ρ` are
-differentiated as `h`. The environment mass is `ρ⁰ = ρ (1 - aʲ)`, with `1 - aʲ`
-clamped to `[1 - a_max, 1]`, as in the `u₃` drag, which bounds the blocks of an
-iterate above `a_max`. The second column loop accumulates the derivatives with
-respect to `f.u₃`, `-dtγ ∂ᵥ(ρ̂ (χ̂⁰ - χ̂) g³³)`, and assigns those with respect to
-`f.sgsʲs.:(1).u₃`, `-dtγ ∂ᵥ(ρ̂aʲ (χ̂ʲ - χ̂⁰) g³³)`, and to `c.sgsʲs.:(1).ρa`,
-through the face value of `ρaʲ` in `D` and through `χ⁰`,
-`-dtγ ∂ᵥ(u³ʲ (χ̂ʲ - χ̂⁰) U) - dtγ ∂ᵥ((D - R) B_0) (χʲ - χ⁰)/ρ⁰`, where `U` is the
-first-order upwind matrix of `ρaʲ`.
-
-The derivatives with respect to `ρ` (through `χ` and `h_tot` at fixed `ρχ` and
-`ρe_tot`) are neglected, so there are no `(ρe_tot, ρ)` or `(ρq_tot, ρ)` blocks:
-the `ρe_tot` one, with the coefficient `(-h_tot + ∂p/∂ρ) / ρ` of about 1e5
-J/kg, changes the effective `∂p/∂ρ` of the acoustic solve by an order-one
-factor once `aʲ/(1 - aʲ)` is of order one, and the Newton update of `ρ` and
-`ρe_tot` blows up.
-
-No-op unless `p.atmos.turbconv_model` is a `PrognosticEDMFX` with
-`edmfx_model.sgs_mass_flux` enabled. Runs in two column loops, mutates
-`matrix`, and returns `nothing`.
-"""
-function update_sgs_massflux_jacobian!(matrix, Y, p, dtγ)
-    (
-        p.atmos.turbconv_model isa PrognosticEDMFX &&
-        p.atmos.edmfx_model.sgs_mass_flux
-    ) || return nothing
-    (; params) = p
-    (; ᶜρʲs) = p.precomputed
-    (; ᶠu³, ᶠu³⁰, ᶜT, ᶜp) = p.precomputed
-    (; ᶜΦ) = p.core
-    sgs_flux_jacobian_upwinding = p.atmos.numerics.edmfx_upwinding
-    # The environment and grid-mean values take the scheme of the grid-mean
-    # advection of energy, total water, and the sedimenting species, and are
-    # linearized as first-order upwind with their own velocities (central for
-    # `Val(:none)`).
-    env_jacobian_upwinding =
-        jacobian_sgs_upwinding(p.atmos.numerics.grid_mean_upwinding)
-
-    FT = Spaces.undertype(axes(Y.c))
-    cv_d = FT(CAP.cv_d(params))
-    Δcv_v = FT(CAP.cv_v(params)) - cv_d
-    T_0 = FT(CAP.T_0(params))
-    R_d = FT(CAP.R_d(params))
-    R_v = FT(CAP.R_v(params))
-    ΔR_v = R_v - R_d
-    e_int_v0 = FT(CAP.e_int_v0(params))
-    thermo_params = CAP.thermodynamics_params(params)
-    a_max = CAP.max_area(CAP.turbconv_params(params))
-    one_FT = one(FT)
-
-    ᶠgⁱʲ = Fields.local_geometry_field(Y.f).gⁱʲ
-
-    (; ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice) = p.precomputed
-    ∂ᶜρe_tot_err_∂ᶜρq_tot = matrix[@name(c.ρe_tot), @name(c.ρq_tot)]
-    ∂ᶜρe_tot_err_∂ᶜρe_tot = matrix[@name(c.ρe_tot), @name(c.ρe_tot)]
-    ∂ᶜρe_tot_err_∂ᶜmseʲ = matrix[@name(c.ρe_tot), @name(c.sgsʲs.:(1).mse)]
-    ∂ᶜρq_tot_err_∂ᶜρq_tot = matrix[@name(c.ρq_tot), @name(c.ρq_tot)]
-    ∂ᶜρq_tot_err_∂ᶜq_totʲ = matrix[@name(c.ρq_tot), @name(c.sgsʲs.:(1).q_tot)]
-
-    # The grid-mean tracers transported by the updraft flux: the sedimenting
-    # tracers of the 1M and 2M schemes that the updraft also carries.
-    has_tracers =
-        p.atmos.microphysics_model isa
-        Union{NonEquilibriumMicrophysics1M, NonEquilibriumMicrophysics2M}
-    ρχ_names =
-        has_tracers ?
-        unrolled_filter(
-            n -> MatrixFields.has_field(
-                Y,
-                get_χʲ_name_from_ρχ_name(center_state_name(n)),
-            ),
-            sedimenting_tracer_names(Y),
-        ) : ()
-    # The condensate masses among them also enter ρe_tot through the pressure,
-    # by phase.
-    mass_names = has_tracers ? sedimenting_mass_names(Y) : ()
-    ∂ᶜρe_tot_err_∂ᶜρq(phase) = unrolled_map(
-        n -> matrix[@name(c.ρe_tot), center_state_name(n)],
-        unrolled_filter(n -> condensate_phase(n) == phase, mass_names),
-    )
-    phase_consts = unrolled_map((TD.Liquid(), TD.Ice())) do phase
-        (condensate_e_int_offset(phase, params), condensate_cv_difference(phase, params))
-    end
-
-    # The u₃ derivatives of the tracer fluxes are added to the (ρχ, u₃) blocks
-    # that update_advection_jacobian! sets to the derivative of the grid-mean
-    # advection -∇·(ρ u³ χ).
-    tracer_state_names = unrolled_map(center_state_name, ρχ_names)
-    χ_names = unrolled_map(specific_tracer_name, ρχ_names)
-    ᶠset_upwind_matrix_bcs =
-        sgs_upwinding_operators(FT, Val(:first_order)).ᶠset_upwind_matrix_bcs
-
-    # First column loop: the blocks of the updraft transport operators, which
-    # are the same for every scalar that the updraft flux carries (the ρe_tot
-    # and ρq_tot rows and the grid-mean tracer columns).
-    DataLayouts.foreach_column(∂ᶜρe_tot_err_∂ᶜρq_tot,
-        ∂ᶜρe_tot_err_∂ᶜρe_tot, ∂ᶜρe_tot_err_∂ᶜmseʲ, ∂ᶜρq_tot_err_∂ᶜρq_tot,
-        ∂ᶜρq_tot_err_∂ᶜq_totʲ, Y.c, ᶜρʲs.:(1), Y.f.sgsʲs.:(1).u₃, ᶠu³, ᶠu³⁰, ᶜT,
-        ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice,
-        (∂ᶜρe_tot_err_∂ᶜρq(TD.Liquid()), ∂ᶜρe_tot_err_∂ᶜρq(TD.Ice())),
-        unrolled_map(
-            s -> (matrix[s, s], matrix[s, get_χʲ_name_from_ρχ_name(s)]),
-            tracer_state_names,
-        ),
-    ) do ∂ᶜρe_tot_err_∂ᶜρq_tot,
-    ∂ᶜρe_tot_err_∂ᶜρe_tot,
-    ∂ᶜρe_tot_err_∂ᶜmseʲ,
-    ∂ᶜρq_tot_err_∂ᶜρq_tot,
-    ∂ᶜρq_tot_err_∂ᶜq_totʲ,
-    Yc,
-    ᶜρʲ,
-    ᶠu₃ʲ,
-    ᶠu³,
-    ᶠu³⁰,
-    ᶜT,
-    ᶜq_tot_nonneg,
-    ᶜq_liq,
-    ᶜq_ice,
-    phase_cols,
-    tracer_groups
-        ᶠuₕ³ = compute_ᶠuₕ³(Yc.uₕ, Yc.ρ)
-        # The draft flux D of the draft continuity (`updraft_ρa_fluxes`), the
-        # resolved flux R = ρ̂ u³, and minus
-        # the environment flux, D - R, of F = D (χ̂ʲ - χ̂⁰) + R (χ̂⁰ - χ̂); the
-        # environment mass ρ⁰ = ρ (1 - aʲ) and ρaʲ/ρ⁰ ≈ aʲ/(1 - aʲ), with the
-        # environment area clamped.
-        (; ᶠflux_env, ᶠflux_draft, ᶠflux_gm, ᶜa⁰) =
-            sgs_massflux_jacobian_fluxes(
-                Yc, ᶜρʲ, ᶠu₃ʲ, ᶠuₕ³, ᶠu³, ᶠu³⁰, a_max, sgs_flux_jacobian_upwinding,
-                env_jacobian_upwinding, ᶠset_upwind_matrix_bcs,
-            )
-        ᶜρaʲ = Yc.sgsʲs.:(1).ρa
-        ᶜinv_ρ⁰ = @. lazy(1 / (Yc.ρ * ᶜa⁰))
-        ᶜaʲ_env = @. lazy(draft_area(ᶜρaʲ, ᶜρʲ) / ᶜa⁰)
-        # The environment energy `mse⁰ + K⁰ - p/ρ - Φ` depends on `p` through
-        # `mse⁰`, with `ρ⁰ mse⁰ = ρe_tot + p - ...`, and through the grid-mean
-        # `-p/ρ`, so a pressure derivative enters with `1/ρ⁰ - 1/ρ`, which
-        # vanishes with the drafts.
-        ᶜinv_ρ⁰_minus_inv_ρ = @. lazy(ᶜinv_ρ⁰ - 1 / Yc.ρ)
-        # dtγ ∂ᵥ((D - R) B_0), acting on χ⁰; dtγ ∂ᵥ(D B_j) + the same times
-        # ρaʲ/ρ⁰, minus the derivative with respect to χʲ at fixed ρχ; and
-        # dtγ ∂ᵥ(R B), acting on the grid-mean χ.
-        ᶜtridiag_env = @. dtγ * ᶜadvdivᵥ_matrix() * ᶠflux_env
-        ᶜtridiag = @. dtγ * ᶜadvdivᵥ_matrix() * ᶠflux_draft +
-           ᶜtridiag_env * DiagonalMatrixRow(ᶜaʲ_env)
-        ᶜtridiag_gm = @. lazy(
-            dtγ * ᶜadvdivᵥ_matrix() * ᶠflux_gm * DiagonalMatrixRow(1 / Yc.ρ),
-        )
-
-        ᶜkappa_m = @. TD.gas_constant_air(
-            thermo_params,
-            ᶜq_tot_nonneg,
-            ᶜq_liq,
-            ᶜq_ice,
-        ) / TD.cv_m(thermo_params, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice)
-        ᶜ∂p∂ρq_tot = @inline @. lazy(
-            ᶜkappa_m * (-e_int_v0 - R_d * T_0 - Δcv_v * (ᶜT - T_0)) + ΔR_v * ᶜT,
-        )
-
-        @. ∂ᶜρe_tot_err_∂ᶜρq_tot +=
-            ᶜtridiag_env * DiagonalMatrixRow(ᶜ∂p∂ρq_tot * ᶜinv_ρ⁰_minus_inv_ρ)
-
-        # The species of a phase share one block.
-        MatrixFields.unrolled_foreach(
-            map(tuple, phase_cols, phase_consts),
-        ) do (cols, (e_int_q, ∂cv∂q))
-            @inline
-            isempty(cols) && return nothing
-            ᶜ∂e_q = @. ᶜtridiag_env * DiagonalMatrixRow(
-                (ᶜkappa_m * (e_int_q - ∂cv∂q * (ᶜT - T_0)) - R_v * ᶜT) *
-                ᶜinv_ρ⁰_minus_inv_ρ,
-            )
-            MatrixFields.unrolled_foreach(cols) do ∂ᶜρe_tot_err_∂ᶜρq
-                @inline
-                @. ∂ᶜρe_tot_err_∂ᶜρq += ᶜ∂e_q
-            end
-        end
-
-        @. ∂ᶜρe_tot_err_∂ᶜρe_tot +=
-            ᶜtridiag_env *
-            DiagonalMatrixRow(ᶜinv_ρ⁰ + ᶜkappa_m * ᶜinv_ρ⁰_minus_inv_ρ) +
-            ᶜtridiag_gm
-        @. ∂ᶜρe_tot_err_∂ᶜmseʲ = -(ᶜtridiag)
-
-        @. ∂ᶜρq_tot_err_∂ᶜρq_tot +=
-            ᶜtridiag_env * DiagonalMatrixRow(ᶜinv_ρ⁰) + ᶜtridiag_gm
-        @. ∂ᶜρq_tot_err_∂ᶜq_totʲ = -(ᶜtridiag)
-
-        MatrixFields.unrolled_foreach(tracer_groups) do (∂ᶜρχ_diag, ∂ᶜρχ_sgs_col)
-            @inline
-            @. ∂ᶜρχ_sgs_col = -(ᶜtridiag)
-            @. ∂ᶜρχ_diag +=
-                ᶜtridiag_env * DiagonalMatrixRow(ᶜinv_ρ⁰) + ᶜtridiag_gm
-        end
-    end
-
-    # Second column loop: the derivatives of the fluxes, with respect to u₃
-    # (through R, added to the grid-mean advection blocks), u₃ʲ (through D),
-    # and ρaʲ, which enters both D and χ⁰ = (ρχ - ρaʲχʲ)/ρ⁰, with
-    # ∂χ⁰/∂ρaʲ = -(χʲ - χ⁰)/ρ⁰. Each transported quantity is a tuple of its
-    # (row, u₃) block, its (row, u₃ʲ) and (row, ρaʲ) blocks if present, and its
-    # draft, environment, and grid-mean values; for the energy these are
-    # h - Φ - p/ρ in the subdomains (h = mse + K) and e_tot - Φ in the grid mean.
-    sgs_col(row, col) = MatrixFields.has_field(Y, col) ? (matrix[row, col],) : ()
-    flux_group(row, ᶜχʲ, ᶜχ⁰, ᶜχ) = (
-        matrix[row, @name(f.u₃)],
-        sgs_col(row, @name(f.sgsʲs.:(1).u₃)),
-        sgs_col(row, @name(c.sgsʲs.:(1).ρa)),
-        ᶜχʲ,
-        ᶜχ⁰,
-        ᶜχ,
-    )
-    (; ᶜK⁰) = p.precomputed
-    ᶜmse⁰ = ᶜspecific_env_mse(Y, p)
-    ᶜp_over_ρ_plus_Φ = @. lazy(ᶜp / Y.c.ρ + ᶜΦ)
-    ᶜKʲ = compute_kinetic(Y.c.uₕ, Y.f.sgsʲs.:(1).u₃)
-    ᶜsʲ = @. lazy(Y.c.sgsʲs.:(1).mse + ᶜKʲ - ᶜp_over_ρ_plus_Φ)
-    ᶜs⁰ = @. lazy(ᶜmse⁰ + ᶜK⁰ - ᶜp_over_ρ_plus_Φ)
-    ᶜs = @. lazy(specific(Y.c.ρe_tot, Y.c.ρ) - ᶜΦ)
-    flux_groups = (
-        flux_group(@name(c.ρe_tot), ᶜsʲ, ᶜs⁰, ᶜs),
-        (
-            MatrixFields.has_field(Y, @name(c.ρq_tot)) ?
-            (
-                flux_group(
-                    @name(c.ρq_tot),
-                    Y.c.sgsʲs.:(1).q_tot,
-                    ᶜspecific_env_value(@name(q_tot), Y, p),
-                    (@. lazy(specific(Y.c.ρq_tot, Y.c.ρ))),
-                ),
-            ) : ()
-        )...,
-        unrolled_map(
-            (s, χ_name) -> begin
-                # Bound before the broadcast, which would otherwise dot
-                # `get_field` over `Y` and the name.
-                ᶜρχ = MatrixFields.get_field(Y, s)
-                flux_group(
-                    s,
-                    MatrixFields.get_field(Y.c.sgsʲs.:(1), χ_name),
-                    ᶜspecific_env_value(χ_name, Y, p),
-                    (@. lazy(specific(ᶜρχ, Y.c.ρ))),
-                )
-            end,
-            tracer_state_names,
-            χ_names,
-        )...,
-    )
-    draft_jacobian_upwinding = jacobian_sgs_upwinding(sgs_flux_jacobian_upwinding)
-
-    DataLayouts.foreach_column(
-        Y.c, ᶜρʲs.:(1), Y.f.sgsʲs.:(1).u₃, ᶠu³, ᶠu³⁰, ᶠgⁱʲ, flux_groups,
-    ) do Yc, ᶜρʲ, ᶠu₃ʲ, ᶠu³, ᶠu³⁰, ᶠgⁱʲ, flux_groups
-        ᶠuₕ³ = compute_ᶠuₕ³(Yc.uₕ, Yc.ρ)
-        (; ᶠρ, ᶠρaʲ, ᶠu³ʲ_up, ᶠflux_env, ᶜa⁰) =
-            sgs_massflux_jacobian_fluxes(
-                Yc, ᶜρʲ, ᶠu₃ʲ, ᶠuₕ³, ᶠu³, ᶠu³⁰, a_max, sgs_flux_jacobian_upwinding,
-                env_jacobian_upwinding, ᶠset_upwind_matrix_bcs,
-            )
-        ᶜinv_ρ⁰ = @. lazy(1 / (Yc.ρ * ᶜa⁰))
-        ᶜtridiag_env = @. lazy(dtγ * ᶜadvdivᵥ_matrix() * ᶠflux_env)
-        ᶠupward_g³³ = @. lazy(upward_g³³(ᶠu₃ʲ, ᶠgⁱʲ))
-        MatrixFields.unrolled_foreach(
-            flux_groups,
-        ) do (∂ᶜρχ_err_∂ᶠu₃, u₃ʲ_cols, ρaʲ_cols, ᶜχʲ, ᶜχ⁰, ᶜχ)
-            @inline
-            ᶠχʲ = sgs_face_value(ᶠu³ʲ_up, ᶜχʲ, draft_jacobian_upwinding)
-            ᶠχʲ_wind = sgs_face_value(ᶠuₕ³, ᶜχʲ, draft_jacobian_upwinding)
-            ᶠχ⁰ = sgs_face_value(ᶠu³⁰, ᶜχ⁰, env_jacobian_upwinding)
-            ᶠχ = sgs_face_value(ᶠu³, ᶜχ, env_jacobian_upwinding)
-            # -dtγ ∂ᵥ(ρ̂ (χ̂⁰ - χ̂) ∂u³/∂u₃) from R, with g³³, and
-            # -dtγ ∂ᵥ(ρ̂aʲ (χ̂ʲ - χ̂⁰) ∂u³ʲ/∂u₃ʲ) from the part of D with the
-            # draft's own velocity, with g³³ where u₃ʲ > 0 (`upward_g³³`)
-            @. ∂ᶜρχ_err_∂ᶠu₃ -=
-                dtγ * ᶜadvdivᵥ_matrix() *
-                DiagonalMatrixRow(ᶠρ * (ᶠχ⁰ - ᶠχ) * g³³(ᶠgⁱʲ))
-            MatrixFields.unrolled_foreach(u₃ʲ_cols) do ∂ᶜρχ_err_∂ᶠu₃ʲ
-                @inline
-                @. ∂ᶜρχ_err_∂ᶠu₃ʲ =
-                    -dtγ * ᶜadvdivᵥ_matrix() *
-                    DiagonalMatrixRow(ᶠρaʲ * (ᶠχʲ - ᶠχ⁰) * ᶠupward_g³³)
-            end
-            # D depends on ρaʲ through the upwinded face values of its two
-            # parts, linearized without the clipping at ρaʲ = 0
-            ᶠcoefficient_draft = @. lazy(upward_u³(CT3(ᶠu₃ʲ)) * (ᶠχʲ - ᶠχ⁰))
-            ᶠcoefficient_wind = @. lazy(ᶠuₕ³ * (ᶠχʲ_wind - ᶠχ⁰))
-            ᶠflux_per_ρa_draft = sgs_flux_matrix(
-                ᶠcoefficient_draft,
-                ᶠu³ʲ_up,
-                Val(:first_order),
-                ᶠset_upwind_matrix_bcs,
-            )
-            ᶠflux_per_ρa_wind = sgs_flux_matrix(
-                ᶠcoefficient_wind,
-                ᶠuₕ³,
-                Val(:first_order),
-                ᶠset_upwind_matrix_bcs,
-            )
-            ᶠflux_per_ρa = @. lazy(ᶠflux_per_ρa_draft + ᶠflux_per_ρa_wind)
-            MatrixFields.unrolled_foreach(ρaʲ_cols) do ∂ᶜρχ_err_∂ᶜρaʲ
-                @inline
-                @. ∂ᶜρχ_err_∂ᶜρaʲ =
-                    -dtγ * ᶜadvdivᵥ_matrix() * ᶠflux_per_ρa -
-                    ᶜtridiag_env * DiagonalMatrixRow((ᶜχʲ - ᶜχ⁰) * ᶜinv_ρ⁰)
-            end
-        end
-    end
-    return nothing
-end
-
-"""
     sgs_massflux_jacobian_fluxes(
         Yc, ᶜρʲ, ᶠu₃ʲ, ᶠuₕ³, ᶠu³, ᶠu³⁰, a_max, draft_upwinding,
         env_upwinding, ᶠset_upwind_matrix_bcs,
     )
 
 The face fluxes and flux matrices of the SGS mass-flux Jacobian of one column
-(`update_sgs_massflux_jacobian!`), as a `NamedTuple` of lazy fields: the face
+(`update_diffusion_and_sgs_mass_flux_jacobian!` and
+`update_advection_jacobian!`), as a `NamedTuple` of lazy fields: the face
 density `ᶠρ` of the grid-mean advection, the face `max(ρaʲ, 0)` upwinded from
 below, `ᶠρaʲ`, the upward unit velocity `ᶠu³ʲ_up`, the draft flux `ᶠdraft_flux`
 of the draft continuity (`updraft_ρa_fluxes`, with the velocity `ᶠu₃ʲ` of the
 draft and the component `ᶠuₕ³` of the horizontal wind across sloping levels),
 the resolved flux `ᶠresolved_flux = ρ̂ u³`, the flux matrices `ᶠflux_draft`
 (`D B_j`, with the part of `D` with the draft's own velocity reconstructed from
-below and the wind part with `ᶠuₕ³`), `ᶠflux_env`
-(`(D - R) B_0`, upwinded with the environment velocity `ᶠu³⁰`), and
-`ᶠflux_gm` (`R B`, upwinded with the grid-mean velocity `ᶠu³`), and the
-clamped environment area `ᶜa⁰`.
+below and the wind part with `ᶠuₕ³`), `ᶠflux_env` (`(D - R) B_0`, upwinded with
+the environment velocity `ᶠu³⁰`), and `ᶠflux_gm` (`R B`, upwinded with the
+grid-mean velocity `ᶠu³`), and the clamped environment area `ᶜa⁰`.
 """
 @inline function sgs_massflux_jacobian_fluxes(
     Yc, ᶜρʲ, ᶠu₃ʲ, ᶠuₕ³, ᶠu³, ᶠu³⁰, a_max, draft_upwinding, env_upwinding,
@@ -2910,7 +2831,7 @@ velocity of `fill_jacobian_updraft_velocity!`), linear entrainment drag,
 linearized quadratic pressure drag, the `u₃ < 0` fixer, the Patankar barrier
 against negative buoyancy, Rayleigh sponge damping when
 `p.atmos.rayleigh_sponge` is set, and the stable-draft buoyancy feedback
-(`stable_draft_mse_response`).
+(`stable_draft_mse_response`). Its boundary rows are `-I`.
 
 The `u₃` row has no buoyancy blocks with respect to the draft scalars
 (`mseʲ`, `q_totʲ`, condensates): the buoyancy enters each Newton step at the
@@ -2923,11 +2844,12 @@ warmer one. Lagging the buoyancy breaks the loop and makes the velocity block
 of the linear system independent of the draft scalars; the stable-draft
 feedback restores the part of the loop that damps, in stably stratified cells.
 
-For `ρa` (at frozen rates), the (`ρa, ρa`) block holds the upwinded mass-flux
-divergence at the Jacobian updraft velocity plus the horizontal wind across
-sloping levels (with `ᶠupwind_matrix` from `sgs_upwinding_operators`), the net
-entrainment minus detrainment, the Patankar barrier on the gross gain, and the
-bounds-restoring term; the (`ρa, u₃`) block is the derivative of the
+For `ρa` (at frozen rates), the (`ρa, ρa`) block holds the upwinded mass-flux divergence at
+the Jacobian updraft velocity plus the horizontal wind across sloping levels (with
+`ᶠupwind_matrix` from `sgs_upwinding_operators`), the net entrainment minus detrainment, the
+Patankar barrier on the gross gain, the bounds-restoring term, and, in the first cell, the
+Patankar barrier `sfc_mass_source_barrier_rate`, which keeps the Newton iterate below
+`ρʲ a_max` against the surface mass source. The (`ρa, u₃`) block is the derivative of the
 bottom-biased mass flux with respect to the draft velocity.
 
 No-op unless `p.atmos.turbconv_model` is `PrognosticEDMFX` with an updraft
@@ -2958,13 +2880,8 @@ function update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
     turbconv_model = p.atmos.turbconv_model
     turbconv_params = CAP.turbconv_params(params)
     thermo_params = CAP.thermodynamics_params(params)
-    α_b = CAP.pressure_normalmode_buoy_coeff1(turbconv_params)
-    α_d = CAP.pressure_normalmode_drag_coeff(turbconv_params)
-    a_min = CAP.min_area(turbconv_params)
-    a_max = CAP.max_area(turbconv_params)
-    c_R = CAP.pressure_drag_plume_radius_slope(turbconv_params)
-    R_max = CAP.pressure_drag_plume_radius_max(turbconv_params)
-    scale_height = CAP.R_d(params) * CAP.T_surf_ref(params) / CAP.grav(params)
+    (; α_b, α_d, a_min, a_max, c_R, R_max, scale_height) =
+        updraft_closure_consts(params)
     nh_pressure = p.atmos.edmfx_model.nh_pressure
     zero_FT = zero(FT)
     one_FT = one(FT)
@@ -3023,6 +2940,15 @@ function update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
         matrix[@name(c.sgsʲs.:(1).ρa), @name(c.sgsʲs.:(1).ρa)]
     ∂ᶜρaʲ_err_∂ᶠu₃ʲ =
         matrix[@name(c.sgsʲs.:(1).ρa), @name(f.sgsʲs.:(1).u₃)]
+    # `sgs_u₃_implicit_tendency!` zeroes the tendency on the boundary faces, where
+    # `cache_imp!` imposes the impenetrable velocity. So the boundary rows are -I and
+    # decouple from the interior.
+    zero_C3xACT3 = zero(one_C3xACT3)
+    ᶠboundary_row = TridiagonalMatrixRow(zero_C3xACT3, -one_C3xACT3, zero_C3xACT3)
+    ᶠset_boundary_rows = Operators.SetBoundaryOperator(
+        bottom = Operators.SetValue(ᶠboundary_row),
+        top = Operators.SetValue(ᶠboundary_row),
+    )
     DataLayouts.foreach_column(
         ∂ᶠu₃ʲ_diag,
         ∂ᶜρaʲ_diag,
@@ -3048,6 +2974,8 @@ function update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
         Y.c.sgsʲs.:(1),
         (p.core.ᶜΦ, p.precomputed.ᶜp),
         p.precomputed.ᶜTʲs.:(1),
+        p.precomputed.sfc_mass_flux_sourceʲs.:(1),
+        ; maxregs = Val(40),
     ) do ∂ᶠu₃ʲ_diag,
     ∂ᶜρaʲ_diag,
     ∂ᶜρaʲ_err_∂ᶠu₃ʲ,
@@ -3071,11 +2999,12 @@ function update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
     z_sfc,
     ᶜsgsʲ,
     (ᶜΦ, ᶜp),
-    ᶜTʲ
+    ᶜTʲ,
+    mass_flux_source
         @inline
         (ᶜentr_vel_scaleʲ, ᶜentr_nonvel_rateʲ, ᶜturb_entrʲ) = rates
         ᶜmseʲ = ᶜsgsʲ.mse
-        ᶜstateʲ = @inline @. lazy(draft_state(ᶜsgsʲ, ᶜΦ, ᶜp))
+        ᶜstateʲ = @. lazy(draft_state(ᶜsgsʲ, ᶜΦ, ᶜp))
         (ᶜq_lclʲ, ᶜq_iclʲ) =
             updraft_cloud_condensate(ᶜsgsʲ, ᶜstateʲ, microphysics_model)
         ᶠu₃_data = @. ᶠu₃ʲ.components.data.:1
@@ -3197,7 +3126,7 @@ function update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
                     )
                 )
             ) - (I_u₃,)
-            @. ∂ᶠu₃ʲ_diag = ᶠu₃_diag
+            @. ∂ᶠu₃ʲ_diag = ᶠset_boundary_rows(ᶠu₃_diag)
         else
             ᶠu₃_diag = @. dtγ * (
                 -(
@@ -3214,7 +3143,7 @@ function update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
                     )
                 )
             ) - (I_u₃,)
-            @. ∂ᶠu₃ʲ_diag = ᶠu₃_diag
+            @. ∂ᶠu₃ʲ_diag = ᶠset_boundary_rows(ᶠu₃_diag)
         end
         # Net (ε−δ) rate for the ρa diagonal: buoyancy-driven detrainment and
         # condensate mass source, frozen at the current iterate.
@@ -3262,7 +3191,25 @@ function update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
                 ᶠset_upwind_matrix_bcs(ᶠupwind_matrix(ᶠuₕ³))
             )
         ) - (I,)
-        @. ∂ᶜρaʲ_diag = ᶜρa_diag
+        # The Patankar barrier against the surface mass source, in the first
+        # cell (`sfc_mass_source_barrier_rate`)
+        ᶜone_first_cell =
+            Operators.SetBoundaryOperator(bottom = Operators.SetValue(one_FT))
+        @. ∂ᶜρaʲ_diag =
+            ᶜρa_diag -
+            dtγ * DiagonalMatrixRow(
+                ifelse(
+                    ᶜone_first_cell(zero_FT * ᶜρʲ) > zero_FT,
+                    sfc_mass_source_barrier_rate(
+                        mass_flux_source,
+                        ᶜρaʲ,
+                        ᶜρʲ,
+                        a_min,
+                        a_max,
+                    ),
+                    zero_FT,
+                ),
+            )
         # ∂(ρaʲ)/∂(ᶠu₃ʲ): the residual upwinds the upward part of the draft's
         # own velocity from below, apart from the horizontal wind, and carries
         # the non-negative part of ρaʲ (`updraft_ρa_fluxes`), so the block is
@@ -3273,13 +3220,6 @@ function update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
                 max(zero_FT, ᶠbottom_bias(ᶜρaʲ)) * upward_g³³(ᶠu₃ʲ, ᶠgⁱʲ),
             )
     end
-    # `sgs_u₃_implicit_tendency!` zeroes the tendency on the boundary faces,
-    # where `cache_imp!` imposes the impenetrable velocity, so the boundary
-    # rows are -I and decouple from the interior.
-    zero_C3xACT3 = zero(one_C3xACT3)
-    ᶠboundary_row = TridiagonalMatrixRow(zero_C3xACT3, -one_C3xACT3, zero_C3xACT3)
-    Fields.level(∂ᶠu₃ʲ_diag, half) .= (ᶠboundary_row,)
-    Fields.level(∂ᶠu₃ʲ_diag, Spaces.nlevels(axes(Y.c)) + half) .= (ᶠboundary_row,)
     return nothing
 end
 
@@ -3296,52 +3236,54 @@ quantities set by `set_implicit_precomputed_quantities!`, mutates
 `cache.matrix` and `p.scratch`, and returns `nothing`.
 """
 function update_jacobian!(alg::ManualSparseJacobian, cache, Y, p, dtγ, t)
-    (; topography_flag, diffusion_flag) = cache.derivative_flags
+    (; topography_flag, diffusion_flag, sgs_mass_flux_flag) =
+        cache.derivative_flags
     (; matrix) = cache
 
     # Ordering contract between the process updates:
-    #   - The ρe_tot and ρq_tot diagonal blocks and their couplings to each
-    #     other (moist) are initialized by update_sedimentation_jacobian!, and
-    #     their couplings to ρ (both moist and dry) and the ρe_tot diagonal of
-    #     dry configurations by update_diffusion_jacobian! (or by
-    #     update_sgs_massflux_jacobian! when diffusion is explicit); all are
-    #     accumulated into by the updates that follow.
-    #   - The ρtke diagonal block is initialized to its first-order upwind
-    #     advection operator minus `I` by update_sedimentation_jacobian! (and
-    #     accumulated into, while `(ρtke, ρ)` is assigned, by
-    #     update_diffusion_jacobian! when diffusion is implicit); velocity
-    #     blocks are omitted to preserve M-matrix positivity when `u³` reverses
-    #     sign.
-    #   - The updraft mse and q_tot diagonal blocks are set by
-    #     update_sgs_advection_jacobian! and accumulated into by the SGS
-    #     diffusion, entrainment, and boundary condition updates.
+    #   - The ρtke diagonal block is initialized to its first-order upwind advection
+    #     operator minus `I` by update_sedimentation_jacobian!. This update also assigns the
+    #     sedimenting tracer diagonals and the condensate columns of ρq_tot, ρ, and ρe_tot.
+    #     update_diffusion_and_sgs_mass_flux_jacobian! then adds both of its parts to the
+    #     tracer diagonals and the ρe_tot columns, and its diffusion part to the ρtke
+    #     diagonal. It assigns the other blocks of the grid-mean scalar rows with respect to
+    #     the scalars. Velocity blocks of ρtke are omitted to preserve M-matrix positivity
+    #     when `u³` reverses sign.
+    #   - The eddy diffusivities are computed right before
+    #     update_diffusion_and_sgs_mass_flux_jacobian!, which reads them (they
+    #     may be held in `p.scratch`).
     #   - fill_jacobian_updraft_velocity! sets the updraft advection velocity
     #     of update_sgs_advection_jacobian! and update_sgs_u₃_and_ρa_jacobian!.
-    #   - The `(ρq_x, sgsʲs.:(1).q_x)` off-diagonal blocks are initialized by
-    #     update_sgs_massflux_jacobian! when `sgs_mass_flux` is active and
-    #     accumulated into by update_implicit_microphysics_jacobian! (which
-    #     assigns them directly when `sgs_mass_flux` is inactive).
-    #   - The eddy diffusivities are computed once and shared between the
-    #     grid-scale and SGS diffusion updates.
-    update_advection_jacobian!(matrix, Y, p, dtγ, topography_flag)
+    #   - update_implicit_microphysics_jacobian! runs after the other scalar updates. It
+    #     accumulates into the condensate diagonals of the grid mean and of the updraft.
+    #     With `sgs_mass_flux_flag` set to `UseDerivative()`, it also accumulates into the
+    #     `(ρq_x, sgsʲs.:(1).q_x)` blocks, which
+    #     update_diffusion_and_sgs_mass_flux_jacobian! assigns. Otherwise, it assigns these
+    #     blocks itself.
+    update_advection_jacobian!(
+        matrix,
+        Y,
+        p,
+        dtγ,
+        topography_flag,
+        sgs_mass_flux_flag,
+    )
     update_sedimentation_jacobian!(matrix, Y, p, dtγ)
     eddy_diffusivities =
         use_derivative(diffusion_flag) ? eddy_diffusivity_coefficients!(Y, p) :
         nothing
-    update_diffusion_jacobian!(
+    update_diffusion_and_sgs_mass_flux_jacobian!(
         matrix,
         Y,
         p,
         dtγ,
         diffusion_flag,
+        sgs_mass_flux_flag,
         eddy_diffusivities,
     )
     fill_jacobian_updraft_velocity!(Y, p, dtγ)
-    update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
+    update_sgs_advection_jacobian!(matrix, Y, p, dtγ, diffusion_flag)
     update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
-    update_sgs_diffusion_and_entr_detr_jacobian!(matrix, Y, p, dtγ, diffusion_flag)
-    update_sgs_boundary_condition_jacobian!(matrix, Y, p, dtγ)
-    update_sgs_massflux_jacobian!(matrix, Y, p, dtγ)
     update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
 
     # NOTE: All velocity tendency derivatives should be set BEFORE this call.

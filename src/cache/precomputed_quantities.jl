@@ -342,16 +342,10 @@ function precomputed_quantities(Y, atmos)
             # `set_covariance_cache!`): `T′q′ / √(T′T′ q′q′)` for
             # `tq_correlation_model: diagnosed`, or the prescribed
             # `Tq_correlation_coefficient` for `tq_correlation_model: constant`.
-            # The displacement covariance `ᶜT′q′` is only allocated for the
-            # diagnosed model.
             ᶜcorr_Tq = zeros(axes(Y.c)),
             # Local SGS variance fidelity (see `sgs_variance_fidelity`),
             # refreshed inside `set_covariance_cache!`.
             ᶜα = zeros(axes(Y.c)),
-            (
-                atmos.tq_correlation_model isa DiagnosedTqCorrelation ?
-                (; ᶜT′q′ = zeros(axes(Y.c))) : (;)
-            )...,
             # Linear and curvature coefficients `(lin, curv)` of the saturation
             # excess under the vertical displacement, `S = μ_S + lin x +
             # ½ curv (x² − 1) + h` with `x` standard normal
@@ -567,8 +561,7 @@ velocity `ᶜuₕ`, interpolated from centers to faces with the mass-weighted
 interpolation `ᶠwinterp(ρ J, ·)` [1/s].
 
 This component is nonzero wherever the coordinate surfaces are sloped, and so
-enters the impenetrability conditions applied by `set_velocity_at_surface!` and
-`set_velocity_at_top!`.
+enters the impenetrability conditions applied by `set_boundary_velocities!`.
 """
 function compute_ᶠuₕ³(ᶜuₕ, ᶜρ)
     ᶜJ = Fields.local_geometry_field(ᶜρ).J
@@ -600,78 +593,30 @@ function compute_ᶠu(Y, p)
 end
 
 """
-    set_velocity_at_surface!(Y, ᶠuₕ³, turbconv_model)
+    set_boundary_velocities!(Y, ᶠuₕ³, turbconv_model)
 
-Modify `Y.f.u₃` so that `ᶠu³` is 0 at the surface. Specifically, since
-`u³ = uₕ³ + u³ = uₕ³ + u₃ * g³³`, setting `u³` to 0 gives `u₃ = -uₕ³ / g³³`. If
-the `turbconv_model` is `PrognosticEDMFX`, the `Y.f.sgsʲs` are also modified so
-that each `u₃ʲ` is equal to `u₃` at the surface. Returns `nothing`.
+Modify `Y.f.u₃` so that `ᶠu³` is 0 at the surface and at the model top. Since
+`u³ = uₕ³ + u₃ g³³`, this sets `u₃ = -uₕ³ / g³³`. At the model top, this makes the total
+contravariant flux vanish even where the terrain-following coordinate surfaces are still
+sloped (`g³ʰ ≠ 0`, so `uₕ³ ≠ 0`). If the `turbconv_model` is `PrognosticEDMFX`, each `u₃ʲ`
+in `Y.f.sgsʲs` is set equal to `u₃` on both boundaries. Returns `nothing`.
 """
-function set_velocity_at_surface!(Y, ᶠuₕ³, turbconv_model)
-    sfc_u₃ = Fields.level(Y.f.u₃.components.data.:1, half)
-    sfc_u₃ .= surface_velocity(Y.f.u₃, ᶠuₕ³)
-    if turbconv_model isa PrognosticEDMFX
-        for j in 1:n_mass_flux_subdomains(turbconv_model)
-            sfc_u₃ʲ = Fields.level(Y.f.sgsʲs.:($j).u₃.components.data.:1, half)
-            @. sfc_u₃ʲ = sfc_u₃
-        end
+function set_boundary_velocities!(Y, ᶠuₕ³, turbconv_model)
+    boundaries = map((half, Spaces.nlevels(axes(Y.c)) + half)) do level
+        Yf = Fields.level(Y.f, level)
+        unrolled_map(
+            Fields.field_values,
+            (Yf, Fields.level(ᶠuₕ³.components.data.:1, level), g³³_field(axes(Yf))),
+        )
     end
-    return nothing
-end
-
-"""
-    surface_velocity(ᶠu₃, ᶠuₕ³)
-
-Return a lazy broadcast of the covariant vertical velocity component at the
-surface that makes the contravariant vertical velocity vanish there,
-`u₃ = -uₕ³ / g³³`. Called from `set_velocity_at_surface!`.
-"""
-function surface_velocity(ᶠu₃, ᶠuₕ³)
-    sfc_u₃ = Fields.level(ᶠu₃.components.data.:1, half)
-    sfc_uₕ³ = Fields.level(ᶠuₕ³.components.data.:1, half)
-    sfc_g³³ = g³³_field(axes(sfc_u₃))
-    return @. lazy(-sfc_uₕ³ / sfc_g³³) # u³ = uₕ³ + w³ = uₕ³ + w₃ * g³³
-end
-
-"""
-    top_velocity(ᶠu₃, ᶠuₕ³)
-
-Return a lazy broadcast of the covariant vertical velocity component at the model
-top that makes the contravariant vertical velocity vanish there,
-`u₃ = -uₕ³ / g³³`. Called from `set_velocity_at_top!`.
-"""
-function top_velocity(ᶠu₃, ᶠuₕ³)
-    top_level = Spaces.nlevels(axes(ᶠu₃)) - half
-    top_u₃ = Fields.level(ᶠu₃.components.data.:1, top_level)
-    top_uₕ³ = Fields.level(ᶠuₕ³.components.data.:1, top_level)
-    top_g³³ = g³³_field(axes(top_u₃))
-    return @. lazy(-top_uₕ³ / top_g³³) # u³ = uₕ³ + w³ = uₕ³ + w₃ * g³³
-end
-
-"""
-    set_velocity_at_top!(Y, ᶠuₕ³, turbconv_model)
-
-Modify `Y.f.u₃` so that `ᶠu³` is 0 at the model top. As at the surface,
-since `u³ = uₕ³ + u₃ * g³³`, setting `u³` to 0 gives `u₃ = -uₕ³ / g³³`. This
-makes the total contravariant flux through the top boundary vanish even where
-terrain-following coordinate surfaces are still sloped at the model top
-(`g³ʰ ≠ 0`, so `uₕ³ ≠ 0`). If the `turbconv_model` is `PrognosticEDMFX`, the
-`Y.f.sgsʲs` are also modified so that each `u₃ʲ` is equal to `u₃` at the model
-top. Returns `nothing`.
-"""
-function set_velocity_at_top!(Y, ᶠuₕ³, turbconv_model)
-    top_u₃ = Fields.level(
-        Y.f.u₃.components.data.:1,
-        Spaces.nlevels(axes(Y.c)) + half,
-    )
-    top_u₃ .= top_velocity(Y.f.u₃, ᶠuₕ³)
-    if turbconv_model isa PrognosticEDMFX
-        for j in 1:n_mass_flux_subdomains(turbconv_model)
-            top_u₃ʲ = Fields.level(
-                Y.f.sgsʲs.:($j).u₃.components.data.:1,
-                Spaces.nlevels(axes(Y.c)) + half,
-            )
-            @. top_u₃ʲ = top_u₃
+    DataLayouts.foreach_point(boundaries) do boundaries
+        MatrixFields.unrolled_foreach(boundaries) do (Yf, uₕ³, g³³)
+            @inline
+            u₃ = @. -uₕ³ / g³³ # u³ = uₕ³ + w³ = uₕ³ + w₃ * g³³
+            @. Yf.u₃.components.data.:1 = u₃
+            for j in 1:n_prognostic_mass_flux_subdomains(turbconv_model)
+                @. Yf.sgsʲs.:($$j).u₃.components.data.:1 = u₃
+            end
         end
     end
     return nothing
@@ -753,7 +698,7 @@ inlined.
     ᶜq_ice,
     thermo_params,
 )
-    ᶜe_tot = @inline @. lazy(specific(Yc.ρe_tot, Yc.ρ))
+    ᶜe_tot = @. lazy(specific(Yc.ρe_tot, Yc.ρ))
     @. ᶜh_tot =
         TD.total_enthalpy(
             thermo_params,
@@ -882,7 +827,7 @@ function eddy_diffusivity_coefficient(C_E, norm_v_a, z_a, p)
 end
 
 """
-    set_implicit_precomputed_quantities_core!(Y, p, t)
+    set_implicit_precomputed_quantities_core!(Y, p, t, ᶜsgsʲs_snapshot = nothing)
 
 The subset of the implicit precomputed quantities that depends only on `Y`,
 not on the SGS covariances. Updates the velocity fields (`ᶜu`, `ᶠu³`, `ᶜK`)
@@ -890,7 +835,8 @@ and the thermodynamic fields (`ᶜT`, `ᶜq_tot_nonneg`, `ᶜq_liq`, `ᶜq_ice`,
 `ᶜh_tot`, `ᶜp`), plus their EDMFX subdomain versions when the
 `turbconv_model` is `PrognosticEDMFX`. Refreshes the density-weighted
 microphysics sources and surface precipitation fluxes via
-`update_implicit_microphysics_cache!`. When `p.atmos.diff_mode == Implicit()`,
+`update_implicit_microphysics_cache!`. Unless `ᶜsgsʲs_snapshot` is `nothing`,
+copies the drafts `Y.c.sgsʲs` into it. When `p.atmos.diff_mode == Implicit()`,
 also refreshes the Smagorinsky-Lilly eddy viscosity and diffusivity.
 
 The 1M implicit tendency `ᶜmp_tendency_implicit*` is NOT refreshed here: it
@@ -905,9 +851,14 @@ at the surface and at the model top (i.e., to enforce the impenetrable boundary
 conditions). If the `turbconv_model` is `PrognosticEDMFX`, the filter does the
 same for each `ᶠu³ʲ`. In the future, we will probably want to move this
 filtering elsewhere, but doing it here ensures that it occurs whenever the
-precomputed quantities are updated.
+precomputed quantities are updated (see `set_boundary_velocities!`).
 """
-NVTX.@annotate function set_implicit_precomputed_quantities_core!(Y, p, t)
+NVTX.@annotate function set_implicit_precomputed_quantities_core!(
+    Y,
+    p,
+    t,
+    ᶜsgsʲs_snapshot = nothing,
+)
     (; turbconv_model, microphysics_model) = p.atmos
     (; ᶜΦ) = p.core
     (; ᶜu, ᶠu³, ᶜK, ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice, ᶜh_tot, ᶜp) =
@@ -920,8 +871,7 @@ NVTX.@annotate function set_implicit_precomputed_quantities_core!(Y, p, t)
 
     # TODO: We might want to move this to constrain_state!
     if !(p.atmos.prescribed_flow isa PrescribedFlow)
-        set_velocity_at_surface!(Y, ᶠuₕ³, turbconv_model)
-        set_velocity_at_top!(Y, ᶠuₕ³, turbconv_model)
+        set_boundary_velocities!(Y, ᶠuₕ³, turbconv_model)
     end
 
     T_min_sgs = CAP.T_min_sgs(p.params)
@@ -932,7 +882,7 @@ NVTX.@annotate function set_implicit_precomputed_quantities_core!(Y, p, t)
         microphysics_model isa
         Union{NonEquilibriumMicrophysics1M, NonEquilibriumMicrophysics2M}
     if fused_edmf
-        set_prognostic_edmf_nonequilibrium_quantities!(Y, p, ᶠuₕ³)
+        set_prognostic_edmf_nonequilibrium_quantities!(Y, p, ᶠuₕ³, ᶜsgsʲs_snapshot)
     else
         # Grid-mean velocities and kinetic energy in one fused column loop. With
         # nonequilibrium microphysics, the same loop then sets the thermodynamic
@@ -1034,6 +984,7 @@ NVTX.@annotate function set_implicit_precomputed_quantities_core!(Y, p, t)
     if turbconv_model isa PrognosticEDMFX && !fused_edmf
         set_prognostic_edmf_precomputed_quantities_draft!(Y, p)
         set_prognostic_edmf_precomputed_quantities_environment!(Y, p, ᶠuₕ³)
+        isnothing(ᶜsgsʲs_snapshot) || @. ᶜsgsʲs_snapshot = Y.c.sgsʲs
     elseif !(isnothing(turbconv_model))
         # Do nothing for other turbconv models for now
     end

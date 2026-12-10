@@ -170,7 +170,14 @@ column_config(; dt = "10secs", kwargs...) = CA.AtmosConfig(
     @. Y_t.c.ρe_tot = Y_t.c.ρ * A + B * Y_t.c.ρq_tot + C * Y_t.c.ρq_lcl
     fill!(parent(p_t.precomputed.ᶜp), FT(0))
     dtγ_t = FT(p_t.dtγ)
-    CA.update_advection_jacobian!(mat_t, Y_t, p_t, dtγ_t, CA.UseDerivative())
+    CA.update_advection_jacobian!(
+        mat_t,
+        Y_t,
+        p_t,
+        dtγ_t,
+        CA.UseDerivative(),
+        CA.IgnoreDerivative(),
+    )
     @test _measure_allocs(
         CA.update_advection_jacobian!,
         mat_t,
@@ -178,6 +185,7 @@ column_config(; dt = "10secs", kwargs...) = CA.AtmosConfig(
         p_t,
         dtγ_t,
         CA.UseDerivative(),
+        CA.IgnoreDerivative(),
     ) == 0
 
     ᶠδu₃ = @. Geometry.Covariant3Vector(
@@ -239,10 +247,21 @@ end
     @test _measure_allocs(CA.update_sedimentation_jacobian!, matrix, Y, p, dtγ) ==
           0
 
+    CA.update_diffusion_and_sgs_mass_flux_jacobian!(
+        matrix,
+        Y,
+        p,
+        dtγ,
+        CA.IgnoreDerivative(),
+        CA.IgnoreDerivative(),
+        nothing,
+    )
+
     arr(f) = Array(parent(f))
     ᶜv = @. sin(z_c / FT(700)) + FT(0.5)
-    # update_sedimentation_jacobian! initializes ρe_tot and ρq_tot diagonal blocks
-    # to -I. The advection mismatch with the residual (which uses
+    # Without implicit diffusion and SGS mass flux,
+    # update_diffusion_and_sgs_mass_flux_jacobian! sets the ρe_tot and ρq_tot
+    # diagonal blocks to -I. The advection mismatch with the residual (which uses
     # grid_mean_upwinding) is corrected by Newton iterations; the central
     # -I diagonal keeps the acoustic Schur complement preconditioner consistent.
     for (row_sym, col_sym) in (
@@ -269,13 +288,21 @@ end
     # `-ᶜadvdivᵥ((ᶠρ ᶠinterp(e_tot) + ᶠinterp(p)) ᶠu³)` or
     # `-ᶜadvdivᵥ(ᶠρ ᶠinterp(χ) ᶠu³)` with `e_tot`, `p`, and `χ` held fixed
     # (omitting `K(u₃)` dependence).
-    CA.update_advection_jacobian!(matrix, Y, p, dtγ, CA.IgnoreDerivative())
+    CA.update_advection_jacobian!(
+        matrix,
+        Y,
+        p,
+        dtγ,
+        CA.IgnoreDerivative(),
+        CA.IgnoreDerivative(),
+    )
     @test _measure_allocs(
         CA.update_advection_jacobian!,
         matrix,
         Y,
         p,
         dtγ,
+        CA.IgnoreDerivative(),
         CA.IgnoreDerivative(),
     ) == 0
     # Zero boundary perturbations match the impenetrable boundary condition.
@@ -367,7 +394,14 @@ end
 
     mat_d = sim_d.integrator.cache.newtons_method_cache.j.cache.matrix.matrix
     CA.update_sedimentation_jacobian!(mat_d, Y_d, p_d, dtγ_d)
-    CA.update_advection_jacobian!(mat_d, Y_d, p_d, dtγ_d, CA.IgnoreDerivative())
+    CA.update_advection_jacobian!(
+        mat_d,
+        Y_d,
+        p_d,
+        dtγ_d,
+        CA.IgnoreDerivative(),
+        CA.IgnoreDerivative(),
+    )
     @test _measure_allocs(
         CA.update_sedimentation_jacobian!, mat_d, Y_d, p_d, dtγ_d,
     ) == 0
@@ -377,6 +411,7 @@ end
         Y_d,
         p_d,
         dtγ_d,
+        CA.IgnoreDerivative(),
         CA.IgnoreDerivative(),
     ) == 0
 
@@ -407,7 +442,8 @@ end
     @test all(isfinite, parent(sim_d.integrator.u.c.ρtke))
 
     # 2. Implicit-diffusion accumulation (`+=`, single `-I`) in dry and moist
-    # EDMF (`update_diffusion_jacobian!`, which handles every closure).
+    # EDMF (`update_diffusion_and_sgs_mass_flux_jacobian!`, which handles every
+    # closure).
     for (tc, mp) in (("edonly_edmfx", "dry"), ("prognostic_edmfx", "1M"))
         nt_imp = generate_test_simulation(
             column_config(;
@@ -441,8 +477,9 @@ end
             ),
         )
         eddy = CA.eddy_diffusivity_coefficients!(Y_m, p_m)
-        CA.update_diffusion_jacobian!(
-            mat_m, Y_m, p_m, dtγ_m, CA.UseDerivative(), eddy,
+        CA.update_diffusion_and_sgs_mass_flux_jacobian!(
+            mat_m, Y_m, p_m, dtγ_m, CA.UseDerivative(),
+            j_cache.derivative_flags.sgs_mass_flux_flag, eddy,
         )
         # With nonzero `u³`, `K_u = 0`, and `tke = 0`, `+=` preserves the
         # tridiagonal upwind advection block initialized by
@@ -504,7 +541,14 @@ end
     mat_tt = nm_j.cache.matrix.matrix
     @test !haskey(mat_tt, (MatrixFields.@name(c.ρtke), MatrixFields.@name(c.uₕ)))
     @test !haskey(mat_tt, (MatrixFields.@name(c.ρtke), MatrixFields.@name(f.u₃)))
-    CA.update_advection_jacobian!(mat_tt, Y_tt, p_tt, dtγ_tt, CA.UseDerivative())
+    CA.update_advection_jacobian!(
+        mat_tt,
+        Y_tt,
+        p_tt,
+        dtγ_tt,
+        CA.UseDerivative(),
+        CA.IgnoreDerivative(),
+    )
     @test _measure_allocs(
         CA.update_advection_jacobian!,
         mat_tt,
@@ -512,6 +556,7 @@ end
         p_tt,
         dtγ_tt,
         CA.UseDerivative(),
+        CA.IgnoreDerivative(),
     ) == 0
     CA.update_jacobian!(nm_j.alg, nm_j.cache, Y_tt, p_tt, dtγ_tt, t_tt)
     Yₜ_tt = similar(Y_tt)

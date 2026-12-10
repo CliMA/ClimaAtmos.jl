@@ -50,7 +50,7 @@ end
 @inline function horizontal_vector_laplacian(ᶜuₕ)
     axis_C12 = (Geometry.Covariant12Axis(),)
     axis_C3 = (Geometry.Covariant3Axis(),)
-    return @inline @. lazy(
+    return @. lazy(
         wgradₕ(divₕ(ᶜuₕ)) -
         Geometry.project(axis_C12, wcurlₕ(Geometry.project(axis_C3, curlₕ(ᶜuₕ)))),
     )

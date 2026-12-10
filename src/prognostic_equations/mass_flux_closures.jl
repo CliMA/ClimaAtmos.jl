@@ -184,10 +184,10 @@ environment is clamped from
 below at `1 - a_max`, which keeps the coefficient finite when the implicit
 velocity solve is handed an extrapolated `a⁰` outside `[0, 1]`.
 
-Shared by the implicit updraft momentum tendency (`sgs_u₃_implicit_tendency!`)
-and the TKE return-to-isotropy source
-(the pressure-drag term of `edmfx_tke_sources!`), so the kinetic energy the drag
-removes from the updraft is the energy the TKE budget receives.
+Shared by the implicit updraft momentum tendency (`sgs_u₃_implicit_tendency!`) and the TKE
+return-to-isotropy source (the pressure-drag term of the TKE sources of
+`edmfx_sgs_diffusive_flux_tendency!`). So the kinetic energy that the drag removes from the
+updraft is what the TKE budget receives.
 """
 @inline function pressure_drag_coefficient(
     α_d,

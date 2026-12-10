@@ -52,40 +52,104 @@ function edmfx_sgs_mass_flux_tendency!(
     turbconv_model::PrognosticEDMFX,
 )
     p.atmos.edmfx_model.sgs_mass_flux || return nothing
+    # Fluxes of energy, total water, and the SGS tracers of all drafts in one fused column
+    # loop. The face mass flux and the face values of each quantity are loop temporaries
+    # (registers on GPUs) rather than scratch fields. The environment values enter the terms
+    # of every draft. The resolved-transport term is the same for every draft, so it is
+    # added only with the first one.
+    (; ᶜh_tot, ᶜK) = p.precomputed
+    (mass_flux_fields, mass_flux_consts) = sgs_mass_flux_inputs(Y, p)
+    χ_names = sgs_tracer_names(Y)
+    DataLayouts.foreach_column(
+        Yₜ.c, Y.c, ᶜh_tot, ᶜK, mass_flux_fields,
+    ) do Yₜc, Yc, ᶜh_tot, ᶜK, mass_flux_fields
+        ᶜenv_values = environment_column_values(Yc, ᶜh_tot, ᶜK, χ_names, turbconv_model)
+        add_drafts_sgs_mass_flux_tendencies!(
+            Yₜc, Yc, ᶜenv_values, mass_flux_fields, χ_names, mass_flux_consts,
+            turbconv_model,
+        )
+    end
+    return nothing
+end
 
-    n = n_mass_flux_subdomains(turbconv_model)
-    (; edmfx_upwinding, grid_mean_upwinding) = p.atmos.numerics
+"""
+    sgs_mass_flux_inputs(Y, p)
+
+The fields of the SGS mass-flux column bodies, and their constants
+`(ρχ_names, edmfx_upwinding, grid_mean_upwinding)`. The fields are the named tuple
+`(; ᶠu³, ᶠsgsʲs, ᶠu³⁰, ᶜK⁰, ᶜp, ᶜΦ)`, where `ᶠsgsʲs = Y.f.sgsʲs` holds the draft vertical
+velocities.
+"""
+function sgs_mass_flux_inputs(Y, p)
     (; ᶠu³, ᶠu³⁰, ᶜK⁰, ᶜp) = p.precomputed
     (; ᶜΦ) = p.core
+    (; edmfx_upwinding, grid_mean_upwinding) = p.atmos.numerics
+    fields = (; ᶠu³, ᶠsgsʲs = Y.f.sgsʲs, ᶠu³⁰, ᶜK⁰, ᶜp, ᶜΦ)
+    consts = (
+        unrolled_map(get_ρχ_name, sgs_tracer_names(Y)),
+        edmfx_upwinding,
+        grid_mean_upwinding,
+    )
+    return (fields, consts)
+end
 
-    # Fluxes of energy, total water, and the SGS tracers, as one fused column
-    # loop per draft: the face mass flux and the face values of each quantity
-    # are loop temporaries (registers on GPUs) rather than scratch fields, and
-    # all quantities of a draft share one kernel. The environment values enter
-    # every draft loop, and the resolved-transport term, which does not depend
-    # on the draft, is added only in the loop of the first draft.
-    χ_names = sgs_tracer_names(Y)
-    ρχ_names = unrolled_map(get_ρχ_name, χ_names)
-    ᶜmse⁰ = ᶜspecific_env_mse(Y, p)
-    ᶜq_tot⁰ = ᶜspecific_env_value(@name(q_tot), Y, p)
-    ᶜχ⁰s = unrolled_map(χ_name -> ᶜspecific_env_value(χ_name, Y, p), χ_names)
-    function add_draft_tendencies!(j, with_resolved)
-        DataLayouts.foreach_column(
-            Yₜ.c, Y.c, ᶠu³, Y.f.sgsʲs.:($j).u₃, ᶠu³⁰, ᶜK⁰, ᶜmse⁰, ᶜq_tot⁰,
-            ᶜχ⁰s, Y.c.sgsʲs.:($j), ᶜp, ᶜΦ,
-        ) do Yₜc, Yc, ᶠu³, ᶠu₃ʲ, ᶠu³⁰, ᶜK⁰, ᶜmse⁰, ᶜq_tot⁰, ᶜχ⁰s, ᶜsgsʲ, ᶜp, ᶜΦ
-            ᶜχʲs = unrolled_map(name -> MatrixFields.get_field(ᶜsgsʲ, name), χ_names)
-            ᶜKʲ = compute_kinetic(Yc.uₕ, ᶠu₃ʲ)
-            add_sgs_mass_flux_tendencies!(
-                Yₜc, Yc, ᶠu³, ᶠu₃ʲ, ᶠu³⁰, ᶜsgsʲ.ρa, ᶜsgsʲ.mse, ᶜKʲ, ᶜmse⁰, ᶜK⁰,
-                ᶜsgsʲ.q_tot, ᶜq_tot⁰, ᶜχʲs, ᶜχ⁰s, ρχ_names, ᶜp, ᶜΦ,
-                with_resolved, edmfx_upwinding, grid_mean_upwinding,
-            )
-        end
+# The SGS mass-flux tendencies of every draft in one column of a fused loop, with
+# the environment values of `environment_column_values` and the fields of
+# `sgs_mass_flux_inputs`.
+@inline function add_drafts_sgs_mass_flux_tendencies!(
+    Yₜc, Yc, (_, ᶜmse⁰, ᶜχ⁰s), fields, χ_names,
+    (ρχ_names, draft_upwinding, gm_upwinding), turbconv_model,
+)
+    (; ᶠu³, ᶠsgsʲs, ᶠu³⁰, ᶜK⁰, ᶜp, ᶜΦ) = fields
+    unrolled_foreach(StaticOneTo(n_mass_flux_subdomains(turbconv_model))) do j
+        @inline
+        ᶜsgsʲ = getproperty(Yc.sgsʲs, j)
+        ᶠu₃ʲ = getproperty(ᶠsgsʲs, j).u₃
+        ᶜχʲs = unrolled_map(name -> MatrixFields.get_field(ᶜsgsʲ, name), χ_names)
+        ᶜKʲ = compute_kinetic(Yc.uₕ, ᶠu₃ʲ)
+        add_sgs_mass_flux_tendencies!(
+            Yₜc, Yc, ᶠu³, ᶠu₃ʲ, ᶠu³⁰, ᶜsgsʲ.ρa, ᶜsgsʲ.mse, ᶜKʲ, ᶜmse⁰, ᶜK⁰,
+            ᶜsgsʲ.q_tot, first(ᶜχ⁰s), ᶜχʲs, Base.tail(ᶜχ⁰s), ρχ_names, ᶜp, ᶜΦ,
+            Val(j == 1), draft_upwinding, gm_upwinding,
+        )
     end
-    add_draft_tendencies!(1, Val(true))
-    for j in 2:n
-        add_draft_tendencies!(j, Val(false))
+    return nothing
+end
+
+"""
+    edmfx_entr_and_mass_flux_tendency!(Yₜ, Y, p, t, turbconv_model)
+
+Add the tendencies of `edmfx_entr_detr_tendency!` and `edmfx_sgs_mass_flux_tendency!` in one
+column loop. The mass fluxes and the entrainment of every draft share the environment values
+of `environment_column_values`. Each component of `Yₜ` receives the terms of the two
+functions in the same order as from separate calls. So the result does not depend on the
+fusion. The generic method is a no-op.
+"""
+edmfx_entr_and_mass_flux_tendency!(Yₜ, Y, p, t, turbconv_model) = nothing
+
+function edmfx_entr_and_mass_flux_tendency!(
+    Yₜ,
+    Y,
+    p,
+    t,
+    turbconv_model::PrognosticEDMFX,
+)
+    (; ᶜh_tot, ᶜK) = p.precomputed
+    χ_names = sgs_tracer_names(Y)
+    (entr_fields, entr_consts) = entrainment_inputs(Y, p)
+    (mass_flux_fields, mass_flux_consts) = sgs_mass_flux_inputs(Y, p)
+    mass_flux = p.atmos.edmfx_model.sgs_mass_flux
+    # The inputs share fields, which the loop takes once.
+    DataLayouts.foreach_column(
+        Yₜ.c, Y.c, ᶜh_tot, ᶜK, merge(entr_fields, mass_flux_fields),
+    ) do Yₜc, Yc, ᶜh_tot, ᶜK, fields
+        ᶜenv_values = environment_column_values(Yc, ᶜh_tot, ᶜK, χ_names, turbconv_model)
+        mass_flux && add_drafts_sgs_mass_flux_tendencies!(
+            Yₜc, Yc, ᶜenv_values, fields, χ_names, mass_flux_consts, turbconv_model,
+        )
+        add_entrainment_tendencies!(
+            Yₜc, Yc, ᶜenv_values, fields, entr_consts, χ_names, turbconv_model,
+        )
     end
     return nothing
 end
@@ -107,7 +171,7 @@ reconstructed with `draft_upwinding`, separately for the two parts of `F` with
 their velocities, as in the draft advection, and the environment
 values (suffix `⁰`, with the environment velocity `ᶠu³⁰`) and grid-mean values
 with `gm_upwinding`. Called inside the fused column loops of
-`edmfx_sgs_mass_flux_tendency!`.
+`edmfx_sgs_mass_flux_tendency!` and `edmfx_entr_and_mass_flux_tendency!`.
 """
 @inline function add_sgs_mass_flux_tendencies!(
     Yₜc,
@@ -264,7 +328,7 @@ end
     ᶜq_rai⁰ = ᶜspecific_env_value(@name(q_rai), ᶜY, ᶜρa⁰, turbconv_model)
     ᶜq_sno⁰ = ᶜspecific_env_value(@name(q_sno), ᶜY, ᶜρa⁰, turbconv_model)
     return (
-        (@inline @. lazy(ᶜq_tot⁰ - ᶜq_rai⁰ - ᶜq_sno⁰)),
+        (@. lazy(ᶜq_tot⁰ - ᶜq_rai⁰ - ᶜq_sno⁰)),
         ᶜspecific_env_value(@name(q_lcl), ᶜY, ᶜρa⁰, turbconv_model),
         ᶜspecific_env_value(@name(q_icl), ᶜY, ᶜρa⁰, turbconv_model),
     )
@@ -293,7 +357,7 @@ end
 # `ᶜupdraft_diffusing_water` of the updraft state `ᶜsgsʲ`, a whole field or one
 # column of a fused loop, with its cached diagnostic `ᶜq_liqʲ` and `ᶜq_iceʲ`.
 @inline updraft_diffusing_water(ᶜsgsʲ, ᶜq_liqʲ, ᶜq_iceʲ, ::Val{true}) = (
-    (@inline @. lazy(ᶜsgsʲ.q_tot - ᶜsgsʲ.q_rai - ᶜsgsʲ.q_sno)),
+    (@. lazy(ᶜsgsʲ.q_tot - ᶜsgsʲ.q_rai - ᶜsgsʲ.q_sno)),
     ᶜsgsʲ.q_lcl,
     ᶜsgsʲ.q_icl,
 )
@@ -330,7 +394,7 @@ scheme, return `Y.c.sgsʲs.:(j).mse` itself.
 @inline updraft_diffusing_mse!(ᶜmse_eff, ᶜsgsʲ, ᶜTʲ, thermo_params, ::Val{true}) =
     materialize_into!(
         ᶜmse_eff,
-        (@inline @. lazy(
+        (@. lazy(
             ᶜsgsʲ.mse -
             (
                 TD.enthalpy_liquid(thermo_params, ᶜTʲ) -
@@ -441,8 +505,41 @@ residual. When
 to the environment diffusive flux `a⁰ F⁰`. Grid-scale scalars that the updrafts
 do not carry diffuse down their grid-mean gradients with `ρ K_h`.
 
-Methods: generic no-op, and `Union{EDOnlyEDMFX, PrognosticEDMFX}` gated on
-`p.atmos.edmfx_model.sgs_diffusive_flux`. Mutates `Yₜ.c`; returns `nothing`.
+Methods: generic no-op, and `Union{EDOnlyEDMFX, PrognosticEDMFX}`. The diffusive fluxes of
+the second method are gated on `p.atmos.edmfx_model.sgs_diffusive_flux`. Its TKE sources are
+gated on `use_prognostic_tke`. With `PrognosticEDMFX`, the scalar fluxes take one column
+loop. The momentum flux, the TKE flux, and the TKE sources share another column loop.
+Mutates `Yₜ.c` and returns `nothing`.
+
+# TKE sources
+
+The sources of the isotropic (intra-subdomain) TKE are shear and buoyancy production for
+every EDMF model. For `PrognosticEDMFX`, these are followed by two sources of every updraft:
+the pressure-drag return-to-isotropy source (when `edmfx_nh_pressure` is on) and the
+detrainment shear-mixing source.
+
+Both production terms are formed at the faces from the same factors as the diffusive fluxes
+they parameterize (`set_face_diffusivities!`). They are then interpolated to the centers. So
+each is the interpolated energy content of its flux:
+
+  - Buoyancy production/destruction `−ρ interp(ᶠK_h ᶠbuoygrad)`, with the
+    face buoyancy gradient of the scalar fluxes.
+  - Shear production `+2 ρ interp(ᶠK_u ‖𝔈‖²)`, with the face strain rate `𝔈` of the momentum
+    flux `−2 ρ K_u 𝔈` (`compute_strain_rate_face_vertical` of the grid-mean `ᶜu`). That flux
+    acts on the horizontal wind only, so `‖𝔈‖² = |∂_z uₕ|² / 2` (`vertical_shear_norm_sqr`).
+    At a face, `2 K_u ‖𝔈‖² Δz` is the resolved kinetic energy that the flux removes between
+    the two adjacent centers. Summed over a column, the production equals the kinetic energy
+    loss, up to the interpolation of `ρ` between centers and faces. The center norm
+    `ᶜstrain_rate_norm`, which enters `Ri` and the mixing lengths, has a wider stencil.
+
+Only the diffusive (intra-subdomain) piece of the Favre-averaged buoyancy flux enters this
+budget. The coherent (mass-flux) piece is `Σ_m ρa^m (w^m - w) b^m`. Together with the work
+of the updraft–environment force pair of `set_updraft_reference_density_excess!` (where that
+is active), it powers the inter-subdomain (coherent) kinetic energy. It does so through the
+buoyancy term of the subdomain momentum equations, which the prognostic velocities already
+carry. Adding it here would double-count buoyancy production and spuriously inflate K near
+cloud tops with active drafts. See the "PROPHET: Closures" page
+(`docs/src/prophet_closures.md`) for the TKE budget.
 """
 edmfx_sgs_diffusive_flux_tendency!(Yₜ, Y, p, t, turbconv_model) = nothing
 
@@ -461,7 +558,7 @@ function edmfx_sgs_diffusive_flux_tendency!(
 
     if p.atmos.edmfx_model.sgs_diffusive_flux
 
-        (; ᶠK_h, ᶠK_u) = p.precomputed
+        (; ᶠK_h) = p.precomputed
         if turbconv_model isa PrognosticEDMFX
             # The vertical diffusive fluxes of energy, total water, and the
             # `edmfx_diffused_scalars`: the environment fluxes, then those of
@@ -537,7 +634,7 @@ function edmfx_sgs_diffusive_flux_tendency!(
                             add_cloud_species_diffusionᵥ!(
                                 ᶜρχₜ, ᶠw⁰, ᶠF_qt⁰, ᶠF_sl⁰, ᶜT⁰, ᶜq_water⁰, ᶜsgs_moments,
                                 ᶜχ⁰, phase, nothing, blend_params, ᶜl_mix, ᶜp,
-                                (@inline @. lazy(specific(Yc.ρtke, Yc.ρ))),
+                                (@. lazy(specific(Yc.ρtke, Yc.ρ))),
                             )
                         else
                             @. ᶜρχₜ -= ᶜdiffdivᵥ(-(ᶠw⁰ * ᶠgradᵥ(ᶜχ⁰)))
@@ -559,15 +656,15 @@ function edmfx_sgs_diffusive_flux_tendency!(
                     ᶜTʲ = register_copy(ᶜTʲs.:($j))
                     ᶠwʲ = ᶠupdraft_diffusion_weight!(nothing, ᶜsgsʲ.ρa, ᶠK_h, f_j)
                     ᶜinv_ρaʲ = @. 1 / max(ᶜsgsʲ.ρa, ϵ_FT)
-                    ᶜstateʲ = @inline @. lazy(draft_state(ᶜsgsʲ, ᶜΦ, ᶜp_gm))
+                    ᶜstateʲ = @. lazy(draft_state(ᶜsgsʲ, ᶜΦ, ᶜp_gm))
                     ᶜq_waterʲ =
                         !(microphysics_model isa DryModel) ?
                         unrolled_map(
                             register_copy,
                             updraft_diffusing_water(
                                 ᶜsgsʲ,
-                                (@inline @. lazy(thermo_q_liq(ᶜstateʲ))),
-                                (@inline @. lazy(thermo_q_ice(ᶜstateʲ))),
+                                (@. lazy(thermo_q_liq(ᶜstateʲ))),
+                                (@. lazy(thermo_q_ice(ᶜstateʲ))),
                                 nonequil_val,
                             ),
                         ) : nothing
@@ -606,35 +703,133 @@ function edmfx_sgs_diffusive_flux_tendency!(
                 p.scratch.ᶜtemp_scalar,
             )
         end
+    end
 
-        # TKE and momentum, in one fused column loop
-        zero_FT = zero(FT)
-        tke_fields =
-            use_prognostic_tke(turbconv_model) ?
-            (p.precomputed.ᶜl_mix, p.precomputed.ρtke_flux) : ()
-        DataLayouts.foreach_column(
-            Yₜ.c, Y.c, ᶠK_u, ᶜu, tke_fields,
-        ) do Yₜc, Yc, ᶠK_u, ᶜu, tke_fields
+    # Momentum and TKE diffusion and the TKE sources, in one fused column loop
+    # that accumulates the TKE tendency in a loop temporary
+    diffusion = p.atmos.edmfx_model.sgs_diffusive_flux
+    prognostic_tke = use_prognostic_tke(turbconv_model)
+    (diffusion || prognostic_tke) || return nothing
+    (; ᶠK_u) = p.precomputed
+    zero_FT = zero(FT)
+    # The draft states and geometry of the pressure-drag and detrainment sources
+    (draft_fields, draft_consts) =
+        prognostic_tke && turbconv_model isa PrognosticEDMFX &&
+        n_mass_flux_subdomains(turbconv_model) > 0 ?
+        (
+            (
+                p.precomputed.ᶜρʲs, p.precomputed.ᶜρ_diffʲs, Y.f.sgsʲs,
+                ᶜenv_velocity(Y, p), p.core.ᶠgradᵥ_ᶜΦ,
+                Fields.coordinate_field(Y.c).z,
+                Fields.level(Fields.coordinate_field(Y.f).z, Fields.half),
+                Fields.local_geometry_field(Y.c), Fields.local_geometry_field(Y.f),
+            ),
+            (;
+                updraft_closure_consts(params)...,
+                entr_detr_buoy_inv_tau_max = CAP.entr_detr_buoy_inv_tau_max(
+                    turbconv_params,
+                ),
+                half_FT = FT(0.5),
+                ᶠbottom_bias_zero_bot = Operators.BottomBiasedC2F(
+                    bottom = Operators.SetValue(FT(0)),
+                ),
+                nh_pressure = p.atmos.edmfx_model.nh_pressure,
+                detr_model = p.atmos.edmfx_model.detr_model,
+            ),
+        ) : ((), ())
+    (tke_fields, source_fields) =
+        prognostic_tke ?
+        (
+            (p.precomputed.ᶜl_mix, p.precomputed.ρtke_flux),
+            (p.precomputed.ᶠbuoygrad, p.precomputed.ᶠK_h, draft_fields),
+        ) : ((), ((), (), ()))
+    DataLayouts.foreach_column(
+        Yₜ.c, Y.c, ᶠK_u, ᶜu, tke_fields, source_fields,
+        ; maxregs = Val(48),
+    ) do Yₜc, Yc, ᶠK_u, ᶜu, tke_fields, (ᶠbuoygrad, ᶠK_h, draft_fields)
+        ᶜρtkeₜ = isempty(tke_fields) ? nothing : register_copy(Yₜc.ρtke)
+        ᶠstrain_rate = Base.materialize(compute_strain_rate_face_vertical(ᶜu))
+        if diffusion
             ᶠρaK_u = @. ᶠinterp(Yc.ρ) * ᶠK_u
             if !isempty(tke_fields)
                 (ᶜl_mix, ρtke_flux) = tke_fields
-                ᶜtke = @inline @. lazy(specific(Yc.ρtke, Yc.ρ))
+                ᶜtke = @. lazy(specific(Yc.ρtke, Yc.ρ))
                 ᶜdivᵥ_ρtke = Operators.DivergenceF2C(
                     top = Operators.SetValue(C3(zero_FT)),
                     bottom = Operators.SetValue(ρtke_flux),
                 )
-                @. Yₜc.ρtke -=
+                @. ᶜρtkeₜ -=
                     ᶜdivᵥ_ρtke(-(ᶠρaK_u * ᶠgradᵥ(ᶜtke))) + ifelse(
                         ᶜtke >= zero_FT,
                         tke_dissipation(turbconv_params, Yc.ρtke, ᶜtke, ᶜl_mix),
                         Yc.ρtke / dt,
                     )
             end
-            ᶠstrain_rate = compute_strain_rate_face_vertical(ᶜu)
             @. Yₜc.uₕ -= C12(ᶜdivᵥ(-(2 * ᶠρaK_u * ᶠstrain_rate)) / Yc.ρ)
         end
+        isempty(tke_fields) && return
+        # Shear and buoyancy production, then the pressure-drag source and the
+        # detrainment shear-mixing source of every updraft
+        ᶠshear_production = @. 2 * ᶠK_u * vertical_shear_norm_sqr(ᶠstrain_rate)
+        @. ᶜρtkeₜ += Yc.ρ * ᶜinterp(ᶠshear_production)
+        @. ᶜρtkeₜ -= Yc.ρ * ᶜinterp(ᶠK_h * ᶠbuoygrad)
+        if !isempty(draft_fields)
+            (ᶜρʲs, ᶜρ_diffʲs, ᶠsgsʲs, ᶜu⁰, ᶠgradᵥ_ᶜΦ, ᶜz, z_sfc, ᶜlg, ᶠlg) =
+                draft_fields
+            (;
+                α_d, a_min, a_max, c_R, R_max, scale_height, entr_detr_buoy_inv_tau_max,
+                half_FT, ᶠbottom_bias_zero_bot, nh_pressure, detr_model,
+            ) = draft_consts
+            draft_indices = StaticOneTo(n_mass_flux_subdomains(turbconv_model))
+            ᶜa⁰_col = @. a⁰(Yc.sgsʲs, ᶜρʲs, turbconv_model)
+            nh_pressure && for j in draft_indices
+                ᶜρa_dragʲ = Yc.sgsʲs.:($j).ρa
+                ᶜa_dragʲ = @. draft_area(ᶜρa_dragʲ, ᶜρʲs.:($$j))
+                ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, ᶠsgsʲs.:($j).u₃)
+                ᶜΔw_dragʲ = @. get_physical_w(ᶜuʲ - ᶜu⁰, ᶜlg)
+                ᶜdrag_coeff = @. lazy(
+                    pressure_drag_coefficient(
+                        α_d, scale_height, ᶜa_dragʲ, ᶜa⁰_col, a_min, a_max,
+                        ᶜz, z_sfc, c_R, R_max,
+                    ),
+                )
+                @. ᶜρtkeₜ += ᶜρa_dragʲ * ᶜa⁰_col * ᶜdrag_coeff * abs(ᶜΔw_dragʲ)^3
+            end
+            for j in draft_indices
+                ᶜρaʲ = Yc.sgsʲs.:($j).ρa
+                ᶜρʲ = ᶜρʲs.:($j)
+                ᶜaʲ = @. draft_area(ᶜρaʲ, ᶜρʲ)
+                ᶠu³ʲ = register_copy(compute_ᶠu³(Yc.uₕ, Yc.ρ, ᶠsgsʲs.:($j).u₃))
+                ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, ᶠsgsʲs.:($j).u₃)
+                ᶜΔw = @. get_physical_w(ᶜuʲ - ᶜu⁰, ᶜlg)
+                ᶜbuoy_inv_time_scale = @. lazy(
+                    ᶜinterp(
+                        detr_buoy_inv_time_scale(
+                            get_physical_w(ᶠu³ʲ, ᶠlg),
+                            vertical_buoyancy_acceleration(
+                                ᶠinterp(ᶜρ_diffʲs.:($$j)),
+                                ᶠgradᵥ_ᶜΦ,
+                                ᶠlg,
+                            ),
+                            entr_detr_buoy_inv_tau_max,
+                        ),
+                    ),
+                )
+                ᶜdetr = @. lazy(
+                    compute_detrainment(
+                        turbconv_params,
+                        ᶜaʲ,
+                        ᶜρaʲ,
+                        ᶜbuoy_inv_time_scale,
+                        ᶜdivᵥ(ᶠbottom_bias_zero_bot(ᶜρaʲ) * ᶠu³ʲ),
+                        detr_model,
+                    ),
+                )
+                @. ᶜρtkeₜ += half_FT * ᶜdetr * ᶜρaʲ * ᶜΔw^2
+            end
+        end
+        @. Yₜc.ρtke = ᶜρtkeₜ
     end
-
     return nothing
 end
 
@@ -701,7 +896,7 @@ so the environment receives no residual.
     a_ε = horizontal_draft_area_floor(eltype(ᶜK_h_h))
     return materialize_into!(
         ᶜwʲ,
-        (@inline @. lazy(
+        (@. lazy(
             ᶜρ * f_j * ᶜK_h_h /
             sqrt(sqrt(element_meanₕ(1 / max(ᶜρaʲ / ᶜρ, a_ε)^4))),
         )),
@@ -904,13 +1099,13 @@ function edmfx_sgs_horizontal_diffusive_flux_tendency!(
                     )
                 ᶜinv_ρaʲ = @. 1 / max(ᶜsgsʲ.ρa, a_ε * Yc.ρ)
                 ᶜTʲ = register_copy(ᶜTʲs.:($j))
-                ᶜstateʲ = @inline @. lazy(draft_state(ᶜsgsʲ, ᶜΦ, ᶜp_gm))
+                ᶜstateʲ = @. lazy(draft_state(ᶜsgsʲ, ᶜΦ, ᶜp_gm))
                 ᶜq_waterʲ =
                     !(microphysics_model isa DryModel) ?
                     updraft_diffusing_water(
                         ᶜsgsʲ,
-                        (@inline @. lazy(thermo_q_liq(ᶜstateʲ))),
-                        (@inline @. lazy(thermo_q_ice(ᶜstateʲ))),
+                        (@. lazy(thermo_q_liq(ᶜstateʲ))),
+                        (@. lazy(thermo_q_ice(ᶜstateʲ))),
                         nonequil_val,
                     ) :
                     nothing
@@ -986,7 +1181,7 @@ end
 @inline vertical_difference(∇ᵥu) = UVW(parent(∇ᵥu)...)
 @inline function vertical_strain_rate(Δu)
     axis_uvw = (Geometry.UVWAxis(),)
-    return @inline @. lazy(
+    return @. lazy(
         symmetric_part(Geometry.project(axis_uvw, vertical_gradient(Δu))),
     )
 end

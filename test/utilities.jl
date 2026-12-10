@@ -463,10 +463,10 @@ end
 @testset "face shear production equals the momentum flux work" begin
     # The TKE shear production `ρ ᶜinterp(2 ᶠK_u ‖𝔈‖²)` is the kinetic energy
     # the vertical momentum flux `-2 ρ K_u 𝔈` removes from the horizontal wind
-    # (`edmfx_tke_sources!`). With uniform `ρ` and `Δz`, the column sums of the
-    # production and of `-uₕ · ∂ₜuₕ` agree to roundoff by summation by parts,
-    # for any face viscosity profile; the zero-gradient boundary faces carry no
-    # flux and no production.
+    # (`edmfx_sgs_diffusive_flux_tendency!`). With uniform `ρ` and `Δz`, the
+    # column sums of the production and of `-uₕ · ∂ₜuₕ` agree to roundoff by
+    # summation by parts, for any face viscosity profile; the zero-gradient
+    # boundary faces carry no flux and no production.
     (; cent_space, face_space) = get_cartesian_spaces(; FT = Float64)
     ccoords, fcoords = get_coords(cent_space, face_space)
     FT = eltype(ccoords.x)

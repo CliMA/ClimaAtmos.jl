@@ -378,13 +378,9 @@ end
     # which add damping.
     ᶠu³ʲ = CA.compute_ᶠu³(Y.c.uₕ, Y.c.ρ, Y.f.sgsʲs.:(1).u₃)
     @. p.precomputed.ᶠwʲ_maxs.:(1) = max(CA.w_component(CA.WVec(ᶠu³ʲ, ᶠlg)), 0)
-    CA.update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
-    CA.update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
     flag = cache.derivative_flags.diffusion_flag
-    CA.update_sgs_diffusion_and_entr_detr_jacobian!(matrix, Y, p, dtγ, flag)
-    CA.update_sgs_boundary_condition_jacobian!(matrix, Y, p, dtγ)
-    CA.update_sgs_massflux_jacobian!(matrix, Y, p, dtγ)
-    CA.update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
+    CA.update_sgs_advection_jacobian!(matrix, Y, p, dtγ, flag)
+    CA.update_sgs_u₃_and_ρa_jacobian!(matrix, Y, p, dtγ)
     for (χ, ∂χ) in zip(
         (mse, q_tot),
         (
@@ -693,7 +689,7 @@ end
     alg = CA.ManualSparseJacobian(; approximate_solve_iters = 1)
     matrix = CA.jacobian_cache(alg, Y, p.atmos).matrix.matrix
     @. ᶠu₃ʲ = -(ᶠu₃ʲ)
-    CA.update_sgs_advection_jacobian!(matrix, Y, p, dtγ)
+    CA.update_sgs_advection_jacobian!(matrix, Y, p, dtγ, CA.IgnoreDerivative())
     for χ in (@name(c.sgsʲs.:(1).mse), @name(c.sgsʲs.:(1).q_tot))
         @test all(iszero, dense_block(matrix[χ, @name(f.sgsʲs.:(1).u₃)]))
     end

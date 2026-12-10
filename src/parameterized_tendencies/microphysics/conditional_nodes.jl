@@ -150,11 +150,11 @@ end
 """
     ConditionalNode{FT}
 
-One node of the conditional-moment rule: its temperature `T` [K], the centred
-saturation excess `S′` [kg/kg] the evaluator recovers at it, the probability
-weight `w`, and the shaft flag (`1` inside the precipitation shaft, `0`
-outside). The total water the evaluator receives is set per temperature point
-by `_point_value`, which is also where the node's `S′` is recovered from.
+One node of the conditional-moment rule: its temperature `T` [K], the centred saturation
+excess `S′` [kg/kg] the evaluator recovers at it, the probability weight `w`, and the shaft
+flag (`1` inside the precipitation shaft, `0` outside). The total water the evaluator
+receives is set per temperature point by `_point_state`. The evaluator recovers the node's
+`S′` from it.
 """
 struct ConditionalNode{FT}
     T::FT
@@ -378,23 +378,32 @@ whole probability at `t = 0` and the second has zero weight.
 end
 
 """
-    _point_value(f, n, t, spread)
+    _point_state(n, t, spread)
 
-`f(T, q, shaft, q_sat)` at the temperature point of the node `n` offset by `t`
-[-], in units of the spread `σ⊥` at fixed saturation excess
-(`_temperature_points`): the point's temperature is `n.T + t σ⊥` floored at
-`spread.T_min` [K], and its total water is set from the `TemperatureSpread`
-`spread` so that the evaluator recovers the node's `S′`, clamped to
-`[0, spread.q_max]` [kg/kg]. The saturation specific humidity the point's total
-water was built from is passed to `f`, which needs the same value to recover
-`S′`. The value is wrapped for accumulation (`add_auto_broadcasters`), so `f`
-may return a scalar or a `NamedTuple` of scalars.
+`(T, q, q_sat)` at the temperature point of the node `n` offset by `t` [-], in units of the
+spread `σ⊥` at fixed saturation excess (`_temperature_points`). The temperature is
+`n.T + t σ⊥`, floored at `spread.T_min` [K]. The total water is
+`q_sat + spread.mu_S + n.S′`, clamped to `[0, spread.q_max]` [kg/kg]. The evaluator recovers
+the node's `S′` from it with the same `q_sat`.
 """
-@inline function _point_value(f, n, t, spread)
+@inline function _point_state(n, t, spread)
     FT = typeof(n.w)
     T_pt = max(spread.T_min, n.T + t * spread.σ⊥)
     q_sat_pt = TD.q_vap_saturation(spread.thp, T_pt, spread.ρ)
     q_pt = clamp(q_sat_pt + spread.mu_S + n.S′, zero(FT), spread.q_max)
+    return (T_pt, q_pt, q_sat_pt)
+end
+
+"""
+    _point_value(f, n, t, spread)
+
+`f(T, q, shaft, q_sat)` at the temperature point of the node `n` offset by `t`
+(`_point_state`). The value is wrapped for accumulation
+(`add_auto_broadcasters`), so `f` may return a scalar or a `NamedTuple` of
+scalars.
+"""
+@inline function _point_value(f, n, t, spread)
+    (T_pt, q_pt, q_sat_pt) = _point_state(n, t, spread)
     return add_auto_broadcasters(f(T_pt, q_pt, n.shaft, q_sat_pt))
 end
 
