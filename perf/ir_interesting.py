@@ -8,7 +8,10 @@ subroutine whose register the kernel reads, or writes with an instruction other 
 before the LDL completes. Each module that keeps the hazard is logged, and the smallest one is kept.
 
 ir_interesting.py --explain <config.json> <module.bc> <dir>: compiles the module under every cap of
-the window, keeps the PTX, cubins, SASS and hazard reports in <dir>, and prints a table."""
+the window, keeps the PTX, cubins, SASS and hazard reports in <dir>, and prints a table.
+
+ir_interesting.py --cubin <nvdisasm> <file.cubin> <kernel substring>: checks a cubin, keeps its SASS
+and hazard report next to it, and prints the hazards."""
 import ctypes, fcntl, json, os, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -140,6 +143,19 @@ def compile_cap(cfg, work, ptx, cap, keep=None):
     return regs, slow_path_hazards(report, owner), local
 
 
+def check_cubin(nvdisasm, cubin, kernel):
+    base = cubin[: -len(".cubin")]
+    sass = subprocess.run([nvdisasm, "-c", "-g", cubin], capture_output=True, text=True, timeout=900).stdout
+    with open(base + ".sass", "w") as f:
+        f.write(sass)
+    report = subprocess.run([sys.executable, os.path.join(HERE, "sm60_hazards.py"), cubin, base + ".sass", kernel],
+                            capture_output=True, text=True, timeout=900).stdout
+    with open(base + ".hazards.txt", "w") as f:
+        f.write(report)
+    owner = owners(sass)
+    return slow_path_hazards(report, owner), slow_path_locals(sass, owner)
+
+
 def window(cfg, regs):
     caps = range(max(cfg["min_cap"], regs - cfg["window"]), regs)
     return sorted(caps, key=lambda c: (abs(c - (regs - 10)), c))
@@ -218,5 +234,11 @@ def explain(cfg, path, keep):
 if __name__ == "__main__":
     if sys.argv[1] == "--explain":
         explain(json.load(open(sys.argv[2])), sys.argv[3], sys.argv[4])
+    elif sys.argv[1] == "--cubin":
+        if not os.path.exists(sys.argv[3]):
+            print("no cubin")
+            sys.exit(0)
+        found, local = check_cubin(sys.argv[2], sys.argv[3], sys.argv[4])
+        print(f"{len(found)} slow-path hazards, {local} slow-path local accesses" + (f"; first: {found[0]}" if found else ""))
     else:
         sys.exit(test(json.load(open(sys.argv[1])), sys.argv[2]))
