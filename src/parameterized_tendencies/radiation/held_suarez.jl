@@ -167,11 +167,10 @@ height_factor(z_surface::FT, p::FT, T_sfc::FT, s::HeldSuarezForcingParams) where
     height_factor(compute_σ(z_surface, p, T_sfc, s), s.σ_b)
 
 """
-    held_suarez_forcing_tendency_ρe_tot(ᶜρ, ᶜuₕ, ᶜp, params, T_sfc, microphysics_model,
-                                        forcing)
+    held_suarez_forcing_tendency_ρe_tot(ᶜρ, ᶜuₕ, ᶜp, params, T_sfc, microphysics_model)
 
 Return a lazy broadcast of the Held-Suarez thermal relaxation tendency for `ρe_tot`,
-`-ρ cp_d k_T (T - T_equil)` [J/m³/s], or a `NullBroadcasted` when `forcing isa Nothing`.
+`-ρ cp_d k_T (T - T_equil)` [J/m³/s].
 
 The relaxation rate `k_T` and the equilibrium temperature `T_equil` are given by
 `compute_ΔρT`; the equator-to-pole contrast and equatorial temperature depend on whether
@@ -193,9 +192,7 @@ function held_suarez_forcing_tendency_ρe_tot(
     params,
     T_sfc,
     microphysics_model,
-    forcing,
 )
-    forcing isa Nothing && return NullBroadcasted()
     ᶜspace = axes(ᶜρ)
     (; ᶠz) = z_coordinate_fields(ᶜspace)
     lat = Fields.coordinate_field(ᶜspace).lat
@@ -237,11 +234,10 @@ function held_suarez_forcing_tendency_ρe_tot(
 end
 
 """
-    held_suarez_forcing_tendency_uₕ(ᶜuₕ, ᶜp, params, T_sfc, microphysics_model, forcing)
+    held_suarez_forcing_tendency_uₕ(ᶜuₕ, ᶜp, params, T_sfc, microphysics_model)
 
 Return a lazy broadcast of the Held-Suarez boundary-layer drag on the horizontal velocity,
-`-k_f max(0, (σ - σ_b) / (1 - σ_b)) uₕ` [m/s²], or a `NullBroadcasted` when
-`forcing isa Nothing`.
+`-k_f max(0, (σ - σ_b) / (1 - σ_b)) uₕ` [m/s²].
 
 The Rayleigh drag coefficient is `k_f = 1/day`, and the drag is confined to the boundary
 layer by the `height_factor` weight. Like the thermal relaxation, it is applied at every
@@ -255,9 +251,7 @@ function held_suarez_forcing_tendency_uₕ(
     params,
     T_sfc,
     microphysics_model,
-    forcing,
 )
-    forcing isa Nothing && return NullBroadcasted()
     ᶜspace = axes(ᶜp)
     (; ᶠz) = z_coordinate_fields(axes(ᶜp))
     # TODO: Don't need to enforce FT here, it should be done at param creation.

@@ -32,7 +32,6 @@ module ClimaAtmos
 using NVTX
 import Adapt
 import LinearAlgebra
-import NullBroadcasts: NullBroadcasted
 import LazyBroadcast
 import LazyBroadcast: lazy
 import Thermodynamics as TD

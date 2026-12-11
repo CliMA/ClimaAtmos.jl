@@ -19,15 +19,13 @@ which represent the large-scale forcing of a single-column configuration.
 
   - `ᶜuₕ`: Cell-center horizontal velocity [m/s].
   - `scm_coriolis`: An object with fields `prof_ug`, `prof_vg`, and
-    `coriolis_param`, or `nothing` for no Coriolis forcing.
+    `coriolis_param`.
 
 # Returns
 
-A lazy broadcast with the Coriolis tendency of `ᶜuₕ` [m/s²], or a
-`NullBroadcasted()` when `scm_coriolis` is `nothing`. The caller
+A lazy broadcast with the Coriolis tendency of `ᶜuₕ` [m/s²]. The caller
 (`additional_tendency!`) adds it to `Yₜ.c.uₕ`.
 """
-scm_coriolis_tendency_uₕ(ᶜuₕ, ::Nothing) = NullBroadcasted()
 function scm_coriolis_tendency_uₕ(ᶜuₕ, scm_coriolis)
     (; prof_ug, prof_vg) = scm_coriolis
     (; coriolis_param) = scm_coriolis
