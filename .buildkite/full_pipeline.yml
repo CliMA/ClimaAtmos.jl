@@ -17,8 +17,9 @@ env:
   PERF_CONFIG_PATH: "config/perf_configs"
   MPI_CONFIG_PATH: "config/mpi_configs"
 
-# NOTE: this pipeline is uploaded by .buildkite/decide_pipeline.sh, which only
-# runs on non-`main` builds.
+# NOTE: this pipeline is uploaded by .buildkite/decide_pipeline.sh, which runs
+# on non-`main` builds and on `main` builds with UPSTREAM_PACKAGES or
+# FORCE_FULL_CI set.
 steps:
   - label: "Initialize"
     retry: &retry_policy
@@ -28,6 +29,11 @@ steps:
     key: "init_cpu_env"
     command:
       - echo $$JULIA_DEPOT_PATH
+      # Unshallow commit history (no historical blobs) so `git merge-base` and
+      # `--is-ancestor` work when resolving `reproducibility-references` baselines.
+      - 'if [ "$$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then git fetch -q --unshallow --filter=blob:none origin 2>/dev/null || git fetch -q --unshallow origin || true; fi'
+      - git fetch -q --filter=blob:none origin main:refs/remotes/origin/main 2>/dev/null || git fetch -q origin main:refs/remotes/origin/main || true
+      - git fetch -q origin reproducibility-references:refs/remotes/origin/reproducibility-references 2>/dev/null || true
       - echo "--- Instantiate .buildkite"
       - julia --project=.buildkite -e 'using Pkg; Pkg.instantiate(;verbose=true); Pkg.precompile(;strict=true); Pkg.status()'
       # Downstream test hook: upstream packages (e.g. ClimaCore) trigger this
@@ -1480,8 +1486,8 @@ steps:
   - wait
 
   - label: ":robot_face: Stage reproducibility results"
-    # Downstream (UPSTREAM_PACKAGES) builds test an upstream branch, not a
-    # ClimaAtmos PR: never stage their results for publishing.
-    if: 'build.env("UPSTREAM_PACKAGES") == null'
+    # Never stage from `main` (e.g. FORCE_FULL_CI=1 recovery builds) or
+    # downstream (UPSTREAM_PACKAGES) builds.
+    if: 'build.branch != "main" && build.env("UPSTREAM_PACKAGES") == null'
     retry: *retry_policy
     command: "julia --color=yes --project=.buildkite reproducibility_tests/stage_output.jl"

@@ -1,0 +1,36 @@
+name: Publish reference statistics
+# Publishes `<job_id>.toml` reference statistics from the merged PR's passing
+# Buildkite build onto the `reproducibility-references` branch.
+# Requires `BUILDKITE_API_TOKEN` (`read_builds`, `read_artifacts`).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: "Buildkite build number to publish (optional; auto-resolved if omitted)"
+        required: false
+        type: string
+
+concurrency:
+  group: publish-references
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILDKITE_API_TOKEN: ${{ secrets.BUILDKITE_API_TOKEN }}
+      INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve Buildkite build and publish to reproducibility-references
+        run: reproducibility_tests/publish_references.sh
