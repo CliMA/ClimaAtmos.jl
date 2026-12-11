@@ -186,7 +186,7 @@ surface is affected.
 
 # Arguments
 
-  - `flow`: The prescribed flow model (`PrescribedFlow`), or `nothing` for no effect.
+  - `flow`: The prescribed flow model (`PrescribedFlow`).
   - `thermo_params`: Thermodynamic parameters, needed to compute surface air density.
   - `t`: Current simulation time.
   - `ᶠu³`: Face contravariant vertical velocity field (used only for its space and
@@ -194,10 +194,8 @@ surface is affected.
 
 # Returns
 
-A lazy broadcast with the surface vertical-transport tendency of `ρq_tot`, or a
-`NullBroadcasted()` when `flow` is `nothing`.
+A lazy broadcast with the surface vertical-transport tendency of `ρq_tot`.
 """
-ᶜρq_tot_vertical_transport_bc(::Nothing, _, _, _) = NullBroadcasted()
 @inline function ᶜρq_tot_vertical_transport_bc(flow::PrescribedFlow, thermo_params, t, ᶠu³)
     ρu₃qₜ_sfc_bc = get_ρu₃qₜ_surface(flow, thermo_params, t)
     ᶜadvdivᵥ = Operators.DivergenceF2C(; bottom = Operators.SetValue(ρu₃qₜ_sfc_bc))
@@ -259,10 +257,10 @@ NVTX.@annotate function explicit_vertical_advection_tendency!(Yₜ, Y, p, t)
         end
     end
 
-    if !(p.atmos.microphysics_model isa DryModel)
+    if !(p.atmos.microphysics_model isa DryModel) && !isnothing(prescribed_flow)
         vtt_bc =
             ᶜρq_tot_vertical_transport_bc(prescribed_flow, thermo_params, t, ᶠu³)
-        vtt_bc isa NullBroadcasted || @. Yₜ.c.ρq_tot += vtt_bc
+        @. Yₜ.c.ρq_tot += vtt_bc
     end
 
     # Vertical advection of passive non-water tracers with the grid-mean flow.

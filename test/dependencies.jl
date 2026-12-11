@@ -63,7 +63,6 @@ known_dependencies = Set([
     "LinearAlgebra",
     "Logging",
     # NCDatasets is used to read Earth topography, GCM driven initial conditions, orographic gravity wave data
-    "NullBroadcasts", # works with LazyBroadcast
     "NCDatasets",
     "NVTX",
     "RRTMGP",
