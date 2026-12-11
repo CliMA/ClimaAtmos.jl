@@ -624,6 +624,108 @@ steps:
       #    slurm_mem: 16GB
       #  soft_fail: true
 
+  # Numerics suite (numerics/README.md): convergence in dt, stability, conservation
+  # and rest-state tests through public configuration keys only, compared with the
+  # suite results of the last merged commit. One step per experiment (one
+  # compilation each); the list must match the experiments of
+  # numerics/experiments.yml (checked in test/unit_numerics_suite.jl).
+  - group: "Numerics"
+    steps:
+      - label: ":triangular_ruler: Numerics: Unit tests"
+        retry: *retry_policy
+        command: "julia --color=yes --project=.buildkite test/unit_numerics_suite.jl"
+
+      - label: ":triangular_ruler: Numerics: atmosphere at rest"
+        key: "numerics_rest_state"
+        retry: *retry_policy
+        command: "julia --color=yes --project=.buildkite numerics/run_suite.jl --experiment rest_state"
+        artifact_paths:
+          - "numerics_suite/output_active/rest_state/*.png"
+          - "numerics_suite/output_active/rest_state/*.json"
+          - "numerics_suite/output_active/rest_state/*.pdf"
+        agents:
+          slurm_mem: 16GB
+
+      - label: ":triangular_ruler: Numerics: GABLS"
+        key: "numerics_gabls"
+        retry: *retry_policy
+        command: "julia --color=yes --project=.buildkite numerics/run_suite.jl --experiment gabls"
+        artifact_paths:
+          - "numerics_suite/output_active/gabls/*.png"
+          - "numerics_suite/output_active/gabls/*.json"
+          - "numerics_suite/output_active/gabls/*.pdf"
+        agents:
+          slurm_mem: 16GB
+
+      - label: ":triangular_ruler: Numerics: BOMEX"
+        key: "numerics_bomex"
+        retry: *retry_policy
+        command: "julia --color=yes --project=.buildkite numerics/run_suite.jl --experiment bomex"
+        artifact_paths:
+          - "numerics_suite/output_active/bomex/*.png"
+          - "numerics_suite/output_active/bomex/*.json"
+          - "numerics_suite/output_active/bomex/*.pdf"
+        agents:
+          slurm_mem: 16GB
+
+      - label: ":triangular_ruler: Numerics: DYCOMS-RF01"
+        key: "numerics_dycoms_rf01"
+        retry: *retry_policy
+        command: "julia --color=yes --project=.buildkite numerics/run_suite.jl --experiment dycoms_rf01"
+        artifact_paths:
+          - "numerics_suite/output_active/dycoms_rf01/*.png"
+          - "numerics_suite/output_active/dycoms_rf01/*.json"
+          - "numerics_suite/output_active/dycoms_rf01/*.pdf"
+        agents:
+          slurm_mem: 16GB
+
+      - label: ":triangular_ruler: Numerics: RICO"
+        key: "numerics_rico"
+        retry: *retry_policy
+        command: "julia --color=yes --project=.buildkite numerics/run_suite.jl --experiment rico"
+        artifact_paths:
+          - "numerics_suite/output_active/rico/*.png"
+          - "numerics_suite/output_active/rico/*.json"
+          - "numerics_suite/output_active/rico/*.pdf"
+        agents:
+          slurm_mem: 16GB
+
+      - label: ":triangular_ruler: Numerics: TRMM"
+        key: "numerics_trmm"
+        retry: *retry_policy
+        command: "julia --color=yes --project=.buildkite numerics/run_suite.jl --experiment trmm"
+        artifact_paths:
+          - "numerics_suite/output_active/trmm/*.png"
+          - "numerics_suite/output_active/trmm/*.json"
+          - "numerics_suite/output_active/trmm/*.pdf"
+        agents:
+          slurm_mem: 16GB
+
+      - label: ":triangular_ruler: Numerics: Compare with baseline and check gates"
+        key: "numerics_compare"
+        retry: *retry_policy
+        depends_on:
+          - step: "numerics_bomex"
+            allow_failure: true
+          - step: "numerics_dycoms_rf01"
+            allow_failure: true
+          - step: "numerics_gabls"
+            allow_failure: true
+          - step: "numerics_rest_state"
+            allow_failure: true
+          - step: "numerics_rico"
+            allow_failure: true
+          - step: "numerics_trmm"
+            allow_failure: true
+        command: "julia --color=yes --project=.buildkite numerics/compare.jl"
+        # Exit status 2: only `warn` gates failed.
+        soft_fail:
+          - exit_status: 2
+        artifact_paths:
+          - "numerics_suite/output_active/*.pdf"
+          - "numerics_suite/output_active/*.png"
+          - "numerics_suite/output_active/reproducibility_bundle/*.json"
+
   - group: "Non-spherical Examples"
     steps:
       - label: ":package: Non-spherical: Reproducibility test for single column hydrostatic balance, Float64"

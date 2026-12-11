@@ -1,0 +1,550 @@
+"""
+    NumericsMetrics
+
+Pure functions of the numerics suite: experiment definitions, error norms, observed
+convergence orders, oscillation metrics, gates, baseline discovery, and the
+Markdown report. Nothing here runs a simulation, so the unit tests in
+`test/unit_numerics_suite.jl` load this file alone.
+"""
+module NumericsMetrics
+
+import YAML
+import JSON
+import Dates
+import Printf: @sprintf
+import Statistics: mean, std
+
+const SUITE_DIR = @__DIR__
+const EXPERIMENTS_FILE = joinpath(SUITE_DIR, "experiments.yml")
+const METRICS_FILENAME = "numerics_metrics.json"
+const SCHEMA_VERSION = 1
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Experiment definitions
+# ──────────────────────────────────────────────────────────────────────────────
+
+"""
+    parse_seconds(x)
+
+Seconds in `x`, a number or a duration string such as `"90secs"`, `"1.5hours"`, or
+`"Inf"`, with the units accepted by ClimaAtmos configuration files.
+"""
+parse_seconds(x::Real) = Float64(x)
+function parse_seconds(s::AbstractString)
+    s == "Inf" && return Inf
+    m = match(r"^(\d+(?:\.\d+)?)(s|secs|m|mins|h|hours|d|days|weeks)$", s)
+    isnothing(m) && error("Cannot parse the duration `$s`.")
+    factor = Dict(
+        "s" => 1, "secs" => 1, "m" => 60, "mins" => 60, "h" => 3600, "hours" => 3600,
+        "d" => 86400, "days" => 86400, "weeks" => 604800,
+    )[m.captures[2]]
+    return parse(Float64, m.captures[1]) * factor
+end
+
+"""
+    seconds_string(t)
+
+The ClimaAtmos duration string for `t` seconds, e.g. `"7.5secs"` or `"120secs"`.
+"""
+seconds_string(t::Real) = isinteger(t) ? "$(Int(t))secs" : "$(Float64(t))secs"
+
+"""
+    dt_tag(dt)
+
+Short label of a time step used in run names and metric names: `"7.5"`, `"120"`.
+"""
+dt_tag(dt::Real) = isinteger(dt) ? string(Int(dt)) : string(Float64(dt))
+
+"""
+    load_suite(file = EXPERIMENTS_FILE)
+
+The parsed experiment definitions.
+"""
+load_suite(file = EXPERIMENTS_FILE) =
+    YAML.load_file(file; dicttype = Dict{String, Any})
+
+"""
+    experiment_names(suite)
+
+Names of all experiments, sorted.
+"""
+experiment_names(suite) = sort(collect(keys(suite["experiments"])))
+
+"""
+    experiment_spec(suite, name)
+
+The definition of experiment `name`, with its name added.
+"""
+function experiment_spec(suite, name)
+    spec = deepcopy(suite["experiments"][name])
+    spec["name"] = name
+    return spec
+end
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Statistics and error norms
+# ──────────────────────────────────────────────────────────────────────────────
+
+"""
+    window_mean(t, values, window)
+
+Time mean of `values` over the samples with `window[1] < t <= window[2]`. `values` is a
+vector (one value per time) or a matrix with time along the first dimension, in which
+case the result is a profile. Returns `nothing` when no sample lies in the window.
+"""
+function window_mean(t::AbstractVector, values::AbstractArray, window)
+    t0, t1 = window
+    mask = (t .> t0) .& (t .<= t1 * (1 + 1e-12))
+    any(mask) || return nothing
+    return values isa AbstractVector ? mean(values[mask]) :
+           vec(mean(values[mask, :]; dims = 1))
+end
+
+rms(x) = sqrt(mean(abs2, x))
+
+"""
+    top_height(z, profile, threshold)
+
+The highest height of `z` at which `profile` exceeds `threshold`; `NaN` if none does.
+"""
+function top_height(z, profile, threshold)
+    i = findlast(x -> isfinite(x) && x > threshold, profile)
+    return isnothing(i) ? NaN : Float64(z[i])
+end
+
+const TIME_FEATURES = ("time_of_max", "time_top_reaches", "time_exceeds")
+
+"""
+    feature_value(feature, t, z, values)
+
+A feature of a time series (`z === nothing`, `values` over time) or of a time–height
+field (`values[time, level]`) that does not depend on the exact timing of each step,
+so that two simulations that agree up to a small time shift agree on it. `feature`
+gives `kind`, and `threshold` and `height` where needed:
+
+  - `max`, `time_of_max`, `height_of_max`: the largest value, and its time and height;
+  - `top_max`: the highest height at which the field exceeds `threshold`, over all
+    times (e.g. the updraft or cloud top);
+  - `time_top_reaches`: the first time that height reaches `height`;
+  - `time_exceeds`: the first time `|value|` (its largest over levels) exceeds
+    `threshold` (e.g. rain onset).
+
+Returns `(value, series)`: `NaN` when the event never happens, and the time series of
+the top height for `top_max` and `time_top_reaches` (`nothing` otherwise).
+"""
+function feature_value(feature, t, z, values)
+    kind = feature["kind"]
+    threshold = Float64(get(feature, "threshold", 0.0))
+    if kind in ("max", "time_of_max", "height_of_max")
+        a = map(x -> isfinite(x) ? Float64(x) : -Inf, values)
+        all(==(-Inf), a) && return (NaN, nothing)
+        i = argmax(a)
+        kind == "max" && return (a[i], nothing)
+        kind == "time_of_max" && return (Float64(t[first(Tuple(i))]), nothing)
+        isnothing(z) && error("`height_of_max` needs a profile")
+        return (Float64(z[last(Tuple(i))]), nothing)
+    elseif kind in ("top_max", "time_top_reaches")
+        isnothing(z) && error("`$kind` needs a profile")
+        tops = [top_height(z, view(values, k, :), threshold) for k in axes(values, 1)]
+        if kind == "top_max"
+            finite = filter(isfinite, tops)
+            return (isempty(finite) ? NaN : maximum(finite), tops)
+        end
+        k = findfirst(h -> isfinite(h) && h >= feature["height"], tops)
+        return (isnothing(k) ? NaN : Float64(t[k]), tops)
+    elseif kind == "time_exceeds"
+        largest = isnothing(z) ? abs.(values) : vec(maximum(abs, values; dims = 2))
+        k = findfirst(x -> isfinite(x) && x > threshold, largest)
+        return (isnothing(k) ? NaN : Float64(t[k]), nothing)
+    end
+    error("Unknown feature kind `$kind`.")
+end
+
+"""
+    variable_groups(names)
+
+The entries of every variable in a flattened state, from the variable name of every
+entry: a dictionary from name to indices.
+"""
+function variable_groups(names)
+    groups = Dict{String, Vector{Int}}()
+    for (i, n) in enumerate(names)
+        push!(get!(groups, n, Int[]), i)
+    end
+    return groups
+end
+
+"""
+    variable_scales(groups, states...)
+
+Scale of every variable: the largest RMS over its entries in any of `states`.
+"""
+variable_scales(groups, states...) = Dict(
+    name => maximum(y -> rms(view(y, idx)), states) for (name, idx) in groups
+)
+
+"""
+    floor_water_scales(scales; fraction = 1e-4)
+
+`scales` with the scale of every water species (a name with `q_` other than `q_tot`) at
+least `fraction` of the scale of total water of the same kind (`c.ρq_icl` against
+`c.ρq_tot`, `c.sgsʲs.1.q_icl` against `c.sgsʲs.1.q_tot`). A species that is nearly
+absent (ice in a warm case) is then measured against total water, not against its own
+traces, whose relative error is meaningless.
+"""
+function floor_water_scales(scales; fraction = 1e-4)
+    out = copy(scales)
+    for (name, s) in scales
+        occursin(r"q_(?!tot)", name) || continue
+        total = get(scales, replace(name, r"q_[^.]+" => "q_tot"), 0.0)
+        out[name] = max(s, fraction * total)
+    end
+    return out
+end
+
+"""
+    variable_errors(y, reference, groups, scales)
+
+For every variable with a positive scale, the RMS over its entries of `y − reference`
+divided by its scale. `NaN` when either state is missing (a failed run) or not finite.
+"""
+function variable_errors(y, reference, groups, scales)
+    errors = Dict{String, Float64}()
+    for (name, idx) in groups
+        scale = get(scales, name, 0.0)
+        scale > 0 || continue
+        e =
+            isnothing(y) || isnothing(reference) ? NaN :
+            rms(view(y, idx) .- view(reference, idx)) / scale
+        errors[name] = isfinite(e) ? e : NaN
+    end
+    return errors
+end
+
+"""
+    observed_order(dts, errors; noise = NaN, min_points = 3)
+
+Least-squares slope of `log(error)` against `log(dt)`, over the time steps with a finite
+error above twice `noise` (all finite errors if `noise` is `NaN`). Returns
+`(order, npoints)`; `order` is `NaN` with fewer than `min_points` usable points, in
+which case the errors are below the noise and no order can be measured.
+"""
+function observed_order(dts, errors; noise = NaN, min_points = 3)
+    threshold = isfinite(noise) ? 2 * noise : 0.0
+    keep = [isfinite(e) && e > threshold && e > 0 for e in errors]
+    n = count(keep)
+    n < min_points && return (NaN, n)
+    x = log.(Float64.(dts[keep]))
+    y = log.(Float64.(errors[keep]))
+    x̄, ȳ = mean(x), mean(y)
+    return (sum((x .- x̄) .* (y .- ȳ)) / sum(abs2, x .- x̄), n)
+end
+
+"""
+    stable_max_dt(ladder, completed)
+
+The largest ladder time step up to which every ladder run completed (0 if the smallest
+one did not). `completed` maps time steps to `Bool`.
+"""
+function stable_max_dt(ladder, completed)
+    largest = 0.0
+    for dt in sort(collect(ladder))
+        get(completed, dt, false) || break
+        largest = Float64(dt)
+    end
+    return largest
+end
+
+"""
+    rest_state_metrics(w, ta)
+
+Metrics of an atmosphere at rest from instantaneous `(time, z)` samples of vertical
+velocity `w` and temperature `ta`, whose first row is the initial state. The first
+interval holds the adjustment of the initial profile to the discrete balance;
+`adjustment_max_abs_w` and `adjustment_max_abs_dta` measure it, and `max_abs_w` and
+`max_abs_dta` measure the motion and the temperature drift after it.
+"""
+function rest_state_metrics(w, ta)
+    size(w, 1) >= 3 && size(ta, 1) >= 3 ||
+        error("need the initial state and at least two later samples")
+    return Dict{String, Any}(
+        "adjustment_max_abs_w" => maximum(abs, view(w, 2, :)),
+        "adjustment_max_abs_dta" => maximum(abs, view(ta, 2, :) .- view(ta, 1, :)),
+        "max_abs_w" => maximum(abs, view(w, 3:size(w, 1), :)),
+        "max_abs_dta" => maximum(abs, view(ta, 3:size(ta, 1), :) .- view(ta, 2:2, :)),
+    )
+end
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Oscillation metrics
+# ──────────────────────────────────────────────────────────────────────────────
+
+"""
+    lag1_autocorrelation(D; rel_threshold = 1e-6)
+
+Lag-1 autocorrelation in time of every column of `D` (steps × components), the
+increments of the state over successive steps. Components whose increments have a
+standard deviation below `rel_threshold` times the largest one are ignored (`NaN`).
+Values near -1 mean that the increment flips sign every step.
+"""
+function lag1_autocorrelation(D::AbstractMatrix; rel_threshold = 1e-6)
+    nsteps, ncomp = size(D)
+    r = fill(NaN, ncomp)
+    nsteps < 3 && return r
+    s = vec(std(D; dims = 1))
+    smax = maximum(x -> isfinite(x) ? x : 0.0, s; init = 0.0)
+    smax > 0 || return r
+    for j in 1:ncomp
+        (isfinite(s[j]) && s[j] > rel_threshold * smax) || continue
+        d = view(D, :, j) .- mean(view(D, :, j))
+        den = sum(abs2, d)
+        den > 0 || continue
+        r[j] = sum(view(d, 1:(nsteps - 1)) .* view(d, 2:nsteps)) / den
+    end
+    return r
+end
+
+"""
+    oscillation_metrics(r; threshold = -0.5)
+
+`fraction_negative`: fraction of the components with a defined lag-1 autocorrelation
+`r` that lie below `threshold`; `min_autocorr`: the smallest one.
+"""
+function oscillation_metrics(r; threshold = -0.5)
+    valid = filter(isfinite, r)
+    isempty(valid) && return Dict{String, Any}(
+        "fraction_negative" => NaN, "min_autocorr" => NaN, "components" => 0,
+    )
+    return Dict{String, Any}(
+        "fraction_negative" => count(<(threshold), valid) / length(valid),
+        "min_autocorr" => minimum(valid),
+        "components" => length(valid),
+    )
+end
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Results files
+# ──────────────────────────────────────────────────────────────────────────────
+
+"""
+    sanitize(x)
+
+`x` with non-finite floats replaced by `nothing`, so that it can be written as JSON.
+"""
+sanitize(x::AbstractFloat) = isfinite(x) ? x : nothing
+sanitize(x::Complex) = Dict("re" => sanitize(real(x)), "im" => sanitize(imag(x)))
+sanitize(x::AbstractDict) = Dict{String, Any}(string(k) => sanitize(v) for (k, v) in x)
+sanitize(x::AbstractArray) = map(sanitize, vec(collect(x)))
+sanitize(x::Tuple) = map(sanitize, collect(x))
+sanitize(x::Symbol) = string(x)
+sanitize(x) = x
+
+write_json(file, x) = (mkpath(dirname(file)); write(file, JSON.json(sanitize(x))); file)
+read_json(file) = JSON.parsefile(file; dicttype = Dict{String, Any})
+
+"""
+    flat_metrics(results)
+
+The scalar metrics of a results dictionary (one experiment or a merged suite), keyed
+`"<experiment>/<metric>"`.
+"""
+function flat_metrics(results)
+    out = Dict{String, Any}()
+    for (name, exp) in results["experiments"]
+        for (k, v) in get(exp, "metrics", Dict())
+            out["$name/$k"] = v
+        end
+    end
+    return out
+end
+
+"""
+    merge_results(files)
+
+Combine the results files of single experiments into one suite results dictionary.
+"""
+function merge_results(files)
+    merged =
+        Dict{String, Any}("schema" => SCHEMA_VERSION, "experiments" => Dict{String, Any}())
+    for file in files
+        r = read_json(file)
+        for k in ("commit", "branch", "julia", "date")
+            haskey(r, k) && (merged[k] = r[k])
+        end
+        merge!(merged["experiments"], r["experiments"])
+    end
+    return merged
+end
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Gates
+# ──────────────────────────────────────────────────────────────────────────────
+
+"""
+    glob_regex(pattern)
+
+Regex matching a metric name against a glob in which `*` matches any characters.
+"""
+glob_regex(pattern) =
+    Regex(
+        "^" *
+        join(
+            map(s -> replace(s, r"([.+?^${}()|\[\]\\])" => s"\\\1"), split(pattern, "*")),
+            ".*",
+        ) * "\$",
+    )
+
+"""
+    noise_name(metric)
+
+Name of the noise metric that belongs to `metric`: its last component replaced by
+`noise` (`"bomex/c.ρe_tot.err_production"` → `"bomex/c.ρe_tot.noise"`).
+"""
+noise_name(metric) = replace(metric, r"\.[^./]+$" => ".noise")
+
+isnumber(x) = x isa Real && !(x isa Bool) && isfinite(x)
+
+"""
+    evaluate_gates(gates, current, baseline)
+
+Check every gate against the flat metrics `current` (and `baseline`, which may be
+`nothing`). Returns one named tuple per (gate, matching metric) with fields `metric`,
+`check`, `mode`, `status` (`:pass`, `:fail`, or `:na`), `value`, `baseline`, `bound`,
+and `why`. A comparison with the baseline fails when the metric is defined (finite) in
+only one of the two, with bound `nothing`.
+"""
+function evaluate_gates(gates, current, baseline)
+    results = NamedTuple[]
+    for gate in gates
+        re = glob_regex(gate["metric"])
+        check = string(gate["check"])
+        mode = Symbol(get(gate, "mode", "report"))
+        why = get(gate, "why", "")
+        for metric in sort(collect(keys(current)))
+            occursin(re, metric) || continue
+            value = current[metric]
+            base = isnothing(baseline) ? nothing : get(baseline, metric, nothing)
+            status, bound = _check(check, gate, value, base, current, baseline, metric)
+            push!(
+                results,
+                (; metric, check, mode, status, value, baseline = base, bound, why),
+            )
+        end
+    end
+    return results
+end
+
+function _check(check, gate, value, base, current, baseline, metric)
+    if check == "true"
+        value isa Bool || return (:na, nothing)
+        return (value ? :pass : :fail, true)
+    elseif check == "max"
+        isnumber(value) || return (:na, gate["value"])
+        return (value <= gate["value"] ? :pass : :fail, gate["value"])
+    elseif check == "min"
+        isnumber(value) || return (:na, gate["value"])
+        return (value >= gate["value"] ? :pass : :fail, gate["value"])
+    elseif check in ("no_increase", "no_decrease")
+        # Defined in only one of the two (an event that happens in one run only, a
+        # window that fails in one only): a change, with no bound to state.
+        if !isnothing(baseline) && haskey(baseline, metric) &&
+           isnumber(value) != isnumber(base)
+            return (:fail, nothing)
+        end
+        (isnumber(value) && isnumber(base)) || return (:na, nothing)
+        tol = get(gate, "rel_tol", 0.0) * abs(base) + get(gate, "abs_tol", 0.0)
+        k = get(gate, "noise_k", 0.0)
+        if k > 0
+            noises = filter(
+                isnumber,
+                [
+                    get(current, noise_name(metric), nothing),
+                    isnothing(baseline) ? nothing :
+                    get(baseline, noise_name(metric), nothing),
+                ],
+            )
+            isempty(noises) || (tol += k * maximum(noises))
+        end
+        if get(gate, "two_sided", false)
+            return (abs(value - base) <= tol ? :pass : :fail, (base - tol, base + tol))
+        elseif check == "no_increase"
+            return (value <= base + tol ? :pass : :fail, base + tol)
+        else
+            return (value >= base - tol ? :pass : :fail, base - tol)
+        end
+    end
+    error("Unknown gate check `$check`.")
+end
+
+"""
+    exit_code(gate_results)
+
+1 if an `enforce` gate failed, 2 if only `warn` gates failed, 0 otherwise.
+"""
+function exit_code(gate_results)
+    any(r -> r.status == :fail && r.mode == :enforce, gate_results) && return 1
+    any(r -> r.status == :fail && r.mode == :warn, gate_results) && return 2
+    return 0
+end
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Baselines
+# ──────────────────────────────────────────────────────────────────────────────
+
+"""
+    baseline_files(store; relative = joinpath("reproducibility_bundle", "numerics_suite", METRICS_FILENAME))
+
+Numerics results published in a reference store (`store/<commit>/<relative>`), newest
+first by modification time.
+"""
+function baseline_files(
+    store;
+    relative = joinpath("reproducibility_bundle", "numerics_suite", METRICS_FILENAME),
+)
+    isdir(store) || return String[]
+    files = String[]
+    for entry in readdir(store; join = true)
+        f = joinpath(entry, relative)
+        isfile(f) && push!(files, f)
+    end
+    return sort(files; by = mtime, rev = true)
+end
+
+"""
+    baseline_candidates(baseline, current_commit; store)
+
+Baseline results files, newest first, excluding results of the current commit:
+`baseline` (a file, or a directory searched for them) if given, otherwise the results
+published in the reference `store` (`nothing` off Buildkite).
+"""
+function baseline_candidates(baseline, current_commit; store)
+    files = if !isnothing(baseline)
+        isfile(baseline) ? [baseline] :
+        sort(
+            [
+                joinpath(r, f) for (r, _, fs) in walkdir(baseline) for
+                f in fs if f == METRICS_FILENAME
+            ];
+            by = mtime, rev = true)
+    elseif isnothing(store)
+        String[]
+    else
+        baseline_files(store)
+    end
+    return filter(files) do f
+        r = try
+            read_json(f)
+        catch
+            return false
+        end
+        get(r, "commit", "") != current_commit
+    end
+end
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Report
+# ──────────────────────────────────────────────────────────────────────────────
+
+include("report.jl")
+
+end # module
