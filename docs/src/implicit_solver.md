@@ -1,9 +1,10 @@
 # Implicit Solver
 
 This page documents the solve at the heart of the timestepping split introduced
-in [Discretization and Operators](discretization.md): the vertical terms of the
-[governing equations](equations.md) are treated implicitly, and this is how that
-implicit system is solved.
+in [Discretization and Operators](discretization.md): the vertical acoustic–gravity
+wave-core terms of the [governing equations](equations.md) are treated
+implicitly inside ARK (`T_imp`), while vertical scalar transport and column
+physics run sequentially afterward in `step_post_ark_physics!`.
 
 ## The implicit equation
 
@@ -51,30 +52,125 @@ R'(Y[k]) \, \Delta Y[k] = R(Y[k]) ,
 and updates ``Y[k+1] = Y[k] - \Delta Y[k]``. The update follows from the
 linearization ``R(Y - \Delta Y) \approx R(Y) - R'(Y) \Delta Y``, set to zero.
 
-By default, two iterations are taken (`max_newton_iters_ode`), so ``Y[2]`` is
+By default, a single iteration is taken (`max_newton_iters_ode`), so ``Y[1]`` is
 the solution of the implicit step. Iterating to a tolerance instead is available
 through `use_newton_rtol` and `newton_rtol`. The linear system is solved
 directly by default; setting `use_krylov_method` solves it instead with a
 Jacobian-free Krylov method, which forms Jacobian-vector products by finite
 differences and uses the Jacobian below as a left preconditioner.
 
-Two stage hooks surround the Newton solve on each implicit stage:
+The ARK implicit stage solves only the vertical acoustic-gravity wave core
+(`implicit_tendency!`): resolved continuity, central energy transport plus
+pressure work, central water transport, Exner pressure gradient, buoyancy, and
+Rayleigh sponge damping. Unless `grid_mean_upwinding` is `none`,
+`initialize_implicit_stage_problem!` (`initialize_imp!`) records the stage-entry
+`e_tot - Φ` on faces before each implicit solve
+(`record_implicit_stage_entry_energy!`), and `implicit_tendency!` records it on
+stages whose implicit tendency is evaluated explicitly; after the full ARK step
+completes, the `ClimaTimeSteppers.LieTrotterGodunov` split step invokes
+`post_ark_step!` (`step_post_ark_physics!`) over the realized step ``\Delta t``,
+followed by `OperatorSplitFunction`'s end-of-step `dss!`, `constrain_state!`,
+and `finish_post_ark_step!` (`set_end_of_step_precomputed_quantities!`). See
+[Discretization and Operators](discretization.md).
 
-  - Before the solve, `initialize_implicit_stage_problem!` (`initialize_imp!`)
-    opens the stage for the stage-weighted precipitation accumulator and, for
-    prognostic PROPHET (`PrognosticEDMFX`), clamps the draft area and
-    warm-starts the draft velocity with its closed-form column solve; see
-    [PROPHET Discretization and Time Stepping](prophet_numerics.md). Models
-    without the accumulator or `PrognosticEDMFX` register no `initialize_imp!`
-    hook, and the solve starts from
-    the stage state after its pre-implicit DSS.
-  - After the solve, the `cache!` call at the Newton-solved state ``U^*``
-    (`set_precomputed_quantities!`) adds the stage-weighted surface
-    precipitation flux ``F(U^*)`` to the accumulator.
+## Post-ARK Lie-split column physics
 
-Upwinding of ``e_{tot} - \Phi``, ``q_t``, and the sedimenting condensates is
-handled directly in the Newton residual via `add_energy_transport!` and
-`add_vertical_transport!`; see [Discretization and Operators](discretization.md).
+Upwind and flux-limited vertical scalar transport is omitted from the ARK Newton
+residual so that [`ManualSparseJacobian`](@ref ClimaAtmos.ManualSparseJacobian)
+stays central, linear in velocity, and exact under `BlockArrowheadSolve` in a
+single Newton iteration (`max_newton_iters_ode: 1`). Placing upwind fluxes only
+in the residual breaks Jacobian consistency and loses positivity and stability
+at large vertical Courant numbers, while exact per-stage IMEX upwind solves
+still violate unconditional positivity on higher-order tableaus (`ARS222`,
+`ARS343`, `SSP333`) and make the active-scalar `u₃` Schur complement dense. A
+single post-ARK column M-matrix and Zalesak FCT solve guarantees unconditional
+positivity and monotonicity for every vertical Courant number ``C_z > 0``.
+
+Each realized ARK or Rosenbrock step ``\Delta t`` is followed by a Lie-split
+post-step sequence in `post_step_physics.jl`:
+
+ 1. **Vertical scalar transport (`step_vertical_scalar_transport!`).**
+    Reconstructs the step-mean vertical mass flux ``\tilde{F}`` from the
+    step-integrated implicit density tendency ``D`` as the top-down column
+    integral of ``D - \alpha \rho`` with
+    ``\alpha = \sum_k J_k D_k / \sum_k J_k \rho_k``, so that ``\tilde{F}``
+    vanishes at the surface and at the model top and, built from tendencies of
+    DSSed stage states, is continuous across elements. For IMEX ARK methods,
+    ``D = \sum_s b_{\mathrm{imp},s} \, T_{\mathrm{imp},s}^{\rho}``; Rosenbrock
+    solvers (`SSPKnoth`, etc.) are supported under `LieTrotterGodunov` via the
+    exact step-integrated reconstruction
+    ``D_{\mathrm{imp}} = \sum_i b_i f_{\mathrm{imp}}(U_i) + J_W k_b`` on 1D
+    columns and unlimited 2D/3D grids (`ClimaTimeSteppers`'s Rosenbrock solver
+    does not apply horizontal tracer limiters). The step removes the central
+    stage transport of ``e_{tot} - \Phi``, ``q_t``, and condensates, then
+    advances grid-mean scalars over ``\Delta t`` with one implicit donor-cell
+    M-matrix per column (`grid_mean_upwinding`: `first_order`, `third_order`, or
+    `vanleer_limiter` via independent per-species Zalesak FCT on
+    ``e_{tot} - \Phi``, ``\rho q_v = \rho q_t - \sum_c \rho q_c``, and each
+    condensate ``\rho q_c`` with ``\rho q_t = \rho q_v + \sum_c \rho q_c``;
+    `none` keeps the central wave-core transport of energy, total water, and
+    condensates, transports `ρtke`, number, and rime species with FCT, and
+    transports passive tracers with explicit central differences).
+
+    `PrognosticEDMFX` draft states (`sgsʲs`) stay unchanged here and evolve in
+    `step_column_physics!`. Under single-draft `PrognosticEDMFX` with
+    `edmfx_sgs_mass_flux: true` and `grid_mean_upwinding` other than `none`,
+    this step advances only scalars absent from the drafts (`ρtke`, number,
+    rime, and passive tracers without an `sgsʲs` counterpart), resets ``\rho``
+    to ``\rho^0 = \rho^{n+1} + \Delta t \, D^c[\tilde{F}]``, and passes
+    ``\tilde{F}`` to the column two-stream sweep (see
+    [Discretization and Time Stepping](prophet_numerics.md)). The stage
+    tendencies of ``q_t`` and the condensates are subtracted in full; the stage
+    transport of ``e_{tot} - \Phi`` is rebuilt from the stage mass flux and the
+    face energy recorded at stage entry, which matches the stage transport under
+    `max_newton_iters_ode: 1` with `ManualSparseJacobian` evaluated at stage
+    entry (`update_jacobian_every: solve` or `stage`). With more Newton
+    iterations, a step-held Jacobian (`dt`), or automatic differentiation, the
+    stage transports energy at a later iterate and the residual difference stays
+    in the state as central transport of ``e_{tot} - \Phi``.
+ 2. **Precomputed cache refresh (`set_precomputed_quantities!`).** Updates
+    thermodynamics, surface conditions, closures, and face diffusivities of the
+    state step 1 produced, which the column physics holds fixed over its
+    (sub)step.
+ 3. **Column physics (`step_column_physics!`).**
+      + Under `PrognosticEDMFX`, subcycles at
+        ``\Delta t_{\mathrm{sub}} = \Delta t / n_{\mathrm{sub}}`` with
+        ``n_{\mathrm{sub}} = \max(1, \lceil \Delta t / \Delta t_{\max} \rceil)``
+        and ``\Delta t_{\max}`` the config key `dt_physics_substep` (`60secs` by
+        default):
+        `step_edmf_and_env_turbulence!` (mass-flux updraft scalars consistent
+        with ``\hat{\rho}^j`` continuity, followed by the conservative
+        grid-mean two-stream transport ``F^1 \hat{\chi}^1 + (\tilde{F} - F^1) \hat{\chi}^0``
+        with the environment reconstruction selected by `grid_mean_upwinding`
+        and diffusion, each a tridiagonal solve) ``\to`` `step_prognostic_tke!`
+        ``\to`` `_step_slab_ocean_turbulent!` ``\to``
+        `repair_column_water_conservatively!` ``\to``
+        `enforce_edmf_updraft_constraints!` (with `edmfx_filter: true`) ``\to``
+        thermodynamics and
+        cloud-fraction refresh (`refresh_pre_microphysics_thermo!`) ``\to``, for
+        moist models, `step_coupled_microphysics_sedimentation!` ``\to``
+        `_step_slab_ocean_precip!` ``\to``
+        `repair_column_water_conservatively!`. Between substeps, the state
+        constraints are applied (`enforce_physical_constraints!`) and
+        thermodynamics, the slab surface temperature, closures, and face
+        diffusivities are refreshed (`refresh_closures_between_substeps!`),
+        while the surface conditions keep their start-of-step values; surface
+        precipitation, momentum stress,
+        moisture, and enthalpy fluxes are averaged across substeps.
+      + For all other turbulence configurations, runs a single pass over ``\Delta t``:
+        `step_vertical_diffusion_and_surface!` ``\to`` `step_prognostic_tke!`
+        ``\to`` `_step_slab_ocean_turbulent!` ``\to``
+        `repair_column_water_conservatively!` ``\to``
+        `refresh_pre_microphysics_thermo!` ``\to``, for moist models,
+        `step_coupled_microphysics_sedimentation!` ``\to``
+        `_step_slab_ocean_precip!` ``\to``
+        `repair_column_water_conservatively!`.
+ 4. **Finalization (`OperatorSplitFunction` / `finish_post_ark_step!`).** Runs
+    `dss!`, `constrain_state!`, and `set_end_of_step_precomputed_quantities!`.
+
+Because the wave-core ARK step and the post-ARK column operators are composed
+sequentially as a Lie splitting, the coupled step is first-order accurate in
+time across the split.
 
 ## Jacobian algorithms
 
@@ -100,17 +196,16 @@ efficient linear solver. The time and memory needed to build the matrix, and the
 time needed to solve with it, then all scale linearly with the number ``N`` of
 values in a column's state vector.
 
-The [`ClimaAtmos.ManualSparseJacobian`](@ref) fills the nonzero entries with
-approximate derivatives, derived analytically from the expressions that compute
-the implicit tendency, and zeroes out blocks belonging to processes that are not
-treated implicitly. Which blocks are nonzero follows from the `AtmosModel` —
-the presence of topography, the diffusion mode, and the prognostic variables in
-``Y`` — and is fixed when the cache is built, not configured by the user.
-
-When grid-scale diffusion is implicit, the configuration is moist, or prognostic
-`ρtke` is active, the linear solve is itself approximate;
-`approximate_linear_solve_iters` (default `2`) sets how many iterations it
-takes.
+The [`ClimaAtmos.ManualSparseJacobian`](@ref) fills the wave-core Jacobian
+blocks analytically (`advection_jacobian_blocks`, plus optional topography
+metric couplings) and places `-I` identity diagonal blocks on every remaining
+scalar, SGS, and surface variable. With `EquilibriumMicrophysics0M`, the
+pressure derivatives blend the frozen derivative and the saturated derivative by
+a cloud-saturated weight ``f \in [0, 1]``, giving
+``x_{\mathrm{eff}} = (1 - f) x_{\mathrm{frozen}} + f x_{\mathrm{sat}}``
+(computed by `_compute_moist_wave_jacobian_scratch!`). Eliminating all
+non-`(uₕ, u₃)` blocks produces an exact Schur complement onto `f.u₃`, solved
+directly with `MatrixFields.BlockArrowheadSolve`.
 
 ### Automatic differentiation
 
@@ -243,11 +338,13 @@ number of partitions is the smallest for which the result fits, allowing twice
 the memory currently free to leave room for garbage collection; on CPUs a single
 partition is always used.
 
-To keep the entries clean, the algorithm adds "padding bands" to the coloring
-sparsity pattern, covering the large-but-ignored derivatives described above.
-The per-block defaults handle most cases, but new variables and tendencies may
-need more. When the bands that are needed are not known in advance,
-`auto_jacobian_padding_bands` adds a fixed number to every block.
+To prevent coloring interference, the algorithm supports adding "padding bands"
+to the coloring sparsity pattern, covering ignored off-diagonal derivatives. By
+default, no bands are added: the only non-constant diagonal block of the
+wave-core sparsity pattern is `(ᶠu₃, ᶠu₃)`, and the pattern includes
+`(ᶠu₃, ρq_tot)` and the condensate mass blocks `(ᶠu₃, ρq_c)`
+(`sedimenting_mass_names`). The option `auto_jacobian_padding_bands` adds a
+fixed number of bands to every block.
 
 ## Debugging sparse automatic differentiation
 
@@ -286,21 +383,23 @@ through the tables as follows.
       + If it does, compare the sparse and dense sparsity patterns across the
         whole row containing this block. Any block or band missing from the
         sparse pattern whose unnormalized magnitude is significant beside this
-        block is a candidate. Extend the default padding bands to cover it, then
-        reset `auto_jacobian_padding_bands` to the defaults.
+        block is a candidate. Default padding is `0` for every block
+        (`auto_sparse_jacobian.jl`), so permanent fixes belong in
+        `ManualSparseJacobian` or an explicit `auto_jacobian_padding_bands`
+        setting.
 
 ## Where this is implemented
 
-| Concept                    | Source                                                                                                                                                                                                                                                                     |
-|:-------------------------- |:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Implicit tendency          | [src/prognostic_equations/implicit/implicit_tendency.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/implicit_tendency.jl)                                                                                                          |
-| Jacobian wrapper and types | [src/prognostic_equations/implicit/jacobian.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/jacobian.jl)                                                                                                                            |
-| Manual sparse algorithm    | [src/prognostic_equations/implicit/manual_sparse_jacobian.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/manual_sparse_jacobian.jl)                                                                                                |
-| 1M microphysics blocks     | [src/prognostic_equations/implicit/implicit_microphysics_jacobian.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/implicit_microphysics_jacobian.jl)                                                                                |
-| Coupled water solve        | [src/prognostic_equations/implicit/water_coupled_solve.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/water_coupled_solve.jl)                                                                                                      |
-| Automatic algorithms       | [auto_dense_jacobian.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/auto_dense_jacobian.jl), [auto_sparse_jacobian.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/auto_sparse_jacobian.jl) |
-| Dual-number support        | [src/prognostic_equations/implicit/autodiff_utils.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/autodiff_utils.jl)                                                                                                                |
-| Timestepper interface      | [ClimaTimeSteppers.jl](https://clima.github.io/ClimaTimeSteppers.jl/stable/)                                                                                                                                                                                               |
+| Concept                       | Source                                                                                                                                                                                                                                                                     |
+|:----------------------------- |:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Implicit tendency             | [src/prognostic_equations/implicit/implicit_tendency.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/implicit_tendency.jl)                                                                                                          |
+| Moist 0M pressure derivatives | [src/prognostic_equations/implicit/moist_pressure_derivatives.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/moist_pressure_derivatives.jl)                                                                                        |
+| Post-ARK split driver         | [src/prognostic_equations/post_step_physics.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/post_step_physics.jl)                                                                                                                            |
+| Jacobian wrapper and types    | [src/prognostic_equations/implicit/jacobian.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/jacobian.jl)                                                                                                                            |
+| Manual sparse algorithm       | [src/prognostic_equations/implicit/manual_sparse_jacobian.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/manual_sparse_jacobian.jl)                                                                                                |
+| Automatic algorithms          | [auto_dense_jacobian.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/auto_dense_jacobian.jl), [auto_sparse_jacobian.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/auto_sparse_jacobian.jl) |
+| Dual-number support           | [src/prognostic_equations/implicit/autodiff_utils.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/autodiff_utils.jl)                                                                                                                |
+| Timestepper interface         | [ClimaTimeSteppers.jl](https://clima.github.io/ClimaTimeSteppers.jl/stable/)                                                                                                                                                                                               |
 
 The tendency split itself is described in
 [Discretization and Operators](discretization.md), and the representation of

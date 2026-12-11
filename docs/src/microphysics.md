@@ -5,16 +5,18 @@
 Sources from cloud microphysics ``\mathcal{S}`` represent the transfer of mass
 between different water categories such as cloud water, cloud ice or precipitation,
 as well as the latent heat release due to phase changes.
-The model supports four cloud microphysics and precipitation representations:
+The model supports three active cloud microphysics and precipitation
+representations:
 
   - equilibrium cloud formation coupled with a 0-moment microphysics scheme,
   - nonequilibrium cloud formation coupled with a 1-moment microphysics scheme
     representing both liquid and ice phase precipitation,
   - nonequilibrium cloud formation coupled with a 2-moment microphysics scheme
-    representing liquid phase precipitation,
-  - nonequilibrium cloud formation coupled with a 2-moment warm-rain scheme
-    plus the P3 ice scheme (`microphysics_model: "2MP3"`), which additionally
-    prognoses ice number and rime mass and volume.
+    representing liquid phase precipitation.
+
+The 2-moment warm-rain plus P3 ice scheme (`microphysics_model: "2MP3"`) is
+currently not supported by the coupled microphysics sweep and raises an
+`ArgumentError`.
 
 The equilibrium 0-moment option does not introduce any microphysics variables beyond ``\rho q_{tot}``.
 The cloud condensate and phase partitioning are diagnosed using saturation adjustment
@@ -25,11 +27,18 @@ in the YAML config with `precipitation_evaporation_0m: "Kessler"` (default `~`, 
 the option is only valid with `microphysics_model: "0M"`). When it is on, the
 `precipitation_evaporation_*` parameters are read (their ClimaParams defaults, e.g.
 `precipitation_evaporation_coefficient = 1.36e-4` [1/s], unless they are set in the
-parameter TOML; the run errors if the coefficient is not positive); a top-down
-column scan then returns part of the falling flux to vapor, limited by the flux and by
-wet-bulb cooling. The scan also carries the energy the falling precipitation was removed
-from the air with; evaporated water returns the flux-mean specific energy of its phase,
-so precipitation that evaporates entirely leaves no energy flux at the surface.
+parameter TOML; the run errors if the coefficient is not positive). The 0-moment sweep
+of `step_coupled_microphysics_sedimentation!` then scans each column top-down: each
+cell removes its condensate excess into the falling flux and takes up the evaporation
+of the flux from above, limited by that flux and by wet-bulb cooling. The excess decays
+with the timescale `precipitation_timescale` ``\tau``, so a step ``\Delta t`` removes
+the fraction ``1 - e^{-\Delta t / \tau}`` of it, bounded by a third of the total
+water. The evaporation goes to the grid mean, and with `PrognosticEDMFX` it is computed
+from the environment state, so the environment takes it up. The scan also tracks the
+energy the falling precipitation was removed from the air with; evaporated water returns
+the flux-mean specific energy of its phase, so precipitation that evaporates entirely
+leaves no energy flux at the surface, and the surface water and energy fluxes are the
+column integrals of the removal less the evaporation.
 With `PrognosticEDMFX`, updraft condensate precipitates on its own timescale,
 `precipitation_timescale_updraft_ratio` times `precipitation_timescale`
 (the default ratio is 1).
@@ -41,7 +50,9 @@ cloud liquid and cloud ice mass, rain and snow mass, and cloud droplet and rain 
 number concentrations ``(q_{liq}, q_{ice}, q_{rai}, q_{sno}, N_{liq}, N_{rai})``,
 the last two carried as `ρn_lcl` and `ρn_rai`.
 Ice and snow are carried but their 2-moment microphysical sources are currently zero;
-only warm-rain processes are active.
+only warm-rain processes are active. Two-moment microphysics does not use SGS
+quadrature and requires `use_sgs_quadrature: false` (or `sgs_distribution: "mean"`
+in direct model construction).
 
 All microphysics mass tracers are part of the working fluid
 and are defined as a ratio of the tracer mass over the mass of the working fluid.
@@ -157,40 +168,20 @@ Under SGS quadrature, the one-moment microphysics places a fraction of the rain
 and snow on a subgrid precipitation shaft (`sgs_precip_incloud_fraction`,
 `sgs_precip_fraction_floor`), and the two species sediment at the mass-weighted
 mean of the terminal velocities in the shaft and in the rest of the cell
-(`shaft_weighted_terminal_velocity`). Because the terminal velocity increases
+(`_placed_tv_1m`). Because the terminal velocity increases
 with the specific humidity of the species, precipitation concentrated in the
 shaft falls faster than the same mass spread over the cell.
 
-Sedimentation is treated implicitly through a first-order upwinding scheme.
-Because all tracers are part of the working fluid, their sedimentation
-results in sedimentation terms for density and total energy. In the Newton
-residual, donor-cell sedimentation fluxes clamp negative tracer densities to zero
-(`specific_nonneg`), whereas the cloud-ice (including P3 ice rime and ice
-number), rain, snow, and rain-number sedimentation Jacobians retain the running
-column-maximum terminal velocity `w_jac` across empty and negative cells
-(including level 1, where `dz_bottom` gives the largest sedimentation Courant
-number in the column) so multi-cell falls at Courant numbers above one traverse
-them in a single stage. The residual keeps the physical flux, so a converged
-Newton solve is independent of `w_jac`.
-
-Across the implicit stages of each step, `surface_rain_flux`,
-`surface_snow_flux`, and `col_integrated_precip_energy_tendency` are
-accumulated with the IMEX tableau `b_imp` weights from the bottom-face
-sedimentation fluxes `F(U*)` of each stage, evaluated directly from the
-Newton-solved stage state and its terminal velocities
-(`accumulate_stage_precipitation_surface_fluxes!`). The accumulator samples the
-`cache!` call at each Newton-solved stage, so it is built only for
-`ManualSparseJacobian` with non-equilibrium precipitation and
-`update_cache_every = "stage"`; other configurations use the pointwise surface
-flux of the current state. The timestepper takes the implicit stage tendency as
-`(U* - temp) / (γ Δt)`, which equals the residual tendency at `U*` only when
-the Newton solve has converged, so the accumulated flux matches the discrete
-column sedimentation sink to within the Newton residual of the last iterate.
-`SlabOceanTemperature` receives the flux `F(U^g)` at the last Newton iterate
-`U^g`, so the slab-plus-atmosphere water and energy budgets close to within the
-last Newton increment `U* - U^g`.
-Negative `b_imp` weights (`ARS343` has `b_imp[3] ≈ -0.644`) can make the step
-sum upward even when every stage flux is downward.
+Sedimentation is integrated per column in the post-ARK coupled
+microphysics-sedimentation sweep (`step_coupled_microphysics_sedimentation!`),
+from the top cell down. Each cell loses its content by sedimentation as a decay
+at the rate ``w / \Delta z``, which the 1-moment sweep integrates over the step
+and the 2-moment sweep over each of its substeps, so both are positive at any
+sedimentation Courant number. Because all tracers are part of
+the working fluid, their sedimentation produces corresponding mass and
+total-energy fluxes, surface precipitation diagnostics (`surface_rain_flux`,
+`surface_snow_flux`, `col_integrated_precip_energy_tendency`), and precipitation
+energy and mass exchange for `SlabOceanTemperature`.
 
 !!! note
 
@@ -200,120 +191,131 @@ sum upward even when every stage flux is downward.
 
 ## Stability and positivity
 
-Microphysics tracers should remain positive throughout the simulation.
-The model numerics, however, may produce errors that lead to the spurious formation
-of small negative numbers.
-The most common causes of these errors are:
+Microphysics tracers and water vapor should remain non-negative throughout the
+simulation. The model numerics, however, may produce small negative undershoots
+from:
 
-  - spurious oscillations caused by the high order horizontal transport scheme,
-  - time integration of microphysics sources at a time step longer than the stability limit,
-  - use of hyperdiffusion.
+  - dispersive oscillations in high-order horizontal spectral-element transport,
+  - unlimited vertical transport (`grid_mean_upwinding` set to `third_order`
+    or `none`),
+  - fourth-order hyperdiffusion,
+  - large downward surface moisture fluxes (dew) over a single column substep.
 
-Our strategy is to minimize the effects of those errors.
+ClimaAtmos keeps water non-negative with conservative mechanisms that run after
+the ARK stages of each step:
 
-### Implicit treatment of microphysics sinks
+### Vertical scalar transport
+
+Post-ARK vertical scalar transport (`step_vertical_scalar_transport!`; see
+[Implicit Solver](implicit_solver.md#Post-ARK-Lie-split-column-physics)) keeps
+water non-negative under `vanleer_limiter` (the default) and `first_order`. When
+prognostic condensates are present, water vapor
+``\rho q_{vap} = \rho q_{tot} - \sum_c \rho q_c`` and each condensate
+``\rho q_c`` advance with independent Zalesak FCT face limiters and recombine as
+``\rho q_{tot} = \rho q_{vap} + \sum_c \rho q_c``, guaranteeing
+``q_{vap} \ge 0``, ``q_c \ge 0``, and ``\sum_c q_c \le q_{tot}``. For every
+non-negative species, the Zalesak lower bound is clamped to
+``\chi_{\min} = \max(\chi_{\min}, 0)``, so incoming negative undershoots stay
+bounded without letting antidiffusive fluxes drive non-negative cells below
+zero. Under `PrognosticEDMFX` with an SGS mass flux, the two-stream column sweep
+limits ``q_t - q_r - q_s``, ``q_l``, and ``q_i`` separately and then limits the
+inferred vapor correction (see
+[Discretization and Time Stepping](prophet_numerics.md)).
+
+Selecting `grid_mean_upwinding` as `third_order` or `none` disables the
+Zalesak limiter (or retains unlimited central vertical transport). For moist
+models, `args_integrator` emits a warning when either option is selected;
+prefer `vanleer_limiter` or `first_order` for positive, monotone vertical
+transport.
+
+### Standalone surface-moisture sink capping
+
+In standalone simulations (where surface fluxes are not supplied by an external
+coupler), downward surface moisture sinks in the lowest model level are capped
+against the available first-level effective total water mass over the column
+substep, with a consistent adjustment to the surface enthalpy flux so
+atmosphere and slab-ocean energy conservation remain exact. In coupled runs
+(`ClimaCoupler.jl`), the coupler's surface moisture flux is left unmodified to
+preserve atmosphere–surface flux conservation, and any undershoot is absorbed
+conservatively by column water repair.
+
+### Conservative two-stage column water repair
+
+`repair_column_water_conservatively!` (`water_repair.jl`) runs twice per
+column-physics substep: once before coupled microphysics and sedimentation
+(recomputing the kinetic energy, except under `PrognosticEDMFX`, where the
+cached value is reused) and once after microphysics (reusing kinetic energy) to
+absorb any residual deficit.
+
+First, any negative condensate densities are set to zero at fixed
+``\rho q_{tot}``, shifting small condensate undershoots into the cell's vapor
+budget. Any cells left with negative vapor (``\rho q_{vap} < 0``) are then
+repaired conservatively within the column in two stages:
+
+ 1. *Vapor donors*: cells with positive vapor donate mass in proportion to
+    their vapor mass, adjusting ``\rho`` so dry-air density ``\rho_d`` is
+    unchanged in every cell and transferring the mass-weighted donor vapor
+    energy so ``\int \rho_d\,dz``, ``\int \rho q_{tot}\,dz``, and
+    ``\int \rho e_{tot}\,dz`` are conserved.
+ 2. *Condensate donors*: for non-equilibrium microphysics, if column vapor is
+    insufficient, remaining deficits are first relieved locally by rescaling
+    condensate in deficit cells at fixed ``(\rho, \rho q_{tot}, \rho e_{tot})``
+    and then filled proportionally from positive condensate in other cells of
+    the column with conservative transfer of condensate internal, potential,
+    and kinetic energy.
+
+If a column still lacks enough total water to eliminate every deficit, the
+remaining column-integrated deficit per unit surface area [kg m⁻²] is written to
+`p.precomputed.col_unrepaired_water_deficit` (diagnostic short name `uwdef`);
+the repair creates no water. Each repair call overwrites the field, so an
+output sample holds the deficit of the last repair of the step, zero when that
+repair eliminated every deficit.
+
+### Exponential integration of microphysics sinks
 
 Microphysical processes can produce large negative tendencies (sinks) for
-tracer variables. These are handled through a time-averaged formulation in
-CloudMicrophysics.jl, in which sink terms are locally linearized and folded
-into the time integration scheme; see the [CloudMicrophysics.jl bulk-tendency
-documentation](https://clima.github.io/CloudMicrophysics.jl/dev/BulkTendencies/).
+tracer variables. The coupled sweep writes each sink as a decay of its donor
+species and integrates the decays together with sedimentation, so a sink
+removes at most what its donor holds. The 1-moment cell step is
+`coupled_step_1m` of `CloudMicrophysics.BulkMicrophysicsTendencies`, at fixed
+density and energy for the grid mean and at fixed pressure and enthalpy for
+the EDMF subdomains. The 2-moment cell step is `coupled_step_2m` of the same
+module for cloud liquid and rain, with the same two constraints. Both cell
+steps enforce the cell vapor budget (including floating-point rounding guards),
+keeping post-step condensate, sedimentation outflow, and water vapor
+non-negative at arbitrary sedimentation Courant numbers.
 
-### Implicit cloud condensation / sublimation
+### Coupled microphysics and sedimentation
 
-The 1-moment path can either run cloud-liquid condensation / evaporation
-(`conv_q_vap_to_q_lcl`) and cloud-ice deposition / sublimation
-(`conv_q_vap_to_q_icl`) jointly inside CM's `BulkMicrophysicsTendencies`,
-or isolate them in a second CM BMT call so the implicit stage can treat
-them separately. The toggle is the single config key
-`implicit_microphysics`.
-
-With `implicit_microphysics: true` (the default), `create_parameters.jl`
-moves the user's `cloud_liquid_formation` and `cloud_ice_formation`
-options from `microphysics_1m_params` (bulk) to
-`microphysics_1m_implicit_params` (implicit); the implicit set keeps
-every other process `nothing`. `set_microphysics_tendency_cache!` then
-calls `microphysics_tendencies_1m` twice — once with each parameter set —
-and stores the results in `ᶜmp_tendency` and `ᶜmp_tendency_implicit`
-(and the EDMFX siblings). The tendency function reads both caches; the Newton solve attaches a
-`-\Delta t_{\gamma} / \tau_{cond}` diagonal on `(ρq_lcl, ρq_lcl)` and
-`(sgsʲs.:(j).q_lcl, sgsʲs.:(j).q_lcl)`, and a
-`-\Delta t_{\gamma} / \tau_{subl}` diagonal on the matching `q_icl`
-blocks (`update_implicit_microphysics_jacobian!`).
-
-With `implicit_microphysics: false`, CM's bulk tendency carries both
-formation options and `ᶜmp_tendency_implicit` is zero.
-
-Consequences of enabling the implicit path:
-
-  - **Joint vapor-exchange solve.** Cloud-liquid condensation and
-    cloud-ice deposition / sublimation are no longer co-integrated with
-    rain evaporation and snow sublimation. The remaining processes still
-    solve jointly in CM BMT; only `q_lcl` and `q_icl` come out.
-  - **Heating-rate limiter.** CM's limiter on the latent heating per step,
-    derived from the joint solve, no longer bounds the cond / subl
-    contribution.
-  - **Thermodynamic trajectory.** Both paths relax ``(q_v - q_{sat,x})``
-    with the same ``\tau_x``, but along slightly different trajectories.
-    CM's bulk tendency assumes enthalpy conservation at fixed pressure
-    (the ``\Gamma_{cp} = 1 + L/c_p \cdot \partial q_{sat}/\partial T``
-    factor in its rate). The implicit path's Newton diagonals
-    ``-\Delta t_{\gamma} / \tau_x`` are exact for the updraft (``T``
-    diagnosed from `mse` at fixed ``p`` — matches CM's assumption, with
-    ``\Gamma_{cp}`` cancelling the T-feedback) and an approximation
-    (``O(\Gamma_{e,v} / \Gamma_{cp}) \approx 1.1`` – ``1.3`` at warm
-    temperatures) for the grid mean / environment (``T`` diagnosed from
-    ``\rho e_{tot}`` at fixed ``\rho``).
-
-This split keeps CM BMT authoritative for processes that remain explicit while
-giving `q_lcl` / `q_icl` a Newton-stable update; the longer-term plan is a
-fully-coupled implicit microphysics solver.
-
-#### Preconditioner notes
-
-`update_implicit_microphysics_jacobian!` builds piecewise analytical Jacobian
-entries for cloud condensation/sublimation, rain evaporation, and snow
-sublimation/deposition, plus their `PrognosticEDMFX` off-diagonal couplings.
-With the default `max_newton_iters_ode = 2`, these entries serve as the
-preconditioner for each Newton iteration (whereas Krylov solves converge to
-the SGS-integrated residual of `update_implicit_1m_tendency!`):
-
-  - **Cell-mean evaluation of `τ`, `C`, and `Γ`.** `τ`, the ventilation
-    prefactor `C`, and `Γ` are evaluated at the cell-mean (or environment /
-    updraft) state without integrating their derivatives over the SGS quadrature
-    nodes. When `TemperatureDependentIceNumber` blocks the cell mean via
-    `INP_limiter` (`τ = Inf`) while SGS quadrature produces a nonzero `tend_icl`
-    (either net deposition from colder nodes or net sublimation from
-    subsaturated nodes), `_implicit_mp_τ_icl` falls back to `CMNe.τ_relax`. When
-    only a fraction `f` of quadrature nodes evaporates or sublimates, evaluating
-    `-Γ C / q_sat` on the cell mean scales the stiff single-iteration increment
-    by `~f`.
-  - **State dependence of `τ` dropped from the cloud diagonal.** The cloud
-    diagonal is `−Δtγ / τ`; the term `−Δtγ · (∂(1/τ)/∂q) · S` is omitted.
-  - **Rain and snow depletion and isobaric psychrometric saturation.** Rain
-    evaporation (`tend < 0`) and snow sublimation (`tend < 0`) combine pool
-    depletion `tend / max(q, ϵ_numerics(FT))` (which over-estimates the
-    power-law derivative `p · tend / q` by `1 / p` so a single step cannot
-    evaporate more than `q`) with `−Γ · C / max(q_sat, √floatmin(FT))` (also
-    used for snow deposition `tend > 0`). Here `Γ = 1 + (L / c_{p,d}) ∂q_{sat}/∂T`
-    is CM's isobaric psychrometric factor, which bounds single-step evaporation
-    to `(q_{sat} - q_v) / Γ` (within `Γ_ρ / Γ - 1 ≈ 15–20%` of the fixed-`ρ`
-    saturation point on the grid mean).
-  - **`PrognosticEDMFX` off-diagonal and vapor-coupling blocks.** Under
-    `PrognosticEDMFX`, `(c.ρq_μ, c.sgsʲs.:(1).q_μ)` accumulates
-    `Δtγ · ρa¹ (r¹ − r⁰)` so stiff updraft phase changes map
-    `Δρq_μ = ρa¹ Δq_μ¹` without perturbing an inactive environment condensate
-    `q_μ⁰`. Vapor-saturation coupling blocks `(q_μ¹, q_tot¹)`,
-    lower-triangular updraft-to-grid-mean blocks `(ρq_μ, q_tot¹)` and
-    `(ρq_μ, q_ν¹)` (`ν ≠ μ`) with coefficient `±Δtγ · ρa¹ (c_μ¹ − c_μ⁰)`, and
-    grid-mean vapor-coupling blocks `(ρq_μ, ρq_tot)` (with `ρq_lcl`, `ρq_icl`,
-    and `ρq_rai` gated on `not_quadrature(p.atmos.sgs_quadrature)` while
-    `ρq_sno` stays active) are solved jointly by `_WaterCoupledSolve` using
-    vapor elimination and defect correction so sedimentation preserves
-    `Δq_v = 0`. Vapor exchange depends on the other water species through
-    `q_v = q_tot − Σ_ν q_ν`, so the couplings between the condensates of one
-    water block are `A[μ, ν] = −A[μ, q_tot]` (`ν ≠ μ`); the solver applies them
-    through this identity, and the matrix stores no `(μ, ν)` blocks.
+In `step_coupled_microphysics_sedimentation!`
+(`coupled_microphysics_sweep.jl`), microphysical phase changes and
+sedimentation are solved jointly per column in a top-down sweep. For 1-moment
+microphysics, cloud condensation, sublimation, and precipitation formation
+solve together with sedimentation in one cell step. Under `PrognosticEDMFX`,
+the updraft cell step omits the formation of cloud liquid and ice from vapor,
+which the updraft scalar transport of the EDMF step integrates. For 1-moment
+subgrid-scale quadrature (`SGSQuadrature`), `_CompactConditionalRule`
+(`conditional_nodes.jl`) holds at most eight saturation-excess nodes, two per
+conditional interval; the cell step skips zero-weight slots, splits a node
+whose temperature spread straddles freezing into two temperatures, and takes
+no microphysics step at dry nodes; any excess of quadrature-mean condensation
+over cell-mean vapor is returned conservatively to vapor from cloud condensate,
+snow, rain, and sedimentation outflow in that order. Under `PrognosticEDMFX`,
+`_sweep_grid_mean_update` combines the environment and updraft microphysics
+updates and returns any grid-mean condensate excess above
+``\max(0, \rho q_{tot}^{n+1})`` to vapor, keeping grid-mean vapor non-negative
+while conserving column water and total energy. On GPUs, the grid-mean 1-moment
+sweep (without `PrognosticEDMFX`) pre-scans the columns into four regimes (warm
+cloud, cold cloud, warm precipitation shaft, and cold shaft or supersaturated
+clear air) and compacts them via `DataLayouts.IJHMask`, skipping clear dry
+columns and grouping the columns of a regime so that each GPU warp steps
+columns of one regime. For 2-moment microphysics, the sweep takes equal
+substeps of at most `dt_sub_2m = 30 s`. The cell step integrates the relaxation
+of cloud liquid toward saturation in time, so it is stable for every substep,
+and it evaluates the process rates at the mean cell content over the substep
+with the inflow from above, so rain collects cloud liquid and evaporates in the
+cell that it enters. The substep length bounds the time after which rain that
+forms in a cell collects cloud liquid there.
 
 ### Enforcing physical constraints
 
@@ -333,7 +335,7 @@ Currently, this includes:
 
   - enforcing non-negative condensate masses,
   - rescaling condensate when the total condensate exceeds total moisture,
-  - clamping the updraft area fraction to ``[0, 1]``, clipping negative updraft
+  - clamping the updraft area fraction to ``[0, a_{\max}]``, clipping negative updraft
     vertical velocities, and resetting the updraft scalars to the grid mean
     where the updraft area is negligible (the `edmfx_filter` option),
   - ensuring subdomain consistency ``\rho a^j \chi^j \le \rho \chi``.
@@ -351,7 +353,7 @@ while preserving the sharp features of the modeled tracers.
 
 Hyperdiffusion is a higher order derivative operator, and as a result does not guarantee positivity.
 Total water (`q_tot_eff = q_tot - q_rai - q_sno` for the 1M and 2M schemes;
-the full `q_tot` for 0M and 2MP3) and passive tracers are
+the full `q_tot` for 0M) and passive tracers are
 hyperdiffused at full strength; the resulting `ρq_tot` mass tendency is
 distributed proportionally to the cloud species (`ρq_lcl`, `ρq_icl`, and their
 number densities). Rain, snow, and rain number density receive no
@@ -361,8 +363,8 @@ hyperdiffusion.
 
 Physical diffusion smooths tracer gradients, so it also reduces the negative
 values and spurious oscillations discussed above. The available schemes, which
-species each one diffuses, and how the tendency is split between the implicit
-and explicit halves of the timestep are described in
+species each one diffuses, and how the terms run in the post-ARK column step and
+explicit ARK stages are described in
 [Diffusion](diffusion.md).
 
 ### Non-negativity constraints
@@ -469,16 +471,18 @@ there the water species are written ``q_l^{cl}``, ``q_i^{cl}``, ``q_r``, ``q_s``
 
 ## Where this is implemented
 
-| Concept                                                    | Source                                                                                                                                                                                                                                                                             |
-|:---------------------------------------------------------- |:---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Microphysics tendencies, all four schemes                  | [src/parameterized_tendencies/microphysics/tendency.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/tendency.jl)                                                                                                                    |
-| CloudMicrophysics.jl wrappers and subgrid-scale quadrature | [microphysics_wrappers.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/microphysics_wrappers.jl), [sgs_quadrature.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/sgs_quadrature.jl) |
-| Sedimentation of water and its enthalpy                    | [src/prognostic_equations/water_advection.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/water_advection.jl)                                                                                                                                        |
-| State-constraint hook                                      | [src/prognostic_equations/constrain_state.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/constrain_state.jl)                                                                                                                                        |
-| Vapor-borrowing tendency fixer                             | [src/parameterized_tendencies/microphysics/moisture_fixers.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/moisture_fixers.jl)                                                                                                      |
-| Element and vertical-borrowing limiters                    | [src/prognostic_equations/limited_tendencies.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/limited_tendencies.jl)                                                                                                                                  |
-| Tracer hyperdiffusion                                      | [src/prognostic_equations/hyperdiffusion.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/hyperdiffusion.jl)                                                                                                                                          |
-| Model types                                                | [`ClimaAtmos.EquilibriumMicrophysics0M`](@ref), [`ClimaAtmos.NonEquilibriumMicrophysics1M`](@ref), [`ClimaAtmos.NonEquilibriumMicrophysics2M`](@ref), [`ClimaAtmos.NonEquilibriumMicrophysics2MP3`](@ref), [`ClimaAtmos.TracerNonnegativityMethod`](@ref)                          |
+| Concept                                                    | Source                                                                                                                                                                                                                                                                                             |
+|:---------------------------------------------------------- |:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Post-ARK vertical scalar transport                         | [vertical_transport_step.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/vertical_transport_step.jl)                                                                                                                                                                 |
+| Conservative column water repair                           | [water_repair.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/column_physics/water_repair.jl)                                                                                                                                                                        |
+| Coupled microphysics and sedimentation sweeps              | [coupled_microphysics_sweep.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/coupled_microphysics_sweep.jl), [conditional_nodes.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/conditional_nodes.jl) |
+| CloudMicrophysics.jl wrappers and subgrid-scale quadrature | [microphysics_wrappers.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/microphysics_wrappers.jl), [sgs_quadrature.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/sgs_quadrature.jl)                 |
+| Kinetic energy of sedimenting water                        | [sweep_column_helpers.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/coupled_sweep/sweep_column_helpers.jl)                                                                                                                                        |
+| State-constraint hook                                      | [src/prognostic_equations/constrain_state.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/constrain_state.jl)                                                                                                                                                        |
+| Vapor-borrowing tendency fixer                             | [src/parameterized_tendencies/microphysics/moisture_fixers.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/moisture_fixers.jl)                                                                                                                      |
+| Element and vertical-borrowing limiters                    | [src/prognostic_equations/limited_tendencies.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/limited_tendencies.jl)                                                                                                                                                  |
+| Tracer hyperdiffusion                                      | [src/prognostic_equations/hyperdiffusion.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/hyperdiffusion.jl)                                                                                                                                                          |
+| Model types                                                | [`ClimaAtmos.EquilibriumMicrophysics0M`](@ref), [`ClimaAtmos.NonEquilibriumMicrophysics1M`](@ref), [`ClimaAtmos.NonEquilibriumMicrophysics2M`](@ref), [`ClimaAtmos.TracerNonnegativityMethod`](@ref)                                                                                               |
 
 The scheme is selected with the `microphysics_model` configuration key; see
 [Configuration Options](configuration_options.md).

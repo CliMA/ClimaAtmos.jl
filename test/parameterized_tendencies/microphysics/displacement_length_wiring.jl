@@ -13,7 +13,8 @@ import ClimaComms
 ClimaComms.@import_required_backends
 import ClimaAtmos as CA
 import ClimaAtmos.Parameters as CAP
-import ClimaCore: Fields, Spaces, Topologies
+import ClimaCore: Fields, Geometry, Operators, Spaces, Topologies
+import LinearAlgebra: dot, norm_sqr
 
 include("../../test_helpers.jl")
 
@@ -48,7 +49,23 @@ bomex_column_config(job_id, tomls) = CA.AtmosConfig(
     q′q′ = copy(ᶜq′q′)
     l_mix = copy(ᶜl_mix)
     N² = similar(l_mix)
-    CA.set_displacement_buoyancy_gradient!(N², ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂qt∂z)
+    nc = Spaces.nlevels(axes(N²))
+    ᶜθ_below = Operators.BottomBiasedF2C(
+        bottom = Operators.SetValue(Fields.level(ᶠ∂θli∂z, 1 + Fields.half)),
+    )
+    ᶜθ_above = Operators.TopBiasedF2C(
+        top = Operators.SetValue(Fields.level(ᶠ∂θli∂z, nc - Fields.half)),
+    )
+    ᶜq_below = Operators.BottomBiasedF2C(
+        bottom = Operators.SetValue(Fields.level(ᶠ∂qt∂z, 1 + Fields.half)),
+    )
+    ᶜq_above = Operators.TopBiasedF2C(
+        top = Operators.SetValue(Fields.level(ᶠ∂qt∂z, nc - Fields.half)),
+    )
+    @. N² = max(
+        CA.dry_N²(ᶜbg_coeffs, ᶜθ_below(ᶠ∂θli∂z), ᶜq_below(ᶠ∂qt∂z)),
+        CA.dry_N²(ᶜbg_coeffs, ᶜθ_above(ᶠ∂θli∂z), ᶜq_above(ᶠ∂qt∂z)),
+    )
 
     params = p.params
     c_b = FT(CAP.static_stab_coeff(CAP.turbconv_params(params)))
@@ -66,7 +83,7 @@ bomex_column_config(job_id, tomls) = CA.AtmosConfig(
     Δx_h = FT(Spaces.node_horizontal_length_scale(Spaces.horizontal_space(axes(Y.c))))
     ℓ_h_q² = c_g * (c_Δx * Δx_h)^2
     inv_q = zeros(axes(Y.c))
-    iszero(c_Δx) || CA.hgrad_invariant!(inv_q, ᶜq_tot_nonneg, nothing)
+    iszero(c_Δx) || (@. inv_q = CA.lumpedₕ(norm_sqr(CA.gradₕ(ᶜq_tot_nonneg))))
     ᶜz = Fields.coordinate_field(Y.c).z
     z_sfc = Fields.level(Fields.coordinate_field(Y.f).z, Fields.half)
     ᶜΔz = Fields.Δz_field(axes(Y.c))
@@ -185,11 +202,17 @@ end
         ref_θ = similar(ᶜθ_li)
         ref_θq = similar(ᶜθ_li)
         ref_buffer = Spaces.create_dss_buffer(ref_q)
-        CA.hgrad_invariant!(ref_q, p.precomputed.ᶜq_tot_nonneg, ref_buffer)
-        CA.hgrad_invariant!(ref_θ, ᶜθ_li, ref_buffer)
-        CA.hgrad_cross_invariant!(
-            ref_θq, ᶜθ_li, p.precomputed.ᶜq_tot_nonneg, ref_buffer,
+        @. ref_q = CA.lumpedₕ(norm_sqr(CA.gradₕ(p.precomputed.ᶜq_tot_nonneg)))
+        Spaces.weighted_dss!(ref_q, ref_buffer)
+        @. ref_θ = CA.lumpedₕ(norm_sqr(CA.gradₕ(ᶜθ_li)))
+        Spaces.weighted_dss!(ref_θ, ref_buffer)
+        @. ref_θq = CA.lumpedₕ(
+            dot(
+                Geometry.Contravariant12Vector(CA.gradₕ(ᶜθ_li)),
+                CA.gradₕ(p.precomputed.ᶜq_tot_nonneg),
+            ),
         )
+        Spaces.weighted_dss!(ref_θq, ref_buffer)
 
         # `set_covariance_cache_and_cloud_fraction!` writes the three DSSed
         # horizontal invariants into `ᶜtemp_scalar_5`, `temp_data`, and

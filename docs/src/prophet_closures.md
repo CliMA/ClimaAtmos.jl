@@ -149,10 +149,10 @@ approaching,
 \quad \text{on detrainment.}
 ```
 
-They cannot by themselves keep the area inside the interval. The implicit
-draft-mass equation adds a numerical bounds-restoring term that relaxes
-``\hat{\rho}^j`` back into ``[0, \rho^j a_{\max}]``, and the stage
-initialization and state filter clamp it there; see
+They cannot by themselves keep the area inside the interval. The column
+draft-mass solve (`step_edmf_and_env_turbulence!`) and the state filter
+(`enforce_edmf_updraft_constraints!`) clamp ``\hat{\rho}^j`` into
+``[0, \rho^j a_{\max}]``; see
 [Discretization and Time Stepping](prophet_numerics.md). Nothing raises the
 area back to ``a_{\min}``: below it, ``\Lambda_{\min} = 0`` and detrainment is
 switched off. The small positive
@@ -169,15 +169,15 @@ keeps the environment from being displaced entirely.
     one-sided limiters, and evaluates the entrainment relaxation with ``w^0``
     set to zero at the call site in place of the velocity difference. Setting
     ``w^0 = 0`` bounds the entrainment of a draft with ``w^j \approx 0``, whose
-    area would otherwise grow without limit. The implicit ``u_3^j`` equation
+    area would otherwise grow without limit. The column ``u_3^j`` solve
     already uses the relative-velocity form, so the ``u_3^j`` and
-    ``\hat{\rho}^j`` equations use rates that differ by ``1/a^0``. Restoring
+    ``\hat{\rho}^j`` solves use rates that differ by ``1/a^0``. Restoring
     the velocity difference in the draft-mass equation is a code-side task, as
     is a symmetric redesign of the limiters.
 
-Detrainment does not appear in the explicit scalar tendencies. It enters the
-implicit draft-mass equation for ``\hat{\rho}^j``, and scalars are detrained
-implicitly through the area divergence of the mass flux; see
+Detrainment enters the column draft-mass solve for ``\hat{\rho}^j`` in
+`step_edmf_and_env_turbulence!`, and scalars are detrained through the area
+divergence of the mass flux; see
 [Discretization and Time Stepping](prophet_numerics.md).
 
 **Tail entrainment.** The dynamical entrainment draws the mean of the top
@@ -377,7 +377,7 @@ column rather than only in the surface layer.
 
 !!! note "TODO: not yet implemented"
 
-    Two terms of the budget above are absent from `edmfx_tke.jl`: the dilatation
+    Two terms of the budget above are absent from `step_prognostic_tke!`: the dilatation
     term and the ``\tfrac{2}{3} \kappa_{\mathrm{iso}} \boldsymbol{I}`` trace of
     the diffusive momentum flux. Together with the terms that are present, these
     are what would close the resolved-kinetic-energy ↔
@@ -393,14 +393,14 @@ column rather than only in the surface layer.
     `edmfx_sgs_horizontal_diffusive_flux`; see
     [Horizontal Diffusion](prophet_horizontal_diffusion.md).
 
-    What *is* implemented is shear and buoyancy production, which
-    `edmfx_sgs_diffusive_flux_tendency!` computes with the TKE transport and
-    dissipation. Both are evaluated at the faces from the same face
-    diffusivities, face strain rate, and face buoyancy gradient as the fluxes
-    they parameterize. They are then interpolated to the centers, so the
-    discrete conversions mirror the discrete fluxes. Summed over a column, the
-    shear production equals the kinetic energy that the momentum flux removes
-    from the horizontal wind, up to the interpolation of ``\rho``.
+    What *is* implemented, in `step_prognostic_tke!`, is shear and buoyancy
+    production evaluated at the faces from the same face diffusivities, face
+    strain rate, and face buoyancy gradient as the fluxes they parameterize,
+    and then interpolated to the centers, so the discrete conversions mirror
+    the discrete fluxes: summed over a column, the shear production is bounded by the
+    kinetic energy the momentum flux removes from the horizontal wind, up to
+    the interpolation of ``\rho``. Transport and dissipation are applied in
+    `step_prognostic_tke!` (`column_physics/tke.jl`).
 
 ### Mixing-length scales
 
@@ -1050,7 +1050,7 @@ these to change first.
 | Buoyancy, pressure drag, surface mass flux           | [mass_flux_closures.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/mass_flux_closures.jl)                                 |
 | Mixing length, ``\mathrm{Pr}_t``, face diffusivities | [eddy_diffusion_closures.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/eddy_diffusion_closures.jl)                       |
 | Grid-mean mixing length for non-EDMF paths           | [gm_sgs_closures.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/gm_sgs_closures.jl)                                       |
-| TKE production, dissipation                          | [edmfx_tke.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/edmfx_tke.jl)                                                   |
+| TKE production, dissipation                          | [column_physics/tke.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/column_physics/tke.jl) (`step_prognostic_tke!`)        |
 | Variances, cloud fraction, Picard iteration          | [microphysics/cloud_fraction.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/cloud_fraction.jl)           |
 | In-cloud condensate inhomogeneity for SW radiation   | [microphysics/cloud_inhomogeneity.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/cloud_inhomogeneity.jl) |
 | SGS quadrature over ``(T, q_t)``                     | [microphysics/sgs_quadrature.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/sgs_quadrature.jl)           |

@@ -11,6 +11,7 @@ Functions, Eq. 26.2.17, whose absolute error is below 7.5e-8.
 
 using Test
 using ClimaAtmos
+import StaticArrays as SA
 import Thermodynamics as TD
 import ClimaParams as CP
 import CloudMicrophysics.Parameters as CMP
@@ -145,7 +146,7 @@ end
     # `λ_eq = −Inf` stands for "no equilibrium condensate". Every reader of
     # `λ_eq` must tolerate it: a product with it, such as the `s λ` scaling of
     # the actual multiplier, would turn `0 · Inf` into NaN.
-    @testset "1M tendencies with no equilibrium condensate (λ_eq = −Inf)" begin
+    @testset "1M cell step with no equilibrium condensate (λ_eq = −Inf)" begin
         for FT in (Float32, Float64)
             toml_dict = CP.create_toml_dict(FT)
             thp = TD.Parameters.ThermodynamicsParameters(toml_dict)
@@ -159,6 +160,7 @@ end
             # Below the truncated support (`s c ≈ 3.04` for `c = 3`).
             mu_S = -FT(4) * σ_S
             q_tot = TD.q_vap_saturation(thp, T, ρ) + mu_S
+            dt = FT(180)
             # Clear sky; rain falling into it; an evaporating cloud with rain
             # placed in a shaft, which sets all three thresholds of the rule.
             for (q_lcl, q_rai, β_p) in (
@@ -171,25 +173,31 @@ end
                     q_tot - q_rai, FT(0), FT(0), FT(3),
                 )
                 @test mom.λ_eq == FT(-Inf)
-                tendencies(λ_eq) = CA.microphysics_tendencies_1m(
-                    BMT.Microphysics1Moment(), quad, cmp, thp, ρ, T, w,
-                    q_tot, q_lcl, FT(0), q_rai, FT(0), T′T′, q′q′, corr,
-                    mom.λ_lagrange, α, FT(0.1), FT(0.1), FT(180), 2,
-                    TD.liquid_fraction(thp, T, q_lcl, FT(0)), mu_S,
-                    β_p, FT(0.4), mom.sigma_S, FT(0.1), λ_eq,
+                opts = CA.SGSMicrophysicsOptions(;
+                    ξ_liq = FT(0.1), ξ_ice = FT(0.1),
+                    precip_incloud_fraction = β_p, precip_frac_floor = FT(0.1),
                 )
-                out = tendencies(mom.λ_eq)
-                @test all(isfinite, values(out))
+                q0 = SA.SVector{4, FT}(q_lcl, FT(0), q_rai, FT(0))
+                z4 = zero(q0)
+                step(λ_eq) = CA._sgs_cell_step_1m(
+                    BMT.FixedDensityEnergy(), quad, opts, cmp, thp, ρ, T, w,
+                    q_tot, q0, z4, z4, T′T′, q′q′, corr,
+                    (; sigma_S = mom.sigma_S, λ_lagrange = mom.λ_lagrange, λ_eq),
+                    α, FT(0.4), dt,
+                )
+                out = step(mom.λ_eq)
+                @test all(isfinite, out.q_new) && all(isfinite, out.q_out)
                 # The limit of a finite equilibrium cloud edge far in the
-                # tail, `S′ = 20 σ_S`, whose tail weight leaves tendencies of
-                # order 1e-96 in Float64; the tolerance is relative to the
-                # tendency scale `σ_S / dt`.
-                ref = tendencies(-FT(20) * mom.sigma_S)
-                @test all(
-                    isapprox.(
-                        values(out), values(ref);
-                        rtol = sqrt(eps(FT)), atol = eps(FT) * mom.sigma_S / FT(180),
-                    ),
+                # tail, `S′ = 20 σ_S`, whose tail weight leaves increments of
+                # order 1e-96 in Float64; the tolerance is relative to `σ_S`.
+                ref = step(-FT(20) * mom.sigma_S)
+                @test isapprox(
+                    out.q_new, ref.q_new;
+                    rtol = sqrt(eps(FT)), atol = eps(FT) * mom.sigma_S,
+                )
+                @test isapprox(
+                    out.q_out, ref.q_out;
+                    rtol = sqrt(eps(FT)), atol = eps(FT) * mom.sigma_S,
                 )
             end
         end

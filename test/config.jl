@@ -87,3 +87,62 @@ end
         edmfx_sgsflux_upwinding = :first_order,
     )
 end
+
+@testset "`dt_physics_substep` and the column-physics substep count" begin
+    edmfx = CA.PrognosticEDMFX{1, true}(1.0f-5)
+    num = CA.AtmosNumerics()
+    @test num.dt_physics_substep == 60
+    @test CA.time_to_seconds(CA.default_config_dict()["dt_physics_substep"]) ==
+          num.dt_physics_substep
+    @test CA.column_physics_substeps(edmfx, num, 60.0f0) == 1
+    @test CA.column_physics_substeps(edmfx, num, 150.0f0) == 3
+    @test CA.column_physics_substeps(edmfx, num, 600.0) == 10
+    # All other turbulence-convection models take one step.
+    @test CA.column_physics_substeps(nothing, num, 600.0f0) == 1
+
+    num_30 = CA.AtmosNumerics(; dt_physics_substep = 30.0f0)
+    @test CA.column_physics_substeps(edmfx, num_30, 150.0f0) == 5
+    num_inf = CA.AtmosNumerics(; dt_physics_substep = Inf)
+    @test CA.column_physics_substeps(edmfx, num_inf, 3600.0f0) == 1
+
+    @test_throws ErrorException CA.AtmosNumerics(; dt_physics_substep = 0)
+    @test_throws ErrorException CA.AtmosNumerics(; dt_physics_substep = -60)
+
+    preset_edmf = CA.Presets.prognostic_edmf()
+    @test preset_edmf.edmfx_model.updraft_picard_rounds ==
+          CA.default_config_dict()["edmfx_updraft_picard_rounds"]
+end
+
+@testset "Fixed-value config keys" begin
+    defaults = CA.default_config_dict()
+    for (key, (accepted, _)) in CA.FIXED_VALUE_KEYS
+        # The accepted value is the schema default, so default runs load.
+        @test defaults[key] == accepted
+        config = CA.override_default_config(Dict(key => accepted))
+        @test config[key] == accepted
+        other = accepted isa Bool ? !accepted : accepted + 1
+        @test_throws ArgumentError CA.override_default_config(
+            Dict(key => other),
+        )
+    end
+
+    # The ClimaCoupler AMIP configurations spell out the accepted values.
+    coupler_keys = Dict(
+        "implicit_diffusion" => true,
+        "approximate_linear_solve_iters" => 2,
+        "implicit_microphysics" => true,
+        "microphysics_n_substeps" => 3,
+        "microphysics_n_substeps_quadrature" => 2,
+    )
+    @test CA.override_default_config(coupler_keys) isa AbstractDict
+
+    # No configuration in the repository sets a fixed-value key.
+    for (root, _, files) in walkdir(CA.config_path), f in files
+        endswith(f, ".yml") || continue
+        file = joinpath(root, f)
+        file == CA.default_config_file && continue
+        config = CA.load_yaml_file(file)
+        config isa AbstractDict || continue
+        @test isempty(intersect(keys(config), keys(CA.FIXED_VALUE_KEYS)))
+    end
+end

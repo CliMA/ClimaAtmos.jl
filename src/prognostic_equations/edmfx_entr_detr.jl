@@ -152,10 +152,9 @@ Only negative buoyancy contributes (positive buoyancy doesn't detrain), and
 the rate is capped at `entr_detr_buoy_inv_tau_max` so a vanishing `Δwʲ` doesn't
 produce an unbounded rate.
 
-Extracted as a helper so it can be reused by `detrainment_rate` (the
-explicit detrainment closure) and the `ρa` Newton residual
-`sgs_ρa_implicit_tendency!` (where the same buoyancy-detrainment piece appears
-in `(ε − δ)`).
+Shared by `detrainment_rate`, the updraft and TKE sweeps of the column
+physics (`column_physics/edmf_updraft_dynamics.jl`, `column_physics/tke.jl`),
+and the detrainment diagnostics.
 """
 @inline function detr_buoy_inv_time_scale(Δwʲ, Δbuoyʲ, entr_detr_buoy_inv_tau_max)
     FT = typeof(Δwʲ)
@@ -180,8 +179,8 @@ Total entrainment rate [1/s], assembled from the two precomputed pieces:
 TODO: scale the velocity-proportional term with the relative velocity
 `|wʲ - w⁰|`, as the formulation has it. Setting `w⁰ = 0` bounds the entrainment
 of a draft with `wʲ ≈ 0`, whose area would otherwise grow without limit. The
-implicit `u₃` residual already assumes the relative-velocity form, so the `u₃`
-and `ρa` residuals use rates that differ by `1/a⁰`.
+column `u₃` velocity solve already uses the relative-velocity form, so the `u₃`
+and `ρa` solves use rates that differ by `1/a⁰`.
 """
 compute_entrainment(ᶜentr_vel_scale, ᶜentr_nonvel_rate, ᶜwʲ) =
     ᶜentr_vel_scale * abs(ᶜwʲ) + ᶜentr_nonvel_rate
@@ -570,7 +569,7 @@ Turbulent (diffusive) entrainment rate [1/s] of an updraft of area fraction
 `ᶜaʲ` and radius `R` [m] at altitude `ᶜz` above the surface `z_sfc`, with `tke`
 the isotropic TKE [m²/s²]:
 
-    turb_entr = (max(0, c₁ exp(-c₂ aʲ)) + 2 c_e √max(0, tke) / R) ·
+    turb_entr = (max(0, c₁ exp(-c₂ max(0, aʲ))) + 2 c_e √max(0, tke) / R) ·
                 exp(-(max(0, z - z_sfc) / H_t)²),
 
 with `(c₁, c₂) = turb_entr_param_vec`, `c_e = turb_entr_tke_coeff` and
@@ -579,10 +578,11 @@ with `(c₁, c₂) = turb_entr_param_vec`, `c_e = turb_entr_tke_coeff` and
 second is the exchange across the updraft edge by the turbulence the updraft
 is embedded in: an edge velocity `c_e √tke` on the perimeter `2πR` of a plume
 of cross section `πR²`, with `R` from `plume_radius`, the radius of the form
-drag. Unlike the dynamical
-entrainment of `compute_entrainment`, neither term scales with the updraft
-velocity. Precomputed into `p.precomputed.ᶜturb_entrʲs` and added to the
-dynamical rate in `edmfx_entr_detr_tendency!`.
+drag. Neither term scales with the updraft velocity; the dynamical entrainment
+of `compute_entrainment` does. The EDMF column step
+(`step_edmf_and_env_turbulence!`) evaluates it from the current `ρa¹` iterate
+and adds it to the dynamical rate; `p.precomputed.ᶜturb_entrʲs` holds the value
+at the start of the step for the diagnostics.
 """
 function turbulent_entrainment(
     turbconv_params,
@@ -595,7 +595,9 @@ function turbulent_entrainment(
     (c₁, c₂) = CAP.turb_entr_param_vec(turbconv_params)
     c_e = CAP.turb_entr_tke_coeff(turbconv_params)
     H_t = CAP.turb_entr_height_scale(turbconv_params)
-    rate = max(c₁ * exp(-c₂ * ᶜaʲ), 0) + 2 * c_e * sqrt(max(tke, zero(tke))) / R
+    rate =
+        max(c₁ * exp(-c₂ * max(ᶜaʲ, zero(ᶜaʲ))), 0) +
+        2 * c_e * sqrt(max(tke, zero(tke))) / R
     return rate * gaussian_height_taper(ᶜz, z_sfc, H_t)
 end
 
@@ -680,175 +682,16 @@ end
 """
     tail_entrainment_fields(p, f_tail)
 
-The environment fields that `tail_entrainment_increments` reads in the column loops of the
-entrainment tendency, as the named tuple
-`(; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq)`. This is an empty named
-tuple when tail entrainment is off. Tail entrainment is off for `f_tail = 1` and without the
-SGS covariance cache (`uses_covariances`). Without that cache, the environment has no
-subgrid variance, and its tail is its mean.
+The environment fields that `tail_entrainment_increments` reads,
+`(ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq)`, for the
+column loops of the entrainment tendency, or
+an empty tuple when tail entrainment is off: for `f_tail = 1`, and without the
+SGS covariance cache (`uses_covariances`), where the environment has no subgrid
+variance and its tail is its mean.
 """
 function tail_entrainment_fields(p, f_tail)
-    (f_tail < 1 && hasproperty(p.precomputed, :ᶜT′T′)) || return (;)
+    (f_tail < 1 && hasproperty(p.precomputed, :ᶜT′T′)) || return ()
     (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq) =
         p.precomputed
-    return (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq)
-end
-
-"""
-    edmfx_entr_detr_tendency!(Yₜ, Y, p, t, turbconv_model)
-
-Add the entrainment contribution to the EDMF scalar tendencies (`mse`,
-`q_tot`, and the microphysics tracers carried by the updraft).
-
-Detrainment is **not** applied here; scalars are detrained implicitly through
-the area divergence of the mass flux in `sgs_ρa_implicit_tendency!`.
-
-The entrainment rate is assembled lazily from the precomputed
-`ᶜentr_vel_scaleʲs`, `ᶜentr_nonvel_rateʲs`, and the updraft physical
-velocity via `compute_entrainment`, and the turbulent entrainment
-`ᶜturb_entrʲs` (`turbulent_entrainment`) is added to it. Each updraft
-scalar `χʲ` is relaxed toward its **environment** value,
-
-    ∂χʲ/∂t += (entr + turb_entr) (χ⁰ - χʲ),
-
-plus `entr Δχ_tail` for `mse` and `q_tot` when `edmf_tail_entr_fraction < 1`
-(`tail_entrainment_increments`).
-
-The generic method is a no-op; the `PrognosticEDMFX` method mutates
-`Yₜ.c.sgsʲs` and returns `nothing`. See the "PROPHET: Closures" page
-(`docs/src/prophet_closures.md`).
-"""
-edmfx_entr_detr_tendency!(Yₜ, Y, p, t, turbconv_model) = nothing
-
-function edmfx_entr_detr_tendency!(Yₜ, Y, p, t, turbconv_model::PrognosticEDMFX)
-    (; ᶜK, ᶜh_tot) = p.precomputed
-    χ_names = sgs_tracer_names(Y)
-    (entr_fields, entr_consts) = entrainment_inputs(Y, p)
-    # One fused column loop for every draft and scalar.
-    DataLayouts.foreach_column(
-        Yₜ.c, Y.c, ᶜK, ᶜh_tot, entr_fields,
-    ) do Yₜc, Yc, ᶜK, ᶜh_tot, entr_fields
-        ᶜenv_values = environment_column_values(Yc, ᶜh_tot, ᶜK, χ_names, turbconv_model)
-        add_entrainment_tendencies!(
-            Yₜc, Yc, ᶜenv_values, entr_fields, entr_consts, χ_names, turbconv_model,
-        )
-    end
-    return nothing
-end
-
-"""
-    entrainment_inputs(Y, p)
-
-The fields that `add_entrainment_tendencies!` reads in a column loop, and its constants
-`(thermo_params, f_tail, dt, Val(tail))`. The fields are a named tuple that includes those
-of `tail_entrainment_fields`. Here `tail` is whether tail entrainment is on. The loop
-evaluates the draft velocities from the draft vertical velocities in `Y.f.sgsʲs`
-(`ᶜdraft_velocity`).
-"""
-function entrainment_inputs(Y, p)
-    (; ᶜturb_entrʲs, ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs) = p.precomputed
-    FT = eltype(p.params)
-    f_tail = FT(CAP.edmf_tail_entr_fraction(p.params))
-    tail_fields = tail_entrainment_fields(p, f_tail)
-    fields = (;
-        ᶜlg = Fields.local_geometry_field(Y.c), ᶜturb_entrʲs, ᶠsgsʲs = Y.f.sgsʲs,
-        ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs, tail_fields...,
-    )
-    consts = (
-        CAP.thermodynamics_params(p.params), f_tail, p.dt, Val(!isempty(tail_fields)),
-    )
-    return (fields, consts)
-end
-
-"""
-    environment_column_values(Yc, ᶜh_tot, ᶜK, χ_names, turbconv_model)
-
-The environment mass `ρa⁰`, moist static energy `mse⁰`, and values `χ⁰` of `q_tot` and of
-the SGS tracers `χ_names` in one column `Yc` of a fused loop. These are register
-temporaries, which the entrainment and the SGS mass flux share.
-"""
-@inline function environment_column_values(Yc, ᶜh_tot, ᶜK, χ_names, turbconv_model)
-    ᶜρa⁰ = @. ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model)
-    ᶜmse⁰ = @. specific_env_mse(Yc.ρ, Yc.sgsʲs, ᶜh_tot, ᶜK, ᶜρa⁰, turbconv_model)
-    ᶜχ⁰s = unrolled_map((@name(q_tot), χ_names...)) do χ_name
-        @inline
-        Base.materialize(ᶜspecific_env_value(χ_name, Yc, ᶜρa⁰, turbconv_model))
-    end
-    return (ᶜρa⁰, ᶜmse⁰, ᶜχ⁰s)
-end
-
-"""
-    add_entrainment_tendencies!(
-        Yₜc, Yc, env_values, entr_fields, entr_consts, χ_names, turbconv_model,
-    )
-
-Add the entrainment tendencies of `edmfx_entr_detr_tendency!` to the draft
-scalars of one column `Yₜc` of a fused loop, with the environment values of
-`environment_column_values` and the fields and constants of `entrainment_inputs`.
-"""
-@inline function add_entrainment_tendencies!(
-    Yₜc,
-    Yc,
-    (ᶜρa⁰, ᶜmse⁰, ᶜχ⁰s),
-    fields,
-    (thermo_params, f_tail, dt, tail),
-    χ_names,
-    turbconv_model,
-)
-    (; ᶜlg, ᶜturb_entrʲs, ᶠsgsʲs, ᶜentr_vel_scaleʲs, ᶜentr_nonvel_rateʲs) = fields
-    for j in 1:n_mass_flux_subdomains(turbconv_model)
-        ᶜsgsʲ = Yc.sgsʲs.:($j)
-        ᶜsgsʲₜ = Yₜc.sgsʲs.:($j)
-        ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, ᶠsgsʲs.:($j).u₃)
-        ᶜentrʲ = @. compute_entrainment(
-            ᶜentr_vel_scaleʲs.:($$j),
-            ᶜentr_nonvel_rateʲs.:($$j),
-            get_physical_w(ᶜuʲ, ᶜlg),
-        )
-        ᶜentr_totʲ = @. ᶜentrʲ + ᶜturb_entrʲs.:($$j)
-        @. ᶜsgsʲₜ.mse += ᶜentr_totʲ * (ᶜmse⁰ - ᶜsgsʲ.mse)
-        unrolled_foreach((@name(q_tot), χ_names...), ᶜχ⁰s) do χ_name, ᶜχ⁰
-            @inline
-            ᶜχʲ = MatrixFields.get_field(ᶜsgsʲ, χ_name)
-            ᶜχʲₜ = MatrixFields.get_field(ᶜsgsʲₜ, χ_name)
-            @. ᶜχʲₜ += ᶜentr_totʲ * (ᶜχ⁰ - ᶜχʲ)
-        end
-        # Dynamical entrainment draws from the environment's tail
-        # (`tail_entrainment_increments`). Turbulent entrainment, a two-way exchange outside
-        # the ρa equation, mixes the environment and updraft means.
-        if tail isa Val{true}
-            (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq) = fields
-            ᶜρaʲ = ᶜsgsʲ.ρa
-            ᶜtailʲ = @. tail_entrainment_increments(
-                thermo_params, f_tail, ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰,
-                ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜρa⁰, ᶜρaʲ, ᶜentrʲ, dt,
-            )
-            @. ᶜsgsʲₜ.mse += ᶜentrʲ * ᶜtailʲ.mse
-            @. ᶜsgsʲₜ.q_tot += ᶜentrʲ * ᶜtailʲ.q_tot
-        end
-    end
-    return nothing
-end
-
-# Stability limiters that cap entrainment and detrainment rates below the
-# inverse timescales w/dz and 1/dt. Written for the (since removed) diagnostic
-# EDMF; currently unused.
-limit_entrainment(entr::FT, a, dt) where {FT} = max(
-    min(
-        entr,
-        FT(0.9) * (1 - a) / max(a, eps(FT)) / dt,
-        FT(0.9) * 1 / dt,
-    ),
-    0,
-)
-limit_entrainment(entr::FT, a, w, dz) where {FT} =
-    max(min(entr, FT(0.9) * w / dz), 0)
-
-limit_detrainment(detr::FT, a, dt) where {FT} =
-    max(min(detr, FT(0.9) * 1 / dt), 0)
-limit_detrainment(detr::FT, a, w, dz, dt) where {FT} =
-    limit_detrainment(max(min(detr, FT(0.9) * w / dz), 0), a, dt)
-
-function limit_turb_entrainment(dyn_entr::FT, turb_entr, w, dz) where {FT}
-    return max(min((FT(0.9) * w / dz) - dyn_entr, turb_entr), 0)
+    return (ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq)
 end

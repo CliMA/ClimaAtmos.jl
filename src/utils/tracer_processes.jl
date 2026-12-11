@@ -3,15 +3,14 @@
 #####
 ##### Central definitions of which tracers participate in which physical
 ##### process (sedimentation, diffusion, vertical advection, entrainment),
-##### and of per-tracer process properties (sedimentation velocity names,
-##### condensate phase). All name lists are filtered by the fields actually
-##### present in the state `Y`, so a tracer that is added to the state
-##### automatically opts into the processes that act on it.
+##### and of per-tracer process properties (condensate phase). All name lists
+##### are filtered by the fields actually present in the state `Y`, so a tracer
+##### that is added to the state automatically opts into the processes that act
+##### on it.
 #####
 ##### Grid-scale names are relative to `Y.c` (e.g. `@name(ρq_rai)`), matching
 ##### `gs_tracer_names`. SGS names are relative to the first updraft
 ##### `Y.c.sgsʲs.:(1)` (e.g. `@name(q_rai)`), matching `sgs_tracer_names`.
-##### Sedimentation velocity names are relative to `p.precomputed`.
 #####
 
 import Thermodynamics as TD
@@ -22,46 +21,6 @@ import UnrolledUtilities: unrolled_filter, unrolled_map
 # ============================================================================
 # Sedimentation
 # ============================================================================
-
-"""
-    sedimentation_velocity_name(ρχ_name)
-
-Return the `FieldName` (relative to `p.precomputed`) of the terminal velocity
-associated with the grid-scale tracer `ρχ_name` (relative to `Y.c`), or
-`nothing` if the tracer does not sediment.
-
-This is the single place where the tracer-to-velocity mapping is written down;
-adding an entry here, and to `gs_sedimenting_tracer_candidates`, is what makes a
-new tracer sediment.
-"""
-sedimentation_velocity_name(ρχ_name) =
-    ρχ_name == @name(ρq_lcl) ? @name(ᶜwₗ) :
-    ρχ_name == @name(ρq_icl) ? @name(ᶜwᵢ) :
-    ρχ_name == @name(ρq_rai) ? @name(ᶜwᵣ) :
-    ρχ_name == @name(ρq_sno) ? @name(ᶜwₛ) :
-    ρχ_name == @name(ρn_lcl) ? @name(ᶜwₙₗ) :
-    ρχ_name == @name(ρn_rai) ? @name(ᶜwₙᵣ) :
-    ρχ_name == @name(ρn_ice) ? @name(ᶜwnᵢ) :
-    ρχ_name == @name(ρq_rim) ? @name(ᶜwᵢ) :
-    ρχ_name == @name(ρb_rim) ? @name(ᶜwᵢ) : nothing
-
-"""
-    sgs_sedimentation_velocity_name(χ_name)
-
-Return the `FieldName` (relative to `p.precomputed`) of the first updraft's
-terminal velocity associated with the SGS tracer `χ_name` (relative to
-`Y.c.sgsʲs.:(1)`), or `nothing` if the tracer does not sediment.
-
-SGS counterpart of `sedimentation_velocity_name`. The returned names are
-already indexed into the per-updraft tuple, e.g. `@name(ᶜwᵣʲs.:(1))`.
-"""
-sgs_sedimentation_velocity_name(χ_name) =
-    χ_name == @name(q_lcl) ? @name(ᶜwₗʲs.:(1)) :
-    χ_name == @name(q_icl) ? @name(ᶜwᵢʲs.:(1)) :
-    χ_name == @name(q_rai) ? @name(ᶜwᵣʲs.:(1)) :
-    χ_name == @name(q_sno) ? @name(ᶜwₛʲs.:(1)) :
-    χ_name == @name(n_lcl) ? @name(ᶜwₙₗʲs.:(1)) :
-    χ_name == @name(n_rai) ? @name(ᶜwₙᵣʲs.:(1)) : nothing
 
 # Candidate lists fix a deterministic order (masses, then number
 # concentrations, then P3 rime quantities) for all process loops.
@@ -74,9 +33,8 @@ concentrations, then P3 rime quantities.
 
 The list is a superset of what any one microphysics model carries; filtering
 against the fields actually present in `Y` happens in
-`sedimenting_tracer_names`. Membership is also used directly, e.g. in
-`vertical_diffusion_boundary_layer.jl`, to decide which tracers get the
-rescaled eddy diffusivity.
+`sedimenting_tracer_names`. Membership is also used directly, e.g. to exclude
+these tracers from hyperdiffusion.
 """
 const gs_sedimenting_tracer_candidates = (
     @name(ρq_lcl),
@@ -142,14 +100,6 @@ const sgs_sedimenting_tracer_candidates = (
     @name(n_lcl),
     @name(n_rai),
 )
-"""
-    sgs_sedimenting_mass_candidates
-
-SGS `@name`s (relative to `Y.c.sgsʲs.:(1)`) of the sedimenting condensate
-*mass* tracers, whose sedimentation also transports the updraft `q_tot`.
-"""
-const sgs_sedimenting_mass_candidates =
-    (@name(q_lcl), @name(q_icl), @name(q_rai), @name(q_sno))
 
 """
     sedimenting_tracer_names(Y)
@@ -158,8 +108,7 @@ Return a `Tuple` of the `@name`s (relative to `Y.c`) of the grid-scale tracers
 in `Y` that sediment with a precomputed terminal velocity.
 
 Filters `gs_sedimenting_tracer_candidates` against the fields present in `Y.c`,
-so the result adapts to the active microphysics model. See
-`sedimentation_velocity_name` for the associated velocities.
+so the result adapts to the active microphysics model.
 """
 sedimenting_tracer_names(Y) =
     unrolled_filter(
@@ -182,52 +131,6 @@ sedimenting_mass_names(Y) =
         gs_sedimenting_mass_candidates,
     )
 
-"""
-    sedimenting_sgs_tracer_names(Y)
-
-Return a `Tuple` of the `@name`s (relative to `Y.c.sgsʲs.:(1)`) of the SGS
-tracers in the first updraft that sediment with a precomputed terminal velocity.
-
-Returns `()` when prognostic EDMF is not active. See
-`sgs_sedimentation_velocity_name` for the associated velocities.
-"""
-sedimenting_sgs_tracer_names(Y) =
-    _sedimenting_sgs_names(
-        Val(hasproperty(Y.c, :sgsʲs)),
-        Y,
-        sgs_sedimenting_tracer_candidates,
-    )
-
-"""
-    sedimenting_sgs_mass_names(Y)
-
-Return a `Tuple` of the `@name`s (relative to `Y.c.sgsʲs.:(1)`) of the
-sedimenting SGS condensate *mass* tracers, whose sedimentation couples to the
-updraft `q_tot` and `mse`.
-
-Returns `()` when prognostic EDMF is not active.
-"""
-sedimenting_sgs_mass_names(Y) =
-    _sedimenting_sgs_names(
-        Val(hasproperty(Y.c, :sgsʲs)),
-        Y,
-        sgs_sedimenting_mass_candidates,
-    )
-
-"""
-    _sedimenting_sgs_names(::Val{has_sgs}, Y, candidates)
-
-Filter `candidates` against the fields of the first updraft, dispatching on
-whether `Y.c` has an `sgsʲs` field so that the empty case is resolved at compile
-time.
-"""
-_sedimenting_sgs_names(::Val{false}, Y, candidates) = ()
-_sedimenting_sgs_names(::Val{true}, Y, candidates) =
-    unrolled_filter(
-        name -> MatrixFields.has_field(Y.c.sgsʲs.:(1), name),
-        candidates,
-    )
-
 # ============================================================================
 # Condensate phase properties
 # ============================================================================
@@ -247,51 +150,6 @@ condensate_phase(name) =
     (name == @name(ρq_icl) || name == @name(ρq_sno)) ? TD.Ice() :
     (name == @name(q_lcl) || name == @name(q_rai)) ? TD.Liquid() :
     (name == @name(q_icl) || name == @name(q_sno)) ? TD.Ice() : nothing
-
-"""
-    internal_energy_function(phase)
-
-Return the `Thermodynamics` function that computes the specific internal energy
-[J/kg] of a condensate with the given phase, `TD.Liquid()` or `TD.Ice()`.
-"""
-internal_energy_function(::TD.Liquid) = TD.internal_energy_liquid
-internal_energy_function(::TD.Ice) = TD.internal_energy_ice
-
-"""
-    enthalpy_function(phase)
-
-Return the `Thermodynamics` function that computes the specific enthalpy [J/kg]
-of a condensate with the given phase, `TD.Liquid()` or `TD.Ice()`.
-
-Used by the water-enthalpy part of the diffusive
-enthalpy flux and of its Jacobian.
-"""
-enthalpy_function(::TD.Liquid) = TD.enthalpy_liquid
-enthalpy_function(::TD.Ice) = TD.enthalpy_ice
-
-"""
-    condensate_heat_capacity(phase, thermo_params)
-
-Return the specific heat capacity [J/(kg K)] of a condensate with the given
-phase, `TD.Liquid()` or `TD.Ice()`: the temperature derivative of
-`enthalpy_function(phase)`.
-"""
-condensate_heat_capacity(::TD.Liquid, thermo_params) =
-    TD.Parameters.cp_l(thermo_params)
-condensate_heat_capacity(::TD.Ice, thermo_params) =
-    TD.Parameters.cp_i(thermo_params)
-
-"""
-    latent_heat_function(phase)
-
-Return the `Thermodynamics` function that computes the latent heat [J/kg] of
-the transition from vapor to a condensate with the given phase,
-`TD.latent_heat_vapor` for `TD.Liquid()` and `TD.latent_heat_sublim` for
-`TD.Ice()`. Divided by `cp_m`, it is the temperature change per unit
-condensate mass fraction at fixed enthalpy and `q_tot`.
-"""
-latent_heat_function(::TD.Liquid) = TD.latent_heat_vapor
-latent_heat_function(::TD.Ice) = TD.latent_heat_sublim
 
 """
     condensate_e_int_offset(phase, params)
@@ -338,10 +196,9 @@ condensate_cv_difference(::TD.Ice, params) =
     advected_gs_scalar_names(Y)
 
 Return a `Tuple` of the `@name`s (relative to `Y.c`) of the active thermodynamic
-and mass grid-scale scalars advected implicitly with the grid-mean velocity:
-`ρ`, `ρe_tot`, and `ρq_tot` when moisture is active. The sedimenting
-microphysics species (`sedimenting_tracer_names`) and `ρtke` are also advected
-implicitly with the grid-mean velocity.
+and mass grid-scale scalars advected implicitly in the wave core: `ρ`,
+`ρe_tot`, and `ρq_tot` when moisture is active. Active condensate mass tracers
+(`sedimenting_mass_names`) are also transported centrally in the wave core.
 """
 advected_gs_scalar_names(Y) = (
     @name(ρ),
@@ -355,25 +212,13 @@ advected_gs_scalar_names(Y) = (
 Return a `Tuple` of the `@name`s (relative to `Y.c`) of the grid-scale water
 tracers: `ρq_tot` when moisture is active, followed by all sedimenting tracers.
 
-These take part in the implicit moisture processes: sedimentation, vertical
-diffusion, and the SGS mass flux.
+These take part in the column-physics moisture processes: coupled microphysics
+and sedimentation, vertical diffusion, and the SGS mass flux.
 """
 microphysics_tracer_names(Y) = (
     (MatrixFields.has_field(Y.c, @name(ρq_tot)) ? (@name(ρq_tot),) : ())...,
     sedimenting_tracer_names(Y)...,
 )
-
-"""
-    diffused_gs_scalar_names(Y)
-
-Return a `Tuple` of the `@name`s (relative to `Y.c`) of the grid-scale scalars
-that the vertical eddy diffusivity diffuses implicitly: `ρe_tot` plus the water
-tracers.
-
-`ρtke` is excluded, because it carries additional dissipation terms and is
-treated separately.
-"""
-diffused_gs_scalar_names(Y) = (@name(ρe_tot), microphysics_tracer_names(Y)...)
 
 """
     passive_gs_tracer_names(Y)
@@ -382,12 +227,12 @@ Return a `Tuple` of the `@name`s (relative to `Y.c`) of the grid-scale tracers
 that are neither `ρq_tot` nor sedimenting microphysics species, e.g. passive
 chemistry tracers such as `ρq_gas_A`.
 
-These are diffused with the eddy diffusivity `K_h`, both in the tendencies and
-in the implicit Jacobian. The sedimenting species are handled separately: the
-`suspended_cloud_species` diffuse down their own specific gradients in
-second-order diffusion and take a proportional share of the aggregate water
-tendency in fourth-order hyperdiffusion, while the `precipitation_species`
-diffuse only under the LES closures.
+These diffuse down their own specific gradients with the eddy diffusivity `K_h`
+in vertical and horizontal eddy diffusion. The sedimenting species are handled
+separately: the `suspended_cloud_species` diffuse down their own specific
+gradients in second-order diffusion and take a proportional share of the
+aggregate water tendency in fourth-order hyperdiffusion, while the
+`precipitation_species` diffuse only under the LES closures.
 """
 passive_gs_tracer_names(Y) =
     unrolled_filter(
@@ -408,27 +253,9 @@ Returns `()` when prognostic EDMF is not active, because `sgs_tracer_names` does
 """
 passive_sgs_tracer_names(Y) =
     unrolled_filter(
-        name -> isnothing(sgs_sedimentation_velocity_name(name)),
+        name -> !(name in sgs_sedimenting_tracer_candidates),
         sgs_tracer_names(Y),
     )
-
-"""
-    advected_sgs_scalar_names(Y)
-
-Return a `Tuple` of the `@name`s (relative to `Y.c.sgsʲs.:(1)`) of all SGS
-scalars whose vertical advection with the updraft velocity is treated
-implicitly: sedimenting tracers, then `q_tot` and `mse`, then passive tracers.
-
-Returns `()` when prognostic EDMF is not active.
-"""
-advected_sgs_scalar_names(Y) =
-    hasproperty(Y.c, :sgsʲs) ?
-    (
-        sedimenting_sgs_tracer_names(Y)...,
-        @name(q_tot),
-        @name(mse),
-        passive_sgs_tracer_names(Y)...,
-    ) : ()
 
 # ============================================================================
 # Name lifting to full state names

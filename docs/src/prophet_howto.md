@@ -20,8 +20,8 @@ turbconv: "prognostic_edmfx"
 ```
 
 but that alone gives you subdomains that do not feed back on the resolved state.
-A working configuration also needs the fluxes, the prognostic turbulence
-kinetic energy, and an implicit treatment of diffusion:
+A working configuration also needs the fluxes and the prognostic turbulence
+kinetic energy:
 
 ```yaml
 turbconv: "prognostic_edmfx"
@@ -31,8 +31,6 @@ edmfx_sgs_diffusive_flux: true     # diffusive (K-theory) SGS fluxes
 edmfx_vertical_diffusion: true     # apply the diffusive tendency to the drafts too
 edmfx_nh_pressure: true            # pressure (form) drag on the drafts
 edmfx_filter: true                 # state filters on the draft variables
-implicit_diffusion: true
-approximate_linear_solve_iters: 2
 ```
 
 Nearly all physics configurations in `config/model_configs/` set exactly this
@@ -54,7 +52,7 @@ mass-flux contribution, and as a lighter boundary-layer scheme.
 | Key                                   | Default           | Effect                                                                                                                                                                                           |
 |:------------------------------------- |:----------------- |:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `turbconv`                            | `~`               | `prognostic_edmfx` for the full scheme, `edonly_edmfx` for eddy diffusivity only.                                                                                                                |
-| `updraft_number`                      | `1`               | Number of drafts ``M``. Several code paths (draft microphysics species, tracer entrainment, the pressure closure) currently assume 1.                                                            |
+| `updraft_number`                      | `1`               | Number of drafts ``M``. The post-ARK EDMF column step and coupled microphysics sweep support a single draft (`updraft_number: 1`) and raise an error for `updraft_number > 1`.                  |
 | `prognostic_tke`                      | `false`           | Carry ``\rho \kappa_{\mathrm{iso}}`` as a prognostic variable. Required for the mixing-length closure to be meaningful.                                                                          |
 | `edmfx_sgs_mass_flux`                 | `false`           | Apply the coherent mass-flux part of the SGS fluxes to the grid mean.                                                                                                                            |
 | `edmfx_sgs_diffusive_flux`            | `false`           | Apply the diffusive part of the SGS fluxes to the grid mean, plus TKE transport and dissipation.                                                                                                 |
@@ -93,10 +91,8 @@ follows from saturation adjustment; with `"1M"`, it adds `q_lcl`, `q_icl`,
 as well. Each of those is advected, entrained, sedimented,
 and given its own microphysical sources inside the draft.
 
-The draft microphysics and sedimentation paths currently handle a single draft:
-with `updraft_number > 1` and non-equilibrium microphysics they silently act on
-the first draft only. Nothing rejects that configuration, so treat
-`updraft_number: 1` as the only tested setting for these schemes.
+The post-ARK EDMF column step and coupled microphysics sweep support a single
+draft (`updraft_number: 1`) and raise an error for `updraft_number > 1`.
 
 Microphysical rates and cloud fraction are integrated over the SGS distribution
 described in [Closures](prophet_closures.md#Variances-and-cloud-fraction). The
@@ -104,7 +100,10 @@ practical consequences:
 
   - `sgs_distribution: "mean"` (or `use_sgs_quadrature: false`) collapses the
     quadrature to the mean state. Use it to isolate the effect of the SGS
-    integration, not for production.
+    integration, not for production with `0M` or `1M`. With
+    `microphysics_model: "2M"`, SGS quadrature is unsupported: YAML
+    configurations require `use_sgs_quadrature: false` (direct `AtmosModel`
+    calls also accept `sgs_distribution: "mean"`).
   - The number of microphysics evaluations grows as the square of
     `quadrature_order`, and 3 already resolves the leading moments to within a
     few percent for typical variances [LopezGomez2022](@cite).
@@ -239,12 +238,9 @@ residual is then reconstructed from a small ``\hat{\rho}^0`` and the blend of
 starts substituting grid-mean values, so subdomain sums stop being exact. Treat
 this as a closure problem, not a limiter problem.
 
-**Timestep failures.** The physics configurations in `config/model_configs/`
-all set
-`implicit_diffusion: true` and `approximate_linear_solve_iters: 2`, because the
-diffusive coupling between the grid mean and the drafts is stiff at the
-timesteps of interest. Check those first, then that `edmfx_filter: true` is
-set.
+**Timestep failures.** The diffusive coupling between the grid mean and the
+drafts is stiff at the timesteps of interest, so the post-ARK column step
+integrates it implicitly. Check that `edmfx_filter: true` is set.
 
 **Reproducibility.** Changing any PROPHET parameter or flag changes simulation
 output, so the reference counter in `reproducibility_tests/ref_counter.jl` has

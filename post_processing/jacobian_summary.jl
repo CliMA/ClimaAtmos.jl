@@ -10,12 +10,8 @@ function print_jacobian_summary(integrator)
     t = integrator.t
     (; p) = integrator
     timestepper_alg = integrator.alg
-    tableau_coefficients =
-        timestepper_alg isa CA.CTS.RosenbrockAlgorithm ?
-        timestepper_alg.tableau.Γ : timestepper_alg.tableau.a_imp
-    jacobian =
-        timestepper_alg isa CA.CTS.RosenbrockAlgorithm ? integrator.cache.W :
-        integrator.cache.newtons_method_cache.j
+    tableau_coefficients = timestepper_alg.tableau.a_imp
+    jacobian = integrator.cache.newtons_method_cache.j
 
     FT = eltype(Y)
     γs = filter(!iszero, CA.LinearAlgebra.diag(tableau_coefficients))

@@ -1,0 +1,806 @@
+"""
+    Coupled1MColumnSweep{HasUpdraft, HasSGS, HasPrecipFrac, HasEnvAcnvVel}
+
+Top-down column sweep of the coupled 1-moment microphysics and sedimentation
+for the grid mean (`HasUpdraft = false`) or a `PrognosticEDMFX` column with one
+updraft (`HasUpdraft = true`). Each cell takes the sedimentation flux from the
+cell above, advances its species with `BMT.coupled_step_1m` (`FixedDensityEnergy`
+for the grid mean; `FixedPressureEnthalpy` for EDMFX subdomains), and passes its
+outflow to the cell below. The sweep updates the conserved state, fall speeds,
+and surface fluxes.
+
+The static flags select the code paths at compile time:
+
+  - `HasUpdraft`: advance both an updraft and an environment shaft with lateral
+    redistribution across the tilted updraft boundary.
+  - `HasSGS`: average the grid-mean or environment cell step over the subgrid
+    distribution (`_sgs_cell_step_1m`) and concentrate precipitation in a shaft
+    (`PrecipShaft`).
+  - `HasPrecipFrac`: diagnose `ᶜprecip_frac` from the cloud fraction by
+    maximum-random overlap.
+  - `HasEnvAcnvVel`: evaluate environment rain autoconversion at
+    `env_autoconversion_velocity`.
+
+# Fields
+
+  - `mp`: 1-moment microphysics parameters of the grid mean or environment.
+  - `tps`: thermodynamics parameters.
+  - `vc`: `VelocityConfig1M` of the fall speeds.
+  - `sgs_quad`: SGS quadrature (read with `HasSGS`).
+  - `sgs_opts`: `SGSMicrophysicsOptions` of the node condensate and the
+    precipitation shaft.
+  - `updraft`: `nothing` when `!HasUpdraft`; otherwise a `NamedTuple` holding
+    `mp_up`, `passive_names`, `turbconv_model`, `c_w`, `w_d`, and `a_min`.
+  - `dt`: time step [s].
+  - `f_decay`: overlap factor of the precipitation fraction with the cell above.
+  - `q_precip_min`: precipitation content above which a cell has a precipitation
+    fraction [kg/kg].
+  - `cf_floor`: lower bound of the cloud fraction in which sedimenting cloud
+    condensate is concentrated; one spreads it over the cell.
+"""
+struct Coupled1MColumnSweep{
+    HasUpdraft,
+    HasSGS,
+    HasPrecipFrac,
+    HasEnvAcnvVel,
+    MP,
+    TPS,
+    VC,
+    SGQ,
+    SGO,
+    UP,
+    FT,
+} <: ColumnSweep
+    mp::MP
+    tps::TPS
+    vc::VC
+    sgs_quad::SGQ
+    sgs_opts::SGO
+    updraft::UP
+    dt::FT
+    f_decay::FT
+    q_precip_min::FT
+    cf_floor::FT
+end
+
+# Sweep with the given static flags; the remaining type parameters are those
+# of the arguments.
+function Coupled1MColumnSweep{HasUpdraft, HasSGS, HasPrecipFrac, HasEnvAcnvVel}(
+    mp::MP, tps::TPS, vc::VC, sgs_quad::SGQ, sgs_opts::SGO, updraft::UP,
+    dt::FT, f_decay::FT, q_precip_min::FT, cf_floor::FT,
+) where {HasUpdraft, HasSGS, HasPrecipFrac, HasEnvAcnvVel, MP, TPS, VC, SGQ, SGO, UP, FT}
+    return Coupled1MColumnSweep{
+        HasUpdraft, HasSGS, HasPrecipFrac, HasEnvAcnvVel, MP, TPS, VC, SGQ, SGO, UP, FT,
+    }(
+        mp, tps, vc, sgs_quad, sgs_opts, updraft, dt, f_decay, q_precip_min, cf_floor,
+    )
+end
+
+const Coupled1MGridMeanSweep{HasSGS, HasPrecipFrac} =
+    Coupled1MColumnSweep{false, HasSGS, HasPrecipFrac, false}
+
+"""
+    _subgrid_placements_1m(sw, pre_col, k, is_top, a_p_above)
+
+Subgrid placements for the fall speeds of the grid-mean or environment cell at
+level `k`, as `(; a_p_cand, cloud_place, precip_place)`.
+"""
+@inline function _subgrid_placements_1m(
+    sw::Coupled1MColumnSweep{<:Any, HasSGS, HasPrecipFrac},
+    pre_col,
+    k,
+    is_top,
+    a_p_above,
+) where {HasSGS, HasPrecipFrac}
+    FT = typeof(sw.dt)
+    a_p_cand = if HasPrecipFrac
+        cf = max(zero(FT), pre_col.ᶜcf[k])
+        is_top ? cf : min(one(FT), max(cf, sw.f_decay * a_p_above))
+    else
+        one(FT)
+    end
+    cf_scale = if sw.cf_floor < one(FT)
+        cf_sed = pre_col.ᶜcf_sed[k]
+        inv(clamp(cf_sed, max(sw.cf_floor, eps(FT)), one(FT)))
+    else
+        one(FT)
+    end
+    precip_place = if HasSGS
+        a_s = max(a_p_cand, sw.sgs_opts.precip_frac_floor)
+        PrecipShaft(
+            sw.sgs_opts.precip_incloud_fraction,
+            clamp(a_s, eps(FT), one(FT)),
+        )
+    else
+        Concentrated(one(FT))
+    end
+    return (; a_p_cand, cloud_place = Concentrated(cf_scale), precip_place)
+end
+
+"""
+    _set_precip_fraction!(sw, pre_col, k, q̄_precip, a_p_cand)
+
+Set the precipitation area fraction of the cell at level `k` and return it:
+`a_p_cand` where `q̄_precip > q_precip_min`, and zero elsewhere. Sweeps without
+`HasPrecipFrac` return one.
+"""
+@inline function _set_precip_fraction!(
+    sw::Coupled1MColumnSweep{<:Any, <:Any, HasPrecipFrac},
+    pre_col,
+    k,
+    q̄_precip,
+    a_p_cand,
+) where {HasPrecipFrac}
+    FT = typeof(sw.dt)
+    HasPrecipFrac || return one(FT)
+    a_p = ifelse(q̄_precip > sw.q_precip_min, a_p_cand, zero(FT))
+    @inbounds pre_col.ᶜprecip_frac[k] = a_p
+    return a_p
+end
+
+"""
+    _sweep_cell_step_1m(
+        sw, constraint, pre_col, k, ρ, T, w_air, q_tot, q, S_in, D_sed, a_p,
+    )
+
+Cell step of the grid mean or the EDMF environment at level `k`, as
+`(; q_new, q_out)`.
+"""
+@inline function _sweep_cell_step_1m(
+    sw::Coupled1MColumnSweep{<:Any, HasSGS},
+    constraint,
+    pre_col,
+    k,
+    ρ,
+    T,
+    w_air,
+    q_tot,
+    q,
+    S_in,
+    D_sed,
+    a_p,
+) where {HasSGS}
+    HasSGS || return _cell_step_1m(
+        constraint, sw.mp, sw.tps, ρ, T, w_air, q_tot, q, S_in, D_sed, sw.dt,
+    )
+    return @inbounds _sgs_cell_step_1m(
+        constraint,
+        sw.sgs_quad,
+        sw.sgs_opts,
+        sw.mp,
+        sw.tps,
+        ρ,
+        T,
+        w_air,
+        q_tot,
+        q,
+        S_in,
+        D_sed,
+        pre_col.ᶜT′T′[k],
+        pre_col.ᶜq′q′[k],
+        pre_col.ᶜcorr_Tq[k],
+        pre_col.ᶜsgs_moments[k],
+        pre_col.ᶜα[k],
+        a_p,
+        sw.dt,
+    )
+end
+
+# Fast-exit check for dry, condensate-free EDMFX cells with no inflow from
+# above. Returns `(is_inert, w1_empty, w0_empty)`.
+Base.@propagate_inbounds @inline function _check_inert_cell_1m_edmfx(
+    sw::Coupled1MColumnSweep{true, HasSGS},
+    pre_col,
+    up_fvs,
+    edmf_fvs,
+    k::Int,
+    ρ_old,
+    ρqt_old,
+    ρql_k,
+    ρqi_k,
+    ρqr_k,
+    ρqs_k,
+    ρa1_k_raw,
+    sub_m,
+    F_mass_in_1,
+    F_mass_in_0,
+) where {HasSGS}
+    FT = typeof(sw.dt)
+    z = zero(FT)
+    z4 = zero(SA.SVector{4, FT})
+    if !(
+        (ρql_k == z) &
+        (ρqi_k == z) &
+        (ρqr_k == z) &
+        (ρqs_k == z) &
+        (ρqt_old >= z) &
+        (sum(F_mass_in_1) <= z) &
+        (sum(F_mass_in_0) <= z)
+    )
+        return (false, z4, z4)
+    end
+    tps = sw.tps
+    up = sw.updraft
+    zero_empty_w = _has_zero_empty_fall_speeds(sw.vc)
+    w1_empty =
+        (zero_empty_w || !sub_m.has_updraft) ? z4 :
+        _empty_fall_speeds_1m(sw.vc, sub_m.ρ1_k)
+    w0_empty = zero_empty_w ? z4 : _empty_fall_speeds_1m(sw.vc, ρ_old)
+    qt1_e = up_fvs.qt1_fv[k]
+    updraft_inert = if !sub_m.has_updraft
+        true
+    else
+        (up_fvs.ql1_fv[k] == z) &
+        (up_fvs.qi1_fv[k] == z) &
+        (up_fvs.qr1_fv[k] == z) &
+        (up_fvs.qs1_fv[k] == z) &
+        (qt1_e >= z) &
+        (sub_m.ρa1_old * qt1_e <= ρqt_old) &
+        (ρa1_k_raw == sub_m.ρa1_old) && _is_inert_cell_1m(
+            up.mp_up,
+            tps,
+            sub_m.ρ1_k,
+            edmf_fvs.T1_fv[k],
+            qt1_e,
+            z4,
+            z4,
+            w1_empty,
+        )
+    end
+    if !(updraft_inert && (zero_empty_w || ((w0_empty[3] <= z) && (w0_empty[4] <= z))))
+        return (false, w1_empty, w0_empty)
+    end
+    sgs_clear_dry = !HasSGS || (FT(pre_col.ᶜsgs_moments[k].λ_eq) == FT(-Inf))
+    sgs_clear_dry || return (false, w1_empty, w0_empty)
+    T0_e = edmf_fvs.T0_env_fv[k]
+    ρ0_e, qt0_e = _sweep_dry_env_state(
+        tps,
+        up.turbconv_model,
+        ρ_old,
+        ρqt_old,
+        ρa1_k_raw,
+        sub_m.ρa1_old,
+        sub_m.ρa0_old,
+        qt1_e,
+        T0_e,
+        edmf_fvs.p_fv[k],
+    )
+    env_inert = if HasSGS
+        is_dry, _ = _clear_sgs_mixed_phase_dry(
+            tps, ρ0_e, T0_e, qt0_e, pre_col.ᶜT′T′[k],
+        )
+        is_dry
+    else
+        _is_inert_cell_1m(sw.mp, tps, ρ0_e, T0_e, qt0_e, z4, z4, z4)
+    end
+    return (env_inert, w1_empty, w0_empty)
+end
+
+# Advance the updraft subdomain in cell `k` of a 1M EDMFX sweep, updating the
+# updraft prognostics and caches in place.
+Base.@propagate_inbounds @inline function _step_updraft_1m!(
+    sw::Coupled1MColumnSweep{true},
+    up_fvs,
+    edmf_fvs,
+    k::Int,
+    sub_m,
+    qt1_0,
+    q1_0,
+    F_in_1,
+    FhΦ_1,
+    w_above_1,
+    lg_k,
+    Φ_k,
+    V_k,
+    dz_eff,
+    inv_dz,
+)
+    FT = typeof(sw.dt)
+    z = zero(FT)
+    z4 = zero(SA.SVector{4, FT})
+    if !sub_m.has_updraft
+        _set4!(edmf_fvs.w1_fvs, k, z4)
+        return (;
+            F_mass_out_1 = z4,
+            F_hΦ_out_1 = z,
+            F_K_out_1 = z,
+            w1_k = z4,
+            q̄1 = z4,
+            q1_ode = q1_0,
+            ρa1_new_eff = z,
+            qt1_new_eff = z,
+            ρe1_post = z,
+        )
+    end
+    tps = sw.tps
+    up = sw.updraft
+    constraint = BMT.FixedPressureEnthalpy()
+    uniform = Concentrated(one(FT))
+    uvw1 = Geometry.UVWVector(edmf_fvs.u1_fv[k], lg_k)
+    T1_0 = edmf_fvs.T1_fv[k]
+    S_in_1 = F_in_1 .* (one(FT) / (sub_m.ρa1_old * V_k))
+    fall1 = _fall_speeds_1m(
+        constraint,
+        up.mp_up,
+        tps,
+        sw.vc,
+        sub_m.ρ1_k,
+        T1_0,
+        uvw1.w,
+        qt1_0,
+        q1_0,
+        S_in_1,
+        w_above_1,
+        dz_eff,
+        sw.dt,
+        uniform,
+        uniform,
+    )
+    w1_k = fall1.w
+    res1 = _cell_step_1m(
+        constraint,
+        up.mp_up,
+        tps,
+        sub_m.ρ1_k,
+        T1_0,
+        uvw1.w,
+        qt1_0,
+        q1_0,
+        S_in_1,
+        w1_k .* inv_dz,
+        sw.dt,
+    )
+    q1_ode = res1.q_new
+    c1 = _commit_updraft_step!(
+        tps,
+        up_fvs,
+        edmf_fvs,
+        k,
+        sub_m.ρa1_old,
+        qt1_0,
+        q1_ode,
+        res1.q_out,
+        F_in_1,
+        FhΦ_1,
+        w1_k,
+        uvw1,
+        edmf_fvs.p_fv[k],
+        Φ_k,
+        V_k,
+        sw.dt,
+    )
+    _set4!(edmf_fvs.w1_fvs, k, w1_k)
+    return (;
+        c1.F_mass_out_1,
+        c1.F_hΦ_out_1,
+        c1.F_K_out_1,
+        w1_k,
+        q̄1 = fall1.q̄,
+        q1_ode,
+        c1.ρa1_new_eff,
+        c1.qt1_new_eff,
+        c1.ρe1_post,
+    )
+end
+
+@inline (sw::Coupled1MColumnSweep{false})(Yc_col, geom_col, pre_col, sfc_col) =
+    _coupled_1m_sweep!(sw, Yc_col, geom_col, pre_col, nothing, sfc_col)
+
+@inline (sw::Coupled1MColumnSweep{true})(
+    Yc_col,
+    geom_col,
+    pre_col,
+    edmf_col,
+    sfc_col,
+) = _coupled_1m_sweep!(sw, Yc_col, geom_col, pre_col, edmf_col, sfc_col)
+
+@inline function _coupled_1m_sweep!(
+    sw::Coupled1MColumnSweep{HasUpdraft, HasSGS, HasPrecipFrac, HasEnvAcnvVel},
+    Yc_col,
+    geom_col,
+    pre_col,
+    edmf_col,
+    sfc_col,
+) where {HasUpdraft, HasSGS, HasPrecipFrac, HasEnvAcnvVel}
+    FT = typeof(sw.dt)
+    tps = sw.tps
+    constraint =
+        HasUpdraft ? BMT.FixedPressureEnthalpy() : BMT.FixedDensityEnergy()
+
+    ρ_fv = Yc_col.ρ
+    ρe_fv = Yc_col.ρe_tot
+    ρqt_fv = Yc_col.ρq_tot
+    ρql_fv = Yc_col.ρq_lcl
+    ρqi_fv = Yc_col.ρq_icl
+    ρqr_fv = Yc_col.ρq_rai
+    ρqs_fv = Yc_col.ρq_sno
+    ρq_fvs = (ρql_fv, ρqi_fv, ρqr_fv, ρqs_fv)
+
+    lg_fv = geom_col.ᶜlg
+    flg_fv = geom_col.ᶠlg
+    dξ_fv = geom_col.ᶠ∂ξ³∂x³
+    Φ_fv = geom_col.ᶜΦ
+
+    w_fvs = (pre_col.ᶜwₗ, pre_col.ᶜwᵢ, pre_col.ᶜwᵣ, pre_col.ᶜwₛ)
+
+    u_fv = HasUpdraft ? nothing : pre_col.ᶜu
+    up_fvs = if HasUpdraft
+        sgs1 = Yc_col.sgsʲs.:(1)
+        (;
+            ρa1_fv = sgs1.ρa,
+            mse1_fv = sgs1.mse,
+            qt1_fv = sgs1.q_tot,
+            ql1_fv = sgs1.q_lcl,
+            qi1_fv = sgs1.q_icl,
+            qr1_fv = sgs1.q_rai,
+            qs1_fv = sgs1.q_sno,
+            q1_fvs = (sgs1.q_lcl, sgs1.q_icl, sgs1.q_rai, sgs1.q_sno),
+            passive1_fvs = _passive_sgs1_fvs(sgs1, sw.updraft.passive_names),
+        )
+    else
+        nothing
+    end
+    edmf_fvs = if HasUpdraft
+        (;
+            ρ1_fv = edmf_col.ᶜρ¹,
+            T1_fv = edmf_col.ᶜT¹,
+            u1_fv = edmf_col.ᶜu¹,
+            w1_fvs = (edmf_col.ᶜwₗ¹, edmf_col.ᶜwᵢ¹, edmf_col.ᶜwᵣ¹, edmf_col.ᶜwₛ¹),
+            T0_env_fv = edmf_col.ᶜT⁰,
+            p_fv = edmf_col.ᶜp,
+            u0_fv = edmf_col.ᶜu⁰,
+        )
+    else
+        nothing
+    end
+
+    nz = column_length(Yc_col.ρ)
+    z = zero(FT)
+    z4 = zero(SA.SVector{4, FT})
+
+    F_mass_in_0 = z4
+    F_e_in_0 = z
+    w_above_0 = z4
+    a_p_above = z
+
+    F_mass_in_1 = HasUpdraft ? z4 : nothing
+    F_hΦ_in_1 = HasUpdraft ? z : nothing
+    F_K_in_1 = HasUpdraft ? z : nothing
+    F_K_in_0 = HasUpdraft ? z : nothing
+    w_above_1 = HasUpdraft ? z4 : nothing
+    a1_above = HasUpdraft ? z : nothing
+
+    @inbounds for step_idx in 0:(nz - 1)
+        k = nz - step_idx
+        ρ_old = ρ_fv[k]
+        ρqt_old = ρqt_fv[k]
+        ρql_k = ρql_fv[k]
+        ρqi_k = ρqi_fv[k]
+        ρqr_k = ρqr_fv[k]
+        ρqs_k = ρqs_fv[k]
+
+        if HasUpdraft
+            ρa1_k_raw = up_fvs.ρa1_fv[k]
+            sub_m = _sweep_subdomain_masses(ρ_old, ρa1_k_raw, edmf_fvs.ρ1_fv[k])
+            # Fast exit for dry, condensate-free cells with no inflow from above.
+            is_inert, w1_empty, w0_empty = _check_inert_cell_1m_edmfx(
+                sw, pre_col, up_fvs, edmf_fvs, k,
+                ρ_old, ρqt_old, ρql_k, ρqi_k, ρqr_k, ρqs_k,
+                ρa1_k_raw, sub_m, F_mass_in_1, F_mass_in_0,
+            )
+            if is_inert
+                zero_empty_w = _has_zero_empty_fall_speeds(sw.vc)
+                if !zero_empty_w
+                    _set4!(edmf_fvs.w1_fvs, k, w1_empty)
+                    _set4!(w_fvs, k, w0_empty)
+                    if HasPrecipFrac
+                        pre_col.ᶜprecip_frac[k] = z
+                    end
+                end
+                F_mass_in_1 = z4
+                F_mass_in_0 = z4
+                F_hΦ_in_1 = z
+                F_K_in_1 = z
+                F_e_in_0 = z
+                F_K_in_0 = z
+                w_above_1 = w1_empty
+                w_above_0 = w0_empty
+                a1_above = sub_m.a1_eff
+                a_p_above = z
+                if k == 1 && !zero_empty_w
+                    _write_surface!(sfc_col, (z, z, z))
+                end
+                continue
+            end
+        end
+
+        ρe_old = ρe_fv[k]
+        Φ_k = Φ_fv[k]
+        lg_k = lg_fv[k]
+        V_k = lg_k.J
+        A_bot = flg_fv[k].J * dξ_fv[k]
+        dz_eff = V_k / max(A_bot, floatmin(FT))
+        inv_dz = one(FT) / max(dz_eff, floatmin(FT))
+        is_top = step_idx == 0
+
+        if HasUpdraft
+            up = sw.updraft
+            qt_gs_pos = max(z, ρqt_old)
+            ρq_k = SA.SVector{4, FT}(ρql_k, ρqi_k, ρqr_k, ρqs_k)
+            ρq_gs_pos = max.(z, ρq_k)
+            if ρa1_k_raw == z
+                qt1_0 = z
+                q1_0 = z4
+                inv_ρ_old = one(FT) / max(ρ_old, eps(FT))
+                q0_env = ρq_gs_pos .* inv_ρ_old
+                qt0_env = max(sum(q0_env), qt_gs_pos * inv_ρ_old)
+            else
+                qt1_k = up_fvs.qt1_fv[k]
+                ql1_k = up_fvs.ql1_fv[k]
+                qi1_k = up_fvs.qi1_fv[k]
+                qr1_k = up_fvs.qr1_fv[k]
+                qs1_k = up_fvs.qs1_fv[k]
+                qt1_0, q1_0 = _sweep_updraft_entry_pools(
+                    sub_m.ρa1_old,
+                    qt_gs_pos,
+                    qt1_k,
+                    SA.SVector{4, FT}(ql1_k, qi1_k, qr1_k, qs1_k),
+                    ρq_gs_pos,
+                )
+                sgsʲs_k = ((;
+                    ρa = ρa1_k_raw,
+                    q_tot = qt1_k,
+                    q_lcl = ql1_k,
+                    q_icl = qi1_k,
+                    q_rai = qr1_k,
+                    q_sno = qs1_k,
+                ),)
+                ρa⁰_k = ρa⁰(ρ_old, sgsʲs_k, up.turbconv_model)
+                q0_env, qt0_env = _sweep_env_water_pools(
+                    sgsʲs_k,
+                    up.turbconv_model,
+                    ρ_old,
+                    ρa⁰_k,
+                    sub_m.ρa1_old,
+                    sub_m.ρa0_old,
+                    ρq_k,
+                    ρq_gs_pos,
+                    q1_0,
+                    ρqt_old,
+                    qt_gs_pos,
+                    qt1_0,
+                )
+            end
+
+            # Lateral redistribution across the tilted updraft boundary at face
+            # `k + ½`.
+            transfer = _shaft_transfer_fractions(a1_above, sub_m.a1_eff)
+            F_in_1 = _shaft_into_updraft(F_mass_in_1, F_mass_in_0, transfer)
+            F_in_0 = _shaft_into_environment(F_mass_in_1, F_mass_in_0, transfer)
+            FhΦ_1 = _shaft_into_updraft(F_hΦ_in_1, F_e_in_0, transfer)
+
+            up_res = _step_updraft_1m!(
+                sw, up_fvs, edmf_fvs, k, sub_m, qt1_0, q1_0,
+                F_in_1, FhΦ_1, w_above_1, lg_k, Φ_k, V_k, dz_eff, inv_dz,
+            )
+
+            uvw0 = Geometry.UVWVector(edmf_fvs.u0_fv[k], lg_k)
+            T0_env = edmf_fvs.T0_env_fv[k]
+            ρ0_env = max(
+                eps(FT),
+                TD.air_density(
+                    tps,
+                    T0_env,
+                    edmf_fvs.p_fv[k],
+                    qt0_env,
+                    q0_env[1] + q0_env[3],
+                    q0_env[2] + q0_env[4],
+                ),
+            )
+            ρa0_old = sub_m.ρa0_old
+            w_mp0 = if HasEnvAcnvVel && ((q0_env[1] > z) | (q0_env[2] > z))
+                sgs_m0 = pre_col.ᶜsgs_moments[k]
+                f_neq0 = env_detrained_condensate_fraction(
+                    q0_env[1],
+                    q0_env[2],
+                    FT(sgs_m0.sigma_S),
+                    FT(sgs_m0.λ_eq),
+                )
+                a1_pos =
+                    sub_m.has_updraft ? max(z, draft_area(ρa1_k_raw, sub_m.ρ1_k)) : z
+                w1_pos =
+                    sub_m.has_updraft ?
+                    max(z, Geometry.UVWVector(edmf_fvs.u1_fv[k], lg_k).w) : z
+                w_up0 = (a1_pos * w1_pos) / max(a1_pos, up.a_min)
+                env_autoconversion_velocity(
+                    uvw0.w, w_up0, f_neq0, up.c_w, up.w_d,
+                )
+            else
+                uvw0.w
+            end
+        else
+            inv_ρ_old = one(FT) / ρ_old
+            qt0_env = ρqt_old * inv_ρ_old
+            uvw0 = Geometry.UVWVector(u_fv[k], lg_k)
+            thermo0 = _grid_mean_cell_thermo(
+                tps, ρe_old, inv_ρ_old, uvw0, Φ_k, qt0_env,
+                ρql_k, ρqi_k, ρqr_k, ρqs_k,
+            )
+            q0_env = thermo0.q
+            T0_env = thermo0.T
+            ρ0_env = ρ_old
+            ρa0_old = ρ_old
+            w_mp0 = uvw0.w
+            F_in_0 = F_mass_in_0
+        end
+
+        S_in_0 = F_in_0 .* (one(FT) / (ρa0_old * V_k))
+        (; a_p_cand, cloud_place, precip_place) =
+            _subgrid_placements_1m(sw, pre_col, k, is_top, a_p_above)
+        fall0 = _fall_speeds_1m(
+            constraint,
+            sw.mp,
+            tps,
+            sw.vc,
+            ρ0_env,
+            T0_env,
+            w_mp0,
+            qt0_env,
+            q0_env,
+            S_in_0,
+            w_above_0,
+            dz_eff,
+            sw.dt,
+            cloud_place,
+            precip_place,
+        )
+        w0_k = fall0.w
+        q̄0 = fall0.q̄
+        q̄_precip = if HasUpdraft
+            (
+                ρa0_old * (q̄0[3] + q̄0[4]) +
+                sub_m.ρa1_old * (up_res.q̄1[3] + up_res.q̄1[4])
+            ) / max(ρ_old, floatmin(FT))
+        else
+            q̄0[3] + q̄0[4]
+        end
+        a_p_k = _set_precip_fraction!(sw, pre_col, k, q̄_precip, a_p_cand)
+
+        res0 = _sweep_cell_step_1m(
+            sw,
+            constraint,
+            pre_col,
+            k,
+            ρ0_env,
+            T0_env,
+            w_mp0,
+            qt0_env,
+            q0_env,
+            S_in_0,
+            w0_k .* inv_dz,
+            a_p_k,
+        )
+        q0_ode = res0.q_new
+        q0_out = res0.q_out
+
+        scale_0 = (ρa0_old * V_k) / max(sw.dt, floatmin(FT))
+        F_mass_out_0 = q0_out .* scale_0
+
+        if HasUpdraft
+            (;
+                ρ_new, ρqt_new, ρq_new, ρq_keep, ρe_new, T0_post, F_e_out_0,
+                F_K_out_0, F_e_out_1,
+            ) = _sweep_grid_mean_update(
+                tps,
+                ρ_old,
+                ρqt_old,
+                ρe_old,
+                ρq_gs_pos,
+                ρa0_old,
+                sub_m.ρa1_old,
+                q0_env,
+                q0_ode,
+                q0_out,
+                q1_0,
+                up_res.q1_ode,
+                (;
+                    mass_1 = F_mass_in_1,
+                    mass_0 = F_mass_in_0,
+                    hΦ_1 = F_hΦ_in_1,
+                    K_1 = F_K_in_1,
+                    hΦ_0 = F_e_in_0,
+                    K_0 = F_K_in_0,
+                ),
+                (;
+                    mass_1 = up_res.F_mass_out_1,
+                    mass_0 = F_mass_out_0,
+                    hΦ_1 = up_res.F_hΦ_out_1,
+                    K_1 = up_res.F_K_out_1,
+                ),
+                up_res.ρa1_new_eff,
+                up_res.qt1_new_eff,
+                up_res.ρe1_post,
+                w0_k,
+                uvw0,
+                Φ_k,
+                V_k,
+                sw.dt,
+            )
+            edmf_fvs.T0_env_fv[k] = T0_post
+            if sub_m.has_updraft && !all(==(one(FT)), ρq_keep)
+                _scale4!(up_fvs.q1_fvs, k, ρq_keep)
+            end
+            ρw_gs =
+                (
+                    (q0_ode .* w0_k) .* ρa0_old +
+                    (up_res.q1_ode .* up_res.w1_k) .* sub_m.ρa1_old
+                ) .*
+                ρq_keep
+            w_gs = grid_mean_fall_speed.(
+                ρw_gs,
+                ρq_new,
+                _empty_fall_speeds_1m(sw.vc, ρ_new),
+            )
+        else
+            Δρ_sed = (sw.dt / V_k) * (sum(F_in_0) - sum(F_mass_out_0))
+            ρ_new = ρ_old + Δρ_sed
+            ρqt_new = ρqt_old + Δρ_sed
+            ρq_new = q0_ode .* ρ_old
+            ρqt_cap = max(z, ρqt_new)
+            if sum(ρq_new) > ρqt_cap
+                ρq_new, _ = _cap_condensate_to_budget(ρq_new, ρqt_cap)
+            end
+            F_e_out_0 = if sum(q0_out) > z
+                _, f_out, _ = _donor_post_mp_temperature_and_energy_out(
+                    tps,
+                    ρ_old,
+                    ρe_old,
+                    F_e_in_0,
+                    V_k,
+                    sw.dt,
+                    ρ_new,
+                    ρqt_new,
+                    ρq_new,
+                    q0_out,
+                    w0_k,
+                    uvw0,
+                    Φ_k,
+                )
+                f_out
+            else
+                z
+            end
+            ρe_new = ρe_old + (sw.dt / V_k) * (F_e_in_0 - F_e_out_0)
+            w_gs = w0_k
+        end
+
+        ρ_fv[k] = ρ_new
+        ρqt_fv[k] = ρqt_new
+        _set4!(ρq_fvs, k, ρq_new)
+        ρe_fv[k] = ρe_new
+
+        _set4!(w_fvs, k, w_gs)
+
+        F_mass_in_0 = F_mass_out_0
+        w_above_0 = w0_k
+        a_p_above = a_p_k
+        if HasUpdraft
+            F_mass_in_1 = up_res.F_mass_out_1
+            F_hΦ_in_1 = up_res.F_hΦ_out_1
+            F_K_in_1 = up_res.F_K_out_1
+            F_e_in_0 = F_e_out_0 - F_K_out_0
+            F_K_in_0 = F_K_out_0
+            w_above_1 = up_res.w1_k
+            a1_above = sub_m.a1_eff
+        else
+            F_e_in_0 = F_e_out_0
+        end
+
+        if k == 1
+            F_mass_sfc =
+                HasUpdraft ? (F_mass_out_0 + up_res.F_mass_out_1) : F_mass_out_0
+            F_e_sfc = HasUpdraft ? (F_e_out_0 + F_e_out_1) : F_e_out_0
+            _write_surface!(sfc_col, _surface_fluxes(F_mass_sfc, F_e_sfc, A_bot))
+        end
+    end
+end
