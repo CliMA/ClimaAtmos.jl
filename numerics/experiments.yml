@@ -1,0 +1,226 @@
+# Numerics suite: experiment definitions.
+#
+# Each entry under `experiments` is run by `numerics/run_suite.jl --experiment <name>`
+# in its own process (one Buildkite step on every build), so that all of its
+# simulations share one compilation.
+#
+# Experiments only use public configuration keys, so the same suite runs unchanged on
+# any branch. Keys listed in `refine_with_dt` are set to each ladder time step when
+# they exist in the branch's default config and are skipped otherwise; this lets a
+# branch that adds a sub-step (for example a physics sub-step) refine it together
+# with `dt` without changing the suite.
+#
+# See numerics/README.md for the definition of every metric and gate.
+
+# Float64, so that round-off stays far below the time-step errors; the convergence
+# analysis repeats its production window in Float32 (`float32_check`).
+common_overrides: &common_overrides
+  FLOAT_TYPE: "Float64"
+  output_default_diagnostics: false
+  debug_tendency_diagnostics: false
+  reproducibility_test: false
+  dt_save_state_to_disk: "Inf"
+  log_progress: false
+  check_nan_every: 32
+
+# Statistics of the reference run: 5-minute means, averaged over the experiment's
+# `averaging_window` (its last 3 hours) and compared with the baseline's.
+edmf_statistics: &edmf_statistics
+  - {name: lwp, short_name: lwp, kind: scalar, units: "kg m-2"}
+  - {name: pr, short_name: pr, kind: scalar, units: "kg m-2 s-1"}
+  - {name: ta, short_name: ta, kind: profile, units: "K"}
+  - {name: hus, short_name: hus, kind: profile, units: "kg kg-1"}
+  - {name: clw, short_name: clw, kind: profile, units: "kg kg-1"}
+  - {name: tke, short_name: tke, kind: profile, units: "m2 s-2"}
+  - {name: arup, short_name: arup, kind: profile, units: "1"}
+  - {name: waup, short_name: waup, kind: profile, units: "m s-1"}
+
+# Features of the reference run that do not depend on the exact timing of each step,
+# so that a run that agrees with the baseline up to a small time shift agrees on them
+# (see NumericsMetrics.feature_value). Heights in m, times in s.
+edmf_features: &edmf_features
+  - {name: lwp_max, statistic: lwp, kind: max, units: "kg m-2"}
+  - {name: lwp_max_time, statistic: lwp, kind: time_of_max, units: "s"}
+  - {name: rain_onset_time, statistic: pr, kind: time_exceeds, threshold: 1.0e-5, units: "s"}
+  - {name: tke_max, statistic: tke, kind: max, units: "m2 s-2"}
+  - {name: tke_max_height, statistic: tke, kind: height_of_max, units: "m"}
+  - {name: updraft_w_max, statistic: waup, kind: max, units: "m s-1"}
+  - {name: updraft_w_max_height, statistic: waup, kind: height_of_max, units: "m"}
+  - {name: updraft_top_max, statistic: arup, kind: top_max, threshold: 1.0e-3, units: "m"}
+  - {name: cloud_top_max, statistic: clw, kind: top_max, threshold: 1.0e-6, units: "m"}
+
+# Analyses of one EDMF column case at production settings. The convergence window
+# equals the largest ladder step (one step of 240 s, 480 steps of the 0.5 s reference)
+# and is a whole number of steps at every ladder step.
+edmf_case_analyses: &edmf_case_analyses
+  convergence: &edmf_convergence
+    ladder: [1, 2, 5, 15, 30, 60, 120, 240]
+    reference_dt: 0.5
+    production_dt: 120
+    # The observed order is fitted over dt ≤ order_max_dt; larger steps are only plotted.
+    order_max_dt: 60
+    window: 240
+    start_times: ["1hours", "3hours"]
+    refine_with_dt: [dt, dt_physics_substep]
+    float32_check: true
+    newton_iterations: 10
+    statistics: *edmf_statistics
+    features: *edmf_features
+  step_map: &edmf_step_map
+    spinup: "1hours"
+    oscillation_steps: 120
+    robustness_samples: 16
+    robustness_amplitude: 0.05
+
+experiments:
+  bomex:
+    config_files: [config/model_configs/prognostic_edmfx_bomex_column.yml]
+    overrides: {<<: *common_overrides, t_end: "6hours"}
+    averaging_window: ["3hours", "6hours"]
+    analyses: *edmf_case_analyses
+
+  dycoms_rf01:
+    config_files: [config/model_configs/prognostic_edmfx_dycoms_rf01_column.yml]
+    overrides: {<<: *common_overrides, t_end: "6hours"}
+    averaging_window: ["3hours", "6hours"]
+    analyses: *edmf_case_analyses
+
+  rico:
+    config_files: [config/model_configs/prognostic_edmfx_rico_column.yml]
+    overrides: {<<: *common_overrides, t_end: "6hours"}
+    averaging_window: ["3hours", "6hours"]
+    analyses:
+      <<: *edmf_case_analyses
+      # in the cumulus phase
+      convergence: {<<: *edmf_convergence, start_times: ["3hours", "5hours"]}
+      step_map: {<<: *edmf_step_map, spinup: "3hours"}
+
+  # Deep convection develops after about 4 hours.
+  trmm:
+    config_files: [config/model_configs/prognostic_edmfx_trmm_column.yml]
+    overrides: {<<: *common_overrides, t_end: "6hours"}
+    averaging_window: ["3hours", "6hours"]
+    analyses:
+      <<: *edmf_case_analyses
+      # in the deep-convective phase
+      convergence:
+        <<: *edmf_convergence
+        start_times: ["4.5hours", "5.5hours"]
+        extra_features:
+          - {name: updraft_reaches_12km_time, statistic: arup, kind: time_top_reaches, threshold: 1.0e-3, height: 12000, units: "s"}
+      step_map: {<<: *edmf_step_map, spinup: "4.5hours"}
+
+  # Dry stable boundary layer: EDMF and turbulence without moist physics, which
+  # separates transport and turbulence errors from microphysics errors.
+  gabls:
+    config_files: [config/model_configs/prognostic_edmfx_gabls_column.yml]
+    overrides: {<<: *common_overrides, t_end: "9hours"}
+    averaging_window: ["6hours", "9hours"]
+    analyses:
+      convergence:
+        <<: *edmf_convergence
+        production_dt: 10
+        start_times: ["2hours", "6hours"]
+        statistics:
+          - {name: ta, short_name: ta, kind: profile, units: "K"}
+          - {name: tke, short_name: tke, kind: profile, units: "m2 s-2"}
+          - {name: ua, short_name: ua, kind: profile, units: "m s-1"}
+        features:
+          - {name: tke_max, statistic: tke, kind: max, units: "m2 s-2"}
+          - {name: tke_max_height, statistic: tke, kind: height_of_max, units: "m"}
+          - {name: boundary_layer_top_max, statistic: tke, kind: top_max, threshold: 1.0e-2, units: "m"}
+          - {name: jet_max, statistic: ua, kind: max, units: "m s-1"}
+          - {name: jet_height, statistic: ua, kind: height_of_max, units: "m"}
+      step_map:
+        spinup: "1hours"
+        oscillation_steps: 120
+        robustness_samples: 16
+        robustness_amplitude: 0.05
+
+  # An atmosphere at rest must stay at rest. Dry isothermal column at the long
+  # time step of the reproducibility job, and the same column with prognostic EDMF
+  # and 1M microphysics at an EDMF time step.
+  rest_state:
+    analyses:
+      rest_state:
+        variants:
+          dry_3h:
+            config_files: [config/common_configs/numerics_column_ze79.yml, config/model_configs/single_column_hydrostatic_balance_ft64.yml]
+            overrides: {<<: *common_overrides, t_end: "10days", dt: "3hours"}
+            diagnostics_period: "1days"
+          edmf_120s:
+            config_files: [config/common_configs/numerics_column_ze79.yml, config/model_configs/single_column_hydrostatic_balance_ft64.yml]
+            overrides:
+              <<: *common_overrides
+              t_end: "1days"
+              dt: "120secs"
+              turbconv: "prognostic_edmfx"
+              prognostic_tke: true
+              edmfx_entr_model: "Generalized"
+              edmfx_detr_model: "Generalized"
+              edmfx_sgs_mass_flux: true
+              edmfx_sgs_diffusive_flux: true
+              edmfx_nh_pressure: true
+              edmfx_vertical_diffusion: true
+              edmfx_filter: true
+              implicit_diffusion: true
+              approximate_linear_solve_iters: 2
+              microphysics_model: "1M"
+              ode_algo: "ARS222"
+            diagnostics_period: "1hours"
+
+# Gates. `metric` is a glob over `<experiment>/<metric>` names (see README).
+#   check: max | min | true        absolute bounds, independent of any baseline
+#   check: no_increase | no_decrease   regression against the baseline commit;
+#     tolerance = rel_tol * |baseline| + abs_tol + noise_k * noise, where `noise`
+#     is the metric of the same variable ending in `.noise`, when there is one.
+#   mode: enforce (fails the build), warn (soft failure), report (table only).
+gates:
+  - {metric: "*/analysis.*.completed", check: "true", mode: warn,
+     why: "Every analysis must run to the end without an error."}
+  - {metric: "*/production.completed", check: "true", mode: warn,
+     why: "The production time step must run to the end."}
+  - {metric: "*/reference.completed", check: "true", mode: warn,
+     why: "The reference (finest) window runs must run to the end."}
+  - {metric: "*/window.dt*.completed", check: "true", mode: warn,
+     why: "Every ladder step must run through the convergence window."}
+  - {metric: "*/reference_run.completed", check: "true", mode: warn,
+     why: "The whole case must run at the reference step."}
+  - {metric: "*/reference_run.*.mean", check: no_increase, rel_tol: 0.1, abs_tol: 0.0, two_sided: true, mode: report,
+     why: "A change to the numerics should leave the nearly converged solution nearly unchanged (last 3 hours at the reference step). Report-only until its spread across merged commits is known."}
+  - {metric: "*/reference_run.feature.*", check: no_increase, rel_tol: 0.1, abs_tol: 0.0, two_sided: true, mode: report,
+     why: "Peaks, their heights, and the highest levels reached by the updraft or cloud in the reference run should not move much; they do not depend on the exact timing of events."}
+  - {metric: "*/reference_run.timing.*", check: no_increase, rel_tol: 0.0, abs_tol: 1800.0, two_sided: true, mode: report,
+     why: "Times of events in the reference run (peak, rain onset, updraft reaching a height) should agree within 30 minutes."}
+  - {metric: "*/*.newton_err", check: no_increase, rel_tol: 0.25, abs_tol: 0.0, mode: report,
+     why: "Error of the default implicit solve against a nearly exact one at the production step."}
+  - {metric: "*/full.dt*.completed", check: "true", mode: report,
+     why: "Whole-case runs at steps above the production step (stability)."}
+  - {metric: "*/stable_max_dt", check: no_decrease, rel_tol: 0.0, mode: warn,
+     why: "The largest step at which the whole case runs should not shrink."}
+  - {metric: "*/*.err_production", check: no_increase, rel_tol: 0.25, abs_tol: 0.0, noise_k: 2.0, mode: warn,
+     why: "Time-step error at the production time step should not grow."}
+  - {metric: "*/*.order", check: no_decrease, rel_tol: 0.0, abs_tol: 0.3, mode: warn,
+     why: "The observed convergence order should not drop."}
+  - {metric: "*/*.order", check: min, value: 0.5, mode: report,
+     why: "A consistent first-order scheme converges with order near 1."}
+  - {metric: "*/*.float32_err", check: no_increase, rel_tol: 0.5, abs_tol: 0.0, noise_k: 2.0, mode: warn,
+     why: "Round-off error at the production step should not grow."}
+  - {metric: "*/oscillation.completed", check: "true", mode: warn,
+     why: "Steps continuing the spun-up simulation must run."}
+  - {metric: "*/robustness.completed", check: "true", mode: warn,
+     why: "The perturbed-state steps must be run."}
+  - {metric: "*/oscillation.fraction_negative", check: no_increase, rel_tol: 0.0, abs_tol: 0.05, mode: warn,
+     why: "Step-to-step sign flips (lag-1 autocorrelation of increments below -0.5) should not spread."}
+  - {metric: "*/robustness.finite_fraction", check: min, value: 1.0, mode: warn,
+     why: "A step from any admissible perturbed state must stay finite."}
+  - {metric: "*/robustness.max_rel_mass_change", check: max, value: 1.0e-5, mode: warn,
+     why: "One step must not create or destroy dry-air mass beyond surface water exchange."}
+  - {metric: "rest_state/*.completed", check: "true", mode: warn,
+     why: "An atmosphere at rest must run to the end."}
+  - {metric: "rest_state/*.max_abs_w", check: max, value: 1.0e-3, mode: warn,
+     why: "An atmosphere at rest must stay at rest after its initial adjustment."}
+  - {metric: "rest_state/*.max_abs_dta", check: max, value: 1.0e-2, mode: warn,
+     why: "Temperature at rest should not drift after the initial adjustment."}
+  - {metric: "rest_state/*.adjustment_max_abs_*", check: no_increase, rel_tol: 0.1, abs_tol: 0.0, mode: report,
+     why: "The adjustment of the initial profile over the first diagnostics period should not grow."}

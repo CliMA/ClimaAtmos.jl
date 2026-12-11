@@ -9,7 +9,15 @@
 # See reproducibility_tests/README.md ("Publishing references on merge").
 include(joinpath(@__DIR__, "reproducibility_utils.jl"))
 
-job_ids = discover_reproducibility_job_ids()
+# The numerics suite (numerics/compare.jl) writes its merged results into a
+# `numerics_suite` bundle, published with the other bundles so that later PRs compare
+# their numerics with it.
+job_ids = sort(
+    union(
+        discover_reproducibility_job_ids(),
+        discover_reproducibility_job_ids(; marker = "numerics_metrics.json"),
+    ),
+)
 buildkite_ci = get(ENV, "BUILDKITE_PIPELINE_SLUG", nothing) == "climaatmos-ci"
 branch = get(ENV, "BUILDKITE_BRANCH", "")
 in_merge_queue = startswith(branch, "gh-readonly-queue/main/")
