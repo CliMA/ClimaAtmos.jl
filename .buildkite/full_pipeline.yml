@@ -1076,8 +1076,8 @@ steps:
         env:
           CLIMACOMMS_CONTEXT: "MPI"
         agents:
-          slurm_ntasks: 2
-          slurm_mem: 16G
+          slurm_ntasks: 6
+          slurm_mem: 32G
 
       - label: ":metro: MPI: Test restart for baroclinic wave"
         retry: *retry_policy
@@ -1094,8 +1094,8 @@ steps:
         env:
           CLIMACOMMS_CONTEXT: "MPI"
         agents:
-          slurm_ntasks: 2
-          slurm_mem: 16G
+          slurm_ntasks: 6
+          slurm_mem: 32G
         timeout_in_minutes: 40
         #retry:
         #  automatic: true
@@ -1340,6 +1340,7 @@ steps:
           julia --color=yes --project=.buildkite perf/flame.jl
           --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
           --config_file $PERF_CONFIG_PATH/bm_default.yml
+          --config_file $PERF_CONFIG_PATH/flame_grid_he6ze31.yml
           --job_id flame_default
         artifact_paths: "flame_default/*"
         agents:
@@ -1351,6 +1352,7 @@ steps:
           julia --color=yes --project=.buildkite perf/flame.jl
           --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
           --config_file $PERF_CONFIG_PATH/bm_default_1m.yml
+          --config_file $PERF_CONFIG_PATH/flame_grid_he6ze31.yml
           --job_id flame_default_1m
         artifact_paths: "flame_default_1m/*"
         agents:
@@ -1362,6 +1364,7 @@ steps:
           julia --color=yes --project=.buildkite perf/flame.jl
           --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
           --config_file $PERF_CONFIG_PATH/bm_diagnostics.yml
+          --config_file $PERF_CONFIG_PATH/flame_grid_he6ze31.yml
           --job_id flame_diagnostics
         artifact_paths: "flame_diagnostics/*"
         agents:
@@ -1373,6 +1376,7 @@ steps:
           julia --color=yes --project=.buildkite perf/flame.jl
           --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
           --config_file $PERF_CONFIG_PATH/bm_aquaplanet_progedmf.yml
+          --config_file $PERF_CONFIG_PATH/flame_grid_he6ze31.yml
           --job_id flame_aquaplanet_progedmf
         artifact_paths: "flame_aquaplanet_progedmf/*"
         agents:
@@ -1384,6 +1388,7 @@ steps:
           julia --color=yes --project=.buildkite perf/flame.jl
           --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
           --config_file $PERF_CONFIG_PATH/bm_aquaplanet_progedmf_1m.yml
+          --config_file $PERF_CONFIG_PATH/flame_grid_he6ze31.yml
           --job_id flame_aquaplanet_progedmf_1m
         artifact_paths: "flame_aquaplanet_progedmf_1m/*"
         agents:
@@ -1417,6 +1422,7 @@ steps:
           julia --color=yes --project=.buildkite perf/flame.jl
           --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
           --config_file $PERF_CONFIG_PATH/bm_diffusion.yml
+          --config_file $PERF_CONFIG_PATH/flame_grid_he6ze31.yml
           --job_id flame_diffusion
         artifact_paths: "flame_diffusion/*"
         agents:
@@ -1428,6 +1434,7 @@ steps:
           julia --color=yes --project=.buildkite perf/flame.jl
           --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
           --config_file $PERF_CONFIG_PATH/bm_callbacks.yml
+          --config_file $PERF_CONFIG_PATH/flame_grid_he6ze31.yml
           --job_id flame_callbacks
         artifact_paths: "flame_callbacks/*"
         agents:
@@ -1439,6 +1446,7 @@ steps:
           julia --color=yes --project=.buildkite perf/flame.jl
           --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
           --config_file $PERF_CONFIG_PATH/bm_gravity_wave.yml
+          --config_file $PERF_CONFIG_PATH/flame_grid_he6ze31.yml
           --job_id flame_gravity_wave
         artifact_paths: "flame_gravity_wave/*"
         agents:
