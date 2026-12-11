@@ -1,5 +1,5 @@
 """
-    update_surface_conditions!(Y, p, t)
+    update_surface_conditions!(Y, p, t; keep_fluxes = false)
 
 Fill `p.precomputed.sfc_conditions` from the current state `Y` and time `t`.
 
@@ -7,6 +7,12 @@ Called once per explicit precomputed-quantity update, from
 `set_explicit_precomputed_quantities!`. Returns `nothing` early, leaving
 `sfc_conditions` untouched, when `atmos.surface.flux_scheme` is `nothing` (the
 coupler-handoff case, in which an external driver writes the surface fields).
+
+With `keep_fluxes = true`, the surface fluxes `ρ_flux_uₕ`, `ρ_flux_h_tot`, and
+`ρ_flux_q_tot` keep their values, and the surface state, the friction velocity,
+the Obukhov length, the buoyancy flux, and the screen-level temperature are
+those of `Y`. The end-of-step cache update uses it to keep the fluxes the
+column physics realized over the step.
 
 The surface temperature and the flux scheme are resolved once here — not per
 cell — and the boundary overrides are wrapped so that both a scalar
@@ -19,7 +25,7 @@ values.
 See the [Surface Conditions](@ref "Surface Conditions") page for the user-facing
 guide and the Surface Conditions Internals page for the data flow.
 """
-function update_surface_conditions!(Y, p, t)
+function update_surface_conditions!(Y, p, t; keep_fluxes::Bool = false)
     atmos = p.atmos
     isnothing(atmos.surface.flux_scheme) && return nothing
 
@@ -49,27 +55,39 @@ function update_surface_conditions!(Y, p, t)
     T_sfc_values = surface_temperature(atmos.surface.temperature, Y, p, t)
     flux_scheme = resolve_flux_scheme(atmos.surface.flux_scheme, t, eltype(params))
 
-    @. sfc_conditions_values = surface_state_to_conditions(
-        overrides,
-        flux_scheme,
-        T_sfc_values,
-        sfc_local_geometry_values,
-        int_T_values,
-        int_ρ_values,
-        int_q_tot_values,
-        int_q_liq_values,
-        int_q_ice_values,
-        projected_vector_data(CT1, int_u_values, int_local_geometry_values),
-        projected_vector_data(CT2, int_u_values, int_local_geometry_values),
-        int_z_values,
-        thermo_params,
-        surface_fluxes_params,
-        surface_temp_params,
-        atmos.microphysics_model,
-        t,
+    conditions = @. lazy(
+        surface_state_to_conditions(
+            overrides,
+            flux_scheme,
+            T_sfc_values,
+            sfc_local_geometry_values,
+            int_T_values,
+            int_ρ_values,
+            int_q_tot_values,
+            int_q_liq_values,
+            int_q_ice_values,
+            projected_vector_data(CT1, int_u_values, int_local_geometry_values),
+            projected_vector_data(CT2, int_u_values, int_local_geometry_values),
+            int_z_values,
+            thermo_params,
+            surface_fluxes_params,
+            surface_temp_params,
+            atmos.microphysics_model,
+            t,
+        ),
     )
+    if keep_fluxes
+        @. sfc_conditions_values =
+            with_fluxes_of(conditions, sfc_conditions_values)
+    else
+        sfc_conditions_values .= conditions
+    end
     return nothing
 end
+
+# The surface conditions `new` with the surface fluxes of `old`.
+with_fluxes_of(new, old) =
+    merge(new, (; old.ρ_flux_uₕ, old.ρ_flux_h_tot, old.ρ_flux_q_tot))
 
 """
     resolve_flux_scheme(flux_scheme, t, ::Type{FT})

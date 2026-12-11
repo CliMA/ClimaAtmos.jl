@@ -2,7 +2,6 @@ using ClimaCore: Fields
 using ClimaCore.Utilities: half
 using ClimaCore.MatrixFields
 using ClimaCore
-import StaticArrays: SVector, SMatrix
 
 """
     implicit_temporary_quantities(Y, atmos)
@@ -18,142 +17,40 @@ between calls.
 
 # Returns
 
-A `NamedTuple` of scratch fields keyed by name and type (`ᶜtemp_scalar`,
-`ᶠtemp_scalar`, `ᶜtemp_UVWxUVW`, ...). The trailing comment on each entry records
-a representative use.
+A `NamedTuple` containing the scratch fields written during implicit
+precomputation and tendency evaluation (`ᶠtemp_CT3` for `ᶠuₕ³` in
+`set_impenetrable_velocities!`).
 """
 function implicit_temporary_quantities(Y, atmos)
-    center_space, face_space = axes(Y.c), axes(Y.f)
-
-    FT = Spaces.undertype(center_space)
-    uvw_vec = UVW(FT(0), FT(0), FT(0))
+    face_space = axes(Y.f)
+    FT = Spaces.undertype(face_space)
     return (;
-        ᶠtemp_scalar = Fields.Field(FT, face_space), # ᶠρaK_h, ᶠρK_h of the EDOnly diffusion
-        ᶜtemp_scalar = Fields.Field(FT, center_space), # ᶜρχₜ_diffusion, ᶜa_scalar
-        ᶜtemp_scalar_2 = Fields.Field(FT, center_space), # ᶜKᵥʲ
-        ᶜtemp_scalar_3 = Fields.Field(FT, center_space), # ᶜK_h_scaled
-        ᶜtemp_scalar_4 = Fields.Field(FT, center_space), # ᶜq_icl (in surface conditions)
-        ᶜtemp_scalar_5 = Fields.Field(FT, center_space), # ᶜq_sno⁰ of the SGS-quadrature microphysics inputs
-        ᶜtemp_scalar_6 = Fields.Field(FT, center_space), # ᶜλ⁰ of the SGS-quadrature microphysics inputs
-        temp_data = Fields.field_values(Fields.Field(FT, center_space)), # ᶜmu_S⁰ of the SGS-quadrature microphysics inputs
         ᶠtemp_CT3 = Fields.Field(CT3{FT}, face_space), # ᶠuₕ³
-        ᶠtemp_CT123 = Fields.Field(CT123{FT}, face_space), # ᶠu of the implicit Smagorinsky strain rate
-        ᶜtemp_UVWxUVW = Fields.Field(typeof(uvw_vec * uvw_vec'), center_space), # ᶜτ_smag in the implicit Smagorinsky tendency
-        ᶠtemp_UVWxUVW = Fields.Field(typeof(uvw_vec * uvw_vec'), face_space), # ᶠstrain_rate
-    )
-end
-
-@inline function pad_b_imp_stages(b_imp, ::Type{FT}) where {FT}
-    n = length(b_imp)
-    n <= 8 ||
-        error("Algorithm has $n implicit stages; maximum supported is 8")
-    return SVector{8, FT}(ntuple(i -> i <= n ? FT(b_imp[i]) : zero(FT), Val(8)))
-end
-
-"""
-    precipitation_surface_flux_accumulator_quantities(Y, atmos, b_imp_stages, n_imp_stages)
-
-Allocate the scratch fields and stage counter that accumulate the stage-weighted
-bottom-face sedimentation fluxes (`surface_rain_flux`, `surface_snow_flux`, and
-`col_integrated_precip_energy_tendency`) across the implicit stages of each
-IMEX timestep for the non-equilibrium microphysics schemes. Returns `(;)` for
-dry and 0-moment schemes.
-"""
-function precipitation_surface_flux_accumulator_quantities(
-    Y,
-    atmos,
-    b_imp_stages::SVector{8, FT},
-    n_imp_stages::Int,
-) where {FT}
-    atmos.microphysics_model isa Union{
-        NonEquilibriumMicrophysics1M,
-        NonEquilibriumMicrophysics2M,
-        NonEquilibriumMicrophysics2MP3,
-    } || return (;)
-    sfc_space = axes(Fields.level(Y.f, half))
-    c_lev1_space = axes(Fields.level(Y.c, 1))
-    # Level-1 linearization of the sedimentation fluxes at the last Newton
-    # iterate (`record_stage_precipitation_linearization!`).
-    PrecipLinNT = @NamedTuple{
-        w_lcl_jac::FT,
-        w_icl_jac::FT,
-        w_rai_jac::FT,
-        w_sno_jac::FT,
-        f_guess_lcl::FT,
-        f_guess_icl::FT,
-        f_guess_rai::FT,
-        f_guess_sno::FT,
-        ρq_lcl_guess::FT,
-        ρq_icl_guess::FT,
-        ρq_rai_guess::FT,
-        ρq_sno_guess::FT,
-        e_lcl::FT,
-        e_icl::FT,
-        e_rai::FT,
-        e_sno::FT,
-        f_e_sgs::FT,
-    }
-    return (;
-        b_imp_stages,
-        n_imp_stages,
-        precip_stage_idx = Base.RefValue(0),
-        precip_stage_pending = Base.RefValue(false),
-        # Level-1 condensate of the Newton-solved stage value, before the
-        # post-Newton `constrain_state!` clips it
-        # (`record_solved_precipitation_condensate!`).
-        sfc_precip_solved_condensate = Fields.Field(
-            @NamedTuple{ρq_lcl::FT, ρq_icl::FT, ρq_rai::FT, ρq_sno::FT},
-            sfc_space,
-        ),
-        # `true`, its value at every step boundary, so that a fresh cache
-        # matches a checkpoint; the residual resets it before any stage sample.
-        precip_solved_condensate_recorded = Base.RefValue(true),
-        sfc_precip_lin_state = Fields.Field(PrecipLinNT, sfc_space),
-        surface_rain_flux_accum = zeros(sfc_space),
-        surface_snow_flux_accum = zeros(sfc_space),
-        col_integrated_precip_energy_tendency_accum = zeros(sfc_space),
-        c_lev1_uvw = Fields.Field(UVW{FT}, c_lev1_space),
-    )
-end
-function precipitation_surface_flux_accumulator_quantities(
-    Y,
-    atmos,
-    b_imp_stages = (),
-    n_imp_stages = 0,
-)
-    FT = Spaces.undertype(axes(Y.c))
-    b_imp_svec =
-        b_imp_stages isa SVector{8, FT} ? b_imp_stages :
-        pad_b_imp_stages(b_imp_stages, FT)
-    n_imp =
-        b_imp_stages isa SVector{8, FT} ? Int(n_imp_stages) :
-        (
-            isempty(b_imp_stages) ? 0 :
-            (n_imp_stages == 0 ? length(b_imp_stages) : Int(n_imp_stages))
-        )
-    return precipitation_surface_flux_accumulator_quantities(
-        Y,
-        atmos,
-        b_imp_svec,
-        n_imp,
     )
 end
 
 """
     temporary_quantities(
         Y, atmos;
-        b_imp_stages = (), n_imp_stages = 0,
+        n_tableau_stages = 8,
+        is_rosenbrock = false,
+        post_step_hook! = Returns(nothing),
     )
 
 Allocate the scratch fields stored in `p.scratch`.
 
 These hold values that are used within a single function but cannot be computed
-on the fly. Unlike the precomputed quantities, they carry no persistent state:
-any function may overwrite any scratch field, so a caller must never assume a
-scratch field is unchanged across a call. Using scratch (or lazy broadcasting)
-is how tendencies and cache setters avoid allocating `Field`s in the hot path.
-The exception is the stage-persistent precipitation surface-flux accumulator
-(`precipitation_surface_flux_accumulator_quantities`).
+on the fly. Most entries hold no persistent state and may be overwritten by any
+function, so a caller must never assume them unchanged across a call. The
+exceptions that persist across ARK/Rosenbrock stages or within a step are
+`post_step`, `rosenbrock`, `ᶠstage_entry_χ_e` and `stage_entry_χ_e_mask`, `ᶠF̃`,
+`coupled_1m_compact`,
+the `temp_sfc_*` levels (surface momentum/moisture/enthalpy fluxes across
+column-physics substeps), and `temp_field_level`/`temp_field_level_2`/
+`temp_field_level_3` (substep-mean surface rain, snow, and precipitation energy
+fluxes across `PrognosticEDMFX` column-physics substeps).
+Using scratch (or lazy broadcasting) is how tendencies and cache setters avoid
+allocating `Field`s in the hot path.
 
 Fields are named by location and type: a `ᶜ`/`ᶠ` prefix for cell centers/faces,
 then the element type (`scalar`, `C3`, `CT3`, `UVWxUVW`), with a trailing `s`
@@ -163,10 +60,13 @@ comment on each entry records a representative use.
 
 # Keyword Arguments
 
-  - `b_imp_stages = ()`: Stage weights of the IMEX implicit tableau, forwarded to
-    `precipitation_surface_flux_accumulator_quantities`.
-  - `n_imp_stages = 0`: Number of implicit tableau stages (`0` disables the
-    precipitation accumulator).
+  - `n_tableau_stages = 8`: Number of stages in the IMEX or Rosenbrock tableau.
+  - `is_rosenbrock = false`: Whether to allocate stage tendency scratch
+    (`rosenbrock = (; ᶜD_stages, ᶜwater_accum)`) for `RosenbrockAlgorithm`.
+  - `post_step_hook! = Returns(nothing)`: Optional override callable with
+    signature `hook!(Y, p, t, Δt, integrator_cache)`. Any callable other than
+    `Returns(nothing)` replaces both vertical scalar transport and column
+    physics in `step_post_ark_physics!`.
 
 # Returns
 
@@ -175,39 +75,100 @@ A `NamedTuple` of scratch fields keyed by name.
 function temporary_quantities(
     Y,
     atmos;
-    b_imp_stages = (),
-    n_imp_stages = 0,
+    n_tableau_stages::Int = 8,
+    is_rosenbrock::Bool = false,
+    post_step_hook! = Returns(nothing),
 )
     center_space, face_space = axes(Y.c), axes(Y.f)
 
     FT = Spaces.undertype(center_space)
     uvw_vec = UVW(FT(0), FT(0), FT(0))
+    # One stage-entry energy buffer per tableau stage when the post-ARK
+    # transport recovers the stage energy transport (`grid_mean_upwinding` other
+    # than `:none`); one unused buffer otherwise.
+    n_stage_bufs =
+        atmos.numerics.grid_mean_upwinding isa Val{:none} ? 1 :
+        max(1, n_tableau_stages)
+    rosenbrock = if is_rosenbrock
+        water_names = (
+            (MatrixFields.has_field(Y.c, @name(ρq_tot)) ? (@name(ρq_tot),) : ())...,
+            sedimenting_mass_names(Y)...,
+        )
+        (;
+            ᶜD_stages = ntuple(
+                _ -> Fields.Field(FT, center_space),
+                Val(max(1, n_tableau_stages)),
+            ),
+            ᶜwater_accum = ntuple(
+                _ -> Fields.Field(FT, center_space),
+                Val(length(water_names)),
+            ),
+        )
+    else
+        nothing
+    end
     return (;
-        ᶠtemp_scalar = Fields.Field(FT, face_space), # ᶠp in the orographic gravity wave drag
-        ᶠtemp_scalar_2 = Fields.Field(FT, face_space), # ᶠK of the implicit-stage u₃ solve
-        ᶠtemp_CT123 = Fields.Field(CT123{FT}, face_space), # ᶠu in readers that apply horizontal operators to it
+        post_step = PostStepPhysicsContext(;
+            hook! = post_step_hook!,
+            state_type = typeof(Y),
+        ),
+        rosenbrock,
+        ᶠF̃ = Fields.Field(CT3{FT}, face_space),
+        temp_sfc_uₕ_level = atmos.turbconv_model isa PrognosticEDMFX ?
+                            Fields.level(
+            Fields.Field(typeof(C3(FT(0)) ⊗ C12(FT(0), FT(0))), center_space),
+            1,
+        ) : (),
+        temp_sfc_q_level = atmos.turbconv_model isa PrognosticEDMFX ?
+                           Fields.level(Fields.Field(C3{FT}, face_space), half) : (),
+        temp_sfc_h_level = atmos.turbconv_model isa PrognosticEDMFX ?
+                           Fields.level(Fields.Field(C3{FT}, face_space), half) : (),
+        # Surface moisture and enthalpy fluxes of the start of a step, which
+        # each column-physics substep caps anew.
+        temp_sfc_q_demand_level = atmos.turbconv_model isa PrognosticEDMFX ?
+                                  Fields.level(Fields.Field(C3{FT}, face_space), half) :
+                                  (),
+        temp_sfc_h_demand_level = atmos.turbconv_model isa PrognosticEDMFX ?
+                                  Fields.level(Fields.Field(C3{FT}, face_space), half) :
+                                  (),
+        coupled_1m_compact =
+        let ρ_data = Fields.field_values(Y.c.ρ)
+            if (ClimaComms.device(Y.c) isa ClimaComms.CUDADevice) &&
+               (atmos.microphysics_model isa NonEquilibriumMicrophysics1M) &&
+               !(atmos.turbconv_model isa PrognosticEDMFX) &&
+               (Spaces.get_mask(center_space) isa DataLayouts.NoMask) &&
+               (ρ_data isa DataLayouts.VIJHWithF) &&
+               (DataLayouts.nelems(ρ_data) > 0)
+                _build_coupled_1m_compact_workspace(ρ_data)
+            else
+                nothing
+            end
+        end,
+        ᶠstage_entry_χ_e = ntuple(
+            _ -> Fields.Field(FT, face_space),
+            Val(n_stage_bufs),
+        ),
+        stage_entry_χ_e_mask = Base.RefValue(UInt16(0)),
+        # `ᶠp` in orographic gravity wave drag
+        ᶠtemp_scalar = Fields.Field(FT, face_space),
+        # `ᶠw_u` in vertical diffusion and `JF1_rel` in EDMF
+        ᶠtemp_scalar_2 = Fields.Field(FT, face_space),
+        # `ᶠu` in readers that apply horizontal operators to it
+        ᶠtemp_CT123 = Fields.Field(CT123{FT}, face_space),
         ᶜtemp_scalar = Fields.Field(FT, center_space), # ᶜ1
         ᶜtemp_scalar_2 = Fields.Field(FT, center_space), # ᶜtke_exch
         ᶜtemp_scalar_3 = Fields.Field(FT, center_space),
         ᶜtemp_scalar_4 = Fields.Field(FT, center_space),
         ᶜtemp_scalar_5 = Fields.Field(FT, center_space),
         ᶜtemp_scalar_6 = Fields.Field(FT, center_space),
-        ᶜtemp_scalar_7 = Fields.Field(FT, center_space), # ᶜq_precip of the environment in the cloud fraction; ᶜw⁰ of the environment 1M autoconversion
-        precipitation_surface_flux_accumulator_quantities(
-            Y,
-            atmos,
-            b_imp_stages,
-            n_imp_stages,
-        )...,
+        # `ᶜq_precip` of the environment in the cloud fraction
+        ᶜtemp_scalar_7 = Fields.Field(FT, center_space),
         cosp_temporary_quantities(Y, atmos.cosp)...,
         ᶠtemp_field_level = Fields.level(Fields.Field(FT, face_space), half),
         temp_field_level = Fields.level(Fields.Field(FT, center_space), 1),
+        temp_field_level_2 = Fields.level(Fields.Field(FT, center_space), 1),
+        temp_field_level_3 = Fields.level(Fields.Field(FT, center_space), 1),
         temp_data = Fields.field_values(Fields.Field(FT, center_space)),
-        # Whether the deferred 1M quantities are out of date: `ᶜsgs_moments`
-        # and the implicit tendency `ᶜmp_tendency_implicit*`. The stage hooks
-        # set the flags and the readers reset them (`ensure_1m_tendencies!`).
-        sgs_moments_are_stale = Base.RefValue(false),
-        implicit_1m_tendency_is_stale = Base.RefValue(false),
         # DSS buffer for the three horizontal-gradient invariants of the
         # geometric SGS variance (`set_covariance_cache_and_cloud_fraction!`),
         # which share one halo exchange; `nothing` on spaces that need no DSS.
@@ -215,12 +176,17 @@ function temporary_quantities(
                                  Spaces.create_dss_buffer(
             ntuple(_ -> Fields.Field(FT, center_space), 3)...,
         ) : nothing,
+        # DSS buffer for scalar center fields (`vertical_transport_step.jl`);
+        # `nothing` when no DSS is needed.
+        ᶜscalar_dss_buffer = do_dss(center_space) ?
+                             Spaces.create_dss_buffer(Fields.Field(FT, center_space)) :
+                             nothing,
         ᶠtemp_CT3 = Fields.Field(CT3{FT}, face_space), # ᶠuₕ³
-        ᶠtemp_CT12 = Fields.Field(CT12{FT}, face_space), # ᶠω¹²ₕ, the curl of u₃
+        ᶠtemp_CT12 = Fields.Field(CT12{FT}, face_space), # ᶠω¹²ₕ
         ᶠtemp_CT12ʲs = Fields.Field(
             NTuple{n_mass_flux_subdomains(atmos.turbconv_model), CT12{FT}},
             face_space,
-        ), # ᶠω¹²ₕʲs, the curls of the draft u₃
+        ), # ᶠω¹²ₕʲs
         ᶜtemp_C123s = Fields.Field(
             NTuple{n_mass_flux_subdomains(atmos.turbconv_model), C123{FT}},
             center_space,

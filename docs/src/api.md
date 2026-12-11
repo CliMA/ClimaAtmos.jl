@@ -163,11 +163,9 @@ ClimaAtmos.AbstractDetrainmentModel
 ClimaAtmos.BuoyancyVelocityDetrainment
 ```
 
-Buoyancy gradients, mixing-length blending, and tendency selection:
+Mixing-length blending and tendency selection:
 
 ```@docs
-ClimaAtmos.AbstractEnvBuoyGradClosure
-ClimaAtmos.BuoyGradMean
 ClimaAtmos.AbstractScaleBlendingMethod
 ClimaAtmos.SmoothMinimumBlending
 ClimaAtmos.HardMinimumBlending
@@ -326,9 +324,6 @@ ClimaAtmos.COSP.COSPCloudSatCFAD.accumulate_cloudsat_cfad!
 ## Numerics
 
 ```@docs
-ClimaAtmos.AbstractTimesteppingMode
-ClimaAtmos.Explicit
-ClimaAtmos.Implicit
 ClimaAtmos.Hyperdiffusion
 ClimaAtmos.QuasiMonotoneLimiter
 ```

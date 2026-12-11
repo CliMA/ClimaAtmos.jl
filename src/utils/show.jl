@@ -216,9 +216,8 @@ function Base.show(io::IO, x::PrognosticEDMFX{N, TKE, FT}) where {N, TKE, FT}
     show(io, x.a_half)
     print(io, ")")
 end
-Base.show(io::IO, x::AtmosTurbconv) = parseable_show_with_fields_no_type_header(
-    io, x; skip_fields_by_value = (nothing, Explicit()),
-)
+Base.show(io::IO, x::AtmosTurbconv) =
+    parseable_show_with_fields_no_type_header(io, x; skip_fields_by_value = (nothing,))
 Base.show(io::IO, x::AtmosGravityWave) =
     parseable_show_with_fields_no_type_header(io, x; skip_fields_by_value = (nothing,))
 Base.show(io::IO, x::AtmosSponge) =
@@ -318,8 +317,9 @@ function Base.summary(io::IO, numerics::AtmosNumerics)
     for pn in propertynames(numerics)
         prop = getproperty(numerics, pn)
         # Most numerics options are encoded in the type, but the `Bool` switches
-        # carry their setting in the value, so print that instead.
-        shown = prop isa Bool ? prop : sprint(show_type, typeof(prop))
+        # and the substep duration hold their setting in the value, so print
+        # that instead.
+        shown = prop isa Real ? prop : sprint(show_type, typeof(prop))
         s = string(
             "  ", # needed for some reason
             getproperty(bufs, pn),
@@ -376,15 +376,15 @@ end
     summary_microphysics(io::IO, microphysics_model::NonEquilibriumMicrophysics1M)
 
 Print to `io` the 1-moment microphysics settings that `summary(::AtmosModel)`
-does not surface, because they are struct fields hidden by `typeof`: the substep
-counts and the per-process option selections (e.g. which autoconversion or
+does not surface, because they are struct fields hidden by `typeof`: the
+per-process option selections (e.g. which autoconversion or
 accretion scheme is active, or `disabled` when the option is `nothing`).
 
 # Arguments
 
   - `io`: Stream to print to.
-  - `microphysics_model`: Microphysics model whose substep counts and
-    per-process options are printed.
+  - `microphysics_model`: Microphysics model whose per-process options are
+    printed.
 """
 function summary_microphysics(
     io::IO,
@@ -392,13 +392,10 @@ function summary_microphysics(
 )
     options = microphysics_model.processes
     keys = collect(string.(propertynames(options)))
-    append!(keys, ("n_substeps", "n_substeps_quad"))
     buf = maximum(length, keys)
     print(io, '\n')
     pad(k) = repeat(" ", buf - length(k) + 2)
     line(k, v) = print(io, "  ", pad(k), '`', k, '`', "::", '`', v, '`', '\n')
-    line("n_substeps", microphysics_model.n_substeps)
-    line("n_substeps_quad", microphysics_model.n_substeps_quad)
     for pn in propertynames(options)
         opt = getproperty(options, pn)
         label = isnothing(opt) ? "disabled" : string(nameof(typeof(opt)))

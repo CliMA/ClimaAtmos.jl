@@ -1,7 +1,6 @@
 import ClimaTimeSteppers as CTS
 import ClimaUtilities.TimeManager: ITime
 import LinearAlgebra
-import StaticArrays: SVector
 
 #####
 ##### ODE integrator construction. Takes typed inputs only, the YAML-shaped
@@ -9,56 +8,16 @@ import StaticArrays: SVector
 #####
 
 """
-    MicrophysicsAveragingWindow
-
-Tag type that selects the time window `set_microphysics_tendency_cache!` for 1M
-hands to CM's `LinearizedAverage` substep solver. Two concrete subtypes:
-
-  - `StepAveraging` averages over the full dynamics step `p.dt`.
-  - `StageAveraging` averages over the implicit-stage window `p.dtγ` (so
-    stage-fired `cache!` updates see a window matched to the stage).
-
-The choice is baked into `AtmosCache` at construction (see `build_cache`) from
-`update_cache_every` and the ODE scheme's `γ`; `mp_averaging_dt` reads it at
-cache-update time.
-"""
-abstract type MicrophysicsAveragingWindow end
-
-"""
-    StepAveraging()
-
-Full dynamics-step averaging; the default.
-"""
-struct StepAveraging <: MicrophysicsAveragingWindow end
-
-"""
-    StageAveraging()
-
-Implicit-stage averaging; constructed when `update_cache_every == "stage"` and
-the ODE scheme has a well-defined single-γ DIRK diagonal.
-"""
-struct StageAveraging <: MicrophysicsAveragingWindow end
-
-"""
-    mp_averaging_dt(p, window)
-
-Return the dt the 1M bulk-tendency averager should use at `cache!` time. The
-`window` tag selects `p.dt` (step) or `p.dtγ` (stage).
-"""
-@inline mp_averaging_dt(p, ::StepAveraging) = p.dt
-@inline mp_averaging_dt(p, ::StageAveraging) = p.dtγ
-
-"""
     imex_gamma(ode_algo)
 
-Return the single-`γ` DIRK diagonal of `ode_algo`'s implicit Butcher tableau, or
-`nothing` when `ode_algo` is not a single-`γ` `IMEXAlgorithm` with at least one
-implicit stage (`build_cache` rejects an `IMEXAlgorithm` that has a non-zero
-implicit diagonal with non-uniform `γ`). Explicit zero-diagonal stages are
-skipped. Used by `build_cache` to resolve `dtγ` and the microphysics averaging
-window.
+Return the single-`γ` implicit diagonal of `ode_algo`: for a single-`γ`
+`IMEXAlgorithm` with at least one implicit stage, the common nonzero diagonal
+of `a_imp` (skipping explicit zero-diagonal stages); for a
+`RosenbrockAlgorithm`, `alg.tableau.Γ[1, 1]`; otherwise `nothing`. Used by
+`build_cache` to resolve `dtγ`, which is zero when this returns `nothing`.
 """
 imex_gamma(_) = nothing
+imex_gamma(alg::CTS.RosenbrockAlgorithm) = alg.tableau.Γ[1, 1]
 function imex_gamma(alg::CTS.IMEXAlgorithm)
     a = alg.tableau.a_imp
     nonzero_diags = filter(!iszero, LinearAlgebra.diag(a))
@@ -68,51 +27,11 @@ function imex_gamma(alg::CTS.IMEXAlgorithm)
 end
 
 """
-    imex_b_imp_stages(ode_algo, ::Type{FT}) where {FT}
-
-Return `(b_imp_stages, n_imp_stages)`: a fixed-size `SVector{8, FT}` containing
-the implicit Butcher tableau stage weights `FT(b_imp[i])` for every implicit stage
-`i` (`a_imp[i, i] ≠ 0`) of `ode_algo` padded with zeros, and the count `n_imp_stages::Int`
-of implicit stages. Returns `(zero(SVector{8, FT}), 0)` when `ode_algo` is not
-an `IMEXAlgorithm` or has no Newton method. Used by `build_cache` to accumulate stage-weighted surface
-precipitation fluxes across implicit stages with a solver-invariant scratch layout.
-
-A stage with `a_imp[i, i] == 0` and `b_imp[i] ≠ 0` (the first stage of the
-`SSP` tableaus) evaluates its implicit tendency explicitly, so it is not
-sampled by `accumulate_stage_precipitation_surface_fluxes!`. Its weight is
-redistributed over the sampled stages in proportion to their own weights, so the
-diagnosed flux keeps the step's total weight, and a warning names the
-approximation.
-"""
-imex_b_imp_stages(_, ::Type{FT}) where {FT} = (zero(SVector{8, FT}), 0)
-function imex_b_imp_stages(alg::CTS.IMEXAlgorithm, ::Type{FT}) where {FT}
-    # The accumulator evaluates F(U*) directly at each Newton-solved stage
-    # value, so it does not depend on how the Jacobian is updated or how the
-    # linear system is solved; it only needs implicit stages.
-    isnothing(alg.newtons_method) && return (zero(SVector{8, FT}), 0)
-    a = alg.tableau.a_imp.coeffs
-    b = alg.tableau.b_imp.coeffs
-    s = size(a, 1)
-    sampled = [i for i in 1:s if !iszero(a[i, i])]
-    unsampled_weight = sum(FT(b[i]) for i in 1:s if iszero(a[i, i]); init = zero(FT))
-    sampled_weight = sum(FT(b[i]) for i in sampled; init = zero(FT))
-    if !iszero(unsampled_weight) && !iszero(sampled_weight)
-        @warn "$(nameof(typeof(alg.name))) weights an explicit-diagonal stage \
-               with b_imp = $unsampled_weight; the surface precipitation \
-               diagnostic redistributes this weight over the implicit stages."
-    end
-    scale =
-        iszero(sampled_weight) ? one(FT) :
-        (sampled_weight + unsampled_weight) / sampled_weight
-    b_imp = [scale * FT(b[i]) for i in sampled]
-    return (pad_b_imp_stages(b_imp, FT), length(b_imp))
-end
-
-"""
     get_jacobian(ode_algo, Y, atmos, jacobian::JacobianAlgorithm, debug_jacobian; verbose = false)
 
-Build the `Jacobian` object for an implicit or Rosenbrock algorithm, and return `nothing`
-for explicit algorithms, which never need one.
+Build the `Jacobian` object for an `IMEXAlgorithm` with a Newton method or a
+`RosenbrockAlgorithm`, and return `nothing` for algorithms without one (explicit
+algorithms are `IMEXAlgorithm`s with `newtons_method = nothing`).
 
 `jacobian` selects the algorithm (`ManualSparseJacobian`, `AutoSparseJacobian`, or
 `AutoDenseJacobian`), `debug_jacobian` turns on the Jacobian's own verbose checks, and
@@ -123,14 +42,13 @@ function get_jacobian(
     ode_algo, Y, atmos, jacobian::JacobianAlgorithm, debug_jacobian;
     verbose = false,
 )
-    ode_algo isa Union{CTS.IMEXAlgorithm, CTS.RosenbrockAlgorithm} ||
-        return nothing
+    is_imex = ode_algo isa CTS.IMEXAlgorithm && !isnothing(ode_algo.newtons_method)
+    is_rosenbrock = ode_algo isa CTS.RosenbrockAlgorithm
+    (is_imex || is_rosenbrock) || return nothing
     verbose && @info "Jacobian algorithm: $(summary_string(jacobian))"
     # Only a Krylov method solves with flat vectors, which need the work
     # vectors of the Jacobian's Krylov cache.
-    krylov =
-        ode_algo isa CTS.IMEXAlgorithm && !isnothing(ode_algo.newtons_method) &&
-        !isnothing(ode_algo.newtons_method.krylov_method)
+    krylov = is_imex && !isnothing(ode_algo.newtons_method.krylov_method)
     jac = Jacobian(jacobian, Y, atmos; verbose = debug_jacobian, krylov)
     if verbose && hasproperty(jac.cache, :derivative_flags)
         flags_str = join(
@@ -150,14 +68,14 @@ end
 
 Build the ClimaTimeSteppers algorithm named by `ode_name`.
 
-Rosenbrock names give a `RosenbrockAlgorithm` (which only supports
-`update_jacobian_every = "solve"`, warning otherwise), explicit Runge-Kutta names give an
-`ExplicitAlgorithm`, and IMEX-ARK names give an `IMEXAlgorithm` whose Newton solver is
-configured here:
+Explicit Runge-Kutta names give an `ExplicitAlgorithm`, Rosenbrock names (such
+as `SSPKnoth`) give a `RosenbrockAlgorithm`, and IMEX-ARK names give an
+`IMEXAlgorithm` configured with `NewtonsMethod`.
 
   - `update_jacobian_every`: `"dt"`, `"stage"`, or `"solve"`, mapped to updating the
     Jacobian at each new timestep, Newton solve, or Newton iteration respectively; any
-    other value raises an error.
+    other value raises an error. Rosenbrock algorithms always update the Jacobian
+    once per timestep and warn if another value is supplied.
   - `max_newton_iters_ode`: Maximum number of Newton iterations per solve.
   - `use_krylov_method`: Solve the linear system with a Jacobian-free Krylov method whose
     finite-difference step is scaled by `jvp_step_adjustment`. The relative tolerance is
@@ -175,9 +93,10 @@ function ode_configuration(::Type{FT}, ode_name, update_jacobian_every,
     ode_algo_name = getproperty(CTS, Symbol(ode_name))
     @info "Using ODE config: `$ode_algo_name`"
     return if ode_algo_name <: CTS.RosenbrockAlgorithmName
-        if update_jacobian_every != "solve"
-            @warn "Rosenbrock algorithms in ClimaTimeSteppers currently only \
-                   support `update_jacobian_every` = \"solve\""
+        if update_jacobian_every != "dt"
+            @warn "Rosenbrock algorithm `$ode_algo_name` always updates the \
+                   Jacobian once per timestep; ignoring \
+                   `update_jacobian_every = $(repr(update_jacobian_every))`."
         end
         CTS.RosenbrockAlgorithm(CTS.tableau(ode_algo_name()))
     elseif ode_algo_name <: CTS.ERKAlgorithmName
@@ -231,15 +150,17 @@ end
 
 Map a YAML frequency string (`"stage"`, `"step"`) to the matching
 ClimaTimeSteppers `UpdateSignalHandler` for `ClimaODEFunction`'s
-`update_cache` field. `"dss"` is not a valid choice here because CTS never
-fires `cache!` with `WithDSSSignal` — only at state-ready
-(`EndOfStage`/`EndOfStep`) sites.
+`update_cache` field. `"dss"` is not valid here because CTS only fires `cache!`
+at state-ready (`EndOfStage`/`EndOfStep`) sites. End-of-step updates inside
+`step_u!` are suppressed (`StageOnlyUpdateHandler` for `"stage"`,
+`NeverUpdateHandler` for `"step"`) because `OperatorSplitFunction`'s
+`finish_post_ark_step!` refreshes the cache after post-ARK physics.
 """
 function update_cache_signal_handler(freq_str)
     if freq_str == "stage"
-        return CTS.UpdateEvery(CTS.EndOfStage)
+        return StageOnlyUpdateHandler()
     elseif freq_str == "step"
-        return CTS.UpdateEvery(CTS.EndOfStep)
+        return NeverUpdateHandler()
     else
         error("Unknown `update_cache_every = $(freq_str)`; expected `stage` or `step`")
     end
@@ -251,21 +172,56 @@ end
 Map a YAML frequency string (`"stage"`, `"step"`, `"dss"`) to the matching
 ClimaTimeSteppers `UpdateSignalHandler` for `ClimaODEFunction`'s
 `update_constrain_state` field. `"dss"` fires `constrain_state!` at every
-`dss!` site (including the pre-implicit DSS and, when `initialize_imp!` is
-registered, the DSS after it; see `initialize_implicit_stage_hook`).
+`dss!` site. End-of-step firing inside `step_u!` is suppressed
+(`StageOnlyUpdateHandler` for `"stage"`, `NeverUpdateHandler` for `"step"`,
+`WithDSSOnlyUpdateHandler` for `"dss"`) because `OperatorSplitFunction`
+applies `constrain_state!` after post-ARK physics.
 """
 function update_constrain_state_signal_handler(freq_str)
     if freq_str == "stage"
-        return CTS.UpdateEvery(CTS.EndOfStage)
+        return StageOnlyUpdateHandler()
     elseif freq_str == "step"
-        return CTS.UpdateEvery(CTS.EndOfStep)
+        return NeverUpdateHandler()
     elseif freq_str == "dss"
-        return CTS.UpdateEvery(CTS.WithDSS)
+        return WithDSSOnlyUpdateHandler()
     else
         error(
             "Unknown `update_constrain_state_every = $(freq_str)`; expected `stage`, `step`, or `dss`",
         )
     end
+end
+
+"""
+    _warn_nonpositive_humidity_upwinding(atmos, ode_algo = nothing)
+
+Warn when a moist simulation uses an unlimited vertical transport mode
+(`:third_order` or `:none`) for `grid_mean_upwinding`, or when `:none` is
+paired with fewer than two Newton iterations (`max_iters < 2`), where wave-core
+stage transport evaluates scalar advection from stage-entry values.
+"""
+function _warn_nonpositive_humidity_upwinding(atmos, ode_algo = nothing)
+    upw = atmos.numerics.grid_mean_upwinding
+    if !(atmos.microphysics_model isa DryModel) &&
+       upw isa Union{Val{:third_order}, Val{:none}}
+        mode = upw isa Val{:third_order} ? :third_order : :none
+        @warn(
+            "`grid_mean_upwinding = :$(mode)` does not preserve \
+             positivity for moist species (water vapor and condensates); \
+             prefer `:vanleer_limiter` or `:first_order` for monotone \
+             positive vertical transport."
+        )
+    end
+    if upw isa Val{:none} &&
+       ode_algo isa CTS.IMEXAlgorithm &&
+       !isnothing(ode_algo.newtons_method) &&
+       ode_algo.newtons_method.max_iters < 2
+        @warn(
+            "`grid_mean_upwinding = :none` with `max_newton_iters_ode < 2` \
+             advects wave-core scalars explicitly from stage-entry values; \
+             prefer `max_newton_iters_ode >= 2` or `:vanleer_limiter`."
+        )
+    end
+    return nothing
 end
 
 """
@@ -275,19 +231,29 @@ end
 
 Assemble the positional arguments and keyword arguments for `ClimaTimeSteppers.init`.
 
-Passes the tendency and stage hooks to a `ClimaODEFunction`: the explicit and
-limited tendencies, the implicit tendency with its Jacobian (both replaced by
-`fully_explicit_tendency!` when `prescribed_flow` is set, so sound waves are not
-treated implicitly), the implicit-stage initializer
-(`initialize_implicit_stage_hook`), the cache and implicit-cache updates,
-the limiter, DSS, and the state constraints. The cache and constraint update
-frequencies come from `update_cache_signal_handler` and
-`update_constrain_state_signal_handler`.
+The problem function is a `ClimaTimeSteppers.OperatorSplitFunction` of two
+operators, advanced in sequence by
+`LieTrotterGodunov((ode_algo, DirectStep()))`:
+
+ 1. The dynamics `ClimaODEFunction`, advanced by `ode_algo`. It holds the
+    explicit and limited tendencies, the implicit tendency with its Jacobian
+    (both replaced by `fully_explicit_tendency!` when `prescribed_flow` is set,
+    so sound waves are not treated implicitly), the implicit-stage initializer
+    (`initialize_implicit_stage_problem!`), `T_post_imp! = nothing`, the cache
+    and implicit-cache updates, the limiter, DSS, and the state constraints.
+    Its stage update frequencies come from `update_cache_signal_handler` and
+    `update_constrain_state_signal_handler`.
+ 2. `StepFunction(post_ark_step!)`, the post-ARK vertical transport and column
+    physics, advanced by `DirectStep`.
+
+After both operators, the `OperatorSplitFunction` applies `dss!`,
+`constrain_state!`, and `finish_post_ark_step!` on every step.
 
 # Returns
 
-`(args, kwargs)`: `args` is `(problem, ode_algo)`, and `kwargs` holds `saveat` (the two
-endpoints of `tspan`), the `callback` set, and the promoted timestep `dt`.
+`(args, kwargs)`: `args` is `(problem, split_algo)` with the `LieTrotterGodunov`
+algorithm `split_algo`, and `kwargs` holds `saveat` (the two endpoints of
+`tspan`), the `callback` set, and the promoted timestep `dt`.
 """
 function args_integrator(Y, p, tspan, ode_algo, callback,
     jacobian, debug_jacobian, prescribed_flow, dt_integrator,
@@ -295,6 +261,30 @@ function args_integrator(Y, p, tspan, ode_algo, callback,
     verbose = false,
 )
     (; atmos) = p
+    if ode_algo isa CTS.RosenbrockAlgorithm
+        if isnothing(prescribed_flow)
+            jacobian isa SparseJacobian || throw(
+                ArgumentError(
+                    "Rosenbrock algorithms require a `SparseJacobian` \
+                     (`ManualSparseJacobian` or `AutoSparseJacobian`), got \
+                     `$(typeof(jacobian))`",
+                ),
+            )
+            !isnothing(p.scratch.rosenbrock) || throw(
+                ArgumentError(
+                    "Rosenbrock algorithms require building the cache with \
+                     `ode_algo::RosenbrockAlgorithm` so `p.scratch.rosenbrock` \
+                     is allocated",
+                ),
+            )
+        end
+        if !isnothing(atmos.numerics.limiter) && !iscolumn(axes(Y.c))
+            @warn "Rosenbrock algorithm `$(typeof(ode_algo))` does not apply \
+                   horizontal tracer limiters (`lim!`); continuing without \
+                   horizontal limiting."
+        end
+    end
+    _warn_nonpositive_humidity_upwinding(atmos, ode_algo)
     @timed_log verbose "Built tendency function" begin
         if isnothing(prescribed_flow)
 
@@ -307,7 +297,7 @@ function args_integrator(Y, p, tspan, ode_algo, callback,
                 ),
                 Wfact = update_jacobian!,
             )
-            cache_imp! = set_implicit_precomputed_quantities_deferred!
+            cache_imp! = set_implicit_precomputed_quantities!
         else
             # `prescribed_flow` is an experimental case where the flow is prescribed,
             # so implicit tendencies are treated explicitly to avoid treatment of sound waves
@@ -315,25 +305,41 @@ function args_integrator(Y, p, tspan, ode_algo, callback,
             T_imp! = nothing
             cache_imp! = nothing
         end
+        T_post_imp! = nothing
         tendency_function = CTS.ClimaODEFunction(;
-            T_exp_T_lim!, T_imp!,
-            cache! = set_precomputed_quantities_deferred!, cache_imp!,
+            T_exp_T_lim!, T_imp!, T_post_imp!,
+            cache! = set_precomputed_quantities!, cache_imp!,
             lim! = limiters_func!,
             dss!, constrain_state!,
             update_cache = update_cache_signal_handler(update_cache_every),
             update_constrain_state = update_constrain_state_signal_handler(
                 update_constrain_state_every,
             ),
-            initialize_imp! = initialize_implicit_stage_hook(p),
+            initialize_imp! =
+            (
+                atmos.numerics.grid_mean_upwinding isa Val{:none} ||
+                ode_algo isa CTS.RosenbrockAlgorithm
+            ) ? nothing : initialize_implicit_stage_problem!,
         )
     end
-    problem = CTS.ODEProblem(tendency_function, Y, tspan, p)
+    problem = CTS.ODEProblem(
+        CTS.OperatorSplitFunction(
+            (tendency_function, CTS.StepFunction(post_ark_step!));
+            dss!,
+            constrain_state!,
+            cache! = finish_post_ark_step!,
+        ),
+        Y,
+        tspan,
+        p,
+    )
+    split_algo = CTS.LieTrotterGodunov((ode_algo, CTS.DirectStep()))
     # Promote to ensure t_begin, t_end, and dt_integrator all have the same type
     # (dt_integrator is ITime, p.dt is FT)
     t_begin, t_end, dt = promote(tspan[1], tspan[2], dt_integrator)
     # Save solution to integrator.sol at the beginning and end
     saveat = [t_begin, t_end]
-    args = (problem, ode_algo)
+    args = (problem, split_algo)
     kwargs = (; saveat, callback, dt)
     return (args, kwargs)
 end

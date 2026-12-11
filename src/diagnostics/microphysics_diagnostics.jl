@@ -22,28 +22,17 @@ import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
 # source terms inside the broadcast.
 # ---------------------------------------------------------------------------
 """
-    _mp1m_source_term(::Val{F}, mp_bulk, mp_imp, tps, ρ, T, w, q_tot, q_lcl, q_icl, q_rai, q_sno)
+    _mp1m_source_term(::Val{F}, mp, tps, ρ, T, w, q_tot, q_lcl, q_icl, q_rai, q_sno)
 
-Evaluate the 1-moment verbose tendencies on both the bulk and implicit 1M
-parameter sets and return the sum of the source term `F` from each.
+Evaluate the 1-moment verbose tendencies with the parameters `mp` and return
+the source term `F`.
 
-The bulk and implicit sets are process-disjoint by construction
-(`_split_formation`):
-
-  - `implicit_microphysics: true` → bulk carries every process except
-    `cloud_liquid_formation`, `cloud_ice_formation`, `rain_condensation_evaporation`,
-    and `snow_deposition_sublimation`; implicit carries only those four.
-  - `implicit_microphysics: false` → bulk carries every process (including
-    those four); implicit carries no active process, so its contribution
-    for every source term is zero.
-
-Either way, each process appears in exactly one parameter set, with no double
-counting. Floors each condensate species (`q_lcl`, `q_icl`, `q_rai`, `q_sno`) at
-zero and raises `q_tot` to at least their sum before calling `BMT`, matching the
-non-quadrature `microphysics_tendencies_1m`.
+Floors each condensate species (`q_lcl`, `q_icl`, `q_rai`, `q_sno`) at zero and
+raises `q_tot` to at least their sum before calling `BMT`, matching the
+non-negative condensate projection of the coupled 1M sweep.
 """
 @inline function _mp1m_source_term(
-    ::Val{F}, mp_bulk, mp_imp, tps, ρ, T, w, q_tot, q_lcl, q_icl, q_rai, q_sno,
+    ::Val{F}, mp, tps, ρ, T, w, q_tot, q_lcl, q_icl, q_rai, q_sno,
 ) where {F}
     FT = typeof(ρ)
     q_lcl_pos = max(zero(FT), q_lcl)
@@ -55,10 +44,10 @@ non-quadrature `microphysics_tendencies_1m`.
         q_tot,
         q_lcl_pos + q_icl_pos + q_rai_pos + q_sno_pos,
     )
-    src_bulk = BMT.bulk_microphysics_tendencies(
+    src = BMT.bulk_microphysics_tendencies(
         BMT.InstantaneousVerbose(),
         BMT.Microphysics1Moment(),
-        mp_bulk,
+        mp,
         tps,
         ρ,
         T,
@@ -69,21 +58,7 @@ non-quadrature `microphysics_tendencies_1m`.
         q_rai_pos,
         q_sno_pos,
     )
-    src_imp = BMT.bulk_microphysics_tendencies(
-        BMT.InstantaneousVerbose(),
-        BMT.Microphysics1Moment(),
-        mp_imp,
-        tps,
-        ρ,
-        T,
-        w,
-        q_tot_safe,
-        q_lcl_pos,
-        q_icl_pos,
-        q_rai_pos,
-        q_sno_pos,
-    )
-    return getfield(src_bulk, F) + getfield(src_imp, F)
+    return getfield(src, F)
 end
 
 # ---------------------------------------------------------------------------
@@ -137,7 +112,6 @@ prognostic densities.
 """
 function compute_mp1m_source(state, cache, ::Val{F}) where {F}
     cmp = CAP.microphysics_1m_params(cache.params)
-    cmp_i = CAP.microphysics_1m_implicit_params(cache.params)
     thp = CAP.thermodynamics_params(cache.params)
     ᶜρ = state.c.ρ
     ᶜT = cache.precomputed.ᶜT
@@ -149,7 +123,7 @@ function compute_mp1m_source(state, cache, ::Val{F}) where {F}
     ᶜq_sno = @. lazy(specific(state.c.ρq_sno, ᶜρ))
     return @. lazy(
         _mp1m_source_term(
-            $Val(F), cmp, cmp_i, thp,
+            $Val(F), cmp, thp,
             ᶜρ, ᶜT, ᶜw, ᶜq_tot, ᶜq_lcl, ᶜq_icl, ᶜq_rai, ᶜq_sno,
         ),
     )
@@ -179,7 +153,6 @@ humidities, so the tendencies are in-draft rather than area-weighted.
 """
 function compute_mp1m_source_updraft(state, cache, ::Val{F}) where {F}
     cmp = CAP.microphysics_1m_params(cache.params)
-    cmp_i = CAP.microphysics_1m_implicit_params(cache.params)
     thp = CAP.thermodynamics_params(cache.params)
     ᶜρʲ = cache.precomputed.ᶜρʲs.:1
     ᶜTʲ = ᶜdraft_thermo_tuples(state, cache).ᶜTʲs.:1
@@ -191,7 +164,7 @@ function compute_mp1m_source_updraft(state, cache, ::Val{F}) where {F}
     ᶜq_snoʲ = (state.c.sgsʲs.:1).q_sno
     return @. lazy(
         _mp1m_source_term(
-            $Val(F), cmp, cmp_i, thp,
+            $Val(F), cmp, thp,
             ᶜρʲ, ᶜTʲ, ᶜwʲ, ᶜq_totʲ, ᶜq_lclʲ, ᶜq_iclʲ, ᶜq_raiʲ, ᶜq_snoʲ,
         ),
     )
@@ -228,7 +201,6 @@ tendency (`env_autoconversion_velocity` where it is active).
 """
 function compute_mp1m_source_env(state, cache, ::Val{F}) where {F}
     cmp = CAP.microphysics_1m_params(cache.params)
-    cmp_i = CAP.microphysics_1m_implicit_params(cache.params)
     thp = CAP.thermodynamics_params(cache.params)
     (; ᶜp) = cache.precomputed
     (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(state, cache)
@@ -241,17 +213,19 @@ function compute_mp1m_source_env(state, cache, ::Val{F}) where {F}
     )
     ᶜq_lcl⁰ = ᶜspecific_env_value(@name(q_lcl), state, cache)
     ᶜq_icl⁰ = ᶜspecific_env_value(@name(q_icl), state, cache)
-    # The velocity of the environment tendency (`set_environment_1m_tendency!`).
-    ᶜw⁰ = if uses_env_autoconversion_velocity(cmp, cache.params)
-        ᶜenv_autoconversion_velocity(state, cache, ᶜq_lcl⁰, ᶜq_icl⁰)
-    else
-        @. lazy(w_component(Geometry.WVector($(ᶜenv_velocity(state, cache)))))
-    end
+    # Environment autoconversion velocity (`env_autoconversion_velocity`).
+    ᶜw⁰ =
+        if hasproperty(cache.precomputed, :ᶜsgs_moments) &&
+           uses_env_autoconversion_velocity(cmp, cache.params)
+            ᶜenv_autoconversion_velocity(state, cache, ᶜq_lcl⁰, ᶜq_icl⁰)
+        else
+            @. lazy(w_component(Geometry.WVector($(ᶜenv_velocity(state, cache)))))
+        end
     ᶜq_rai⁰ = ᶜspecific_env_value(@name(q_rai), state, cache)
     ᶜq_sno⁰ = ᶜspecific_env_value(@name(q_sno), state, cache)
     return @. lazy(
         _mp1m_source_term(
-            $Val(F), cmp, cmp_i, thp,
+            $Val(F), cmp, thp,
             ᶜρ⁰, ᶜT⁰, ᶜw⁰, ᶜq_tot_nonneg⁰, ᶜq_lcl⁰, ᶜq_icl⁰, ᶜq_rai⁰, ᶜq_sno⁰,
         ),
     )
@@ -303,3 +277,23 @@ for (prefix, label, location, compute_fn) in (
         )
     end
 end
+
+# ---------------------------------------------------------------------------
+# Column unrepaired water deficit (2d)
+# ---------------------------------------------------------------------------
+compute_uwdef(state, cache, time) =
+    compute_uwdef(state, cache, time, cache.atmos.microphysics_model)
+compute_uwdef(_, _, _, model) = error_diagnostic_variable("uwdef", model)
+compute_uwdef(_, cache, _, ::MoistMicrophysics) =
+    cache.precomputed.col_unrepaired_water_deficit
+
+add_diagnostic_variable!(;
+    short_name = "uwdef",
+    long_name = "Column Unrepaired Water Deficit",
+    units = "kg m^-2",
+    comments = "Column-integrated water deficit left unrepaired after the " *
+               "two-stage conservative column water repair (vapor and " *
+               "condensate donors). Zero whenever column water is sufficient " *
+               "to restore non-negative vapor.",
+    compute = compute_uwdef,
+)
