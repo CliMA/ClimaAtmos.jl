@@ -186,32 +186,42 @@ NVTX.@annotate function additional_tendency!(Yₜ, Y, p, t)
             end
         end
     end
-    # For HeldSuarezForcing, the radiation_mode is used as the forcing parameter
-    forcing = radiation_mode isa HeldSuarezForcing ? radiation_mode : nothing
-    hs_args = (ᶜuₕ, ᶜp, params, sfc_conditions.T_sfc, microphysics_model, forcing)
-    hs_tendency_uₕ = held_suarez_forcing_tendency_uₕ(hs_args...)
-    hs_tendency_ρe_tot = held_suarez_forcing_tendency_ρe_tot(ᶜρ, hs_args...)
-    edmf_cor_tend_uₕ = scm_coriolis_tendency_uₕ(ᶜuₕ, scm_coriolis)
-    lsa_args =
-        (ᶜρ, thermo_params, ᶜT, ᶜp, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice, t, ls_adv)
-    bc_lsa_tend_ρe_tot = large_scale_advection_tendency_ρe_tot(lsa_args...)
-
     viscous_sponge_tendency!(Yₜ, Y, p)
 
-    # Held Suarez tendencies. The tendency of an inactive forcing is a `NullBroadcasted`. It
-    # is skipped, since adding it would copy the field onto itself.
-    hs_tendency_uₕ isa NullBroadcasted || @. Yₜ.c.uₕ += hs_tendency_uₕ
-    hs_tendency_ρe_tot isa NullBroadcasted || @. Yₜ.c.ρe_tot += hs_tendency_ρe_tot
+    if radiation_mode isa HeldSuarezForcing
+        hs_args = (ᶜuₕ, ᶜp, params, sfc_conditions.T_sfc, microphysics_model)
+        hs_tendency_uₕ = held_suarez_forcing_tendency_uₕ(hs_args...)
+        hs_tendency_ρe_tot = held_suarez_forcing_tendency_ρe_tot(ᶜρ, hs_args...)
+        @. Yₜ.c.uₕ += hs_tendency_uₕ
+        @. Yₜ.c.ρe_tot += hs_tendency_ρe_tot
+    end
 
     subsidence_tendency!(Yₜ, Y, p, t, p.atmos.subsidence)
 
-    bc_lsa_tend_ρe_tot isa NullBroadcasted || @. Yₜ.c.ρe_tot += bc_lsa_tend_ρe_tot
-    if microphysics_model isa MoistMicrophysics
-        bc_lsa_tend_ρq_tot = large_scale_advection_tendency_ρq_tot(lsa_args...)
-        bc_lsa_tend_ρq_tot isa NullBroadcasted || @. Yₜ.c.ρq_tot += bc_lsa_tend_ρq_tot
+    if ls_adv isa LargeScaleAdvection
+        lsa_args = (
+            ᶜρ,
+            thermo_params,
+            ᶜT,
+            ᶜp,
+            ᶜq_tot_nonneg,
+            ᶜq_liq,
+            ᶜq_ice,
+            t,
+            ls_adv,
+        )
+        bc_lsa_tend_ρe_tot = large_scale_advection_tendency_ρe_tot(lsa_args...)
+        @. Yₜ.c.ρe_tot += bc_lsa_tend_ρe_tot
+        if microphysics_model isa MoistMicrophysics
+            bc_lsa_tend_ρq_tot = large_scale_advection_tendency_ρq_tot(lsa_args...)
+            @. Yₜ.c.ρq_tot += bc_lsa_tend_ρq_tot
+        end
     end
 
-    edmf_cor_tend_uₕ isa NullBroadcasted || @. Yₜ.c.uₕ += edmf_cor_tend_uₕ
+    if !isnothing(scm_coriolis)
+        edmf_cor_tend_uₕ = scm_coriolis_tendency_uₕ(ᶜuₕ, scm_coriolis)
+        @. Yₜ.c.uₕ += edmf_cor_tend_uₕ
+    end
 
     external_forcing_tendency!(Yₜ, Y, p, t, p.atmos.external_forcing)
 

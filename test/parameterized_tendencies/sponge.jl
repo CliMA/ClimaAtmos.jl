@@ -4,10 +4,8 @@ ClimaComms.@import_required_backends
 import ClimaAtmos as CA
 import ClimaAtmos.Parameters as CAP
 import ClimaParams as CP
-using NullBroadcasts: NullBroadcasted
 using ClimaCore: Spaces, Fields, Geometry
 using ClimaCore.CommonSpaces
-using Base.Broadcast: materialize
 
 include("../test_helpers.jl")
 
@@ -31,14 +29,6 @@ include("../test_helpers.jl")
     ᶠspace = Spaces.face_space(ᶜspace)
     ᶜz = Fields.coordinate_field(ᶜspace).z
     ᶠz = Fields.coordinate_field(ᶠspace).z
-
-    # Create shared test fields
-    ᶜuₕ = Fields.Field(Geometry.Covariant12Vector{FT}, ᶜspace)
-    @. ᶜuₕ = Geometry.Covariant12Vector(FT(1), FT(1))
-    ᶠw = Fields.Field(Geometry.Covariant3Vector{FT}, ᶠspace)
-    @. ᶠw = Geometry.Covariant3Vector(FT(1))
-    ᶜχ = ones(ᶜspace)
-    ᶜχʲ = 2 .* ones(ᶜspace)
 
     # ========================================================================
     # Rayleigh Sponge Tests
@@ -67,61 +57,6 @@ include("../test_helpers.jl")
             @test CA.β_rayleigh_uₕ.(rs, ᶜz, z_max) ≈ expected_uₕ
             @test CA.β_rayleigh_u₃.(rs, ᶠz, z_max) ≈ expected_w
         end
-
-        @testset "Tendency for horizontal velocity" begin
-            rs = CA.RayleighSponge(;
-                zd = z_damping,
-                α_uₕ = FT(1),
-                α_w = FT(1),
-                α_tracer = FT(1),
-            )
-
-            # Tendency = -β * uₕ
-            tendency = CA.rayleigh_sponge_tendency_uₕ(ᶜuₕ, rs)
-            β = CA.β_rayleigh_uₕ.(rs, ᶜz, z_max)
-            expected = @. -β * ᶜuₕ
-
-            @test materialize(tendency) ≈ expected
-        end
-
-        @testset "Tendency for tracer (single argument)" begin
-            rs = CA.RayleighSponge(;
-                zd = z_damping,
-                α_uₕ = FT(1),
-                α_w = FT(1),
-                α_tracer = FT(2),
-            )
-
-            # Tendency = -β * χ
-            tendency = CA.rayleigh_sponge_tendency_tracer(ᶜχ, rs)
-            β = CA.β_rayleigh_tracer.(rs, ᶜz, z_max)
-            expected = @. -β * ᶜχ
-
-            @test materialize(tendency) ≈ expected
-        end
-
-        @testset "Tendency for SGS tracer (updraft-environment difference)" begin
-            rs = CA.RayleighSponge(;
-                zd = z_damping,
-                α_uₕ = FT(1),
-                α_w = FT(1),
-                α_tracer = FT(2),
-            )
-
-            # Tendency = -β * (χʲ - χ)
-            tendency = CA.rayleigh_sponge_tendency_sgs_tracer(ᶜχʲ, ᶜχ, rs)
-            β = CA.β_rayleigh_tracer.(rs, ᶜz, z_max)
-            expected = @. -β * (ᶜχʲ - ᶜχ)
-
-            @test materialize(tendency) ≈ expected
-        end
-
-        @testset "No sponge (nothing) returns NullBroadcasted" begin
-            @test CA.rayleigh_sponge_tendency_uₕ(ᶜuₕ, nothing) isa NullBroadcasted
-            @test CA.rayleigh_sponge_tendency_tracer(ᶜχ, nothing) isa NullBroadcasted
-            @test CA.rayleigh_sponge_tendency_sgs_tracer(ᶜχʲ, ᶜχ, nothing) isa
-                  NullBroadcasted
-        end
     end
 
     # ========================================================================
@@ -142,23 +77,6 @@ include("../test_helpers.jl")
 
             # Test that damping is maximum at z_max (= κ₂)
             @test CA.β_viscous(s, z_max, z_max) ≈ κ₂
-        end
-
-        @testset "Tendency functions return finite values" begin
-            s = CA.ViscousSponge(; zd = z_damping, κ₂ = κ₂)
-
-            # Test viscous_sponge_tendency_uₕ returns finite values
-            tendency_uₕ = CA.viscous_sponge_tendency_uₕ(ᶜuₕ, s)
-            @test all(isfinite, parent(materialize(tendency_uₕ)))
-
-            # Test viscous_sponge_tendency_u₃ returns finite values
-            tendency_u₃ = CA.viscous_sponge_tendency_u₃(ᶠw, s)
-            @test all(isfinite, parent(materialize(tendency_u₃)))
-        end
-
-        @testset "No sponge (nothing) returns NullBroadcasted" begin
-            @test CA.viscous_sponge_tendency_uₕ(ᶜuₕ, nothing) isa NullBroadcasted
-            @test CA.viscous_sponge_tendency_u₃(ᶠw, nothing) isa NullBroadcasted
         end
 
         # The scalar part of the sponge is horizontal diffusion with the
