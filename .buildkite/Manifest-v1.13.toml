@@ -529,10 +529,10 @@ version = "1.3.14"
 
 [[deps.ClimaTimeSteppers]]
 deps = ["ClimaComms", "Krylov", "LinearAlgebra", "LinearOperators", "NVTX", "NullBroadcasts", "StaticArrays"]
-git-tree-sha1 = "ca0ef4055926f4cc65cd8449ae7ddf706715455b"
+git-tree-sha1 = "979e2813fd514a16f65198936cad0c215185c6a1"
 registries = "General"
 uuid = "595c0a79-7f3d-439a-bc5a-b232dc3bde79"
-version = "1.0.1"
+version = "1.1.0"
 weakdeps = ["BenchmarkTools", "CUDA", "ClimaCore", "OrderedCollections", "PrettyTables"]
 
     [deps.ClimaTimeSteppers.extensions]
@@ -556,10 +556,10 @@ weakdeps = ["Adapt", "CUDA", "ClimaCore", "ClimaCoreTempestRemap", "Interpolatio
 
 [[deps.CloudMicrophysics]]
 deps = ["Adapt", "ClimaParams", "DocStringExtensions", "FastGaussQuadrature", "ForwardDiff", "InteractiveUtils", "LazyArtifacts", "LogExpFunctions", "RootSolvers", "SpecialFunctions", "StaticArrays", "Thermodynamics", "UnrolledUtilities"]
-git-tree-sha1 = "f1c48d9d03df80052c21f16d7616b94b9dd76109"
+git-tree-sha1 = "6fcc09cd093efcff625d63186d4dde7e5f7f9fab"
 registries = "General"
 uuid = "6a9e3e04-43cd-43ba-94b9-e8782df3c71b"
-version = "0.51.1"
+version = "0.51.2"
 
     [deps.CloudMicrophysics.extensions]
     EmulatorModelsExt = ["DataFrames", "MLJ"]

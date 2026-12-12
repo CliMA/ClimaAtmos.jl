@@ -5,8 +5,9 @@ Unit tests for the pointwise closures in eddy_diffusion_closures.jl:
    independent factoring of the moist buoyancy gradient:
    ∂b/∂z = (Cθ_unsat + cf·ΔCθ)·∂θli/∂z + (Cq_unsat + cf·ΔCq)·∂qt/∂z.
    Tests: exact linearity in cf, the dry unsaturated limit against an
-   independently computed g/θᵥ·∂θᵥ/∂z, equivalence with the
-   `buoyancy_gradients` reference path, and physical sign conventions.
+   independently computed g/θᵥ·∂θᵥ/∂z, direct closed-form verification of
+   unsaturated and saturated chain-rule coefficients, and physical sign
+   conventions.
 
 2. `horizontal_filter_scale` + `resolvability_filter_scale` + the grid cap
    in `mixing_length_lopez_gomez_2020`: single columns are uncapped
@@ -70,9 +71,13 @@ import ClimaCore.CommonSpaces
                 @test coeffs.Cθ_unsat > 0
             end
 
-            @testset "blended_N² ∘ coefficients ≡ buoyancy_gradients" begin
-                # The factored path must reproduce the reference closure for
-                # arbitrary states and cloud fractions.
+            @testset "blended_N²: direct closed-form verification" begin
+                # Verify both the unsaturated/saturated coefficients and the
+                # cloud-fraction blend directly against the closed-form chain
+                # rule across moist liquid, warm unsaturated, and cold icy
+                # states.
+                Rv_over_Rd = TD.Parameters.Rv_over_Rd(thp)
+                R_v = TD.Parameters.R_v(thp)
                 states = (
                     (
                         T = FT(288),
@@ -101,15 +106,29 @@ import ClimaCore.CommonSpaces
                     coeffs = CA.buoyancy_gradient_coefficients(
                         thp, s.T, s.ρ, s.q_tot, s.q_liq, s.q_ice,
                     )
-                    ref = CA.buoyancy_gradients(
-                        CA.BuoyGradMean(),
-                        thp,
-                        CA.EnvBuoyGradVars(
-                            s.T, s.ρ, s.q_tot, s.q_liq, s.q_ice, cf,
-                            (; ∂θli∂z, ∂qt∂z),
-                        ),
+                    ∂b∂θv =
+                        grav / TD.virtual_pottemp(
+                            thp, s.T, s.ρ, s.q_tot, s.q_liq, s.q_ice,
+                        )
+                    lh = TD.latent_heat(thp, s.T, s.q_liq, s.q_ice)
+                    cp_m = TD.cp_m(thp, s.q_tot, s.q_liq, s.q_ice)
+                    q_sat = TD.q_vap_saturation(thp, s.T, s.ρ, s.q_liq, s.q_ice)
+                    θ = TD.potential_temperature(
+                        thp, s.T, s.ρ, s.q_tot, s.q_liq, s.q_ice,
                     )
+                    cθ_u = ∂b∂θv * (1 + (Rv_over_Rd - 1) * s.q_tot)
+                    cq_u = ∂b∂θv * (Rv_over_Rd - 1) * θ
+                    cθ_s =
+                        ∂b∂θv *
+                        (1 + Rv_over_Rd * (1 + lh / R_v / s.T) * q_sat - s.q_tot) /
+                        (1 + lh^2 / cp_m / R_v / s.T^2 * q_sat)
+                    cq_s = (lh / cp_m / s.T * cθ_s - ∂b∂θv) * θ
+                    ref_unsat = cθ_u * ∂θli∂z + cq_u * ∂qt∂z
+                    ref_sat = cθ_s * ∂θli∂z + cq_s * ∂qt∂z
+                    ref = (1 - cf) * ref_unsat + cf * ref_sat
                     @test CA.blended_N²(coeffs, cf, ∂θli∂z, ∂qt∂z) ≈ ref rtol =
+                        10 * eps(FT)
+                    @test CA.dry_N²(coeffs, ∂θli∂z, ∂qt∂z) ≈ ref_unsat rtol =
                         10 * eps(FT)
                 end
             end

@@ -76,8 +76,6 @@ Base.zero(jacobian::Jacobian) = jacobian
 
 # ClimaTimeSteppers.jl calls this to set the Jacobian before each linear solve.
 NVTX.@annotate function update_jacobian!(jacobian, Y, p, dtγ, t)
-    # The Jacobian reads the 1M tendencies that the stage hooks deferred.
-    ensure_1m_tendencies!(Y, p)
     return update_jacobian!(jacobian.alg, jacobian.cache, Y, p, eltype(Y)(dtγ), t)
 end
 
@@ -117,10 +115,6 @@ returned as-is. This defines a standardized format for comparing different
 types of Jacobians in tests and debugging plots.
 """
 function first_column_block_arrays(alg::SparseJacobian, Y, p, dtγ, t)
-    # The single-column update reads the deferred 1M tendencies and the updraft
-    # sedimentation rate. Evaluate them on all columns.
-    ensure_1m_tendencies!(Y, p)
-    set_updraft_sedimentation_rate!(Y, p)
     scalar_names = scalar_field_names(Y)
     column_Y = first_column_view(Y)
     column_p = first_column_view(p)
@@ -139,6 +133,7 @@ function first_column_block_arrays(alg::SparseJacobian, Y, p, dtγ, t)
     end
     return block_arrays
 end
+
 """
     first_column_rescaling_arrays(Y, p, t)
 
@@ -148,10 +143,6 @@ implicit tendency in the first column of `Y`. Used to rescale the block arrays
 from `first_column_block_arrays` into comparable relative units.
 """
 function first_column_rescaling_arrays(Y, p, t)
-    # The single-column `implicit_tendency!` reads the deferred 1M tendencies and the
-    # updraft sedimentation rate. Evaluate them on all columns.
-    ensure_1m_tendencies!(Y, p)
-    set_updraft_sedimentation_rate!(Y, p)
     scalar_names = scalar_field_names(Y)
     column_Y = first_column_view(Y)
     column_p = first_column_view(p)

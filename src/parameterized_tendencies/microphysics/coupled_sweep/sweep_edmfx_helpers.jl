@@ -1,0 +1,487 @@
+@inline _passive_sgs1_fvs(sgs1, passive_names) = unrolled_map(
+    name -> MatrixFields.get_field(sgs1, name),
+    passive_names,
+)
+
+@inline function _rescale_passive_sgs!(passive_fvs, k::Int, scale)
+    unrolled_foreach(passive_fvs) do χ1_fv
+        @inbounds χ1_fv[k] *= scale
+    end
+    return nothing
+end
+
+"""
+    _sweep_env_value(
+        χ_name, ρχ, ρ, sgsʲs, ρa⁰, turbconv_model, ρχ_pos, ρa¹, χ¹, ρa⁰_pool,
+    )
+
+Return the non-negative environment specific value `χ⁰` of one cell for the
+EDMFX microphysics sweeps. `χ⁰` comes from `specific_env_value` applied to the
+unprojected state (`ρχ`, `ρ`, the pointwise single-updraft state `sgsʲs`, and
+`ρa⁰ = ρ - ρa¹`), the reconstruction that EDMFX transport, the closures, and
+`set_prognostic_edmf_precomputed_quantities_environment!` use. `turbconv_model`
+is the `PrognosticEDMFX` model or the weight
+`sgs_weight_function(ρa⁰ / ρ, a_half)` that `specific` computes from it, which
+a caller with several species evaluates once. `χ⁰` is bounded by
+the residual `(ρχ_pos - ρa¹ χ¹) / ρa⁰_pool` of the sweep's non-negative updraft
+pool, so the two subdomain pools never hold more than the grid mean. For a
+realizable state (`0 ≤ ρa¹ χ¹ ≤ ρχ`, `ρa¹` below its clamp, and environment
+area above `42 a_half`), the bound is inactive and `χ⁰` equals
+`max(0, specific_env_value(...))` exactly.
+"""
+@inline function _sweep_env_value(
+    χ_name,
+    ρχ,
+    ρ,
+    sgsʲs,
+    ρa⁰,
+    turbconv_model,
+    ρχ_pos,
+    ρa¹,
+    χ¹,
+    ρa⁰_pool,
+)
+    χ⁰ = specific_env_value(χ_name, ρχ, ρ, sgsʲs, ρa⁰, turbconv_model)
+    χ⁰_max = max(zero(ρ), ρχ_pos - ρa¹ * χ¹) / ρa⁰_pool
+    return min(max(zero(ρ), χ⁰), χ⁰_max)
+end
+
+# ----------------------------------------------------------------------------
+# Subdomain helpers shared by the 1M and 2M EDMFX sweeps
+# ----------------------------------------------------------------------------
+
+"""
+    _sweep_subdomain_masses(ρ, ρa¹, ρ¹)
+
+Updraft and environment masses of one cell at the start of an EDMFX sweep
+step: the floored updraft density `ρ1_k`, the updraft mass `ρa1_old` and area
+fraction `a1_eff` (both zero unless `has_updraft`), and the environment mass
+`ρa0_old = ρ - ρa1_old`, floored at `eps`. The updraft holds at most
+`1 - 10⁻⁴` of the cell mass and area.
+"""
+@inline function _sweep_subdomain_masses(ρ, ρa1, ρ1)
+    FT = typeof(ρ)
+    ρ1_k = max(eps(FT), ρ1)
+    ρa1_raw = clamp(ρa1, zero(FT), ρ * (one(FT) - FT(1e-4)))
+    a1_k = clamp(draft_area(ρa1_raw, ρ1_k), zero(FT), one(FT) - FT(1e-4))
+    has_updraft = (ρa1_raw > ϵ_numerics(FT)) & (a1_k > zero(FT))
+    ρa1_old = ifelse(has_updraft, ρa1_raw, zero(FT))
+    a1_eff = ifelse(has_updraft, a1_k, zero(FT))
+    ρa0_old = max(eps(FT), ρ - ρa1_old)
+    return (; ρ1_k, has_updraft, ρa1_old, a1_eff, ρa0_old)
+end
+
+# Updraft specific value `χ¹`, capped so that the updraft pool `ρa¹ χ¹` holds
+# at most the non-negative grid-mean pool `ρχ_pos`.
+@inline _cap_updraft_pool(χ1, ρχ_pos, ρa1) =
+    ifelse(ρa1 * χ1 > ρχ_pos, ρχ_pos / max(ρa1, floatmin(ρa1)), χ1)
+
+"""
+    _sweep_updraft_entry_pools(ρa1_old, qt_gs_pos, qt1, q1, ρq_gs_pos)
+
+Conservative entry projection of the updraft water of one cell: the total
+water `qt1_0` and the condensate species `q1_0` (an `SVector` in the order
+`lcl`, `icl`, `rai`, `sno`) are non-negative, the species sum to at most
+`qt1_0`, and each updraft pool holds at most its non-negative grid-mean pool
+(`qt_gs_pos`, `ρq_gs_pos`), so that the environment pools start non-negative.
+"""
+@inline function _sweep_updraft_entry_pools(ρa1_old, qt_gs_pos, qt1, q1, ρq_gs_pos)
+    qt1_0 = _cap_updraft_pool(max(zero(qt1), qt1), qt_gs_pos, ρa1_old)
+    q1_raw = _partition_nonneg_condensates(qt1_0, q1[1], q1[2], q1[3], q1[4])
+    q1_0 = _cap_updraft_pool.(q1_raw, ρq_gs_pos, ρa1_old)
+    return (qt1_0, q1_0)
+end
+
+"""
+    _sweep_env_water_pools(
+        sgsʲs_k, turbconv_model, ρ, ρa⁰_k, ρa1_old, ρa0_old,
+        ρq, ρq_gs_pos, q1_0, ρqt, qt_gs_pos, qt1_0,
+    )
+
+Environment condensate species `q0_env` (an `SVector` in the order `lcl`,
+`icl`, `rai`, `sno`) and total water `qt0_env ≥ sum(q0_env)` of one cell from
+`_sweep_env_value`, the environment that transport, the closures, and `ᶜT⁰`
+see. `turbconv_model` is the `PrognosticEDMFX` model or the precomputed weight
+`sgs_weight_function(ρa⁰_k / ρ, a_half)`. `ρq` and `ρqt` are the unprojected
+grid-mean densities, `ρq_gs_pos` and `qt_gs_pos` their non-negative parts, and
+`q1_0`, `qt1_0` the projected updraft values.
+"""
+@inline function _sweep_env_water_pools(
+    sgsʲs_k,
+    turbconv_model,
+    ρ,
+    ρa⁰_k,
+    ρa1_old,
+    ρa0_old,
+    ρq,
+    ρq_gs_pos,
+    q1_0,
+    ρqt,
+    qt_gs_pos,
+    qt1_0,
+)
+    FT = typeof(ρ)
+    w_env =
+        turbconv_model isa Real ? turbconv_model :
+        sgs_weight_function(ρa⁰_k / ρ, turbconv_model.a_half)
+    q0_env = SA.SVector{4, FT}(
+        _sweep_env_value(
+            @name(q_lcl), ρq[1], ρ, sgsʲs_k, ρa⁰_k, w_env,
+            ρq_gs_pos[1], ρa1_old, q1_0[1], ρa0_old,
+        ),
+        _sweep_env_value(
+            @name(q_icl), ρq[2], ρ, sgsʲs_k, ρa⁰_k, w_env,
+            ρq_gs_pos[2], ρa1_old, q1_0[2], ρa0_old,
+        ),
+        _sweep_env_value(
+            @name(q_rai), ρq[3], ρ, sgsʲs_k, ρa⁰_k, w_env,
+            ρq_gs_pos[3], ρa1_old, q1_0[3], ρa0_old,
+        ),
+        _sweep_env_value(
+            @name(q_sno), ρq[4], ρ, sgsʲs_k, ρa⁰_k, w_env,
+            ρq_gs_pos[4], ρa1_old, q1_0[4], ρa0_old,
+        ),
+    )
+    qt0_env = max(
+        sum(q0_env),
+        _sweep_env_value(
+            @name(q_tot), ρqt, ρ, sgsʲs_k, ρa⁰_k, w_env,
+            qt_gs_pos, ρa1_old, qt1_0, ρa0_old,
+        ),
+    )
+    return (q0_env, qt0_env)
+end
+
+# Environment specific humidity and air density of a condensate-free cell for
+# the inert-cell fast exit shared by the 1M and 2M EDMFX sweeps.
+@inline function _sweep_dry_env_state(
+    tps,
+    turbconv_model,
+    ρ_old,
+    ρqt_old,
+    ρa1_k_raw,
+    ρa1_old,
+    ρa0_old,
+    qt1_e,
+    T0_e,
+    p_k,
+)
+    FT = typeof(ρ_old)
+    z = zero(FT)
+    qt0_e = if ρa1_k_raw == z
+        ρqt_old / max(ρ_old, eps(FT))
+    else
+        sgs_e = ((; ρa = ρa1_k_raw, q_tot = qt1_e),)
+        ρa⁰_e = ρa⁰(ρ_old, sgs_e, turbconv_model)
+        w_env_e = sgs_weight_function(ρa⁰_e / ρ_old, turbconv_model.a_half)
+        _sweep_env_value(
+            @name(q_tot),
+            ρqt_old,
+            ρ_old,
+            sgs_e,
+            ρa⁰_e,
+            w_env_e,
+            ρqt_old,
+            ρa1_old,
+            qt1_e,
+            ρa0_old,
+        )
+    end
+    ρ0_e = max(eps(FT), TD.air_density(tps, T0_e, p_k, qt0_e, z, z))
+    return (ρ0_e, qt0_e)
+end
+
+"""
+    _shaft_transfer_fractions(a1_above, a1_eff)
+
+Lateral redistribution of the sedimentation shafts across the tilted updraft
+boundary at the top face of a cell, in donor form, for the updraft area
+fractions `a1_above` of the cell above and `a1_eff` of the cell:
+
+  - Narrowing downward (`a1_above > a1_eff`): the updraft keeps the fraction
+    `keep = a1_eff / a1_above` of its shaft and detrains `detr = 1 - keep`
+    into the environment.
+  - Widening downward (`a1_eff > a1_above`): the fraction
+    `entr = (a1_eff - a1_above) / (1 - a1_above)` of the environment shaft
+    enters the updraft, the transfer `-∂_z a ρ⁰w⁰q⁰` for every updraft area.
+
+Otherwise `keep = 1` and `detr = entr = 0`.
+"""
+@inline function _shaft_transfer_fractions(a1_above, a1_eff)
+    FT = typeof(a1_eff)
+    keep = ifelse(
+        a1_above > a1_eff,
+        a1_eff / max(a1_above, floatmin(FT)),
+        one(FT),
+    )
+    entr = ifelse(
+        a1_eff > a1_above,
+        clamp(
+            (a1_eff - a1_above) / max(one(FT) - a1_above, FT(1e-4)),
+            zero(FT),
+            one(FT),
+        ),
+        zero(FT),
+    )
+    return (; keep, detr = one(FT) - keep, entr)
+end
+
+# Shaft fluxes entering the updraft and the environment of a cell from the
+# updraft flux `F_1` and environment flux `F_0` leaving the cell above, with
+# the fractions `tr` of `_shaft_transfer_fractions`.
+@inline _shaft_into_updraft(F_1, F_0, tr) = tr.keep .* F_1 .+ tr.entr .* F_0
+@inline _shaft_into_environment(F_1, F_0, tr) =
+    (one(tr.entr) - tr.entr) .* F_0 .+ tr.detr .* F_1
+
+"""
+    _sweep_updraft_post_state(
+        tps, ρa1_old, ρa1_new, qt1_new, q1_int_new, mse1_old, FhΦ_1,
+        q1_out, w1_k, uvw1, Φ_k, V_k, dt,
+    )
+
+Updraft state of one cell after its microphysics and sedimentation step, from
+the `mse` balance: the available `ρa¹ mse¹` is the old value plus the static
+energy `h + Φ` flux `FhΦ_1` entering through the top face, and the temperature
+`T1_post` closes it for the new air (`ρa1_new`, `qt1_new`, species
+`q1_int_new`) and the condensate `ρa1_old q1_out` leaving through the bottom
+face at `T1_post`.
+
+Returns `T1_post`, the liquid and ice contents `q1_liq_p`, `q1_ice_p`, the new
+`mse1_new`, the outgoing static-energy and kinetic-energy fluxes `F_hΦ_out_1`
+and `F_K_out_1` (with the fall speeds `w1_k` and the updraft velocity `uvw1`),
+and the updraft total energy `ρe1_post`.
+"""
+@inline function _sweep_updraft_post_state(
+    tps,
+    ρa1_old,
+    ρa1_new,
+    qt1_new,
+    q1_int_new,
+    mse1_old,
+    FhΦ_1,
+    q1_out,
+    w1_k,
+    uvw1,
+    Φ_k,
+    V_k,
+    dt,
+)
+    FT = typeof(dt)
+    mse1_avail = ρa1_old * mse1_old + (dt / V_k) * FhΦ_1
+    q1_liq_p = q1_int_new[1] + q1_int_new[3]
+    q1_ice_p = q1_int_new[2] + q1_int_new[4]
+    (; T_k, F_hΦ_out, F_K_out) = _post_mp_temperature_and_fluxes(
+        BMT.FixedPressureEnthalpy(),
+        tps,
+        mse1_avail,
+        ρa1_old,
+        ρa1_new,
+        qt1_new,
+        q1_liq_p,
+        q1_ice_p,
+        q1_out,
+        w1_k,
+        uvw1,
+        Φ_k,
+        V_k,
+        dt,
+    )
+    e_int1_post = TD.internal_energy(tps, T_k, qt1_new, q1_liq_p, q1_ice_p)
+    ρe1_post = ρa1_new * (e_int1_post + norm_sqr(uvw1) / 2 + Φ_k)
+    mse1_new = (mse1_avail - (dt / V_k) * F_hΦ_out) * (one(FT) / ρa1_new)
+    return (;
+        T1_post = T_k,
+        q1_liq_p,
+        q1_ice_p,
+        mse1_new,
+        F_hΦ_out_1 = F_hΦ_out,
+        F_K_out_1 = F_K_out,
+        ρe1_post,
+    )
+end
+
+"""
+    _commit_updraft_step!(
+        tps, up_fvs, edmf_fvs, k, ρa1_old, qt1_0, q1_ode, q1_out,
+        F_in_1, FhΦ_1, w1_k, uvw1, p_k, Φ_k, V_k, dt,
+    )
+
+Commit the updraft mass, `mse`, total water, condensate species, passive
+tracers, temperature, and density of cell `k` after an EDMFX microphysics step.
+Returns `(; scale_1, mass_ratio_1, F_mass_out_1, F_hΦ_out_1, F_K_out_1, ρa1_new_eff, qt1_new_eff, ρe1_post)`.
+"""
+Base.@propagate_inbounds @inline function _commit_updraft_step!(
+    tps,
+    up_fvs,
+    edmf_fvs,
+    k::Int,
+    ρa1_old,
+    qt1_0,
+    q1_ode,
+    q1_out,
+    F_in_1,
+    FhΦ_1,
+    w1_k,
+    uvw1,
+    p_k,
+    Φ_k,
+    V_k,
+    dt,
+)
+    FT = typeof(dt)
+    scale_1 = (ρa1_old * V_k) / max(dt, floatmin(FT))
+    F_mass_out_1 = q1_out .* scale_1
+    Δρa1_sed = (dt / V_k) * (sum(F_in_1) - sum(F_mass_out_1))
+    # The floor keeps `1 / ρa1_new` finite. `has_updraft` requires
+    # `ρa1_old > ϵ_numerics(FT)`, so the floor acts only where sedimentation
+    # empties the updraft.
+    ρa1_new = max(floatmin(FT), ρa1_old + Δρa1_sed)
+    inv_ρa1_new = one(FT) / ρa1_new
+    mass_ratio_1 = ρa1_old * inv_ρa1_new
+    qt1_new = max(zero(FT), (ρa1_old * qt1_0 + Δρa1_sed) * inv_ρa1_new)
+    q1_int_new = q1_ode .* mass_ratio_1
+
+    post1 = _sweep_updraft_post_state(
+        tps,
+        ρa1_old,
+        ρa1_new,
+        qt1_new,
+        q1_int_new,
+        up_fvs.mse1_fv[k],
+        FhΦ_1,
+        q1_out,
+        w1_k,
+        uvw1,
+        Φ_k,
+        V_k,
+        dt,
+    )
+    (; T1_post, q1_liq_p, q1_ice_p, mse1_new) = post1
+
+    up_fvs.ρa1_fv[k] = ρa1_new
+    up_fvs.mse1_fv[k] = mse1_new
+    up_fvs.qt1_fv[k] = qt1_new
+    _set4!(up_fvs.q1_fvs, k, q1_int_new)
+    _rescale_passive_sgs!(up_fvs.passive1_fvs, k, mass_ratio_1)
+    edmf_fvs.T1_fv[k] = T1_post
+    edmf_fvs.ρ1_fv[k] = max(
+        eps(FT),
+        TD.air_density(tps, T1_post, p_k, qt1_new, q1_liq_p, q1_ice_p),
+    )
+    return (;
+        scale_1,
+        mass_ratio_1,
+        F_mass_out_1,
+        post1.F_hΦ_out_1,
+        post1.F_K_out_1,
+        ρa1_new_eff = ρa1_new,
+        qt1_new_eff = qt1_new,
+        post1.ρe1_post,
+    )
+end
+
+"""
+    _sweep_grid_mean_update(
+        tps, ρ_old, ρqt_old, ρe_old, ρq_gs_pos, ρa0_old, ρa1_old,
+        q0_env, q0_ode, q0_out, q1_0, q1_ode, F_in, F_out,
+        ρa1_new_eff, qt1_new_eff, ρe1_post, w0_k, uvw0, Φ_k, V_k, dt,
+    )
+
+Grid-mean update of one cell from its subdomain steps, with the environment
+energy export that closes the total energy budget.
+
+The mass and total water change by the net sedimentation flux of the two
+subdomains. The condensate species change by the subdomain increments
+`ρa⁰ (q0_ode - q0_env) + ρa¹ (q1_ode - q1_0)`, so that a grid-mean share that
+the environment value leaves out stays in place; when that share or the zero
+floor leaves `sum(ρq_new)` above `max(0, ρqt_new)`, the excess is returned to
+vapor from cloud condensate (liquid and ice proportionally), then snow, then
+rain. `ρq_keep` is the fraction of each species that stays condensate (one
+where the cap is inactive); the sweeps scale the updraft species and the
+2-moment number concentrations by it, and the diagnostic grid-mean fall speeds
+weight the subdomain contents by it. The cached updraft temperature and
+density are those of the uncapped species. The cell energy left after the
+fluxes `F_in` enter and the updraft flux leaves, minus the updraft energy
+`ρe1_post`, belongs to the environment;
+`_donor_post_mp_temperature_and_energy_out` turns it into the environment
+temperature `T0_post` and the outgoing environment flux `F_e_out_0` with
+kinetic part `F_K_out_0`.
+
+`F_in` and `F_out` hold the fluxes through the top and bottom faces: the
+condensate mass fluxes `mass_1`, `mass_0` and the static-energy and
+kinetic-energy fluxes `hΦ_1`, `K_1` (and `hΦ_0`, `K_0` in `F_in`).
+"""
+@inline function _sweep_grid_mean_update(
+    tps,
+    ρ_old,
+    ρqt_old,
+    ρe_old,
+    ρq_gs_pos,
+    ρa0_old,
+    ρa1_old,
+    q0_env,
+    q0_ode,
+    q0_out,
+    q1_0,
+    q1_ode,
+    F_in,
+    F_out,
+    ρa1_new_eff,
+    qt1_new_eff,
+    ρe1_post,
+    w0_k,
+    uvw0,
+    Φ_k,
+    V_k,
+    dt,
+)
+    FT = typeof(dt)
+    F_in_tot = sum(F_in.mass_1) + sum(F_in.mass_0)
+    F_out_tot = sum(F_out.mass_1) + sum(F_out.mass_0)
+    Δρ_sed = (dt / V_k) * (F_in_tot - F_out_tot)
+
+    z = zero(FT)
+    ρ_new = ρ_old + Δρ_sed
+    ρqt_new = ρqt_old + Δρ_sed
+    # The floor removes round-off of a fully depleted pool.
+    ρq_new = max.(
+        z,
+        ρq_gs_pos .+ ρa0_old .* (q0_ode .- q0_env) .+
+        ρa1_old .* (q1_ode .- q1_0),
+    )
+    # `_cap_condensate_to_budget` returns the excess to vapor; `ρ_new`,
+    # `ρqt_new`, `ρq0_new`, and the energy are unchanged.
+    ρqt_cap = max(z, ρqt_new)
+    ρq_keep = ones(SA.SVector{4, FT})
+    if sum(ρq_new) > ρqt_cap
+        ρq_new, ρq_keep = _cap_condensate_to_budget(ρq_new, ρqt_cap)
+    end
+
+    ρa0_new = max(eps(FT), ρ_new - ρa1_new_eff)
+    ρqt0_new = max(zero(FT), ρqt_new - ρa1_new_eff * qt1_new_eff)
+    ρq0_new = q0_ode .* ρa0_old
+    F_e_in_tot = F_in.hΦ_1 + F_in.K_1 + F_in.hΦ_0 + F_in.K_0
+    F_e_out_1 = F_out.hΦ_1 + F_out.K_1
+    ρe_rem = ρe_old + (dt / V_k) * (F_e_in_tot - F_e_out_1)
+    ρe0_avail = ρe_rem - ρe1_post
+    T0_post, F_e_out_0, F_K_out_0 = _donor_post_mp_temperature_and_energy_out(
+        tps,
+        ρa0_old,
+        ρe0_avail,
+        zero(FT),
+        V_k,
+        dt,
+        ρa0_new,
+        ρqt0_new,
+        ρq0_new,
+        q0_out,
+        w0_k,
+        uvw0,
+        Φ_k,
+    )
+    ρe_new = ρe_rem - (dt / V_k) * F_e_out_0
+    return (;
+        ρ_new, ρqt_new, ρq_new, ρq_keep, ρe_new, T0_post, F_e_out_0, F_K_out_0,
+        F_e_out_1,
+    )
+end

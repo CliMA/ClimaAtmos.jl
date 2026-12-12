@@ -118,7 +118,7 @@ function case_run(state)
         # `set_covariance_cache_and_cloud_fraction!`.
         thermo_params = CA.CAP.thermodynamics_params(p.params)
         materialize = turbconv_model isa CA.PrognosticEDMFX
-        env_state = CA.cloud_env_state(Y, p, thermo_params; materialize)
+        env_state = CA.cloud_env_state(Y, p, thermo_params, Val(materialize))
         CA.set_quadrature_cloud_fraction!(
             Y, p, env_state, p.scratch.ᶜtemp_scalar_4, Val(false),
         )

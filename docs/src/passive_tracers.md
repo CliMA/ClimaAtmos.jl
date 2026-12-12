@@ -61,20 +61,22 @@ This pairing is enforced by `get_ρχ_name(χ_name)`, which constructs
 The following operations are auto-discovered for all SGS tracers. No code
 changes are needed when adding a new tracer:
 
-| Operation                                       | File                    | Pattern                                               |
-|:----------------------------------------------- |:----------------------- |:----------------------------------------------------- |
-| Horizontal advection                            | `advection.jl`          | `for χ_name in sgs_tracer_names(Y)`                   |
-| Vertical advection (advective form)             | `advection.jl`          | `for χ_name in sgs_tracer_names(Y)`                   |
-| Entrainment/detrainment mixing                  | `edmfx_entr_detr.jl`    | `for χ_name in sgs_tracer_names(Y)`                   |
-| SGS mass flux (draft + environment → grid mean) | `edmfx_sgs_flux.jl`     | `for χ_name in sgs_tracer_names(Y)`                   |
-| SGS diffusive flux (grid mean)                  | `edmfx_sgs_flux.jl`     | `foreach_gs_tracer(Yₜ, Y)`                            |
-| SGS hyperdiffusion                              | `hyperdiffusion.jl`     | `unrolled_foreach(hyperdiffused_sgs_tracer_names(Y))` |
-| Updraft constraint enforcement                  | `mass_flux_closures.jl` | `for χ_name in sgs_tracer_names(Y)`                   |
-| Rayleigh sponge damping                         | `remaining_tendency.jl` | `for χ_name in sgs_tracer_names(Y)`                   |
+| Operation                                       | File                          | Pattern                                                                                                                  |
+|:----------------------------------------------- |:----------------------------- |:------------------------------------------------------------------------------------------------------------------------ |
+| Horizontal advection                            | `advection.jl`                | `unrolled_foreach` over `(@name(q_tot), sgs_tracer_names(Y)...)`                                                         |
+| Vertical advection (mass-flux form)             | `column_physics/edmf_step.jl` | `EDMFTwoStreamScalarSweep` (core 1M/2M species); `unrolled_filter` predicate + `EDMFExtraScalarTwoStreamSweep` (extra)   |
+| Entrainment/detrainment mixing                  | `column_physics/edmf_step.jl` | `EDMFTwoStreamScalarSweep` (core 1M/2M species); `unrolled_filter` predicate + `EDMFExtraScalarTwoStreamSweep` (extra)   |
+| SGS mass flux (draft + environment → grid mean) | `column_physics/edmf_step.jl` | `EDMFTwoStreamScalarSweep` (core 1M/2M species); `unrolled_filter` predicate + `EDMFExtraScalarTwoStreamSweep` (extra)   |
+| SGS diffusive flux (grid mean)                  | `column_physics/edmf_step.jl` | `EDMFTwoStreamScalarSweep` (core 1M/2M species); `unrolled_filter` predicate + `EDMFExtraScalarTwoStreamSweep` (extra)   |
+| Grid-mean vertical transport                    | `vertical_transport_step.jl`  | `_unpack_vt_yc(Y)`                                                                                                       |
+| SGS hyperdiffusion                              | `hyperdiffusion.jl`           | `unrolled_foreach(hyperdiffused_sgs_tracer_names(Y))`                                                                    |
+| Updraft constraint enforcement                  | `mass_flux_closures.jl`       | `unrolled_foreach` over `unrolled_filter(..., sgs_tracer_names(Y))`                                                      |
+| Rayleigh sponge damping                         | `remaining_tendency.jl`       | `unrolled_foreach` over `sgs_tracer_names(Y)`                                                                            |
 
 Rain and snow (`ρq_rai`, `ρq_sno`, `ρn_rai`) diffuse only under the LES
-closures. Suspended cloud species (`ρq_lcl`, `ρq_icl`, `ρn_lcl`, `ρn_ice`, and
-the P3 `ρq_rim` and `ρb_rim`) diffuse down their own specific gradients in
+closures. Suspended cloud species (`ρq_lcl`, `ρq_icl`, `ρn_lcl`; the P3 ice
+scheme `2MP3` with `ρn_ice`, `ρq_rim`, and `ρb_rim` is not supported by the
+split column step) diffuse down their own specific gradients in
 second-order diffusion ([Diffusion](diffusion.md)) and
 take a proportional share of the aggregate `ρq_tot` tendency in fourth-order
 [hyperdiffusion](hyperdiffusion.md). Passive tracers diffuse independently with

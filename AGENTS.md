@@ -25,7 +25,7 @@ Always read the ClimaAtmos-specific guide before working in this repository:
 - Comments describe the code as it is. Never document previously existing code or what
   a change fixed ("used to", "previously", "no longer"); that history belongs in the
   commit message, and in `NEWS.md` when behavior changes.
-- Follow the software design patterns in [docs/dev-guides/architecture/software_design_patterns.md](docs/dev-guides/architecture/software_design_patterns.md) for new code and refactor toward them when touching existing code.
+- Follow the software design patterns in [docs/dev-guides/code-quality/software_design_patterns.md](docs/dev-guides/code-quality/software_design_patterns.md) for new code and refactor toward them when touching existing code.
 - Format code before committing. CI checks formatting via the `prek` hook in [.github/workflows/run-prek.yml](.github/workflows/run-prek.yml), which runs JuliaFormatter from the version-pinned [.dev/format/Project.toml](.dev/format/Project.toml) environment (currently `=2.10.1`). Match CI with either `prek run julia-formatter --all-files` or the pinned env directly: `julia --startup-file=no --project=.dev/format -e 'using Pkg; Pkg.instantiate(io=devnull); using JuliaFormatter; format(ARGS)' .`. Avoid `julia -e 'using JuliaFormatter; format(\".\")'` from your global environment — `Pkg.add("JuliaFormatter")` installs v2 by default and a mismatched version produces a different diff.
 - Build the docs with `julia +1.13 --project=docs docs/make.jl`. `docs/Manifest.toml`
   is gitignored, so a local copy goes stale as dependencies move; refresh it the

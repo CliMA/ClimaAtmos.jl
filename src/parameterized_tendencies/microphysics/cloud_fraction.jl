@@ -47,11 +47,11 @@ function set_covariance_cache_and_cloud_fraction!(Y, p)
 
     # Precompute horizontal gradient invariants once before the Picard loop:
     # they depend only on `(ᶜq_tot_nonneg, ᶜθ_li)`, which are fixed during
-    # Picard. The invariants of `hgrad_invariant!` for q_tot and θ_li and the
-    # cross invariant of `hgrad_cross_invariant!` for (θ_li, q_tot) are computed
-    # in one slab loop and then DSSed with one halo exchange. The slab loop requests the shared memory
-    # of the `:medium` level, which its lumped restrictions need, so that it is
-    # not first compiled without it.
+    # Picard. The lumped GLL{2} horizontal-gradient invariants `|∇ₕq_tot|²`,
+    # `|∇ₕθ_li|²`, and `∇ₕθ_li · ∇ₕq_tot` are computed in one slab loop and
+    # then DSSed with one halo exchange. The slab loop requests the shared
+    # memory of the `:medium` level, which its lumped restrictions need, so
+    # that it is not first compiled without it.
     if uses_hgrad
         ᶜθ_li = p.scratch.ᶜtemp_scalar
         ᶜinv_q = p.scratch.ᶜtemp_scalar_5
@@ -76,37 +76,36 @@ function set_covariance_cache_and_cloud_fraction!(Y, p)
         set_cloud_fraction!(Y, p, microphysics_model, GridScaleCloud())
     end
 
-    # A moist `QuadratureCloud` updates the cloud fraction in fused column loops,
-    # with the state of the domain that carries the SGS closure fixed during
-    # Picard; the other cloud models (and dry runs) call `set_cloud_fraction!`
-    # and let `set_covariance_cache!` compute that state itself.
+    # A moist `QuadratureCloud` under `PrognosticEDMFX` updates the covariance
+    # cache, the Picard cloud fraction, and the SGS moments in one column sweep
+    # that evaluates the environment state at each point, followed by the
+    # precipitation-overlap sweep. Other configurations take the modular
+    # Picard path below.
     fused = cloud_model isa QuadratureCloud && microphysics_model isa MoistMicrophysics
     is_edmf = turbconv_model isa PrognosticEDMFX
-    env_state =
-        fused ? cloud_env_state(Y, p, thermo_params; materialize = is_edmf) :
-        nothing
-
-    # Picard iterates: `c0` holds the initial cloud fraction, and the first
-    # iterate stays in `ᶜcloud_fraction` until the Aitken step reads it. The
-    # fused column loop of the first step saves `c0` itself.
-    c0 = p.scratch.ᶜtemp_scalar_4
-    fused || @. c0 = ᶜcloud_fraction
-
-    # One Picard step: fused buoygrad + covariance + l_mix + α, then the cloud
-    # fraction. The second step applies the Aitken acceleration.
-    function picard_step!(::Val{aitken}) where {aitken}
-        set_covariance_cache!(Y, p, thermo_params; env_state)
-        if fused
-            set_quadrature_cloud_fraction!(Y, p, env_state, c0, Val(aitken))
+    if fused && is_edmf
+        if uses_hgrad
+            _set_covariance_cache_and_cloud_fraction_fused_edmf!(
+                Y, p, thermo_params, Val(true),
+            )
         else
-            set_cloud_fraction!(
-                Y, p, microphysics_model, cloud_model, aitken ? c0 : nothing,
+            _set_covariance_cache_and_cloud_fraction_fused_edmf!(
+                Y, p, thermo_params, Val(false),
             )
         end
         return nothing
     end
-    picard_step!(Val(false))
-    picard_step!(Val(true))
+
+    env_state =
+        fused ? cloud_env_state(Y, p, thermo_params, Val(false)) : nothing
+
+    # Picard iterates: `c0` holds the initial cloud fraction, and the first
+    # iterate stays in `ᶜcloud_fraction` until the Aitken step reads it.
+    c0 = p.scratch.ᶜtemp_scalar_4
+    @. c0 = ᶜcloud_fraction
+
+    _picard_step!(Y, p, thermo_params, env_state, c0, Val(fused), Val(false))
+    _picard_step!(Y, p, thermo_params, env_state, c0, Val(fused), Val(true))
 
     if !uses_covariances(p.atmos)
         @. ᶜbuoygrad = $(ᶜbuoyancy_gradient(p))
@@ -118,10 +117,36 @@ function set_covariance_cache_and_cloud_fraction!(Y, p)
     set_covariance_cache!(Y, p, thermo_params; env_state)
     hasproperty(p.precomputed, :ᶜsgs_moments) || return nothing
     final_env_state =
-        fused ? env_state :
-        cloud_env_state(Y, p, thermo_params; materialize = is_edmf)
+        fused ? env_state : cloud_env_state(Y, p, thermo_params, Val(is_edmf))
     set_sgs_moments_and_cloud_fraction!(Y, p, final_env_state)
     set_precip_fraction!(Y, p, final_env_state.ᶜq_precip)
+    return nothing
+end
+
+# One Picard step: fused buoygrad + covariance + l_mix + α, then the cloud
+# fraction. The second step applies the Aitken acceleration.
+function _picard_step!(
+    Y,
+    p,
+    thermo_params,
+    env_state,
+    c0,
+    ::Val{fused},
+    ::Val{aitken},
+) where {fused, aitken}
+    (; cloud_model, microphysics_model) = p.atmos
+    set_covariance_cache!(Y, p, thermo_params; env_state)
+    if fused
+        set_quadrature_cloud_fraction!(Y, p, env_state, c0, Val(aitken))
+    else
+        set_cloud_fraction!(
+            Y,
+            p,
+            microphysics_model,
+            cloud_model,
+            aitken ? c0 : nothing,
+        )
+    end
     return nothing
 end
 
@@ -325,7 +350,8 @@ In the variance closure (`set_covariance_cache!`), `l_d` takes the maximum of
 `l_disp` (the mixing length `l_mix` bounded by
 `buoyancy_bounded_mixing_length` with `κ_b = c_b κ_iso / (2 c_σ)`) and the floor
 displacement scale `floor_displacement_length`, evaluated with the face-maximum
-dry buoyancy gradient `N²_disp` (`set_displacement_buoyancy_gradient!`), with
+dry buoyancy gradient `N²_disp` (the maximum of `dry_N²` over the two bounding
+faces of each cell), with
 `κ_min = w_min² / (2 c_σ c_b)`, the velocity scale `w_min` of the unresolved
 vertical motions at the horizontal grid scale (`floor_velocity`;
 `sgs_variance_vertical_velocity_floor`,
@@ -395,39 +421,6 @@ quadratic term is centred so that the mean of `S` is `μ_S`; its variance
 end
 
 """
-    hgrad_invariant!(ᶜinv, ᶜψ, dss_buffer)
-
-Write the element-scale horizontal-gradient invariant `|∇_h ψ|²` of the center field `ᶜψ`
-into `ᶜinv`: the invariant of the nodal spectral-element gradient, replaced within each
-element by its lumped GLL{2} restriction (`lumpedₕ`, ClimaCore's `LumpedRestriction`), in
-one fused broadcast. The nodal invariant is systematically too large at the element-boundary
-nodes and too small inside once `ψ` has structure near the element scale; the restriction removes
-that node-position bias while conserving each element's WJ-weighted integral of the invariant.
-One weighted DSS with `dss_buffer`, a buffer of `Spaces.create_dss_buffer(ᶜinv)`, then
-makes the result continuous across elements. On a space that needs no DSS (single column),
-pass `nothing` for `dss_buffer`; the restriction is a no-op and the nodal invariant is used.
-"""
-function hgrad_invariant!(ᶜinv, ᶜψ, dss_buffer)
-    @. ᶜinv = lumpedₕ(norm_sqr(gradₕ(ᶜψ)))
-    isnothing(dss_buffer) || Spaces.weighted_dss!(ᶜinv, dss_buffer)
-    return nothing
-end
-
-"""
-    hgrad_cross_invariant!(ᶜinv, ᶜψ1, ᶜψ2, dss_buffer)
-
-Write the horizontal-gradient cross invariant `∇_h ψ1 · ∇_h ψ2` into `ᶜinv`, with the
-same gradient estimate and element filter as `hgrad_invariant!`: the nodal
-cross invariant, replaced within each element by its lumped GLL{2} restriction, then one
-weighted DSS with `dss_buffer` (skipped when `dss_buffer` is `nothing`).
-"""
-function hgrad_cross_invariant!(ᶜinv, ᶜψ1, ᶜψ2, dss_buffer)
-    @. ᶜinv = lumpedₕ(dot(Geometry.Contravariant12Vector(gradₕ(ᶜψ1)), gradₕ(ᶜψ2)))
-    isnothing(dss_buffer) || Spaces.weighted_dss!(ᶜinv, dss_buffer)
-    return nothing
-end
-
-"""
     sgs_correlation_Tq(T′T′, q′q′, T′q′, T, q_tot, fallback)
 
 Diagnosed SGS T–q correlation `clamp(T′q′ / (√T′T′ √q′q′), -1, 1)` [-], or
@@ -474,6 +467,171 @@ end
 @inline _6(t) = t[6]
 @inline _7(t) = t[7]
 
+# Compact `isbits` scalar bundle for the SGS covariance and variance-fidelity
+# closures, shared by `set_covariance_cache!` and
+# `CovCacheCloudFractionEDMFColumnSweep`.
+struct _SGSCovScalars{FT}
+    vkc::FT
+    two_c_σ::FT
+    sqrt_two_c_σ::FT
+    r_v_θ::FT
+    r_v_θ_sq::FT
+    ℓ_h_q²::FT
+    ℓ_h_θ²::FT
+    ℓ_h_θq::FT
+    κ_b_per_tke::FT
+    c_b_κ_min::FT
+    τ_0::FT
+    r_max::FT
+    corr_fallback::FT
+    A::FT
+    w_eq::FT
+    q_min::FT
+    c_d::FT
+    c_trunc::FT
+    Δx_h_filter::FT
+end
+
+# Shared parameter bundle for the SGS covariance and variance-fidelity closures,
+# used by `set_covariance_cache!` and
+# `_set_covariance_cache_and_cloud_fraction_fused_edmf!`.
+function _sgs_covariance_params(Y, p, thermo_params)
+    FT = eltype(p.params)
+    turbconv_params = CAP.turbconv_params(p.params)
+    sf_params = CAP.surface_fluxes_params(p.params)
+    vkc = FT(CAP.von_karman_const(p.params))
+    c_g = FT(CAP.sgs_variance_geometric_coeff(p.params))
+    c_Δx = FT(CAP.sgs_variance_horizontal_scale_factor(p.params))
+    r_Δx_θ = FT(CAP.sgs_variance_theta_horizontal_scale_ratio(p.params))
+    r_v_θ = FT(CAP.sgs_variance_theta_vertical_scale_ratio(p.params))
+    r_h_θq = FT(CAP.sgs_variance_horizontal_cross_correlation(p.params))
+    Δx_h = FT(
+        Spaces.node_horizontal_length_scale(
+            Spaces.horizontal_space(axes(Y.c)),
+        ),
+    )
+    ℓ_h_q² = c_g * (c_Δx * Δx_h)^2
+    ℓ_h_θ² = r_Δx_θ^2 * ℓ_h_q²
+    ℓ_h_θq = r_h_θq * r_Δx_θ * ℓ_h_q²
+    c_σ = FT(CAP.diagnostic_covariance_coeff(p.params))
+    two_c_σ = FT(2) * c_σ
+
+    c_b = FT(CAP.static_stab_coeff(turbconv_params))
+    κ_b_per_tke = c_b / two_c_σ
+    Δx_h_filter = horizontal_filter_scale(axes(Y.c))
+    w_min = floor_velocity(
+        Δx_h_filter,
+        FT(CAP.sgs_variance_vertical_velocity_floor(p.params)),
+        FT(CAP.sgs_variance_floor_reference_resolution(p.params)),
+        FT(CAP.sgs_variance_floor_resolution_exponent(p.params)),
+    )
+    τ_0 = FT(CAP.sgs_variance_floor_time_scale(p.params))
+    κ_min = w_min^2 / (two_c_σ * c_b)
+    c_b_κ_min = c_b * κ_min
+
+    uses_1m_times =
+        p.atmos.microphysics_model isa NonEquilibriumMicrophysics1M &&
+        CAP.sgs_cloud_species_constant_timescales(p.params) <= 0
+    cov = _SGSCovScalars{FT}(
+        vkc,
+        two_c_σ,
+        sqrt(two_c_σ),
+        r_v_θ,
+        r_v_θ^2,
+        ℓ_h_q²,
+        ℓ_h_θ²,
+        ℓ_h_θq,
+        κ_b_per_tke,
+        c_b_κ_min,
+        τ_0,
+        FT(CAP.sgs_variance_max_rel_std(p.params)),
+        FT(correlation_Tq(p.params)),
+        FT(CAP.cloud_fraction_steepness_scale(p.params)),
+        FT(CAP.sgs_fidelity_equilibrium_weight(p.params)),
+        FT(TD.Parameters.q_min(thermo_params)),
+        FT(tke_dissipation_coefficient(turbconv_params)),
+        FT(equilibrium_condensate_truncation(p)),
+        Δx_h_filter,
+    )
+    return (; cov, turbconv_params, sf_params, c_Δx, uses_1m_times)
+end
+
+# Per-cell EDMF master mixing length from buoyancy gradient and surface/TKE
+# inputs, shared by `_set_covariance_cache_loop!` and `_cov_cache_scalar_step`.
+@inline function _edmf_cell_lmix(
+    turbconv_params,
+    sf_params,
+    vkc,
+    ustar,
+    z_k,
+    z_sfc,
+    Δ_f_k,
+    sfc_tke,
+    buoygrad,
+    tke_k,
+    L_mo,
+    srn_k,
+    scale_blending_method,
+)
+    prandtl = turbulent_prandtl_number(turbconv_params, buoygrad, srn_k)
+    ml = mixing_length_lopez_gomez_2020(
+        turbconv_params,
+        sf_params,
+        vkc,
+        ustar,
+        z_k,
+        z_sfc,
+        Δ_f_k,
+        sfc_tke,
+        buoygrad,
+        tke_k,
+        L_mo,
+        srn_k,
+        prandtl,
+        scale_blending_method,
+    )
+    return get_mixing_length_field(ml, Val(:master))
+end
+
+# Per-cell SGS vertical displacement length `l_d`, shared by
+# `_set_covariance_cache_loop!` and `_cov_cache_scalar_step`.
+@inline function _sgs_displacement_length(
+    l_mix_disp,
+    κ_b_eff,
+    N²_disp,
+    c_b_κ_min,
+    τ_0,
+    z_agl,
+    Δz_k,
+    ::Val{HasTKE},
+) where {HasTKE}
+    FT = typeof(l_mix_disp)
+    τ_turb = HasTKE ? turbulent_lagrangian_time(l_mix_disp, κ_b_eff) : FT(Inf)
+    return displacement_length(
+        l_mix_disp,
+        floor_displacement_length(c_b_κ_min, N²_disp, τ_turb, τ_0, z_agl, Δz_k),
+        z_agl,
+    )
+end
+
+# Per-cell capped `T′q′` covariance of the diagnosed correlation: rescales
+# `T′q′` by the same factor that caps `q′q′` at `(r_max * q_mean)^2`, preserving
+# the correlation magnitude.
+@inline function _sgs_capped_T′q′(
+    ∂T_∂θ,
+    ℓ_h_θq,
+    ℓ_v_θq,
+    inv_θq,
+    ∂θ∂z,
+    ∂q∂z,
+    q′q′_raw,
+    q_rel_cap²,
+)
+    FT = typeof(∂T_∂θ)
+    tqp = ∂T_∂θ * displacement_covariance(ℓ_h_θq, ℓ_v_θq, inv_θq, ∂θ∂z, ∂q∂z)
+    return tqp * sqrt(min(one(FT), q_rel_cap² / max(q′q′_raw, eps(FT)^2)))
+end
+
 """
     set_covariance_cache!(Y, p, thermo_params; env_state = nothing)
 
@@ -511,8 +669,7 @@ Each column is evaluated in one fused loop (`_set_covariance_cache_loop!`):
     samples.
  4. θ′θ′, q′q′ and, for the diagnosed correlation, θ′q′ from the displacement,
     transformed to T. The caller fills the horizontal gradient invariants of
-    `q_tot`, `θ_li` and their cross term (`hgrad_invariant!`,
-    `hgrad_cross_invariant!`), which are zero when
+    `q_tot`, `θ_li` and their cross term, which are zero when
     `sgs_variance_horizontal_scale_factor` is 0.
  5. With `sgs_variance_curvature`, the displacement coefficients `ᶜdisp_S`
     (`displacement_curvature_coefficients`) from `ℓ_v = √(2 c_σ) l_d`, the Van Leer
@@ -583,19 +740,7 @@ function set_covariance_cache!(
         ᶜcloud_fraction,
     ) = p.precomputed
 
-    c_g = FT(CAP.sgs_variance_geometric_coeff(p.params))
-    c_Δx = FT(CAP.sgs_variance_horizontal_scale_factor(p.params))
-    r_Δx_θ = FT(CAP.sgs_variance_theta_horizontal_scale_ratio(p.params))
-    r_h_θq = FT(CAP.sgs_variance_horizontal_cross_correlation(p.params))
-    Δx_h = FT(
-        Spaces.node_horizontal_length_scale(
-            Spaces.horizontal_space(axes(Y.c)),
-        ),
-    )
-    ℓ_h_q² = c_g * (c_Δx * Δx_h)^2
-    ℓ_h_θ² = r_Δx_θ^2 * ℓ_h_q²
-    ℓ_h_θq = r_h_θq * r_Δx_θ * ℓ_h_q²
-    c_σ = FT(CAP.diagnostic_covariance_coeff(p.params))
+    cp = _sgs_covariance_params(Y, p, thermo_params)
 
     # Filled by the caller (see set_covariance_cache_and_cloud_fraction!), or with
     # zeros here, so that the arguments of the column loop have the same types for
@@ -603,7 +748,7 @@ function set_covariance_cache!(
     ᶜinv_q = p.scratch.ᶜtemp_scalar_5
     ᶜinv_θ = Fields.Field(p.scratch.temp_data, axes(Y.c))
     ᶜinv_θq = p.scratch.ᶜtemp_scalar_6
-    if iszero(c_Δx)
+    if iszero(cp.c_Δx)
         @. ᶜinv_q = 0
         @. ᶜinv_θ = 0
         @. ᶜinv_θq = 0
@@ -618,39 +763,17 @@ function set_covariance_cache!(
         ᶜl_mix = p.precomputed.ᶜl_mix
     end
 
-    c_b = FT(CAP.static_stab_coeff(CAP.turbconv_params(p.params)))
-    w_min = floor_velocity(
-        horizontal_filter_scale(axes(Y.c)),
-        FT(CAP.sgs_variance_vertical_velocity_floor(p.params)),
-        FT(CAP.sgs_variance_floor_reference_resolution(p.params)),
-        FT(CAP.sgs_variance_floor_resolution_exponent(p.params)),
-    )
-    κ_min = w_min^2 / (2 * c_σ * c_b)
-    c_b_κ_min = c_b * κ_min
-
     ᶜlg = Fields.local_geometry_field(Y.c)
     ᶜΔz = Fields.Δz_field(axes(Y.c))
     z_sfc = Fields.level(Fields.coordinate_field(Y.f).z, Fields.half)
 
     has_tke = hasproperty(Y.c, :ρtke)
     is_0m = p.atmos.microphysics_model isa EquilibriumMicrophysics0M
-    has_α = hasproperty(p.precomputed, :ᶜα)
-    # The 1M scheme takes the relaxation times of its own processes unless the
-    # constant-timescale switch is on (`sgs_microphysics_relaxation_time`).
-    uses_1m_times =
-        p.atmos.microphysics_model isa NonEquilibriumMicrophysics1M &&
-        CAP.sgs_cloud_species_constant_timescales(p.params) <= 0
-    τ_mp_params =
-        uses_1m_times ? CAP.cloud_formation_1m_params(p.params) :
-        ConstantMicrophysicsTimescales(
-            FT(CAP.condensation_evaporation_timescale(p.params)),
-            FT(CAP.sublimation_deposition_timescale(p.params)),
-        )
     ᶜΔ_f = resolvability_filter_scale(axes(Y.c))
     scale_blending_method = is_edmf ? p.atmos.edmfx_model.scale_blending_method : nothing
-    (; sfc_conditions, ᶜstrain_rate_norm) = p.precomputed
-    ᶜα = has_α ? p.precomputed.ᶜα : ᶜcorr_Tq
+    (; sfc_conditions, ᶜstrain_rate_norm, ᶜα) = p.precomputed
     ᶜdisp_S = has_curvature ? p.precomputed.ᶜdisp_S : ᶜcorr_Tq
+    (zero_FT, one_FT) = (zero(FT), one(FT))
 
     # The mean state of the domain that carries the SGS closure
     # (`cloud_env_state`): the environment under `PrognosticEDMFX`, the grid
@@ -658,7 +781,7 @@ function set_covariance_cache!(
     # the correlation guard and the fidelity are all evaluated at this state.
     (; ᶜρ_env, ᶜT_mean, ᶜq_mean, ᶜq_lcl, ᶜq_icl, ᶜq_precip) =
         isnothing(env_state) ?
-        cloud_env_state(Y, p, thermo_params; materialize = true) : env_state
+        cloud_env_state(Y, p, thermo_params, Val(true)) : env_state
     ᶜenv_pack = @. lazy(
         tuple(
             ᶜρ_env, ᶜT_mean, ᶜq_mean - ᶜq_precip, ᶜq_lcl + ᶜq_icl, ᶜq_lcl, ᶜq_icl,
@@ -667,28 +790,39 @@ function set_covariance_cache!(
     )
     ᶜinv_pack = @. lazy(tuple(ᶜinv_q, ᶜinv_θq, ᶜinv_θ))
 
-    _set_covariance_cache_loop!(
+    common_args = (
         Y, thermo_params,
         ᶜbuoygrad, ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜα, ᶜdisp_S,
         ᶜbg_coeffs, ᶜcloud_fraction, ᶠ∂θli∂z, ᶠ∂qt∂z,
         ᶜenv_pack, ᶜinv_pack,
         ᶜlg, ᶜΔz, z_sfc, ᶜΔ_f,
         sfc_conditions, ᶜstrain_rate_norm,
-        p.params, τ_mp_params, scale_blending_method,
-        ℓ_h_q², ℓ_h_θ², ℓ_h_θq, c_b_κ_min,
+        cp.cov,
+    )
+    tail_args = (
+        cp.turbconv_params, cp.sf_params, scale_blending_method,
+        zero_FT, one_FT,
         Val(is_edmf),
         Val(has_tke),
         Val(diag_corr),
         Val(has_curvature),
-        Val(has_α),
         Val(is_0m),
     )
-    has_α && set_updraft_variance_fidelity!(
+    if cp.uses_1m_times
+        τ_1m_params = CAP.microphysics_1m_params(p.params)
+        _set_covariance_cache_loop!(common_args..., τ_1m_params, tail_args...)
+    else
+        τ_const_params = ConstantMicrophysicsTimescales(
+            FT(CAP.condensation_evaporation_timescale(p.params)),
+            FT(CAP.sublimation_deposition_timescale(p.params)),
+        )
+        _set_covariance_cache_loop!(common_args..., τ_const_params, tail_args...)
+    end
+    set_updraft_variance_fidelity!(
         p.atmos.sgs_variance_fidelity_model, turbconv_model,
         p.atmos.microphysics_model,
         Y, p, thermo_params, ᶜα, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜρ_env, ᶜT_mean,
-        ᶜq_lcl, ᶜq_icl, FT(CAP.sgs_fidelity_equilibrium_weight(p.params)),
-        ᶜq_mean, ᶜq_precip,
+        ᶜq_lcl, ᶜq_icl, cp.cov.w_eq, ᶜq_mean, ᶜq_precip,
     )
     return nothing
 end
@@ -743,17 +877,22 @@ function set_updraft_variance_fidelity!(
             thermo_params, ᶜT_mean, max(0, ᶜq_lcl), max(0, ᶜq_icl),
         ),
     )
-    # The equilibrium condensate of the equilibrium rule. `ᶜsgs_moments` is computed after
-    # `ᶜα`. Its `λ_eq` is fitted to this condensate. The displacement coefficients of the
-    # curvature-aware condensate are zero where it is not configured.
+    # The equilibrium condensate of the equilibrium rule; `ᶜsgs_moments`, whose
+    # `λ_eq` is fitted to it, is computed after `ᶜα`.
     has_curvature = hasproperty(p.precomputed, :ᶜdisp_S)
-    ᶜlin, ᶜcurv = if has_curvature
-        (p.precomputed.ᶜdisp_S.lin, p.precomputed.ᶜdisp_S.curv)
-    else
-        (zero(FT), zero(FT))
-    end
     c_trunc = equilibrium_condensate_truncation(p.params, Val(has_curvature))
-    ᶜq_c_eq = @. lazy(equilibrium_condensate(ᶜmu_S, ᶜsigma_S, ᶜlin, ᶜcurv, c_trunc))
+    zero_FT = zero(FT)
+    ᶜq_c_eq =
+        has_curvature ?
+        (@. lazy(
+            equilibrium_condensate(
+                ᶜmu_S, ᶜsigma_S, p.precomputed.ᶜdisp_S.lin,
+                p.precomputed.ᶜdisp_S.curv, c_trunc,
+            ),
+        )) :
+        (@. lazy(
+            equilibrium_condensate(ᶜmu_S, ᶜsigma_S, zero_FT, zero_FT, c_trunc),
+        ))
     ᶜf_neq = @. lazy(
         env_detrained_condensate_fraction(
             max(0, ᶜq_lcl) + max(0, ᶜq_icl), ᶜq_c_eq,
@@ -788,23 +927,27 @@ function _set_covariance_cache_loop!(
     ᶜenv_pack, ᶜinv_pack,
     ᶜlg, ᶜΔz, z_sfc, ᶜΔ_f,
     sfc_conditions, ᶜstrain_rate_norm,
-    params, τ_mp_params, scale_blending_method,
-    ℓ_h_q², ℓ_h_θ², ℓ_h_θq, c_b_κ_min,
+    cov::_SGSCovScalars,
+    τ_mp_params,
+    turbconv_params, sf_params, scale_blending_method,
+    zero_FT, one_FT,
     ::Val{is_edmf},
     ::Val{has_tke},
     ::Val{diag_corr},
     ::Val{has_curvature},
-    ::Val{has_α},
     ::Val{is_0m},
 ) where {
     is_edmf,
     has_tke,
     diag_corr,
     has_curvature,
-    has_α,
     is_0m,
 }
-    val_master = Val{:master}()
+    (;
+        vkc, two_c_σ, sqrt_two_c_σ, r_v_θ, r_v_θ_sq, ℓ_h_q², ℓ_h_θ², ℓ_h_θq,
+        κ_b_per_tke, c_b_κ_min, τ_0, r_max, corr_fallback,
+        A, w_eq, q_min, c_d, c_trunc,
+    ) = cov
     # (outputs in one container: a loop over more than 31 arguments would not infer)
     DataLayouts.foreach_column(
         (; ᶜbuoygrad, ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜα, ᶜdisp_S),
@@ -818,24 +961,8 @@ function _set_covariance_cache_loop!(
     ᶜenv_pack, ᶜinv_pack,
     ᶜlg, ᶜΔz, z_sfc, ᶜΔ_f,
     sfc_conditions, ᶜstrain_rate_norm
-        FT = eltype(params)
-        (zero_FT, one_FT, ϵ_FT, inf_FT) = (zero(FT), one(FT), eps(FT), FT(Inf))
-        turbconv_params = CAP.turbconv_params(params)
-        sf_params = CAP.surface_fluxes_params(params)
-        vkc = CAP.von_karman_const(params)
-        c_σ = FT(CAP.diagnostic_covariance_coeff(params))
-        r_v_θ = FT(CAP.sgs_variance_theta_vertical_scale_ratio(params))
-        κ_b_per_tke = FT(CAP.static_stab_coeff(turbconv_params)) / (2 * c_σ)
-        τ_0 = FT(CAP.sgs_variance_floor_time_scale(params))
-        r_max = FT(CAP.sgs_variance_max_rel_std(params))
-        corr_fallback = FT(correlation_Tq(params))
-        A = FT(CAP.cloud_fraction_steepness_scale(params))
-        w_eq = FT(CAP.sgs_fidelity_equilibrium_weight(params))
-        q_min = FT(TD.Parameters.q_min(thermo_params))
-        c_d = tke_dissipation_coefficient(turbconv_params)
-        c_trunc = equilibrium_condensate_truncation(params, Val(has_curvature))
         ᶜz = ᶜlg.coordinates.z
-        ᶜtke = has_tke ? (@. lazy(specific(Yc.ρtke, Yc.ρ))) : zero_FT
+        ᶜtke = has_tke ? (@inline @. lazy(specific(Yc.ρtke, Yc.ρ))) : zero_FT
         sfc_tke =
             has_tke ?
             (lazy.(specific.(Fields.level(Yc.ρtke, 1), Fields.level(Yc.ρ, 1)))) :
@@ -860,73 +987,39 @@ function _set_covariance_cache_loop!(
         ᶜ∂q∂z = @. harmonic_mean(ᶜq_below(ᶠ∂qt∂z), ᶜq_above(ᶠ∂qt∂z))
         if is_edmf
             @. ᶜbuoygrad = blended_N²(ᶜbg_coeffs, ᶜcloud_fraction, ᶜ∂θ∂z, ᶜ∂q∂z)
-            ᶜprandtl_nvec = @. lazy(
-                turbulent_prandtl_number(turbconv_params, ᶜbuoygrad, ᶜstrain_rate_norm),
+            @. ᶜl_mix = _edmf_cell_lmix(
+                turbconv_params, sf_params, vkc, sfc_conditions.ustar,
+                ᶜz, z_sfc, ᶜΔ_f, sfc_tke, ᶜbuoygrad, ᶜtke,
+                sfc_conditions.obukhov_length, ᶜstrain_rate_norm,
+                $(scale_blending_method),
             )
-            ᶜml = @. lazy(
-                mixing_length_lopez_gomez_2020(
-                    turbconv_params,
-                    sf_params,
-                    vkc,
-                    sfc_conditions.ustar,
-                    ᶜz,
-                    z_sfc,
-                    ᶜΔ_f,
-                    sfc_tke,
-                    ᶜbuoygrad,
-                    ᶜtke,
-                    sfc_conditions.obukhov_length,
-                    ᶜstrain_rate_norm,
-                    ᶜprandtl_nvec,
-                    scale_blending_method,
-                ),
-            )
-            @. ᶜl_mix = get_mixing_length_field(ᶜml, val_master)
         end
 
         ᶜN²_disp = @. max(
             dry_N²(ᶜbg_coeffs, ᶜθ_below(ᶠ∂θli∂z), ᶜq_below(ᶠ∂qt∂z)),
             dry_N²(ᶜbg_coeffs, ᶜθ_above(ᶠ∂θli∂z), ᶜq_above(ᶠ∂qt∂z)),
         )
+        ᶜκ_b_eff =
+            has_tke ? (@inline @. lazy(κ_b_per_tke * max(ᶜtke, zero_FT))) : zero_FT
+        ᶜl_mix_disp =
+            has_tke ?
+            (@. buoyancy_bounded_mixing_length(ᶜl_mix, ᶜκ_b_eff, ᶜN²_disp)) :
+            ᶜl_mix
+        ᶜl_d = @. _sgs_displacement_length(
+            ᶜl_mix_disp, ᶜκ_b_eff, ᶜN²_disp, c_b_κ_min, τ_0,
+            ᶜz - z_sfc, ᶜΔz, $(Val(has_tke)),
+        )
 
-        if has_tke
-            ᶜtke_pos = @. lazy(max(ᶜtke, zero_FT))
-            ᶜl_mix_disp = @. buoyancy_bounded_mixing_length(
-                ᶜl_mix,
-                κ_b_per_tke * ᶜtke_pos,
-                ᶜN²_disp,
-            )
-            ᶜτ_turb = @. lazy(
-                turbulent_lagrangian_time(ᶜl_mix_disp, κ_b_per_tke * ᶜtke_pos),
-            )
-            ᶜl_d = @. displacement_length(
-                ᶜl_mix_disp,
-                floor_displacement_length(
-                    c_b_κ_min, ᶜN²_disp, ᶜτ_turb, τ_0, ᶜz - z_sfc, ᶜΔz,
-                ),
-                ᶜz - z_sfc,
-            )
-        else
-            ᶜl_mix_disp = one_FT
-            ᶜl_d = @. displacement_length(
-                ᶜl_mix,
-                floor_displacement_length(
-                    c_b_κ_min, ᶜN²_disp, inf_FT, τ_0, ᶜz - z_sfc, ᶜΔz,
-                ),
-                ᶜz - z_sfc,
-            )
-        end
-
-        ᶜℓ_v_q² = @. lazy(2 * c_σ * ᶜl_d^2)
-        ᶜℓ_v_θ² = @. lazy(r_v_θ^2 * ᶜℓ_v_q²)
-        ᶜℓ_v_θq = @. lazy(r_v_θ * ᶜℓ_v_q²)
+        ᶜℓ_v_q² = @inline @. lazy(two_c_σ * ᶜl_d^2)
+        ᶜℓ_v_θ² = @inline @. lazy(r_v_θ_sq * ᶜℓ_v_q²)
+        ᶜℓ_v_θq = @inline @. lazy(r_v_θ * ᶜℓ_v_q²)
 
         # The Jacobian at the mean state of the domain that carries the SGS
         # closure, with its total water and cloud condensate.
-        ᶜρ_mean = @. lazy(_1(ᶜenv_pack))
-        ᶜT_mean = @. lazy(_2(ᶜenv_pack))
-        ᶜq_mean = @. lazy(_7(ᶜenv_pack))
-        ᶜθ_li_mean = @. lazy(
+        ᶜρ_mean = @inline @. lazy(_1(ᶜenv_pack))
+        ᶜT_mean = @inline @. lazy(_2(ᶜenv_pack))
+        ᶜq_mean = @inline @. lazy(_7(ᶜenv_pack))
+        ᶜθ_li_mean = @inline @. lazy(
             TD.liquid_ice_pottemp(
                 thermo_params, ᶜT_mean, ᶜρ_mean, ᶜq_mean, _5(ᶜenv_pack), _6(ᶜenv_pack),
             ),
@@ -942,12 +1035,12 @@ function _set_covariance_cache_loop!(
             displacement_covariance(ℓ_h_θ², ᶜℓ_v_θ², _3(ᶜinv_pack), ᶜ∂θ∂z, ᶜ∂θ∂z)
         # The Clausius–Clapeyron slope at the mean state
         ᶜγ =
-            has_curvature || has_α && !is_0m ?
+            has_curvature || !is_0m ?
             (@. TD.∂q_vap_sat_∂T(thermo_params, ᶜT_mean, ᶜρ_mean)) : zero_FT
         if has_curvature
-            ᶜχ = @. lazy(r_v_θ * ᶜγ * ᶜ∂T_∂θ)
+            ᶜχ = @inline @. lazy(r_v_θ * ᶜγ * ᶜ∂T_∂θ)
             @. ᶜdisp_S = displacement_curvature_coefficients(
-                sqrt(2 * c_σ) * ᶜl_d,
+                sqrt_two_c_σ * ᶜl_d,
                 ᶜχ,
                 ᶜ∂q∂z,
                 ᶜ∂θ∂z,
@@ -955,14 +1048,16 @@ function _set_covariance_cache_loop!(
                 (ᶜθ_above(ᶠ∂θli∂z) - ᶜθ_below(ᶠ∂θli∂z)) / ᶜΔz,
             )
         end
-        # The covariance of the diagnosed correlation is rescaled with the unbounded
-        # variance. So `ᶜq′q′` is bounded only after the correlation is computed.
-        ᶜq′q′_max = @. lazy((r_max * ᶜq_mean)^2)
+        # The covariance of the diagnosed correlation is rescaled with the
+        # unbounded variance, so `ᶜq′q′` is bounded only after the correlation
+        # is computed.
+        ᶜq′q′_max = @inline @. lazy((r_max * ᶜq_mean)^2)
         if diag_corr
-            ᶜT′q′ = @. lazy(
-                ᶜ∂T_∂θ *
-                displacement_covariance(ℓ_h_θq, ᶜℓ_v_θq, _2(ᶜinv_pack), ᶜ∂θ∂z, ᶜ∂q∂z) *
-                sqrt(min(one_FT, ᶜq′q′_max / max(ᶜq′q′, ϵ_FT^2))),
+            ᶜT′q′ = @inline @. lazy(
+                _sgs_capped_T′q′(
+                    ᶜ∂T_∂θ, ℓ_h_θq, ᶜℓ_v_θq, _2(ᶜinv_pack), ᶜ∂θ∂z, ᶜ∂q∂z,
+                    ᶜq′q′, ᶜq′q′_max,
+                ),
             )
             @. ᶜcorr_Tq = sgs_correlation_Tq(
                 ᶜT′T′, min(ᶜq′q′, ᶜq′q′_max), ᶜT′q′, ᶜT_mean, ᶜq_mean, corr_fallback,
@@ -972,40 +1067,817 @@ function _set_covariance_cache_loop!(
         end
         @. ᶜq′q′ = min(ᶜq′q′, ᶜq′q′_max)
 
-        if has_α
-            if is_0m
-                @. ᶜα = one_FT / A
-            else
-                ᶜsigma_S = @. lazy(_sgs_linear_sigma_S(ᶜγ, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq))
-                ᶜmu_S = @. lazy(
-                    _3(ᶜenv_pack) -
-                    TD.q_vap_saturation(thermo_params, _2(ᶜenv_pack), _1(ᶜenv_pack)),
-                )
-                @. ᶜα = sgs_variance_fidelity(
-                    A,
-                    sgs_microphysics_relaxation_time(
-                        τ_mp_params,
-                        thermo_params,
-                        _2(ᶜenv_pack),
-                        _1(ᶜenv_pack),
-                        _3(ᶜenv_pack),
-                        _5(ᶜenv_pack),
-                        _6(ᶜenv_pack),
+        if is_0m
+            @. ᶜα = one_FT / A
+        else
+            ᶜsigma_S = @inline @. lazy(
+                _sgs_linear_sigma_S_given_γ(
+                    ᶜγ,
+                    ᶜT′T′,
+                    ᶜq′q′,
+                    ᶜcorr_Tq,
+                ),
+            )
+            ᶜmu_S = @inline @. lazy(
+                _3(ᶜenv_pack) -
+                TD.q_vap_saturation(thermo_params, _2(ᶜenv_pack), _1(ᶜenv_pack)),
+            )
+            @. ᶜα = sgs_variance_fidelity(
+                A,
+                sgs_microphysics_relaxation_time(
+                    τ_mp_params,
+                    thermo_params,
+                    _2(ᶜenv_pack),
+                    _1(ᶜenv_pack),
+                    _3(ᶜenv_pack),
+                    _5(ᶜenv_pack),
+                    _6(ᶜenv_pack),
+                ),
+                c_d,
+                max(ᶜtke, zero_FT),
+                has_tke && is_edmf ? ᶜl_mix_disp : one_FT,
+                w_eq,
+                _4(ᶜenv_pack),
+                ᶜmu_S,
+                ᶜsigma_S,
+                q_min,
+                has_curvature ? _disp_lin(ᶜdisp_S) : zero_FT,
+                has_curvature ? _disp_curv(ᶜdisp_S) : zero_FT,
+                c_trunc,
+            )
+        end
+    end
+    return nothing
+end
+
+# Sums over the updrafts at one point of the fused EDMF sweep,
+# `(Σ a f, Σ a⁺ f, Σ a⁺ q_c, Σ a⁺ f L, Σ a⁺)`, with `a` the raw area,
+# `a⁺ = max(0, a)`, and the last four the terms of `_cloudy_updraft_terms`,
+# which are zero without `use_updraft_α`.
+@inline function _updraft_cf_and_fidelity_terms(
+    ::Tuple{},
+    Φ_k,
+    p_k,
+    T_min_sgs,
+    thermo_params,
+    microphysics_model,
+    turbconv_params,
+    σ_abs,
+    ::Val,
+)
+    z_FT = zero(typeof(σ_abs))
+    return (z_FT, z_FT, z_FT, z_FT, z_FT)
+end
+
+@inline function _updraft_cf_and_fidelity_terms(
+    sgsʲs_k::Tuple,
+    Φ_k,
+    p_k,
+    T_min_sgs,
+    thermo_params,
+    microphysics_model,
+    turbconv_params,
+    σ_abs,
+    v_up_α::Val{use_updraft_α},
+) where {use_updraft_α}
+    z_FT = zero(typeof(σ_abs))
+    sgsʲ = first(sgsʲs_k)
+    cur = if iszero(sgsʲ.ρa)
+        (z_FT, z_FT, z_FT, z_FT, z_FT)
+    else
+        stateʲ = draft_thermo_state(
+            microphysics_model, sgsʲ, Φ_k, p_k, thermo_params, T_min_sgs,
+        )
+        a_raw = draft_area(sgsʲ.ρa, stateʲ.ρ)
+        f = _updraft_state_cloud_fraction(
+            thermo_params, stateʲ, stateʲ.ρ, sgsʲ, σ_abs, microphysics_model,
+        )
+        terms =
+            use_updraft_α ? _cloudy_updraft_terms(sgsʲ, a_raw, f, turbconv_params) :
+            (z_FT, z_FT, z_FT, z_FT)
+        (a_raw * f, terms[1], terms[2], terms[3], terms[4])
+    end
+    rest = _updraft_cf_and_fidelity_terms(
+        Base.tail(sgsʲs_k),
+        Φ_k,
+        p_k,
+        T_min_sgs,
+        thermo_params,
+        microphysics_model,
+        turbconv_params,
+        σ_abs,
+        v_up_α,
+    )
+    return (
+        cur[1] + rest[1],
+        cur[2] + rest[2],
+        cur[3] + rest[3],
+        cur[4] + rest[4],
+        cur[5] + rest[5],
+    )
+end
+
+struct _CovCFPrecomputed{FT}
+    cf_zero::FT
+    inv_sqrt2π::FT
+    c_trunc::FT
+    c_finite::Bool
+    cdf_neg_c::FT
+    exp_neg_c2_half::FT
+    Z_trunc::FT
+    s_trunc::FT
+end
+
+function _CovCFPrecomputed(c_trunc::FT) where {FT}
+    inv_sqrt2π = one(FT) / sqrt(FT(2) * FT(π))
+    cf_zero = normal_cdf(_compute_z(zero(FT)))
+    c_finite = isfinite(c_trunc)
+    c_fin = ifelse(c_finite, c_trunc, one(FT))
+    φc = exp(-c_fin^2 / 2) * inv_sqrt2π
+    cdf_neg_c = c_finite ? normal_cdf(-c_fin, φc) : zero(FT)
+    exp_neg_c2_half = c_finite ? exp(-c_fin^2 / 2) : zero(FT)
+    Z_trunc = c_finite ? (one(FT) - 2 * cdf_neg_c) : one(FT)
+    s_trunc = c_finite ? sqrt(Z_trunc / (Z_trunc - 2 * c_fin * φc)) : one(FT)
+    return _CovCFPrecomputed{FT}(
+        cf_zero,
+        inv_sqrt2π,
+        c_trunc,
+        c_finite,
+        cdf_neg_c,
+        exp_neg_c2_half,
+        Z_trunc,
+        s_trunc,
+    )
+end
+
+"""
+    CovCacheCloudFractionEDMFColumnSweep(...) <: ColumnSweep
+
+Column sweep of `_set_covariance_cache_and_cloud_fraction_fused_edmf!` for
+`PrognosticEDMFX`: at each point, the guarded-Aitken Picard iteration of the
+cloud fraction with the SGS covariances, mixing length, and variance fidelity
+(`_picard_cov_aitken_step`), then the SGS moments and the final cloud fraction,
+written to `p.precomputed` in one kernel launch.
+
+The type parameter `Flags` is a `NamedTuple` of `Bool`s that selects the code
+paths of the kernel at compile time (`_sweep_flags`): `uses_hgrad`,
+`diag_corr`, `has_disp`, `is_0m`, `use_updraft_α`, `has_sgs_moments`,
+`has_cf0`, `is_noneq`, and `is_quad`.
+"""
+struct CovCacheCloudFractionEDMFColumnSweep{
+    Flags,
+    THP,
+    TMP,
+    TCM,
+    MPM,
+    TCP,
+    SFP,
+    SBM,
+    SFL,
+    FT,
+} <: ColumnSweep
+    thermo_params::THP
+    τ_mp_params::TMP
+    turbconv_model::TCM
+    microphysics_model::MPM
+    turbconv_params::TCP
+    sf_params::SFP
+    scale_blending_method::SBM
+    σ_floor::SFL
+    cov::_SGSCovScalars{FT}
+    c_u::FT
+    α_min::FT
+    α_max::FT
+    T_min_sgs::FT
+    pre::_CovCFPrecomputed{FT}
+end
+
+# Points within a column are independent and use only scalar registers (no
+# shared-memory buffers), so GPU column sweeps launch as a zero-shmem sub-block
+# with one thread per level.
+DataLayouts.required_shared_memory(::CovCacheCloudFractionEDMFColumnSweep, args...) = 0
+DataLayouts.uses_shared_memory(::CovCacheCloudFractionEDMFColumnSweep, args...) = false
+
+@inline _sweep_flags(::CovCacheCloudFractionEDMFColumnSweep{Flags}) where {Flags} =
+    Flags
+
+@inline function _cov_cache_scalar_step(
+    sw::CovCacheCloudFractionEDMFColumnSweep,
+    cf_in::FT,
+    lvl,
+    inv_diag,
+) where {FT}
+    (; diag_corr, has_disp, is_0m, use_updraft_α) = _sweep_flags(sw)
+    z_FT = zero(FT)
+    one_FT = one(FT)
+    cov = sw.cov
+    pre = sw.pre
+
+    buoygrad = blended_N²(lvl.bg_c, cf_in, lvl.∂θ∂z, lvl.∂q∂z)
+    l_mix = _edmf_cell_lmix(
+        sw.turbconv_params,
+        sw.sf_params,
+        cov.vkc,
+        lvl.ustar,
+        lvl.z_k,
+        lvl.z_sfc,
+        lvl.Δ_f_k,
+        lvl.sfc_tke,
+        buoygrad,
+        lvl.tke_k,
+        lvl.L_mo,
+        lvl.srn_k,
+        sw.scale_blending_method,
+    )
+
+    l_mix_disp = buoyancy_bounded_mixing_length(l_mix, inv_diag.κ_b_eff, lvl.N²_disp)
+    l_d = _sgs_displacement_length(
+        l_mix_disp, inv_diag.κ_b_eff, lvl.N²_disp,
+        cov.c_b_κ_min, cov.τ_0, inv_diag.z_agl, lvl.Δz_k, Val(true),
+    )
+
+    ℓ_v_q² = cov.two_c_σ * l_d^2
+    ℓ_v_θ² = cov.r_v_θ_sq * ℓ_v_q²
+    ℓ_v_θq = cov.r_v_θ * ℓ_v_q²
+
+    q′q′_raw = displacement_covariance(cov.ℓ_h_q², ℓ_v_q², lvl.inv_q, lvl.∂q∂z, lvl.∂q∂z)
+    T′T′ =
+        inv_diag.∂T_∂θ² *
+        displacement_covariance(cov.ℓ_h_θ², ℓ_v_θ², lvl.inv_θ, lvl.∂θ∂z, lvl.∂θ∂z)
+    T′q′ = if diag_corr
+        _sgs_capped_T′q′(
+            lvl.∂T_∂θ, cov.ℓ_h_θq, ℓ_v_θq, lvl.inv_θq,
+            lvl.∂θ∂z, lvl.∂q∂z, q′q′_raw, inv_diag.q_rel_cap²,
+        )
+    else
+        z_FT
+    end
+    disp_S = if has_disp
+        displacement_curvature_coefficients(
+            cov.sqrt_two_c_σ * l_d,
+            inv_diag.χ_k,
+            lvl.∂q∂z,
+            lvl.∂θ∂z,
+            lvl.d²q_dz²,
+            lvl.d²θ_dz²,
+        )
+    else
+        (; lin = z_FT, curv = z_FT)
+    end
+    q′q′ = min(q′q′_raw, inv_diag.q_rel_cap²)
+    corr_Tq = if diag_corr
+        sgs_correlation_Tq(T′T′, q′q′, T′q′, lvl.T_mean, lvl.q_mean, cov.corr_fallback)
+    else
+        cov.corr_fallback
+    end
+
+    σ_S = _sgs_linear_sigma_S_given_γ(lvl.γ_k, T′T′, q′q′, corr_Tq)
+
+    α_eq, q_c_eq = if is_0m
+        (one_FT / cov.A, z_FT)
+    else
+        q_c_eq_loc = _equilibrium_condensate_pre(
+            lvl.mu_S_raw, σ_S, disp_S.lin, disp_S.curv, pre,
+        )
+        α_loc = _sgs_variance_fidelity_given_eq(
+            cov.A, lvl.τ_mp_k, inv_diag.c_d_sqrt_tke, l_mix_disp,
+            cov.w_eq, lvl.q_c, q_c_eq_loc, cov.q_min,
+        )
+        (α_loc, q_c_eq_loc)
+    end
+    α_val = if use_updraft_α
+        _sgs_blend_updraft_fidelity(
+            α_eq,
+            lvl.q_c_up,
+            σ_S,
+            lvl.W_up * env_detrained_condensate_fraction(lvl.q_c, q_c_eq),
+            sw.c_u,
+            sw.α_min,
+            sw.α_max,
+        )
+    else
+        α_eq
+    end
+    return (; buoygrad, l_mix, q′q′, T′T′, corr_Tq, disp_S, σ_S, α = α_val, q_c_eq)
+end
+
+@inline function _picard_cov_aitken_step(
+    sw::CovCacheCloudFractionEDMFColumnSweep,
+    c0::FT,
+    q_c::FT,
+    mu_S_k::FT,
+    a_env_k::FT,
+    up_cf_sum::FT,
+    lvl,
+) where {FT}
+    (; has_disp, is_0m, is_quad) = _sweep_flags(sw)
+    z_FT = zero(FT)
+    cov = sw.cov
+    pre = sw.pre
+    inv_diag = (;
+        z_agl = lvl.z_k - lvl.z_sfc,
+        κ_b_eff = cov.κ_b_per_tke * lvl.tke_pos,
+        q_rel_cap² = (cov.r_max * lvl.q_mean)^2,
+        ∂T_∂θ² = lvl.∂T_∂θ^2,
+        χ_k = cov.r_v_θ * lvl.γ_k * lvl.∂T_∂θ,
+        c_d_sqrt_tke = cov.c_d * sqrt(lvl.tke_pos),
+    )
+    # Iterate 1 is the Picard step from `c0`, iterate 2 the Aitken step, and
+    # iterate 3 the evaluation at the accelerated value. Without condensate,
+    # the cloud fraction is known and only iterate 3 runs. An iterate that
+    # reproduces its input exits with the state evaluated at it.
+    no_condensate = q_c <= z_FT
+    cf_in = ifelse(no_condensate, a_env_k * pre.cf_zero + up_cf_sum, c0)
+    iter = ifelse(no_condensate, 3, 1)
+    while true
+        st = _cov_cache_scalar_step(sw, cf_in, lvl, inv_diag)
+        iter == 3 && return (st, cf_in)
+        σ_it = is_quad ? st.σ_S : ϵ_numerics(FT)
+        q_c_eq_it = if !has_disp && !is_0m && is_quad && (mu_S_k == lvl.mu_S_raw)
+            st.q_c_eq
+        else
+            _truncated_displacement_condensate_pre(mu_S_k, σ_it, pre)
+        end
+        c_env = _compute_cloud_fraction_given_eq(
+            q_c, mu_S_k, σ_it, st.α, sw.σ_floor, q_c_eq_it, pre.cf_zero,
+        )
+        c_new = a_env_k * c_env + up_cf_sum
+        # At iterate 2, `cf_in` is the Picard iterate `c1`.
+        c_next = ifelse(iter == 1, c_new, _aitken_picard_helper(c0, cf_in, c_new))
+        c_next === cf_in && return (st, cf_in)
+        cf_in = c_next
+        iter += 1
+    end
+end
+
+struct _CovCacheCFEDMFPointOp{SW, OFV, YFV, EFV, GFV, MFV, COL}
+    sw::SW
+    out_fv::OFV
+    yc_fv::YFV
+    env_fv::EFV
+    grad_fv::GFV
+    geom_fv::MFV
+    col::COL
+end
+
+@inline (op::_CovCacheCFEDMFPointOp)(idx, _) =
+    _cov_cache_cf_edmf_point!(
+        op.sw,
+        op.out_fv,
+        op.yc_fv,
+        op.env_fv,
+        op.grad_fv,
+        op.geom_fv,
+        op.col,
+        Int(idx[1]),
+    )
+
+function (sw::CovCacheCloudFractionEDMFColumnSweep)(o, Yc, env, grad, geom)
+    (; is_noneq) = _sweep_flags(sw)
+    out_fv = (;
+        ᶜbuoy_fv = Fields.field_values(o.ᶜbuoygrad),
+        ᶜlmix_fv = Fields.field_values(o.ᶜl_mix),
+        ᶜqq_fv = Fields.field_values(o.ᶜq′q′),
+        ᶜTT_fv = Fields.field_values(o.ᶜT′T′),
+        ᶜcorr_fv = Fields.field_values(o.ᶜcorr_Tq),
+        ᶜα_fv = Fields.field_values(o.ᶜα),
+        ᶜdisp_fv = Fields.field_values(o.ᶜdisp_S),
+        ᶜcf_fv = Fields.field_values(o.ᶜcloud_fraction),
+        ᶜcf0_fv = Fields.field_values(o.ᶜcloud_fraction⁰),
+        ᶜmom_fv = Fields.field_values(o.ᶜsgs_moments),
+        ᶜq_precip_fv = Fields.field_values(o.ᶜq_precip),
+    )
+
+    Yc_ρ_fv = Fields.field_values(Yc.ρ)
+    Yc_ρtke_fv = Fields.field_values(Yc.ρtke)
+    yc_fv = (;
+        Yc_ρ_fv,
+        Yc_sgs_fv = Fields.field_values(Yc.sgsʲs),
+        Yc_ρtke_fv,
+        Yc_ρql_fv = is_noneq ? Fields.field_values(Yc.ρq_lcl) : Yc_ρ_fv,
+        Yc_ρqi_fv = is_noneq ? Fields.field_values(Yc.ρq_icl) : Yc_ρ_fv,
+        Yc_ρqr_fv = is_noneq ? Fields.field_values(Yc.ρq_rai) : Yc_ρ_fv,
+        Yc_ρqs_fv = is_noneq ? Fields.field_values(Yc.ρq_sno) : Yc_ρ_fv,
+    )
+
+    env_fv = (;
+        ᶜT0_fv = Fields.field_values(env.ᶜT⁰),
+        ᶜp_fv = Fields.field_values(env.ᶜp),
+        ᶜqt0_fv = Fields.field_values(env.ᶜq_tot_nonneg⁰),
+        ᶜql0_fv = Fields.field_values(env.ᶜq_liq⁰),
+        ᶜqi0_fv = Fields.field_values(env.ᶜq_ice⁰),
+        ᶜΦ_fv = Fields.field_values(env.ᶜΦ),
+    )
+
+    grad_fv = (;
+        ᶜbg_fv = Fields.field_values(grad.ᶜbg_coeffs),
+        ᶠdθ_fv = Fields.field_values(grad.ᶠ∂θli∂z),
+        ᶠdq_fv = Fields.field_values(grad.ᶠ∂qt∂z),
+        ᶜinv_q_fv = Fields.field_values(grad.ᶜinv_q),
+        ᶜinv_θ_fv = Fields.field_values(grad.ᶜinv_θ),
+        ᶜinv_θq_fv = Fields.field_values(grad.ᶜinv_θq),
+        ᶜsrn_fv = Fields.field_values(grad.ᶜstrain_rate_norm),
+    )
+
+    geom_fv = (;
+        ᶜlg_fv = Fields.field_values(geom.ᶜlg),
+        ᶜΔz_fv = Fields.field_values(geom.ᶜΔz),
+    )
+    col = @inbounds (;
+        nc = Spaces.nlevels(axes(o.ᶜbuoygrad)),
+        z_sfc = Fields.field_values(geom.z_sfc)[],
+        ustar = Fields.field_values(geom.sfc_conditions.ustar)[],
+        L_mo = Fields.field_values(geom.sfc_conditions.obukhov_length)[],
+        sfc_tke = specific(Yc_ρtke_fv[1], Yc_ρ_fv[1]),
+    )
+
+    op = _CovCacheCFEDMFPointOp(sw, out_fv, yc_fv, env_fv, grad_fv, geom_fv, col)
+    DataLayouts.foreach_point(op, out_fv.ᶜbuoy_fv; enumerate = Val(true))
+end
+
+@inline function _cov_cache_cf_edmf_point!(
+    sw::CovCacheCloudFractionEDMFColumnSweep,
+    out_fv,
+    yc_fv,
+    env_fv,
+    grad_fv,
+    geom_fv,
+    col,
+    k::Int,
+)
+    (;
+        uses_hgrad, diag_corr, has_disp, is_0m, use_updraft_α,
+        has_sgs_moments, has_cf0, is_noneq, is_quad,
+    ) = _sweep_flags(sw)
+    (; thermo_params, τ_mp_params) = sw
+    FT = typeof(sw.c_u)
+    z_FT = zero(FT)
+    eps_FT = eps(FT)
+    ϵ_num_FT = ϵ_numerics(FT)
+    fmin_FT = floatmin(FT)
+    nc = col.nc
+    pre = sw.pre
+
+    @inbounds begin
+        ρ_gm = yc_fv.Yc_ρ_fv[k]
+        sgsʲs_k = yc_fv.Yc_sgs_fv[k]
+        ρa⁰_k = ρa⁰(ρ_gm, sgsʲs_k, sw.turbconv_model)
+
+        T_mean = env_fv.ᶜT0_fv[k]
+        p_k = env_fv.ᶜp_fv[k]
+        q_mean = env_fv.ᶜqt0_fv[k]
+        q_liq0_k = env_fv.ᶜql0_fv[k]
+        q_ice0_k = env_fv.ᶜqi0_fv[k]
+        ρ_env = max(
+            eps_FT,
+            TD.air_density(thermo_params, T_mean, p_k, q_mean, q_liq0_k, q_ice0_k),
+        )
+
+        q_lcl, q_icl, q_precip = if is_noneq
+            weight⁰ =
+                sgs_weight_function(ρa⁰_k / ρ_gm, sw.turbconv_model.a_half)
+            ql_e = max(
+                z_FT,
+                specific_env_value(
+                    @name(q_lcl), yc_fv.Yc_ρql_fv[k], ρ_gm, sgsʲs_k, ρa⁰_k,
+                    weight⁰,
+                ),
+            )
+            qi_e = max(
+                z_FT,
+                specific_env_value(
+                    @name(q_icl), yc_fv.Yc_ρqi_fv[k], ρ_gm, sgsʲs_k, ρa⁰_k,
+                    weight⁰,
+                ),
+            )
+            qr_e = max(
+                z_FT,
+                specific_env_value(
+                    @name(q_rai), yc_fv.Yc_ρqr_fv[k], ρ_gm, sgsʲs_k, ρa⁰_k,
+                    weight⁰,
+                ),
+            )
+            qs_e = max(
+                z_FT,
+                specific_env_value(
+                    @name(q_sno), yc_fv.Yc_ρqs_fv[k], ρ_gm, sgsʲs_k, ρa⁰_k,
+                    weight⁰,
+                ),
+            )
+            (ql_e, qi_e, qr_e + qs_e)
+        else
+            (q_liq0_k, q_ice0_k, z_FT)
+        end
+        q_cloud_raw = q_mean - q_precip
+        q_cloud = max(z_FT, q_cloud_raw)
+        q_c = q_lcl + q_icl
+
+        bg_c = grad_fv.ᶜbg_fv[k]
+        lg_k = geom_fv.ᶜlg_fv[k]
+        z_k = lg_k.coordinates.z
+        Δz_k = geom_fv.ᶜΔz_fv[k]
+        Δ_f_k = resolvability_filter_scale(sw.cov.Δx_h_filter, Δz_k)
+        # Match `BottomBiasedF2C(bottom = SetValue(1 + half))` and
+        # `TopBiasedF2C(top = SetValue(nc - half))` of `ᶜVanLeer_gradient`.
+        k_lo = nc >= 2 ? (k == 1 ? 2 : k) : 2
+        k_hi = nc >= 2 ? (k == nc ? nc : k + 1) : 1
+        f_θ_lo = grad_fv.ᶠdθ_fv[k_lo]
+        f_θ_hi = grad_fv.ᶠdθ_fv[k_hi]
+        f_q_lo = grad_fv.ᶠdq_fv[k_lo]
+        f_q_hi = grad_fv.ᶠdq_fv[k_hi]
+        ∂θ∂z = harmonic_mean(f_θ_lo, f_θ_hi)
+        ∂q∂z = harmonic_mean(f_q_lo, f_q_hi)
+        N²_disp = max(
+            dry_N²(bg_c, f_θ_lo, f_q_lo),
+            dry_N²(bg_c, f_θ_hi, f_q_hi),
+        )
+        d²q_dz² = has_disp ? (f_q_hi - f_q_lo) / Δz_k : z_FT
+        d²θ_dz² = has_disp ? (f_θ_hi - f_θ_lo) / Δz_k : z_FT
+
+        θ_li_mean = TD.liquid_ice_pottemp(
+            thermo_params, T_mean, ρ_env, q_mean, q_lcl, q_icl,
+        )
+        ∂T_∂θ = ∂T_∂θ_li(
+            thermo_params, T_mean, θ_li_mean, q_lcl, q_icl, q_mean, ρ_env,
+        )
+        γ_k = FT(TD.∂q_vap_sat_∂T(thermo_params, T_mean, ρ_env))
+        q_sat_k = TD.q_vap_saturation(thermo_params, T_mean, ρ_env)
+        mu_S_k = q_cloud - q_sat_k
+        mu_S_raw = q_cloud_raw - q_sat_k
+        τ_mp_k = if !is_0m
+            sgs_microphysics_relaxation_time(
+                τ_mp_params, thermo_params, T_mean, ρ_env, q_cloud_raw, q_lcl, q_icl,
+            )
+        else
+            z_FT
+        end
+
+        tke_k = specific(yc_fv.Yc_ρtke_fv[k], ρ_gm)
+        tke_pos = max(tke_k, z_FT)
+        srn_k = grad_fv.ᶜsrn_fv[k]
+        if uses_hgrad
+            inv_q = grad_fv.ᶜinv_q_fv[k]
+            inv_θq = grad_fv.ᶜinv_θq_fv[k]
+            inv_θ = grad_fv.ᶜinv_θ_fv[k]
+        else
+            inv_q = z_FT
+            inv_θq = z_FT
+            inv_θ = z_FT
+        end
+
+        a_env_k = draft_area(ρa⁰_k, ρ_env)
+        Φ_k = env_fv.ᶜΦ_fv[k]
+        up_cf_sum, af, aq, afL, a_sum = _updraft_cf_and_fidelity_terms(
+            sgsʲs_k,
+            Φ_k,
+            p_k,
+            sw.T_min_sgs,
+            thermo_params,
+            sw.microphysics_model,
+            sw.turbconv_params,
+            sw.σ_floor.σ_abs,
+            Val(use_updraft_α),
+        )
+        q_c_up = use_updraft_α ? aq / max(af, fmin_FT) : z_FT
+        # The blend weight of `updraft_variance_fidelity` times the liquid
+        # fraction `λ_env` of the environment condensate;
+        # `_cov_cache_scalar_step` multiplies in its non-equilibrium fraction
+        # `f_neq`.
+        W_up =
+            use_updraft_α ?
+            afL / max(a_sum, fmin_FT) *
+            TD.liquid_fraction(thermo_params, T_mean, q_lcl, q_icl) : z_FT
+
+        lvl = (;
+            bg_c, ∂θ∂z, ∂q∂z, N²_disp, d²q_dz², d²θ_dz²,
+            z_k, z_sfc = col.z_sfc, Δz_k, Δ_f_k,
+            ustar = col.ustar, L_mo = col.L_mo, sfc_tke = col.sfc_tke,
+            tke_k, tke_pos, srn_k,
+            inv_q, inv_θq, inv_θ, T_mean, q_mean, ∂T_∂θ, γ_k,
+            q_c, mu_S_raw, τ_mp_k, q_c_up, W_up,
+        )
+
+        st3, c_ait = _picard_cov_aitken_step(
+            sw, out_fv.ᶜcf_fv[k], q_c, mu_S_k, a_env_k, up_cf_sum, lvl,
+        )
+
+        out_fv.ᶜbuoy_fv[k] = st3.buoygrad
+        out_fv.ᶜlmix_fv[k] = st3.l_mix
+        out_fv.ᶜqq_fv[k] = st3.q′q′
+        out_fv.ᶜTT_fv[k] = st3.T′T′
+        out_fv.ᶜcorr_fv[k] = st3.corr_Tq
+        out_fv.ᶜα_fv[k] = st3.α
+        if has_disp
+            out_fv.ᶜdisp_fv[k] = st3.disp_S
+        end
+
+        if has_sgs_moments
+            lin_mom = has_disp ? st3.disp_S.lin : z_FT
+            curv_mom = has_disp ? st3.disp_S.curv : z_FT
+            sgs_mom, σ_fin, q_c_eq_fin = if is_quad
+                σ3 = st3.σ_S
+                can_reuse = !is_0m && (mu_S_k == lvl.mu_S_raw)
+                q_c_eq =
+                    can_reuse ? st3.q_c_eq :
+                    _equilibrium_condensate_pre(mu_S_k, σ3, lin_mom, curv_mom, pre)
+                (
+                    _sgs_moments_given_eq(
+                        q_c, mu_S_k, σ3, st3.α, q_c_eq, curv_mom, sw.cov.c_trunc,
                     ),
-                    c_d,
-                    max(ᶜtke, zero_FT),
-                    has_tke && is_edmf ? ᶜl_mix_disp : one_FT,
-                    w_eq,
-                    _4(ᶜenv_pack),
-                    ᶜmu_S,
-                    ᶜsigma_S,
-                    q_min,
-                    has_curvature ? _disp_lin(ᶜdisp_S) : zero_FT,
-                    has_curvature ? _disp_curv(ᶜdisp_S) : zero_FT,
-                    c_trunc,
+                    σ3,
+                    q_c_eq,
+                )
+            else
+                (
+                    _gridmean_sgs_moments(q_c, q_cloud, q_sat_k),
+                    ϵ_num_FT,
+                    _equilibrium_condensate_pre(mu_S_k, ϵ_num_FT, lin_mom, curv_mom, pre),
                 )
             end
+            out_fv.ᶜmom_fv[k] = sgs_mom
+            cf_env_fin = _compute_cloud_fraction_given_eq(
+                q_c, mu_S_k, σ_fin, st3.α, sw.σ_floor, q_c_eq_fin, pre.cf_zero,
+            )
+            if has_cf0
+                out_fv.ᶜcf0_fv[k] = cf_env_fin
+            end
+            out_fv.ᶜcf_fv[k] = a_env_k * cf_env_fin + up_cf_sum
+            out_fv.ᶜq_precip_fv[k] = q_precip
+        else
+            out_fv.ᶜcf_fv[k] = c_ait
         end
+    end
+end
+
+@noinline function _launch_cov_cache_cf_edmf!(
+    τ_mp_params,
+    ::Val{Flags},
+    thermo_params,
+    turbconv_model,
+    microphysics_model,
+    turbconv_params,
+    sf_params,
+    scale_blending_method,
+    σ_floor,
+    cov::_SGSCovScalars{FT},
+    c_u::FT,
+    α_min::FT,
+    α_max::FT,
+    T_min_sgs::FT,
+    pre::_CovCFPrecomputed{FT},
+    out,
+    Yc,
+    env_in,
+    grad_in,
+    geom_in,
+) where {Flags, FT}
+    sw = CovCacheCloudFractionEDMFColumnSweep{
+        Flags,
+        typeof(thermo_params),
+        typeof(τ_mp_params),
+        typeof(turbconv_model),
+        typeof(microphysics_model),
+        typeof(turbconv_params),
+        typeof(sf_params),
+        typeof(scale_blending_method),
+        typeof(σ_floor),
+        FT,
+    }(
+        thermo_params,
+        τ_mp_params,
+        turbconv_model,
+        microphysics_model,
+        turbconv_params,
+        sf_params,
+        scale_blending_method,
+        σ_floor,
+        cov,
+        c_u,
+        α_min,
+        α_max,
+        T_min_sgs,
+        pre,
+    )
+    DataLayouts.foreach_column(
+        sw,
+        out,
+        Yc,
+        env_in,
+        grad_in,
+        geom_in,
+    )
+    return nothing
+end
+
+function _set_covariance_cache_and_cloud_fraction_fused_edmf!(
+    Y, p, thermo_params, ::Val{uses_hgrad},
+) where {uses_hgrad}
+    FT = eltype(p.params)
+    diag_corr = p.atmos.tq_correlation_model isa DiagnosedTqCorrelation
+    has_disp = hasproperty(p.precomputed, :ᶜdisp_S)
+    is_0m = p.atmos.microphysics_model isa EquilibriumMicrophysics0M
+    # `ᶜprecip_frac` is allocated with `ᶜsgs_moments`.
+    has_sgs_moments = hasproperty(p.precomputed, :ᶜsgs_moments)
+    has_cf0 = has_sgs_moments && hasproperty(p.precomputed, :ᶜcloud_fraction⁰)
+    is_noneq = p.atmos.microphysics_model isa NonEquilibriumMicrophysics
+    use_updraft_α =
+        p.atmos.sgs_variance_fidelity_model isa UpdraftVarianceFidelity &&
+        is_noneq
+
+    turbconv_model = p.atmos.turbconv_model
+    microphysics_model = p.atmos.microphysics_model
+    sgs_quad = p.atmos.sgs_quadrature
+    is_quad = !not_quadrature(sgs_quad)
+    scale_blending_method = p.atmos.edmfx_model.scale_blending_method
+    cp = _sgs_covariance_params(Y, p, thermo_params)
+    σ_floor = cloud_fraction_floor(p.params)
+    c_u = FT(CAP.sgs_fidelity_updraft_coeff(p.params))
+    α_min = FT(CAP.sgs_fidelity_updraft_min(p.params))
+    α_max = inv(one(FT) - cp.cov.w_eq)
+    pre = _CovCFPrecomputed(cp.cov.c_trunc)
+
+    (;
+        ᶜbuoygrad, ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜα, ᶜcloud_fraction,
+        ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂qt∂z,
+        ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰,
+        sfc_conditions, ᶜstrain_rate_norm,
+    ) = p.precomputed
+
+    ᶜdisp_S = has_disp ? p.precomputed.ᶜdisp_S : ᶜcorr_Tq
+    ᶜcloud_fraction⁰ = has_cf0 ? p.precomputed.ᶜcloud_fraction⁰ : ᶜcloud_fraction
+    ᶜsgs_moments = has_sgs_moments ? p.precomputed.ᶜsgs_moments : ᶜcorr_Tq
+    ᶜq_precip = has_sgs_moments ? p.scratch.ᶜtemp_scalar_7 : ᶜcloud_fraction
+
+    out = (;
+        ᶜbuoygrad, ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜα, ᶜdisp_S,
+        ᶜcloud_fraction, ᶜcloud_fraction⁰, ᶜsgs_moments, ᶜq_precip,
+    )
+    env_in = (;
+        ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰,
+        p.core.ᶜΦ,
+    )
+    grad_in = (;
+        ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂qt∂z,
+        ᶜinv_q = p.scratch.ᶜtemp_scalar_5,
+        ᶜinv_θ = Fields.Field(p.scratch.temp_data, axes(Y.c)),
+        ᶜinv_θq = p.scratch.ᶜtemp_scalar_6,
+        ᶜstrain_rate_norm,
+    )
+    geom_in = (;
+        ᶜlg = Fields.local_geometry_field(Y.c),
+        ᶜΔz = Fields.Δz_field(axes(Y.c)),
+        z_sfc = Fields.level(Fields.coordinate_field(Y.f).z, Fields.half),
+        sfc_conditions,
+    )
+    flags = Val((;
+        uses_hgrad,
+        diag_corr,
+        has_disp,
+        is_0m,
+        use_updraft_α,
+        has_sgs_moments,
+        has_cf0,
+        is_noneq,
+        is_quad,
+    ))
+    launch_args = (
+        flags,
+        thermo_params,
+        turbconv_model,
+        microphysics_model,
+        cp.turbconv_params,
+        cp.sf_params,
+        scale_blending_method,
+        σ_floor,
+        cp.cov,
+        c_u,
+        α_min,
+        α_max,
+        FT(CAP.T_min_sgs(p.params)),
+        pre,
+        out,
+        Y.c,
+        env_in,
+        grad_in,
+        geom_in,
+    )
+    if cp.uses_1m_times
+        τ_mp_params = CAP.microphysics_1m_params(p.params)
+        _launch_cov_cache_cf_edmf!(τ_mp_params, launch_args...)
+    else
+        τ_mp_params = ConstantMicrophysicsTimescales(
+            FT(CAP.condensation_evaporation_timescale(p.params)),
+            FT(CAP.sublimation_deposition_timescale(p.params)),
+        )
+        _launch_cov_cache_cf_edmf!(τ_mp_params, launch_args...)
+    end
+    if has_sgs_moments
+        f_decay =
+            clamp(FT(CAP.sgs_precip_overlap_decay(p.params)), zero(FT), one(FT))
+        _precip_fraction_sweep!(
+            p.precomputed.ᶜprecip_frac, ᶜcloud_fraction, ᶜq_precip, f_decay,
+            cp.cov.q_min,
+        )
     end
     return nothing
 end
@@ -1048,9 +1920,16 @@ Returns `(; mu_S, sigma_S)`.
     return (; mu_S, sigma_S)
 end
 
+# `σ_S` of `_sgs_linear_sigma_S` for a given `γ = ∂q_sat/∂T`.
+@inline function _sgs_linear_sigma_S_given_γ(γ, T′T′, q′q′, corr_Tq)
+    FT = typeof(γ)
+    (σ_q, σ_T, corr) = sgs_stddevs_and_correlation(q′q′, T′T′, corr_Tq)
+    var_S = (σ_q - γ * σ_T)^2 + 2 * γ * σ_T * σ_q * (one(FT) - corr)
+    return max(sqrt(var_S), ϵ_numerics(FT))
+end
+
 """
     _sgs_linear_sigma_S(thp, ρ, T, T′T′, q′q′, corr_Tq)
-    _sgs_linear_sigma_S(γ, T′T′, q′q′, corr_Tq)
 
 Linearized Clausius–Clapeyron saturation-excess standard deviation
 `σ_S = sqrt(σ_q² − 2 γ corr_Tq σ_T σ_q + γ² σ_T²)` with
@@ -1058,16 +1937,12 @@ Linearized Clausius–Clapeyron saturation-excess standard deviation
 as `(σ_q − γ σ_T)² + 2 γ σ_T σ_q (1 − corr_Tq)`, a sum of two nonnegative
 terms, which keeps its relative precision where the terms of the expanded form
 cancel: where the fluctuations follow the saturation curve, `q′ ≈ γ T′`
-(`σ_q ≈ γ σ_T`, `corr_Tq ≈ 1`). The second method takes `γ` from the caller.
+(`σ_q ≈ γ σ_T`, `corr_Tq ≈ 1`).
 """
-@inline _sgs_linear_sigma_S(thp, ρ, T, T′T′, q′q′, corr_Tq) =
-    _sgs_linear_sigma_S(typeof(ρ)(TD.∂q_vap_sat_∂T(thp, T, ρ)), T′T′, q′q′, corr_Tq)
-
-@inline function _sgs_linear_sigma_S(γ, T′T′, q′q′, corr_Tq)
-    FT = typeof(γ)
-    (σ_q, σ_T, corr) = sgs_stddevs_and_correlation(q′q′, T′T′, corr_Tq)
-    var_S = (σ_q - γ * σ_T)^2 + 2 * γ * σ_T * σ_q * (one(FT) - corr)
-    return max(sqrt(var_S), ϵ_numerics(FT))
+@inline function _sgs_linear_sigma_S(thp, ρ, T, T′T′, q′q′, corr_Tq)
+    FT = typeof(ρ)
+    γ = FT(TD.∂q_vap_sat_∂T(thp, T, ρ))
+    return _sgs_linear_sigma_S_given_γ(γ, T′T′, q′q′, corr_Tq)
 end
 
 # ============================================================================
@@ -1101,8 +1976,8 @@ end
 #
 # `λ_lagrange` is the solution of this continuous constraint
 # (`_continuous_lagrange`): the conditional-moment node rule of the 1M
-# microphysics integrates the kinked integrand max(0, ·) exactly, so the
-# continuous multiplier conserves the condensate at its nodes.
+# microphysics integrates the kinked integrand max(0, ·) to CDF-approximation
+# accuracy, so the continuous multiplier preserves the condensate at its nodes.
 #
 # The *cloud fraction* uses the augmented width (`_sgs_augmented_sigma`)
 #
@@ -1169,9 +2044,10 @@ Base.broadcastable(τ::ConstantMicrophysicsTimescales) = tuple(τ)
 """
     sgs_microphysics_relaxation_time(τ_params, thp, T, ρ, q_cloud, q_lcl, q_icl)
 
+Phase-blended microphysics relaxation timescale `τ_mp`, the Damköhler-number
 factor of `sgs_variance_fidelity`, at a point.
 
-With `τ_params` the `CAP.cloud_formation_1m_params` of the 1M scheme,
+With `τ_params` the `CAP.microphysics_1m_params` of the 1M scheme,
 the liquid and ice times are those of its condensation–evaporation and
 deposition–sublimation processes at the state `(T, ρ, q_cloud, q_lcl, q_icl)`
 (`cloud_species_relaxation_time`, with `q_cloud = q_tot − q_rai − q_sno` the
@@ -1202,6 +2078,15 @@ loop of `set_covariance_cache!`.
         cloud_species_relaxation_time(cmp, thp, T, ρ, q_cloud, q_lcl, q_icl, TD.Ice()),
     )
 
+# Precomputed-constant core of `truncated_gaussian_condensate`.
+@inline function _truncated_gaussian_condensate_pre(mu_S, sigma_S, inv_sqrt2π)
+    FT = typeof(mu_S)
+    σ = max(FT(sigma_S), ϵ_numerics(FT))
+    z = mu_S / σ
+    φ = exp(-z^2 / 2) * inv_sqrt2π
+    return max(zero(FT), mu_S * normal_cdf(z, φ) + σ * φ)
+end
+
 """
     truncated_gaussian_condensate(mu_S, sigma_S)
 
@@ -1214,6 +2099,33 @@ Expected saturation excess `E[max(0, S)] = μ_S Φ(z) + σ_S φ(z)` with
     z = mu_S / σ
     φ = normal_pdf(z)
     return max(zero(FT), mu_S * normal_cdf(z, φ) + σ * φ)
+end
+
+@inline function _truncated_displacement_core(
+    mu_S, sigma_S, c, s_trunc, cdf_neg_c, exp_neg_c2_half, Z_trunc, inv_sqrt2π,
+)
+    FT = typeof(mu_S)
+    σ = max(sigma_S, ϵ_numerics(FT)) * s_trunc
+    a = clamp(-mu_S / σ, -c, c)
+    exp_a = exp(-a^2 / 2)
+    I₀ = normal_cdf(-a, exp_a * inv_sqrt2π) - cdf_neg_c
+    I₁ = (exp_a - exp_neg_c2_half) * inv_sqrt2π
+    # `a >= c` returns zero: `cdf_neg_c` and `exp_neg_c2_half` can come from
+    # the host, whose `exp` and `normal_cdf` differ by O(eps) from the device
+    # and would leave a positive tail at `a == c`.
+    return ifelse(a >= c, zero(FT), max(zero(FT), (mu_S * I₀ + σ * I₁) / Z_trunc))
+end
+
+@inline function _truncated_displacement_condensate_pre(
+    mu_S,
+    sigma_S,
+    pre::_CovCFPrecomputed,
+)
+    pre.c_finite || return _truncated_gaussian_condensate_pre(mu_S, sigma_S, pre.inv_sqrt2π)
+    return _truncated_displacement_core(
+        mu_S, sigma_S, pre.c_trunc, pre.s_trunc, pre.cdf_neg_c,
+        pre.exp_neg_c2_half, pre.Z_trunc, pre.inv_sqrt2π,
+    )
 end
 
 """
@@ -1254,18 +2166,18 @@ The factors that depend on `c` alone keep the parameter's type.
     isfinite(c) || return truncated_gaussian_condensate(mu_S, sigma_S)
     inv_sqrt2π = one(FT) / sqrt(FT(2) * FT(π))
     exp_c = exp(-c^2 / 2)
-    Φ_c = normal_cdf(-c, exp_c * (one(FT_c) / sqrt(FT_c(2) * FT_c(π))))
-    Z = one(c) - 2 * Φ_c
-    σ = max(sigma_S, ϵ_numerics(FT)) * truncated_displacement_scale(c)
-    a = clamp(-mu_S / σ, -c, c)
-    # Upper-tail differences, accurate where `a` approaches `c`. Each difference
-    # takes the same expression at both ends, so it vanishes exactly where `a`
-    # is clamped to `c`.
-    exp_a = exp(-a^2 / 2)
-    I₀ = normal_cdf(-a, exp_a * inv_sqrt2π) - Φ_c
-    I₁ = (exp_a - exp_c) * inv_sqrt2π
-    return max(zero(FT), (mu_S * I₀ + σ * I₁) / Z)
+    cdf_neg_c = normal_cdf(-c, exp_c * (one(FT_c) / sqrt(FT_c(2) * FT_c(π))))
+    Z = one(c) - 2 * cdf_neg_c
+    return _truncated_displacement_core(
+        mu_S, sigma_S, c, truncated_displacement_scale(c),
+        cdf_neg_c, exp_c, Z, inv_sqrt2π,
+    )
 end
+
+@inline _equilibrium_condensate_pre(mu_S, sigma_S, lin, curv, pre::_CovCFPrecomputed) =
+    iszero(curv) ?
+    _truncated_displacement_condensate_pre(mu_S, sigma_S, pre) :
+    displacement_condensate(mu_S, sigma_S, lin, curv)
 
 """
     equilibrium_condensate(mu_S, sigma_S, lin, curv, c)
@@ -1279,21 +2191,26 @@ callers pass `c = Inf` (`equilibrium_condensate_truncation`), so a cell with
 `curv = 0`, such as the bottom and top cells, has the Gaussian expectation, the
 limit of the curvature-aware one as `curv → 0`.
 """
-@inline function equilibrium_condensate(mu_S, sigma_S, lin, curv, c)
-    # A branch instead of `ifelse` runs both arms only in warps with a top or bottom cell.
-    return iszero(curv) ? truncated_displacement_condensate(mu_S, sigma_S, c) :
-           displacement_condensate(mu_S, sigma_S, lin, curv)
-end
+@inline equilibrium_condensate(mu_S, sigma_S, lin, curv, c) =
+    iszero(curv) ? truncated_displacement_condensate(mu_S, sigma_S, c) :
+    displacement_condensate(mu_S, sigma_S, lin, curv)
 
 """
-    equilibrium_condensate_truncation(params, ::Val{curvature})
+    equilibrium_condensate_truncation(p)
 
 Displacement truncation `c` passed to `equilibrium_condensate`: the parameter
 `sgs_displacement_truncation`, or `Inf` with `sgs_variance_curvature`, whose
 curvature-aware closure bounds the moist tail itself.
 """
 @inline equilibrium_condensate_truncation(params, ::Val{curvature}) where {curvature} =
-    (c = CAP.sgs_displacement_truncation(params); curvature ? oftype(c, Inf) : c)
+    let c = CAP.sgs_displacement_truncation(params)
+        curvature ? oftype(c, Inf) : c
+    end
+equilibrium_condensate_truncation(p) =
+    equilibrium_condensate_truncation(
+        p.params,
+        Val(hasproperty(p.precomputed, :ᶜdisp_S)),
+    )
 
 """
     _gaussian_interval_moments(a, b)
@@ -1308,7 +2225,7 @@ infinite limits.
     inv_sqrt2π = one(FT) / sqrt(FT(2) * FT(π))
     φa = ifelse(isfinite(a), exp(-a^2 / 2) * inv_sqrt2π, zero(FT))
     φb = ifelse(isfinite(b), exp(-b^2 / 2) * inv_sqrt2π, zero(FT))
-    I₀ = normal_cdf(b) - normal_cdf(a)
+    I₀ = normal_cdf(b, φb) - normal_cdf(a, φa)
     I₁ = φa - φb
     I₂ = I₀ + ifelse(isfinite(a), a * φa, zero(FT)) -
          ifelse(isfinite(b), b * φb, zero(FT))
@@ -1520,9 +2437,10 @@ excess the displaced profile reaches.
 @inline function displacement_condensate(mu_S, sigma_S, lin, curv)
     FT = typeof(mu_S)
     σ = max(FT(sigma_S), ϵ_numerics(FT))
+    gaussian = truncated_gaussian_condensate(mu_S, σ)
     # The Gaussian expectation is the exact result without curvature, and the
     # early return skips the two Gauss–Hermite rules there.
-    curv == zero(FT) && return truncated_gaussian_condensate(mu_S, σ)
+    curv == zero(FT) && return gaussian
     v_lin = FT(lin)^2
     v_curv = FT(curv)^2 / 2
     # `s² = u` solves `v_curv u² + v_lin u = σ²`, in the form that stays
@@ -1534,6 +2452,28 @@ excess the displaced profile reaches.
     σ_h = sqrt(max(σ^2 - l^2 - c^2 / 2, zero(FT)))
     linear = truncated_gaussian_condensate(mu_S, sqrt(l^2 + σ_h^2))
     return max(zero(FT), linear + _curvature_correction(mu_S, l, c, σ_h))
+end
+
+# Shared core of `sgs_variance_fidelity` and `_cov_cache_scalar_step` given
+# precomputed `c_d * sqrt(max(tke, 0))` and equilibrium condensate `q_c_eq`.
+@inline function _sgs_variance_fidelity_given_eq(
+    A, τ_mp, c_d_sqrt_tke, l_mix, w_eq, q_c_actual, q_c_eq, q_min,
+)
+    FT = typeof(c_d_sqrt_tke)
+    inv_τ_turb = c_d_sqrt_tke / max(l_mix, one(FT))
+    # The Damköhler number is zero in quiescent air (`inv_τ_turb = 0`) even
+    # where `τ_mp` is infinite (a disabled process), so `α_Da → 1` there
+    # with no `Inf · 0`.
+    Da = ifelse(
+        inv_τ_turb > zero(FT),
+        FT(A) * FT(τ_mp) * inv_τ_turb,
+        zero(FT),
+    )
+    α_Da = one(FT) / (one(FT) + Da)
+    r = (FT(q_c_actual) + FT(q_min)) / (q_c_eq + FT(q_min))
+    w = FT(w_eq)
+    α_eq = r / (w + (one(FT) - w) * r)
+    return α_Da * α_eq
 end
 
 """
@@ -1563,22 +2503,23 @@ reconstruction `E[max(0, λ + α·S′)] = q_c`.
     lin = zero(mu_S), curv = zero(mu_S), c = Inf32,
 )
     FT = typeof(tke)
-    inv_τ_turb = FT(c_d) * sqrt(max(tke, zero(FT))) / max(l_mix, one(FT))
-    # The Damköhler number is zero in quiescent air (`inv_τ_turb = 0`) even
-    # where `τ_mp` is infinite (a disabled process), so `α_Da → 1` there
-    # with no `Inf · 0`.
-    Da = ifelse(
-        inv_τ_turb > zero(FT),
-        FT(A) * FT(τ_mp) * inv_τ_turb,
-        zero(FT),
-    )
-    α_Da = one(FT) / (one(FT) + Da)
     q_c_eq =
         equilibrium_condensate(FT(mu_S), FT(sigma_S), FT(lin), FT(curv), c)
-    r = (FT(q_c_actual) + FT(q_min)) / (q_c_eq + FT(q_min))
-    w = FT(w_eq)
-    α_eq = r / (w + (one(FT) - w) * r)
-    return α_Da * α_eq
+    return _sgs_variance_fidelity_given_eq(
+        A, τ_mp, FT(c_d) * sqrt(max(tke, zero(FT))), l_mix,
+        w_eq, q_c_actual, q_c_eq, q_min,
+    )
+end
+
+# Blend equilibrium fidelity `α_eq` toward the updraft fidelity `α_up` with
+# weight `W`. Shared by `updraft_variance_fidelity` and
+# `_cov_cache_scalar_step`.
+@inline function _sgs_blend_updraft_fidelity(
+    α_eq, q_c_up, σ_S, W, c_u, α_min, α_max,
+)
+    FT = typeof(α_eq)
+    α_up = clamp(FT(c_u) * q_c_up / σ_S, FT(α_min), FT(α_max))
+    return ifelse(W > zero(FT), (one(FT) - W) * α_eq + W * α_up, α_eq)
 end
 
 """
@@ -1628,8 +2569,13 @@ Both default to 1, which gives `W = Σ a_j f_j L_j / Σ a_j`.
     FT = typeof(α)
     terms = unrolled_map(
         (sgsʲ, ρʲ, Tʲ, q_totʲ, q_liqʲ, q_iceʲ) -> _cloudy_updraft_terms(
-            sgsʲ, ρʲ, Tʲ, q_totʲ, q_liqʲ, q_iceʲ,
-            thermo_params, microphysics_model, turbconv_params, σ_abs,
+            sgsʲ,
+            draft_area(sgsʲ.ρa, ρʲ),
+            _updraft_cloud_fraction(
+                thermo_params, Tʲ, ρʲ, q_totʲ, q_liqʲ, q_iceʲ,
+                sgsʲ.q_lcl, sgsʲ.q_icl, σ_abs, microphysics_model,
+            ),
+            turbconv_params,
         ),
         sgsʲs, ρʲs, Tʲs, q_totʲs, q_liqʲs, q_iceʲs,
     )
@@ -1639,27 +2585,19 @@ Both default to 1, which gives `W = Σ a_j f_j L_j / Σ a_j`.
     )
     σ_S = max(FT(sigma_S), ϵ_numerics(FT))
     q_c_up = aq / max(af, floatmin(FT))
-    α_up = clamp(FT(c_u) * q_c_up / σ_S, FT(α_min), FT(α_max))
     W =
         afL / max(a, floatmin(FT)) *
         clamp(FT(λ_env), zero(FT), one(FT)) * clamp(FT(f_neq), zero(FT), one(FT))
-    return (one(FT) - W) * α + W * α_up
+    return _sgs_blend_updraft_fidelity(α, q_c_up, σ_S, W, c_u, α_min, α_max)
 end
 
-# For one updraft: `(a f, a q_c, a f L, a)`, with `a = ρa/ρʲ` its area, `f` its
-# cloud cover, `q_c = max(0, q_lcl + q_icl)` and `L` the lower area limiter
-# factor.
-@inline function _cloudy_updraft_terms(
-    sgsʲ, ρʲ, Tʲ, q_totʲ, q_liqʲ, q_iceʲ,
-    thermo_params, microphysics_model, turbconv_params, σ_abs,
-)
-    FT = typeof(ρʲ)
-    a = max(zero(FT), FT(draft_area(sgsʲ.ρa, ρʲ)))
+# For one updraft of area `a_raw = ρa/ρʲ` and cloud cover `f`:
+# `(a f, a q_c, a f L, a)`, with `a = max(0, a_raw)`,
+# `q_c = max(0, q_lcl + q_icl)`, and `L` the lower area limiter factor.
+@inline function _cloudy_updraft_terms(sgsʲ, a_raw, f, turbconv_params)
+    FT = typeof(f)
+    a = max(zero(FT), FT(a_raw))
     q_c = max(zero(FT), FT(sgsʲ.q_lcl) + FT(sgsʲ.q_icl))
-    f = _updraft_cloud_fraction(
-        thermo_params, Tʲ, ρʲ, q_totʲ, q_liqʲ, q_iceʲ,
-        sgsʲ.q_lcl, sgsʲ.q_icl, σ_abs, microphysics_model,
-    )
     L = lower_area_limiter_factor(a, turbconv_params)
     return (a * f, a * q_c, a * f * L, a)
 end
@@ -1704,7 +2642,7 @@ high.
     # denominator corrupts the ratio φ(z₁)/Φ(z₁), and the result is
     # condensate- and cloud-free to machine precision either way.
     φz1 = exp(-z1^2 / 2) * inv_sqrt2π
-    Φz1 = normal_cdf(z1)
+    Φz1 = normal_cdf(z1, φz1)
     z2 = (C - φz1) / max(Φz1, ϵ_numerics(FT))
     return ifelse(Φz1 > ϵ_numerics(FT), z2, z1)
 end
@@ -1768,6 +2706,27 @@ vanish at saturation. The microphysics nodes keep the ramp width `α · σ_S`
     return max(sqrt(σ_var^2 + σ_floor_sq), ϵ_numerics(FT))
 end
 
+# Cloud fraction core of `_compute_cloud_fraction` given precomputed `q_c_eq`
+# and zero-condensate fallback `cf_zero`.
+@inline function _compute_cloud_fraction_given_eq(
+    q_c,
+    mu_S,
+    sigma_S,
+    α,
+    σ_floor,
+    q_c_eq,
+    cf_zero,
+)
+    FT = typeof(mu_S)
+    FT(q_c) <= zero(FT) && return cf_zero
+    δ_sub = max(zero(FT), -FT(mu_S))
+    σ_aug = _sgs_augmented_sigma(FT(sigma_S), α, σ_floor, δ_sub)
+    q_c_eq_part = min(FT(q_c), FT(q_c_eq))
+    q_c_neq_part = max(zero(FT), FT(q_c) - FT(q_c_eq))
+    σ_neq = sqrt(σ_aug^2 + δ_sub^2)
+    return normal_cdf(_compute_z(q_c_eq_part / σ_aug + q_c_neq_part / σ_neq))
+end
+
 """
     _compute_cloud_fraction(
         q_c, mu_S, sigma_S, α, σ_floor,
@@ -1798,7 +2757,8 @@ covers less area than the same amount of equilibrium condensate. The sum
 amounts to one effective width `σ_eff = q_c / C`, the condensate-weighted
 harmonic mean of the two widths, over which the truncated-Gaussian relation
 spreads the whole condensate. Where `q_c ≤ q_c_eq` or `μ_S ≥ 0`, `C` reduces
-to `q_c / σ_aug`. Without condensate, the cloud fraction is zero.
+to `q_c / σ_aug`. Without condensate, the cloud fraction is
+`Φ(_compute_z(0))`, zero to rounding.
 """
 @inline function _compute_cloud_fraction(
     q_c,
@@ -1811,15 +2771,13 @@ to `q_c / σ_aug`. Without condensate, the cloud fraction is zero.
     c = oftype(mu_S, 3),
 )
     FT = typeof(mu_S)
-    FT(q_c) <= zero(FT) && return normal_cdf(_compute_z(zero(FT)))
-    δ_sub = max(zero(FT), -FT(mu_S))
-    σ_aug = _sgs_augmented_sigma(FT(sigma_S), α, σ_floor, δ_sub)
+    cf_zero = normal_cdf(_compute_z(zero(FT)))
+    FT(q_c) <= zero(FT) && return cf_zero
     q_c_eq =
         equilibrium_condensate(FT(mu_S), FT(sigma_S), FT(lin), FT(curv), c)
-    q_c_eq_part = min(FT(q_c), q_c_eq)
-    q_c_neq_part = max(zero(FT), FT(q_c) - q_c_eq)
-    σ_neq = sqrt(σ_aug^2 + δ_sub^2)
-    return normal_cdf(_compute_z(q_c_eq_part / σ_aug + q_c_neq_part / σ_neq))
+    return _compute_cloud_fraction_given_eq(
+        q_c, mu_S, sigma_S, α, σ_floor, q_c_eq, cf_zero,
+    )
 end
 
 """
@@ -1865,6 +2823,24 @@ fraction with the curvature-aware coefficients where they are configured.
     )
 end
 
+# SGS moments `(; sigma_S, λ_lagrange, λ_eq)` given precomputed `sigma_S` and
+# equilibrium condensate `q_c_eq`. Shared by `_compute_sgs_moments` and
+# `_cov_cache_cf_edmf_point!`.
+@inline function _sgs_moments_given_eq(
+    q_c, mu_S_cloud, sigma_S, α, q_c_eq, curv, c,
+)
+    FT = typeof(sigma_S)
+    λ_lagrange = _continuous_lagrange(q_c, max(α * sigma_S, ϵ_numerics(FT)))
+    λ_eq_fit = _continuous_lagrange(q_c_eq, sigma_S)
+    λ_eq_trunc = ifelse(
+        isinf(c),
+        mu_S_cloud,
+        ifelse(q_c_eq > zero(FT), λ_eq_fit, FT(-Inf)),
+    )
+    λ_eq = ifelse(iszero(curv), λ_eq_trunc, λ_eq_fit)
+    return (; sigma_S, λ_lagrange, λ_eq)
+end
+
 """
     _compute_sgs_moments(
         thp, ρ, T, q_tot, q_c, sgs_quad, T′T′, q′q′, corr_Tq, α,
@@ -1897,7 +2873,8 @@ The SGS moments `(sigma_S, λ_lagrange, λ_eq)` of the 1M condensate closures:
     support of the truncated distribution.
 
 The conditional-moment node rule integrates both piecewise-linear condensates
-exactly, so these continuous multipliers conserve the condensate at its nodes.
+to CDF-approximation accuracy, so these continuous multipliers preserve the
+condensate at its nodes.
 
 Without SGS sampling (`nothing`, `GridMeanSGS`), all mass sits at the mean:
 `sigma_S = ϵ_numerics(FT)`, `λ_lagrange = q_c`, and `λ_eq = max(0, μ_{S,cloud})`
@@ -1911,161 +2888,98 @@ directly, matching the σ_S → 0 limit.
     curv = zero(ρ),
     c = Inf32,
 )
-    FT = typeof(ρ)
     q_sat = TD.q_vap_saturation(thp, T, ρ)
-    mu_S_cloud = q_tot_cloud - q_sat
     not_quadrature(sgs_quad) &&
-        return (;
-            sigma_S = ϵ_numerics(FT),
-            λ_lagrange = q_c,
-            λ_eq = max(zero(FT), mu_S_cloud),
-        )
-
+        return _gridmean_sgs_moments(q_c, q_tot_cloud, q_sat)
+    mu_S_cloud = q_tot_cloud - q_sat
     sigma_S = _sgs_linear_sigma_S(thp, ρ, T, T′T′, q′q′, corr_Tq)
-    λ_lagrange = _continuous_lagrange(q_c, max(α * sigma_S, ϵ_numerics(FT)))
-    # Equilibrium condensate `q_c_eq = E[max(0, S_cloud)]` under the
-    # displacement truncated at `c` standard deviations, or the curvature-aware
-    # displacement expectation where `curv ≠ 0`, and the mean of the Gaussian
-    # with that expectation. The untruncated Gaussian's multiplier is the mean
-    # cloud excess itself. Where the truncated `q_c_eq` vanishes,
-    # `λ_eq = −Inf` puts the equilibrium cloud edge at infinity, which the
-    # node rule gives zero weight. All are evaluated and `ifelse` selects one,
-    # so the kernel has no branch on the curvature.
     q_c_eq = equilibrium_condensate(mu_S_cloud, sigma_S, lin, curv, c)
-    λ_eq_fit = _continuous_lagrange(q_c_eq, sigma_S)
-    λ_eq_trunc = ifelse(
-        isinf(c),
-        mu_S_cloud,
-        ifelse(q_c_eq > zero(FT), λ_eq_fit, FT(-Inf)),
+    return _sgs_moments_given_eq(q_c, mu_S_cloud, sigma_S, α, q_c_eq, curv, c)
+end
+
+@inline function _gridmean_sgs_moments(q_c, q_tot_cloud, q_sat)
+    FT = typeof(q_sat)
+    return (;
+        sigma_S = ϵ_numerics(FT),
+        λ_lagrange = q_c,
+        λ_eq = max(zero(FT), q_tot_cloud - q_sat),
     )
-    λ_eq = ifelse(iszero(curv), λ_eq_trunc, λ_eq_fit)
-    return (; sigma_S, λ_lagrange, λ_eq)
 end
 
 """
-    cloud_env_state(Y, p, thermo_params; materialize)
-    cloud_env_state(inputs, thermo_params, turbconv_model, microphysics_model)
+    cloud_env_state(Y, p, thermo_params, ::Val{materialize})
 
 State of the domain that carries the SGS cloud closure — the environment under
 `PrognosticEDMFX`, the grid mean otherwise — as
 `(; ᶜρ_env, ᶜT_mean, ᶜq_mean, ᶜq_lcl, ᶜq_icl, ᶜq_precip)` (see `_get_env_ρ_T_q`,
-`_get_condensate_means`, and `_get_precip_mean`). The second method builds the
-state lazily from the fields `inputs` of `cloud_env_inputs`, or from their
-points inside a fused loop.
+`_get_condensate_means`, and `_get_precip_mean`).
 
-With `materialize`, the lazy fields are written to `ᶜtemp_scalar`,
-`ᶜtemp_scalar_2`, `ᶜtemp_scalar_3`, and `ᶜtemp_scalar_7`; otherwise they stay lazy.
-Without EDMF, the grid-mean mixing length overwrites `ᶜtemp_scalar` and
+With `materialize = true`, the lazy fields are written to `ᶜtemp_scalar`,
+`ᶜtemp_scalar_2`, `ᶜtemp_scalar_3`, and `ᶜtemp_scalar_7`; otherwise they stay
+lazy. Without EDMF, the grid-mean mixing length overwrites `ᶜtemp_scalar` and
 `ᶜtemp_scalar_2` in every covariance update, so a state that must outlive one
 update stays lazy.
 """
-@inline function cloud_env_state(Y, p, thermo_params; materialize)
+function cloud_env_state(
+    Y,
+    p,
+    thermo_params,
+    ::Val{materialize},
+) where {materialize}
     (; turbconv_model, microphysics_model) = p.atmos
-    inputs = cloud_env_inputs(Y, p)
-    models = (thermo_params, turbconv_model, microphysics_model)
-    state = cloud_env_state(inputs, models...)
-    materialize || return state
-    (; ᶜtemp_scalar, ᶜtemp_scalar_2, ᶜtemp_scalar_3, ᶜtemp_scalar_7) = p.scratch
-    dests = (ᶜtemp_scalar, ᶜtemp_scalar_2, ᶜtemp_scalar_3, ᶜtemp_scalar_7)
-    sources(state) = (state.ᶜρ_env, state.ᶜq_lcl, state.ᶜq_icl, state.ᶜq_precip)
-    is_lazy(src) = !(src isa Union{Fields.Field, Number})
-    lazy_flags = map(src -> Val(is_lazy(src)), sources(state))
-    lazy_only(items) = unrolled_map(
-        last,
-        unrolled_filter(((flag, _),) -> flag isa Val{true}, map(tuple, lazy_flags, items)),
-    )
-    lazy_dests = lazy_only(dests)
-    isempty(lazy_dests) ||
-        DataLayouts.foreach_point(lazy_dests, inputs) do lazy_dests, inputs
-            lazy_srcs = lazy_only(sources(cloud_env_state(inputs, models...)))
-            MatrixFields.unrolled_foreach(lazy_dests, lazy_srcs) do dest, src
-                @inline
-                @. dest = src
-            end
-        end
-    (ᶜρ_env, ᶜq_lcl, ᶜq_icl, ᶜq_precip) =
-        map((dest, src) -> is_lazy(src) ? dest : src, dests, sources(state))
-    return (; ᶜρ_env, state.ᶜT_mean, state.ᶜq_mean, ᶜq_lcl, ᶜq_icl, ᶜq_precip)
-end
-@inline function cloud_env_state(
-    inputs::NamedTuple, thermo_params, turbconv_model, microphysics_model,
-)
-    ᶜρ_env, ᶜT_mean, ᶜq_mean = _get_env_ρ_T_q(inputs, thermo_params, turbconv_model)
-    ᶜq_lcl, ᶜq_icl = _get_condensate_means(inputs, turbconv_model, microphysics_model)
-    ᶜq_precip = _get_precip_mean(inputs, turbconv_model, microphysics_model)
+    ᶜρ_env, ᶜT_mean, ᶜq_mean = _get_env_ρ_T_q(Y, p, thermo_params, turbconv_model)
+    ᶜq_lcl, ᶜq_icl = _get_condensate_means(Y, p, turbconv_model, microphysics_model)
+    ᶜq_precip = _get_precip_mean(Y, p, turbconv_model, microphysics_model)
+    if materialize
+        ᶜρ_env = _materialized(p.scratch.ᶜtemp_scalar, ᶜρ_env)
+        ᶜq_lcl = _materialized(p.scratch.ᶜtemp_scalar_2, ᶜq_lcl)
+        ᶜq_icl = _materialized(p.scratch.ᶜtemp_scalar_3, ᶜq_icl)
+        ᶜq_precip = _materialized(p.scratch.ᶜtemp_scalar_7, ᶜq_precip)
+    end
     return (; ᶜρ_env, ᶜT_mean, ᶜq_mean, ᶜq_lcl, ᶜq_icl, ᶜq_precip)
 end
-
-"""
-    cloud_env_inputs(Y, p)
-
-The fields from which `cloud_env_state` builds the state of the domain that carries the SGS
-cloud closure. These are `ᶜY = Y.c` and the temperature and specific humidities
-`(ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice)` of that domain. Under `PrognosticEDMFX`, the domain is
-the EDMFX environment. The fields then also include the grid-mean pressure `ᶜp`. Otherwise,
-the domain is the grid mean.
-"""
-function cloud_env_inputs(Y, p)
-    p.atmos.turbconv_model isa PrognosticEDMFX || return (;
-        ᶜY = Y.c, p.precomputed.ᶜT, p.precomputed.ᶜq_tot_nonneg,
-        p.precomputed.ᶜq_liq, p.precomputed.ᶜq_ice,
-    )
-    (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
-    return (;
-        ᶜY = Y.c, p.precomputed.ᶜp, ᶜT = ᶜT⁰, ᶜq_tot_nonneg = ᶜq_tot_nonneg⁰,
-        ᶜq_liq = ᶜq_liq⁰, ᶜq_ice = ᶜq_ice⁰,
-    )
-end
+_materialized(dest, src::Union{Fields.Field, Number}) = src
+_materialized(dest, src) = (dest .= src)
 
 """
     set_quadrature_cloud_fraction!(Y, p, env_state, c0, ::Val{aitken})
 
-Picard update of the `QuadratureCloud` cloud fraction in one column loop: the
-truncated-Gaussian closure with the linearized `σ_S` (see
-`_compute_cloud_fraction`) at the state `env_state` (`cloud_env_state`),
-centred on the cloud-available water (total water less precipitation), with
-EDMF updraft weighting (`_edmf_weight_cloud_fraction!`). Without `aitken`, the
-new iterate replaces the cloud fraction; with it, the guarded Aitken
-acceleration of the initial iterate `c0`, the current cloud fraction (the first
-Picard iterate), and the new iterate does, so the new iterate is not stored
-until the current cloud fraction is read. The step without `aitken` first saves
-the cloud fraction in `c0`.
+Picard update of the `QuadratureCloud` cloud fraction in one column loop for
+non-EDMF models (`PrognosticEDMFX` uses the fused sweep
+`_set_covariance_cache_and_cloud_fraction_fused_edmf!`): the truncated-Gaussian
+closure with the linearized `σ_S` (see `_compute_cloud_fraction`) at the state
+`env_state` (`cloud_env_state`), centred on the cloud-available water (total
+water less precipitation). Without `aitken`, the new iterate replaces the cloud
+fraction; with it, the guarded Aitken acceleration of the initial iterate `c0`,
+the current cloud fraction (the first Picard iterate), and the new iterate does,
+so the new iterate is not stored until the current cloud fraction is read.
 """
 function set_quadrature_cloud_fraction!(
     Y, p, env_state, c0, ::Val{aitken},
 ) where {aitken}
     (; ᶜρ_env, ᶜT_mean, ᶜq_mean, ᶜq_lcl, ᶜq_icl, ᶜq_precip) = env_state
     (; ᶜcloud_fraction, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα) = p.precomputed
-    (; turbconv_model, microphysics_model) = p.atmos
-    (; params) = p
     thermo_params = CAP.thermodynamics_params(p.params)
     zero_FT = zero(eltype(p.params))
     sgs_quad = p.atmos.sgs_quadrature
-    curvature = Val(hasproperty(p.precomputed, :ᶜdisp_S))
-    draft_state = draft_thermo_state_function(p)
+    σ_floor = cloud_fraction_floor(p.params)
+    c = equilibrium_condensate_truncation(p)
     # The cloud-available water enters the loop as a lazy field: without
     # prognostic precipitation `ᶜq_precip` is a number, which the column loop
     # cannot slice on its own.
     ᶜq_cloud = @. lazy(max(zero_FT, ᶜq_mean - ᶜq_precip))
     DataLayouts.foreach_column(
-        ᶜcloud_fraction, c0, Y.c, ᶜT_mean, ᶜρ_env, ᶜq_cloud, ᶜq_lcl, ᶜq_icl,
-        ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα, _edmf_weighting_fields(Y, p),
-    ) do ᶜcloud_fraction, c0, Yc, ᶜT_mean, ᶜρ_env, ᶜq_cloud, ᶜq_lcl, ᶜq_icl,
-    ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα, drafts
-        σ_floor = cloud_fraction_floor(params)
-        c = equilibrium_condensate_truncation(params, curvature)
+        ᶜcloud_fraction, c0, ᶜT_mean, ᶜρ_env, ᶜq_cloud, ᶜq_lcl, ᶜq_icl,
+        ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα,
+    ) do ᶜcloud_fraction, c0, ᶜT_mean, ᶜρ_env, ᶜq_cloud, ᶜq_lcl, ᶜq_icl,
+    ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα
         ᶜcf = @. _compute_cloud_fraction(
             thermo_params, ᶜT_mean, ᶜρ_env, ᶜq_cloud, ᶜq_lcl, ᶜq_icl,
             $(sgs_quad), ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα, $(σ_floor), $(c),
         )
-        _edmf_weight_cloud_fraction!(
-            ᶜcf, Yc, drafts, ᶜρ_env, turbconv_model, microphysics_model,
-            thermo_params, σ_floor.σ_abs, draft_state,
-        )
         if aitken
             @. ᶜcloud_fraction = _aitken_picard_helper(c0, ᶜcloud_fraction, ᶜcf)
         else
-            @. c0 = ᶜcloud_fraction
             @. ᶜcloud_fraction = ᶜcf
         end
     end
@@ -2087,11 +3001,11 @@ NVTX.@annotate function set_sgs_moments_and_cloud_fraction!(Y, p, env_state)
     (; ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα, ᶜsgs_moments, ᶜcloud_fraction) =
         p.precomputed
     (; turbconv_model, microphysics_model) = p.atmos
-    (; params) = p
     thermo_params = CAP.thermodynamics_params(p.params)
     zero_FT = zero(eltype(p.params))
     sgs_quad = p.atmos.sgs_quadrature
-    curvature = Val(hasproperty(p.precomputed, :ᶜdisp_S))
+    σ_floor = cloud_fraction_floor(p.params)
+    c = equilibrium_condensate_truncation(p)
     draft_state = draft_thermo_state_function(p)
     # The displacement coefficients enter the loop as a field only when the
     # curvature-aware condensate is configured; otherwise `_disp_lin` and
@@ -2111,13 +3025,11 @@ NVTX.@annotate function set_sgs_moments_and_cloud_fraction!(Y, p, env_state)
     ) do ᶜsgs_moments, ᶜcloud_fraction, ᶜcloud_fraction⁰, Yc, ᶜρ_env, ᶜT_mean,
     ᶜq_mean, ᶜq_lcl, ᶜq_icl, ᶜq_precip, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα, ᶜdisp_S,
     drafts
-        σ_floor = cloud_fraction_floor(params)
-        c = equilibrium_condensate_truncation(params, curvature)
         _sgs_moments_and_cloud_fraction_point!(
             ᶜsgs_moments, ᶜcloud_fraction, ᶜρ_env, ᶜT_mean, ᶜq_mean,
-            (@. lazy(max(zero_FT, ᶜq_mean - ᶜq_precip))),
+            (@inline @. lazy(max(zero_FT, ᶜq_mean - ᶜq_precip))),
             ᶜq_lcl, ᶜq_icl, ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα,
-            (@. lazy(_disp_lin(ᶜdisp_S))), (@. lazy(_disp_curv(ᶜdisp_S))),
+            (@inline @. lazy(_disp_lin(ᶜdisp_S))), (@inline @. lazy(_disp_curv(ᶜdisp_S))),
             c, thermo_params, sgs_quad, σ_floor,
         )
         @. ᶜcloud_fraction⁰ = ᶜcloud_fraction
@@ -2126,50 +3038,6 @@ NVTX.@annotate function set_sgs_moments_and_cloud_fraction!(Y, p, env_state)
             thermo_params, σ_floor.σ_abs, draft_state,
         )
     end
-    return nothing
-end
-
-"""
-    set_sgs_moments!(Y, p)
-
-Refresh `ᶜsgs_moments = (sigma_S, λ_lagrange, λ_eq)` from the current state
-`Y` without touching `ᶜcloud_fraction` or `ᶜprecip_frac`. Used by
-`ensure_1m_tendencies!` on each Newton iterate (`λ_lagrange`
-follows `q_lcl + q_icl`, which Newton moves): the implicit 1M BMT reads
-`ᶜsgs_moments` directly, while `ᶜcloud_fraction` is not a BMT input and
-`ᶜprecip_frac` only enters the BMT when `sgs_precip_incloud_fraction > 0`
-(off by default). `set_precomputed_quantities!` does not call this helper
-because `set_covariance_cache_and_cloud_fraction!` in its explicit half
-already left `ᶜsgs_moments` current. No-op when `ᶜsgs_moments` is not
-allocated (dry / 0M).
-"""
-NVTX.@annotate function set_sgs_moments!(Y, p)
-    hasproperty(p.precomputed, :ᶜsgs_moments) || return nothing
-
-    thermo_params = CAP.thermodynamics_params(p.params)
-    turbconv_model = p.atmos.turbconv_model
-    microphysics_model = p.atmos.microphysics_model
-
-    ᶜρ_env, ᶜT_mean, ᶜq_mean =
-        _get_env_ρ_T_q(Y, p, thermo_params, turbconv_model)
-    ᶜq_lcl, ᶜq_icl =
-        _get_condensate_means(Y, p, turbconv_model, microphysics_model)
-    ᶜq_precip =
-        _get_precip_mean(Y, p, turbconv_model, microphysics_model)
-    sgs_quad = p.atmos.sgs_quadrature
-    (; ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα, ᶜsgs_moments) = p.precomputed
-
-    # Without the curvature-aware condensate, `_disp_lin` and `_disp_curv` of the
-    # scalar field `ᶜcorr_Tq` are zeros.
-    has_curvature = hasproperty(p.precomputed, :ᶜdisp_S)
-    ᶜdisp_S = has_curvature ? p.precomputed.ᶜdisp_S : ᶜcorr_Tq
-    curvature = (Val(has_curvature),)
-    @. ᶜsgs_moments = _compute_sgs_moments(
-        thermo_params, ᶜρ_env, ᶜT_mean, ᶜq_mean, ᶜq_lcl + ᶜq_icl,
-        $(sgs_quad), ᶜT′T′, ᶜq′q′, ᶜcorr_Tq, ᶜα,
-        max(0, ᶜq_mean - ᶜq_precip), _disp_lin(ᶜdisp_S), _disp_curv(ᶜdisp_S),
-        equilibrium_condensate_truncation(p.params, curvature),
-    )
     return nothing
 end
 
@@ -2241,12 +3109,12 @@ evaluates the draft states from them.
     ᶜcloud_fraction, Yc, drafts, ᶜρ_env, turbconv_model::PrognosticEDMFX,
     microphysics_model, thermo_params, σ_abs, draft_state,
 )
-    ᶜρa⁰ = @. lazy(ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model))
+    ᶜρa⁰ = @inline @. lazy(ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model))
     @. ᶜcloud_fraction *= draft_area(ᶜρa⁰, ᶜρ_env)
     for j in 1:n_mass_flux_subdomains(turbconv_model)
         ᶜsgsʲ = Yc.sgsʲs.:($j)
         ᶜρʲ = drafts.ᶜρʲs.:($j)
-        ᶜstateʲ = @. lazy(draft_state(ᶜsgsʲ, drafts.ᶜΦ, drafts.ᶜp))
+        ᶜstateʲ = @inline @. lazy(draft_state(ᶜsgsʲ, drafts.ᶜΦ, drafts.ᶜp))
         @. ᶜcloud_fraction +=
             draft_area(ᶜsgsʲ.ρa, ᶜρʲ) * _updraft_state_cloud_fraction(
                 thermo_params, ᶜstateʲ, ᶜρʲ, ᶜsgsʲ, σ_abs, microphysics_model,
@@ -2522,10 +3390,11 @@ end
 """
     _grid_mean_cloud_condensate(Y, p, microphysics_model)
 
-Grid-mean cloud condensate `(ᶜq_lcl, ᶜq_icl)`, used by `GridScaleCloud`. With
-non-equilibrium microphysics, uses the prognostic cloud condensate only. The precomputed
-`ᶜq_liq` / `ᶜq_ice` include precipitation (`q_rai` / `q_sno`), which should not count as
-cloud.
+Grid-mean cloud condensate `(ᶜq_lcl, ᶜq_icl)`, used by `GridScaleCloud` and,
+without EDMF, by `_get_condensate_means`. With non-equilibrium
+microphysics, uses the prognostic cloud condensate only; the precomputed
+`ᶜq_liq` / `ᶜq_ice` include precipitation (`q_rai` / `q_sno`), which should
+not count as cloud.
 """
 _grid_mean_cloud_condensate(Y, p, ::NonEquilibriumMicrophysics) = (
     (@. lazy(max(0, specific(Y.c.ρq_lcl, Y.c.ρ)))),
@@ -2534,6 +3403,17 @@ _grid_mean_cloud_condensate(Y, p, ::NonEquilibriumMicrophysics) = (
 _grid_mean_cloud_condensate(Y, p, microphysics_model) =
     (p.precomputed.ᶜq_liq, p.precomputed.ᶜq_ice)
 
+"""
+    _grid_mean_precipitation(Y, p, microphysics_model)
+
+Grid-mean non-negative precipitation `q_rai + q_sno`: a lazy field for
+non-equilibrium microphysics, which carries `ρq_rai` and `ρq_sno`, and zero
+for models without prognostic precipitation (dry, 0M).
+"""
+_grid_mean_precipitation(Y, p, ::NonEquilibriumMicrophysics) = @. lazy(
+    max(0, specific(Y.c.ρq_rai, Y.c.ρ)) + max(0, specific(Y.c.ρq_sno, Y.c.ρ)),
+)
+_grid_mean_precipitation(Y, p, microphysics_model) = zero(eltype(p.params))
 NVTX.@annotate function set_cloud_fraction!(
     Y,
     p,
@@ -2569,20 +3449,24 @@ end
 
 """
     _env_air_density(Y, p, thermo_params)
-    _env_air_density(inputs, thermo_params)
 
-Lazy environment air density `ᶜρ⁰` [kg/m³] for `PrognosticEDMFX`, from the
-environment inputs of `cloud_env_inputs`.
+Lazy environment air density `ᶜρ⁰` [kg/m³] for `PrognosticEDMFX`.
 """
-_env_air_density(Y, p, thermo_params) =
-    _env_air_density(cloud_env_inputs(Y, p), thermo_params)
-@inline function _env_air_density(inputs::NamedTuple, thermo_params)
-    (; ᶜp, ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice) = inputs
+function _env_air_density(Y, p, thermo_params)
+    (; ᶜp) = p.precomputed
+    (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
     eps_FT = eps(eltype(thermo_params))
     return @. lazy(
         max(
             eps_FT,
-            TD.air_density(thermo_params, ᶜT, ᶜp, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice),
+            TD.air_density(
+                thermo_params,
+                ᶜT⁰,
+                ᶜp,
+                ᶜq_tot_nonneg⁰,
+                ᶜq_liq⁰,
+                ᶜq_ice⁰,
+            ),
         ),
     )
 end
@@ -2609,12 +3493,15 @@ otherwise. The SGS quadrature, its moisture-variance bound and the θ→T
 Jacobian are all evaluated at this state (`cloud_env_state`).
 `_compute_cloud_state` adds the condensate means and variances.
 """
-_get_env_ρ_T_q(Y, p, thermo_params, turbconv_model) =
-    _get_env_ρ_T_q(cloud_env_inputs(Y, p), thermo_params, turbconv_model)
-@inline function _get_env_ρ_T_q(inputs::NamedTuple, thermo_params, turbconv_model)
-    (; ᶜY, ᶜT, ᶜq_tot_nonneg) = inputs
-    turbconv_model isa PrognosticEDMFX || return (ᶜY.ρ, ᶜT, ᶜq_tot_nonneg)
-    return (_env_air_density(inputs, thermo_params), ᶜT, ᶜq_tot_nonneg)
+function _get_env_ρ_T_q(Y, p, thermo_params, turbconv_model)
+    (; ᶜT, ᶜq_tot_nonneg) = p.precomputed
+    if turbconv_model isa PrognosticEDMFX
+        (; ᶜT⁰, ᶜq_tot_nonneg⁰) = ᶜenv_thermo_fields(Y, p)
+        ᶜρ_env = _env_air_density(Y, p, thermo_params)
+        return ᶜρ_env, ᶜT⁰, ᶜq_tot_nonneg⁰
+    else
+        return Y.c.ρ, ᶜT, ᶜq_tot_nonneg
+    end
 end
 
 """
@@ -2673,64 +3560,62 @@ end
 
 """
     _get_condensate_means(Y, p, turbconv_model, microphysics_model)
-    _get_condensate_means(inputs, turbconv_model, microphysics_model)
 
-Mean cloud condensate `(ᶜq_lcl, ᶜq_icl)` of the domain that carries the SGS cloud closure,
-from the inputs of `cloud_env_inputs`. With non-equilibrium microphysics, these are the
-means of the prognostic cloud condensate (`_cloud_species_mean`). The means `ᶜq_liq` and
-`ᶜq_ice` include precipitation (`q_rai` and `q_sno`), which should not count as cloud.
-Updraft contributions are added separately by `_edmf_weight_cloud_fraction!`.
+Mean cloud condensate `(ᶜq_lcl, ᶜq_icl)` of the domain that carries the SGS
+cloud closure: the environment for PrognosticEDMFX
+(`_env_cloud_condensate`), the grid mean otherwise
+(`_grid_mean_cloud_condensate`). Updraft contributions are added
+separately by `_edmf_weight_cloud_fraction!`.
 """
 _get_condensate_means(Y, p, turbconv_model, microphysics_model) =
-    _get_condensate_means(cloud_env_inputs(Y, p), turbconv_model, microphysics_model)
-_get_condensate_means(
-    inputs::NamedTuple, turbconv_model, ::NonEquilibriumMicrophysics,
-) = (
-    _cloud_species_mean(inputs, @name(q_lcl), turbconv_model),
-    _cloud_species_mean(inputs, @name(q_icl), turbconv_model),
+    turbconv_model isa PrognosticEDMFX ?
+    _env_cloud_condensate(Y, p, microphysics_model) :
+    _grid_mean_cloud_condensate(Y, p, microphysics_model)
+
+"""
+    _env_cloud_condensate(Y, p, microphysics_model)
+
+Environment cloud condensate `(ᶜq_lcl⁰, ᶜq_icl⁰)` for PrognosticEDMFX. With
+non-equilibrium microphysics, uses the environment cloud condensate only; the
+environment `ᶜq_liq⁰` / `ᶜq_ice⁰` include precipitation (`q_rai⁰` / `q_sno⁰`),
+which should not count as cloud.
+"""
+_env_cloud_condensate(Y, p, ::NonEquilibriumMicrophysics) = (
+    (@. lazy(max(0, $(ᶜspecific_env_value(@name(q_lcl), Y, p))))),
+    (@. lazy(max(0, $(ᶜspecific_env_value(@name(q_icl), Y, p))))),
 )
-_get_condensate_means(inputs::NamedTuple, turbconv_model, microphysics_model) =
-    (inputs.ᶜq_liq, inputs.ᶜq_ice)
+function _env_cloud_condensate(Y, p, microphysics_model)
+    (; ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
+    return (ᶜq_liq⁰, ᶜq_ice⁰)
+end
 
 """
     _get_precip_mean(Y, p, turbconv_model, microphysics_model)
-    _get_precip_mean(inputs, turbconv_model, microphysics_model)
 
-Non-negative mean precipitation `q_rai + q_sno` of the domain that carries the SGS cloud
-closure, from the inputs of `cloud_env_inputs`: a lazy field for non-equilibrium
-microphysics (`_cloud_species_mean`), and zero for models without prognostic precipitation
-(dry, 0M). Each species is clamped as in the `q_rai_nonneg` and `q_sno_nonneg` that
-`microphysics_tendencies_1m` hands to `Microphysics1MEvaluator`. So the cloud-available
-excess `μ_{S,cloud}` of `_compute_sgs_moments` and the node excess `S_raw_cloud` of the
-evaluator subtract the same precipitation.
+Non-negative mean precipitation `q_rai + q_sno` of the domain that carries the
+SGS cloud closure: the environment for PrognosticEDMFX
+(`_env_precipitation`), the grid mean otherwise (`_grid_mean_precipitation`).
+Each species is clamped non-negative as in `_sgs_cell_step_1m`, so the
+cloud-available excess `μ_{S,cloud}` of `_compute_sgs_moments` and the node
+excess `S_raw_cloud` of the cell step subtract the same precipitation.
 """
 _get_precip_mean(Y, p, turbconv_model, microphysics_model) =
-    _get_precip_mean(cloud_env_inputs(Y, p), turbconv_model, microphysics_model)
-_get_precip_mean(inputs::NamedTuple, turbconv_model, ::NonEquilibriumMicrophysics) =
-    @. lazy(
-        $(_cloud_species_mean(inputs, @name(q_rai), turbconv_model)) +
-        $(_cloud_species_mean(inputs, @name(q_sno), turbconv_model)),
-    )
-_get_precip_mean(inputs::NamedTuple, turbconv_model, microphysics_model) =
-    zero(eltype(inputs.ᶜT))
+    turbconv_model isa PrognosticEDMFX ?
+    _env_precipitation(Y, p, microphysics_model) :
+    _grid_mean_precipitation(Y, p, microphysics_model)
 
 """
-    _cloud_species_mean(inputs, χ_name, turbconv_model)
+    _env_precipitation(Y, p, microphysics_model)
 
-Lazy non-negative mean of the specific quantity `χ_name` in the domain that
-carries the SGS cloud closure, from the state `inputs.ᶜY` of
-`cloud_env_inputs`: its environment value (`ᶜspecific_env_value`) under
-`PrognosticEDMFX`, its grid mean otherwise.
+Environment non-negative precipitation `q_rai⁰ + q_sno⁰` for PrognosticEDMFX:
+a lazy field for non-equilibrium microphysics, which carries `q_rai` and
+`q_sno`, and zero for models without prognostic precipitation (dry, 0M).
 """
-@inline function _cloud_species_mean(inputs, χ_name, turbconv_model)
-    (; ᶜY) = inputs
-    ᶜρχ = MatrixFields.get_field(ᶜY, get_ρχ_name(χ_name))
-    turbconv_model isa PrognosticEDMFX || return @. lazy(max(0, specific(ᶜρχ, ᶜY.ρ)))
-    ᶜρa⁰ = @. lazy(ρa⁰(ᶜY.ρ, ᶜY.sgsʲs, turbconv_model))
-    return @. lazy(
-        max(0, $(ᶜspecific_env_value(χ_name, ᶜY, ᶜρa⁰, turbconv_model))),
-    )
-end
+_env_precipitation(Y, p, ::NonEquilibriumMicrophysics) = @. lazy(
+    max(0, $(ᶜspecific_env_value(@name(q_rai), Y, p))) +
+    max(0, $(ᶜspecific_env_value(@name(q_sno), Y, p))),
+)
+_env_precipitation(Y, p, microphysics_model) = zero(eltype(p.params))
 
 """
     _updraft_cloud_condensate(Y, p, j, microphysics_model)
@@ -2755,8 +3640,8 @@ their columns inside column loops.
 @inline updraft_cloud_condensate(ᶜsgsʲ, _, ::NonEquilibriumMicrophysics) =
     (ᶜsgsʲ.q_lcl, ᶜsgsʲ.q_icl)
 @inline updraft_cloud_condensate(_, ᶜstateʲ, _) = (
-    (@. lazy(thermo_q_liq(ᶜstateʲ))),
-    (@. lazy(thermo_q_ice(ᶜstateʲ))),
+    (@inline @. lazy(thermo_q_liq(ᶜstateʲ))),
+    (@inline @. lazy(thermo_q_ice(ᶜstateʲ))),
 )
 
 """

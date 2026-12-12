@@ -114,7 +114,7 @@ function case_run(state)
     (; Y, p) = state
     thermo_params = CA.CAP.thermodynamics_params(p.params)
     materialize = p.atmos.turbconv_model isa CA.PrognosticEDMFX
-    env_state = CA.cloud_env_state(Y, p, thermo_params; materialize)
+    env_state = CA.cloud_env_state(Y, p, thermo_params, Val(materialize))
     CA.set_sgs_moments_and_cloud_fraction!(Y, p, env_state)
     CA.set_precip_fraction!(Y, p, env_state.ᶜq_precip)
     return nothing
