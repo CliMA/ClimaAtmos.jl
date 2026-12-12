@@ -1176,6 +1176,17 @@ function SGSQuadratureParameters(
         # autoconversion is evaluated at the environment vertical velocity.
         sgs_env_autoconversion_updraft_velocity_weight = FT(0),
         sgs_env_autoconversion_detrained_velocity = FT(0),
+        # Stratiform-only contiguous liquid-cloud deck depth/LWP velocity
+        # (`env_depth_autoconversion_velocity`) in the environment `Kessler1M`
+        # autoconversion; `depth_velocity = 0` disables it (0-ULP).
+        sgs_env_autoconversion_depth_velocity = FT(0),
+        sgs_env_autoconversion_depth_min = FT(600),
+        sgs_env_autoconversion_depth_scale = FT(500),
+        sgs_env_autoconversion_lwp_min = FT(0),
+        sgs_env_autoconversion_lwp_scale = FT(0.08),
+        sgs_env_autoconversion_stab_min = FT(0),
+        sgs_env_autoconversion_stab_scale = FT(4),
+        sgs_env_autoconversion_temp_min = FT(273.15),
         # Unresolved vertical motions and horizontal scale factor in the
         # variance closure (`floor_displacement_length`,
         # `set_covariance_cache!`): horizontal grid scale multiplier [-],
@@ -1299,8 +1310,46 @@ function SGSQuadratureParameters(
             :sgs_env_autoconversion_detrained_velocity,
             parameters.sgs_env_autoconversion_detrained_velocity,
         ),
+        (
+            :sgs_env_autoconversion_depth_velocity,
+            parameters.sgs_env_autoconversion_depth_velocity,
+        ),
+        (
+            :sgs_env_autoconversion_depth_min,
+            parameters.sgs_env_autoconversion_depth_min,
+        ),
+        (
+            :sgs_env_autoconversion_lwp_min,
+            parameters.sgs_env_autoconversion_lwp_min,
+        ),
+        (
+            :sgs_env_autoconversion_stab_min,
+            parameters.sgs_env_autoconversion_stab_min,
+        ),
+        (
+            :sgs_env_autoconversion_temp_min,
+            parameters.sgs_env_autoconversion_temp_min,
+        ),
     )
-        value >= 0 || throw(ArgumentError("$name must be non-negative; got $value"))
+        (isfinite(value) && value >= 0) ||
+            throw(ArgumentError("$name must be finite and non-negative; got $value"))
+    end
+    for (name, value) in (
+        (
+            :sgs_env_autoconversion_depth_scale,
+            parameters.sgs_env_autoconversion_depth_scale,
+        ),
+        (
+            :sgs_env_autoconversion_lwp_scale,
+            parameters.sgs_env_autoconversion_lwp_scale,
+        ),
+        (
+            :sgs_env_autoconversion_stab_scale,
+            parameters.sgs_env_autoconversion_stab_scale,
+        ),
+    )
+        (isfinite(value) && value > 0) ||
+            throw(ArgumentError("$name must be finite and positive; got $value"))
     end
     w_eq = parameters.sgs_fidelity_equilibrium_weight
     0 <= w_eq <= 1 || throw(

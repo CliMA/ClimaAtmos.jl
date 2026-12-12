@@ -241,7 +241,18 @@ function compute_mp1m_source_env(state, cache, ::Val{F}) where {F}
     ᶜq_lcl⁰ = ᶜspecific_env_value(@name(q_lcl), state, cache)
     ᶜq_icl⁰ = ᶜspecific_env_value(@name(q_icl), state, cache)
     # The velocity of the environment tendency (`set_environment_1m_tendency!`).
-    ᶜw⁰ = if uses_env_autoconversion_velocity(cmp, cache.params)
+    ᶜw⁰ = if uses_env_autoconversion_depth(cmp, cache.params)
+        set_env_autoconversion_velocity!(
+            cache.scratch.ᶜtemp_scalar_7,
+            cache.scratch.ᶜtemp_scalar_8,
+            state,
+            cache,
+            cmp,
+            ᶜρ⁰,
+            ᶜq_lcl⁰,
+            ᶜq_icl⁰,
+        )
+    elseif uses_env_autoconversion_velocity(cmp, cache.params)
         ᶜenv_autoconversion_velocity(state, cache, ᶜq_lcl⁰, ᶜq_icl⁰)
     else
         @. lazy(w_component(Geometry.WVector(cache.precomputed.ᶜu⁰)))
