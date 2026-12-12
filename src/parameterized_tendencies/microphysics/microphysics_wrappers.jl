@@ -57,6 +57,84 @@ struct ColdIceSnowAccretion <: CMP.MicrophysicsOption end
     )
 end
 
+"""
+    WarmSnowDeposition <: CMP.SnowDepositionSublimation
+
+Warm-subfreezing liquid-weighted snow vapor deposition attenuation applied
+uniformly across environment and EDMF updrafts for 1-moment microphysics:
+
+    r(T, q_l, q_i) = 1 - alpha_sup * g_T(T) * g_L(q_l, q_i),
+
+where
+
+    g_T(T) = 1 / (1 + exp(-clamp((T - T_cut) / dT, -20, 20))),
+    g_L(q_l, q_i) = q_l / (q_l + q_i + q_ref),
+
+attenuating positive snow vapor deposition (`rate > 0`, `T <= T_freeze`) in
+liquid-dominated supercooled boundary-layer clouds and convective updrafts while
+keeping cold ice anvils (`T << T_cut`), sublimation (`rate <= 0`), and
+above-freezing blocking (`T > T_freeze`) `100%` unchanged. When
+`alpha_sup == 0`, returns `rate` with `0-ULP` parity.
+"""
+struct WarmSnowDeposition <: CMP.SnowDepositionSublimation end
+@inline CMP.process_field(::WarmSnowDeposition) = :snow_deposition_sublimation
+@inline CMP.expected_process_params(::Type{WarmSnowDeposition}) =
+    (:alpha_sup, :T_cut, :dT, :q_ref)
+
+@inline _snow_dep_scale(
+    ::Union{Nothing, CMP.SnowDepositionSublimation},
+    mp,
+    T,
+    q_lcl,
+    q_icl,
+) = one(typeof(T))
+
+@inline function _snow_dep_scale(
+    opt::WarmSnowDeposition,
+    mp,
+    T,
+    q_lcl,
+    q_icl,
+)
+    FT = typeof(T)
+    (; alpha_sup, T_cut, dT, q_ref) = CMP.process_params(mp, opt)
+    alpha_sup == zero(FT) && return one(FT)
+    x = clamp((T - FT(T_cut)) / FT(dT), FT(-20), FT(20))
+    g_T = inv(one(FT) + exp(-x))
+    q_l = max(zero(FT), FT(q_lcl))
+    q_i = max(zero(FT), FT(q_icl))
+    denom = q_l + q_i + FT(q_ref)
+    g_L = ifelse(q_l > zero(FT), q_l / max(denom, floatmin(FT)), zero(FT))
+    return clamp(one(FT) - FT(alpha_sup) * g_T * g_L, zero(FT), one(FT))
+end
+
+@inline function CM1.conv_q_sno_to_q_vap(
+    opt::WarmSnowDeposition,
+    mp,
+    tps,
+    micro,
+    thermo,
+    sd = CM1.size_distr_parameters(mp, micro, thermo),
+)
+    rate = CM1._snow_subl_dep_rate(mp, tps, micro, thermo, sd)
+    FT = typeof(rate)
+    T = thermo.T
+    if T > TD.Parameters.T_freeze(tps)
+        return min(zero(FT), rate)
+    end
+    (; alpha_sup) = CMP.process_params(mp, opt)
+    (alpha_sup == zero(FT) || rate <= zero(FT)) && return rate
+    r = _snow_dep_scale(opt, mp, T, micro.q_lcl, micro.q_icl)
+    return r * rate
+end
+
+@inline CM1._snow_deposition_blocked(
+    ::WarmSnowDeposition,
+    tps,
+    micro,
+    thermo,
+) = thermo.T > TD.Parameters.T_freeze(tps)
+
 # Import SGS quadrature utilities
 using ..ClimaAtmos: integrate_over_sgs
 

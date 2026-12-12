@@ -108,6 +108,7 @@ if TEST_GROUP in ("parameterizations", "all")
     # Microphysics tests
     @safetestset "Microphysics tendency tests" begin @time include("parameterized_tendencies/microphysics/tendency.jl") end
     @safetestset "Microphysics wrappers tests" begin @time include("parameterized_tendencies/microphysics/microphysics_wrappers.jl") end
+    @safetestset "WarmSnowDeposition tests" begin @time include("parameterized_tendencies/microphysics/warm_snow_dep_tests.jl") end
     @safetestset "Implicit microphysics split tests" begin @time include("parameterized_tendencies/microphysics/implicit_microphysics_split.jl") end
     @safetestset "Cold ice-snow accretion tests" begin @time include("parameterized_tendencies/microphysics/cold_ice_snow_accretion_tests.jl") end
     @safetestset "Microphysics averaging window" begin @time include("parameterized_tendencies/microphysics/averaging_window.jl") end

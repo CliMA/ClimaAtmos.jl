@@ -228,12 +228,45 @@ function ClimaAtmosParameters(
         e_is_T_ref,
         e_is_min,
     )
+    sds_alpha, sds_T_cut, sds_dT, sds_q_ref = _warm_snow_dep_params(toml_dict)
     n_max_up = turbconv_params.edmf_updraft_cloud_ice_number_max
     microphysics_1m_updraft_params =
         _override_updraft_ice_number_max(microphysics_1m_params, n_max_up)
     microphysics_1m_implicit_updraft_params = _override_updraft_ice_number_max(
         microphysics_1m_implicit_params,
         n_max_up,
+    )
+    # Apply warm-subfreezing snow deposition attenuation uniformly across all
+    # four 1M bundles strictly after `_override_updraft_ice_number_max` so both
+    # environment and EDMF updrafts share `WarmSnowDeposition` while preserving
+    # `edmf_updraft_cloud_ice_number_max`.
+    microphysics_1m_params = _override_warm_snow_dep(
+        microphysics_1m_params,
+        sds_alpha,
+        sds_T_cut,
+        sds_dT,
+        sds_q_ref,
+    )
+    microphysics_1m_implicit_params = _override_warm_snow_dep(
+        microphysics_1m_implicit_params,
+        sds_alpha,
+        sds_T_cut,
+        sds_dT,
+        sds_q_ref,
+    )
+    microphysics_1m_updraft_params = _override_warm_snow_dep(
+        microphysics_1m_updraft_params,
+        sds_alpha,
+        sds_T_cut,
+        sds_dT,
+        sds_q_ref,
+    )
+    microphysics_1m_implicit_updraft_params = _override_warm_snow_dep(
+        microphysics_1m_implicit_updraft_params,
+        sds_alpha,
+        sds_T_cut,
+        sds_dT,
+        sds_q_ref,
     )
     MP0M = typeof(microphysics_0m_params)
     MP1M = typeof(microphysics_1m_params)
@@ -508,6 +541,52 @@ microphys_1m_parameters(
 ) =
     CM.Parameters.Microphysics1MParams(toml_dict; options_kwargs...)
 
+function _load_provisional_params(toml_dict::CP.ParamDict, defaults::NamedTuple)
+    present = filter(collect(keys(defaults))) do name
+        haskey(toml_dict.data, string(name))
+    end
+    loaded =
+        isempty(present) ? (;) :
+        CP.get_parameter_values(toml_dict, String.(present), "ClimaAtmos")
+    return merge(defaults, loaded)
+end
+
+function _replace_mp1m_process(
+    mp;
+    cloud_ice_snow_accretion = mp.processes.cloud_ice_snow_accretion,
+    snow_deposition_sublimation = mp.processes.snow_deposition_sublimation,
+    process_params = mp.process_params,
+)
+    procs = mp.processes
+    procs_T = CM.Parameters.Microphysics1MOptions(;
+        procs.cloud_liquid_formation,
+        procs.cloud_ice_formation,
+        procs.cloud_ice_melt,
+        procs.cloud_liquid_freezing,
+        procs.rain_autoconversion,
+        procs.snow_autoconversion,
+        procs.rain_condensation_evaporation,
+        snow_deposition_sublimation,
+        procs.snow_melt,
+        procs.cloud_liquid_rain_accretion,
+        procs.cloud_liquid_snow_accretion,
+        procs.cloud_ice_rain_accretion,
+        cloud_ice_snow_accretion,
+        procs.rain_snow_accretion,
+        procs.vapor_relaxation,
+    )
+    return CM.Parameters.Microphysics1MParams(;
+        processes = procs_T,
+        process_params,
+        mp.cloud,
+        mp.precip,
+        mp.air_properties,
+        mp.terminal_velocity,
+        mp.max_latent_heating_rate,
+        mp.temperature_rain_collision_snow,
+    )
+end
+
 """
     _cold_ice_snow_accretion_params(toml_dict)
 
@@ -520,18 +599,14 @@ unconditionally so `strict_params = true` marks them used even when `slope == 0`
 """
 function _cold_ice_snow_accretion_params(toml_dict::CP.ParamDict)
     FT = CP.float_type(toml_dict)
-    defaults = (
-        cloud_ice_snow_collision_efficiency_temp_slope = FT(0),
-        cloud_ice_snow_collision_efficiency_temp_ref = FT(273.15),
-        cloud_ice_snow_collision_efficiency_min = FT(0),
+    p = _load_provisional_params(
+        toml_dict,
+        (
+            cloud_ice_snow_collision_efficiency_temp_slope = FT(0),
+            cloud_ice_snow_collision_efficiency_temp_ref = FT(273.15),
+            cloud_ice_snow_collision_efficiency_min = FT(0),
+        ),
     )
-    present = filter(collect(keys(defaults))) do name
-        haskey(toml_dict.data, string(name))
-    end
-    loaded =
-        isempty(present) ? (;) :
-        CP.get_parameter_values(toml_dict, String.(present), "ClimaAtmos")
-    p = merge(defaults, loaded)
     slope = FT(p.cloud_ice_snow_collision_efficiency_temp_slope)
     T_ref = FT(p.cloud_ice_snow_collision_efficiency_temp_ref)
     e_min = FT(p.cloud_ice_snow_collision_efficiency_min)
@@ -588,24 +663,6 @@ function _override_cold_ice_snow_accretion(mp, slope, T_ref, e_min)
         ),
     )
     slope == zero(slope) && return mp
-    procs = mp.processes
-    procs_T = CM.Parameters.Microphysics1MOptions(;
-        procs.cloud_liquid_formation,
-        procs.cloud_ice_formation,
-        procs.cloud_ice_melt,
-        procs.cloud_liquid_freezing,
-        procs.rain_autoconversion,
-        procs.snow_autoconversion,
-        procs.rain_condensation_evaporation,
-        procs.snow_deposition_sublimation,
-        procs.snow_melt,
-        procs.cloud_liquid_rain_accretion,
-        procs.cloud_liquid_snow_accretion,
-        procs.cloud_ice_rain_accretion,
-        cloud_ice_snow_accretion = ColdIceSnowAccretion(),
-        procs.rain_snow_accretion,
-        procs.vapor_relaxation,
-    )
     pp_T = (;
         mp.process_params...,
         cloud_ice_snow_accretion = (;
@@ -615,15 +672,109 @@ function _override_cold_ice_snow_accretion(mp, slope, T_ref, e_min)
             e_min = FT(e_min),
         ),
     )
-    return CM.Parameters.Microphysics1MParams(;
-        processes = procs_T,
+    return _replace_mp1m_process(
+        mp;
+        cloud_ice_snow_accretion = ColdIceSnowAccretion(),
         process_params = pp_T,
-        mp.cloud,
-        mp.precip,
-        mp.air_properties,
-        mp.terminal_velocity,
-        mp.max_latent_heating_rate,
-        mp.temperature_rain_collision_snow,
+    )
+end
+
+"""
+    _warm_snow_dep_params(toml_dict)
+
+Read and validate the provisional TOML parameters controlling warm-subfreezing
+liquid-weighted snow deposition attenuation (`WarmSnowDeposition`):
+`sgs_warm_snow_dep_sup_alpha` (`0` = default OFF),
+`sgs_warm_snow_dep_sup_T_cut` (`260 K`), `sgs_warm_snow_dep_sup_dT` (`2 K`), and
+`sgs_warm_snow_dep_sup_q_ref` (`1e-6 kg/kg`). Reads all present keys
+unconditionally so `strict_params = true` marks them used even when
+`alpha_sup == 0`.
+"""
+function _warm_snow_dep_params(toml_dict::CP.ParamDict)
+    FT = CP.float_type(toml_dict)
+    p = _load_provisional_params(
+        toml_dict,
+        (
+            sgs_warm_snow_dep_sup_alpha = FT(0),
+            sgs_warm_snow_dep_sup_T_cut = FT(260),
+            sgs_warm_snow_dep_sup_dT = FT(2),
+            sgs_warm_snow_dep_sup_q_ref = FT(1e-6),
+        ),
+    )
+    alpha_sup = FT(p.sgs_warm_snow_dep_sup_alpha)
+    T_cut = FT(p.sgs_warm_snow_dep_sup_T_cut)
+    dT = FT(p.sgs_warm_snow_dep_sup_dT)
+    q_ref = FT(p.sgs_warm_snow_dep_sup_q_ref)
+    _validate_warm_snow_dep_params(alpha_sup, T_cut, dT, q_ref)
+    return alpha_sup, T_cut, dT, q_ref
+end
+
+function _validate_warm_snow_dep_params(alpha_sup, T_cut, dT, q_ref)
+    FT = typeof(alpha_sup)
+    (isfinite(alpha_sup) && zero(FT) <= alpha_sup <= one(FT)) || throw(
+        ArgumentError(
+            "sgs_warm_snow_dep_sup_alpha must be finite and in [0, 1]; " *
+            "got $alpha_sup",
+        ),
+    )
+    (isfinite(T_cut) && T_cut > zero(FT)) || throw(
+        ArgumentError(
+            "sgs_warm_snow_dep_sup_T_cut must be finite and positive; " *
+            "got $T_cut",
+        ),
+    )
+    (isfinite(dT) && dT > zero(FT)) || throw(
+        ArgumentError(
+            "sgs_warm_snow_dep_sup_dT must be finite and positive; got $dT",
+        ),
+    )
+    (isfinite(q_ref) && q_ref >= zero(FT)) || throw(
+        ArgumentError(
+            "sgs_warm_snow_dep_sup_q_ref must be finite and non-negative; " *
+            "got $q_ref",
+        ),
+    )
+    return nothing
+end
+
+"""
+    _override_warm_snow_dep(mp, alpha_sup, T_cut, dT, q_ref)
+
+Swap `mp.processes.snow_deposition_sublimation` from
+`CMP.DepositionAndSublimation()` to `WarmSnowDeposition()` with
+`(; alpha_sup, T_cut, dT, q_ref)` stored in
+`mp.process_params.snow_deposition_sublimation`. Returns `mp` unchanged (`===`)
+when `mp === nothing`, `alpha_sup == 0`, or `snow_deposition_sublimation` is
+not `CMP.DepositionAndSublimation`.
+"""
+function _override_warm_snow_dep(mp, alpha_sup, T_cut, dT, q_ref)
+    (
+        isnothing(mp) ||
+        !(
+            mp.processes.snow_deposition_sublimation isa
+            CM.Parameters.DepositionAndSublimation
+        )
+    ) && return mp
+    FT = typeof(mp.max_latent_heating_rate)
+    alpha_ft = FT(alpha_sup)
+    T_cut_ft = FT(T_cut)
+    dT_ft = FT(dT)
+    q_ref_ft = FT(q_ref)
+    _validate_warm_snow_dep_params(alpha_ft, T_cut_ft, dT_ft, q_ref_ft)
+    alpha_ft == zero(FT) && return mp
+    pp_T = (;
+        mp.process_params...,
+        snow_deposition_sublimation = (;
+            alpha_sup = alpha_ft,
+            T_cut = T_cut_ft,
+            dT = dT_ft,
+            q_ref = q_ref_ft,
+        ),
+    )
+    return _replace_mp1m_process(
+        mp;
+        snow_deposition_sublimation = WarmSnowDeposition(),
+        process_params = pp_T,
     )
 end
 

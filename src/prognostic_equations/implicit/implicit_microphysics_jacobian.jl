@@ -440,13 +440,13 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
     end
     if has_subl_sno
         @. ᶜr⁰ = _implicit_mp_subl_dep_sno(
-            mp_i, ᶜmp_tend.dq_sno_dt, ᶜq_sno, thp, ᶜρ, ᶜT,
+            mp_i, ᶜmp_tend.dq_sno_dt, ᶜq_sno, thp, ᶜρ, ᶜT, ᶜq_lcl, ᶜq_icl,
         )
         ∂ᶜρq_sno_err_∂ᶜρq_sno = matrix[@name(c.ρq_sno), @name(c.ρq_sno)]
         @. ∂ᶜρq_sno_err_∂ᶜρq_sno += DiagonalMatrixRow(dtγ * ᶜr⁰)
         @. ᶜc⁰ =
             -_implicit_mp_sno_vapor_coupling(
-                mp_i, ᶜmp_tend.dq_sno_dt, ᶜq_sno, thp, ᶜρ, ᶜT,
+                mp_i, ᶜmp_tend.dq_sno_dt, ᶜq_sno, thp, ᶜρ, ᶜT, ᶜq_lcl, ᶜq_icl,
             )
         if has_gs_qt
             ∂ᶜρq_sno_err_∂ᶜρq_tot = matrix[@name(c.ρq_sno), gs_qt_name]
@@ -460,8 +460,8 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
             ᶜTʲ = ᶜTʲs.:(1)
             ᶜtendʲ = ᶜmp_tendency_implicitʲs.:(1)
             @. ᶜrʲ = _implicit_mp_subl_dep_sno(
-                mp_i, ᶜtendʲ.dq_sno_dt, sgsʲ.q_sno,
-                thp, ᶜρʲ, ᶜTʲ,
+                mp_i_up, ᶜtendʲ.dq_sno_dt, sgsʲ.q_sno,
+                thp, ᶜρʲ, ᶜTʲ, sgsʲ.q_lcl, sgsʲ.q_icl,
             )
             ∂ᶜq_snoʲ_err_∂ᶜq_snoʲ = matrix[χ, χ]
             @. ∂ᶜq_snoʲ_err_∂ᶜq_snoʲ += DiagonalMatrixRow(dtγ * ᶜrʲ)
@@ -472,8 +472,8 @@ function update_implicit_microphysics_jacobian!(matrix, Y, p, dtγ)
             if has_sgs_qt
                 @. ᶜcʲ =
                     -_implicit_mp_sno_vapor_coupling(
-                        mp_i, ᶜtendʲ.dq_sno_dt, sgsʲ.q_sno,
-                        thp, ᶜρʲ, ᶜTʲ,
+                        mp_i_up, ᶜtendʲ.dq_sno_dt, sgsʲ.q_sno,
+                        thp, ᶜρʲ, ᶜTʲ, sgsʲ.q_lcl, sgsʲ.q_icl,
                     )
                 @. matrix[χ, sgs_qt_name] = DiagonalMatrixRow(dtγ * ᶜcʲ)
                 _set_edmf_gs_vapor_coupling_blocks!(
@@ -647,17 +647,33 @@ end
 end
 
 # Snow: sublimation (`tend < 0`) combines depletion `tend / q_sno` with
-# `−Γ_ice · C / q_sat_ice`; deposition (`tend > 0`) uses the saturation term.
-@inline function _implicit_mp_subl_dep_sno(mp, tend, q_sno, thp, ρ, T)
+# `−Γ_ice · C / q_sat_ice`; deposition (`tend > 0`) scales the saturation term
+# identically to `WarmSnowDeposition` (`r_dep`), keeping sublimation unscaled.
+@inline function _implicit_mp_sno_sat_term(mp, tend, q_sno, thp, ρ, T, q_lcl, q_icl)
     FT = typeof(tend)
-    iszero(tend) && return zero(FT)
+    (iszero(tend) || q_sno <= CMU.ϵ_numerics(FT)) && return zero(FT)
     ρ_safe = max(ρ, CMU.ϵ_numerics(FT))
-    C =
-        q_sno > CMU.ϵ_numerics(FT) ?
-        CM1._snow_subl_dep_coeff(mp, thp, q_sno, ρ_safe, T) : zero(FT)
+    C = CM1._snow_subl_dep_coeff(mp, thp, q_sno, ρ_safe, T)
     q_sat_ice = TD.q_vap_saturation(thp, T, ρ_safe, TD.Ice())
     Γ_ice = _psychrometric_gamma_ice(thp, T, q_sat_ice)
-    sat_term = -Γ_ice * C / max(q_sat_ice, sqrt(floatmin(FT)))
+    r_dep =
+        tend > zero(FT) ?
+        _snow_dep_scale(
+            mp.processes.snow_deposition_sublimation,
+            mp,
+            T,
+            q_lcl,
+            q_icl,
+        ) : one(FT)
+    return -r_dep * Γ_ice * C / max(q_sat_ice, sqrt(floatmin(FT)))
+end
+
+@inline function _implicit_mp_subl_dep_sno(
+    mp, tend, q_sno, thp, ρ, T, q_lcl = zero(ρ), q_icl = zero(ρ),
+)
+    FT = typeof(tend)
+    iszero(tend) && return zero(FT)
+    sat_term = _implicit_mp_sno_sat_term(mp, tend, q_sno, thp, ρ, T, q_lcl, q_icl)
     return tend < zero(FT) ? tend / max(q_sno, CMU.ϵ_numerics(FT)) + sat_term :
            sat_term
 end
@@ -688,16 +704,9 @@ end
     return vapor_limited ? -inv(τ) : zero(FT)
 end
 
-@inline function _implicit_mp_sno_vapor_coupling(mp, tend, q_sno, thp, ρ, T)
-    FT = typeof(tend)
-    iszero(tend) && return zero(FT)
-    q_sno > CMU.ϵ_numerics(FT) || return zero(FT)
-    ρ_safe = max(ρ, CMU.ϵ_numerics(FT))
-    C = CM1._snow_subl_dep_coeff(mp, thp, q_sno, ρ_safe, T)
-    q_sat_ice = TD.q_vap_saturation(thp, T, ρ_safe, TD.Ice())
-    Γ_ice = _psychrometric_gamma_ice(thp, T, q_sat_ice)
-    return -Γ_ice * C / max(q_sat_ice, sqrt(floatmin(FT)))
-end
+@inline _implicit_mp_sno_vapor_coupling(
+    mp, tend, q_sno, thp, ρ, T, q_lcl = zero(ρ), q_icl = zero(ρ),
+) = _implicit_mp_sno_sat_term(mp, tend, q_sno, thp, ρ, T, q_lcl, q_icl)
 
 @inline function _implicit_mp_lcl_vapor_coupling(
     mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno,
