@@ -166,6 +166,11 @@ function ClimaAtmosParameters(
         microphysics_model isa NonEquilibriumMicrophysics1M ?
         microphysics_model.processes.vapor_relaxation :
         CM.Parameters.JointVaporRelaxation()
+    # `substep_solver` exists from CloudMicrophysics 0.51.2 on
+    _ss_kwargs =
+        microphysics_model isa NonEquilibriumMicrophysics1M &&
+        hasfield(typeof(microphysics_model.processes), :substep_solver) ?
+        (; substep_solver = microphysics_model.processes.substep_solver) : (;)
     _bulk_clf, _implicit_clf = _split_formation(_clf, implicit_microphysics)
     _bulk_cif, _implicit_cif = _split_formation(_cif, implicit_microphysics)
     _bulk_rce, _implicit_rce = _split_formation(_rce, implicit_microphysics)
@@ -199,6 +204,7 @@ function ClimaAtmosParameters(
         cloud_ice_snow_accretion = nothing,
         rain_snow_accretion = nothing,
         vapor_relaxation = _vr,
+        _ss_kwargs...,
     )
     microphysics_2m_params = microphys_2m_parameters(toml_dict)
     microphysics_2mp3_params = get_microphysics_2m_p3_parameters(toml_dict)
