@@ -94,9 +94,10 @@ end
             end
             # The implicit set carries only the four implicit processes;
             # every other process is nulled so CM BMT returns only their
-            # tendencies.  `vapor_relaxation` is a coupling mode (not a
-            # process); it cannot be `nothing` and is inert when no
-            # vapor-driven phase change process is active.
+            # tendencies.  `vapor_relaxation` is a coupling mode and
+            # `substep_solver` a time integrator of the substeps (not
+            # processes); neither can be `nothing`.  `vapor_relaxation` is
+            # inert when no vapor-driven phase change process is active.
             for pn in propertynames(impl.processes)
                 pn in (
                     :cloud_liquid_formation,
@@ -104,6 +105,7 @@ end
                     :rain_condensation_evaporation,
                     :snow_deposition_sublimation,
                     :vapor_relaxation,
+                    :substep_solver,
                 ) && continue
                 @test isnothing(getproperty(impl.processes, pn))
             end
