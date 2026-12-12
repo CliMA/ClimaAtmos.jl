@@ -3,6 +3,9 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+
+0.43.3
+------
 - ![][badge-🚀performance] Optimize non-orographic gravity wave (AD99/Beres) GPU
   kernels by inverting column sweeps to register-resident `(n, k)` loops
   (`NOGWAD99WaveforcingSweep`, `NOGWBeresWaveforcingSweep`), replacing the
