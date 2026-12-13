@@ -99,6 +99,7 @@ import ..specific
 import ..ᶜspecific_env_value
 import ..uses_env_autoconversion_velocity
 import ..uses_env_autoconversion_depth
+import ..env_detrained_condensate_fraction
 import ..ᶜenv_autoconversion_velocity
 import ..set_env_autoconversion_velocity!
 import ..ᶜenv_thermo_fields

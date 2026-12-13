@@ -554,6 +554,7 @@ VALID_CASES = [
     cases(vec("mp1mup_" .* string.(first.(CA.Diagnostics.MP1M_SPECIES_TENDENCIES))), :m1_pedmfx)...,
     cases(vec("mp1men_" .* string.(first.(CA.Diagnostics.MP1M_SPECIES_TENDENCIES))), :m1_pedmfx)...,
     case("uwdef", (:m0, :m1)),
+    case("fneq", :m1_pedmfx),
 ]
 #! format: on
 #
@@ -654,7 +655,7 @@ end
     for name in ("hus", "hur", "husv", "clw", "cli", "hussfc",
         "evspsbl", "hfls", "lwp", "iwp", "clivi", "clwvi", "clvi",
         "prw", "hurvi", "husra", "hussn", "rwp",
-        "cdnc", "ncra", "utendnogw", "vtendnogw")
+        "cdnc", "ncra", "utendnogw", "vtendnogw", "fneq")
         @testset "$name errors on dry model" begin
             @test_throws Exception compute_diag(getdiag(name), Y_dry, p_dry)
         end
@@ -864,7 +865,10 @@ end
     ρa_1 = Y_1m_pedmfx.c.sgsʲs.:(1).ρa
     ρ_gm = Y_1m_pedmfx.c.ρ
     for (diag_name, q_1) in (
-        ("detr_q_tot", CA.ᶜdraft_thermo_tuples(Y_1m_pedmfx, p_1m_pedmfx).ᶜq_tot_nonnegʲs.:(1)),
+        (
+            "detr_q_tot",
+            CA.ᶜdraft_thermo_tuples(Y_1m_pedmfx, p_1m_pedmfx).ᶜq_tot_nonnegʲs.:(1),
+        ),
         ("detr_q_lcl", Y_1m_pedmfx.c.sgsʲs.:(1).q_lcl),
         ("detr_q_icl", Y_1m_pedmfx.c.sgsʲs.:(1).q_icl),
     )
@@ -997,15 +1001,21 @@ end
 
     out_c = copy(p_1m_pedmfx.precomputed.ᶜT)
 
-    # 1. 0 B CPU allocations for lazy 3D mass-flux-weighted EDMF diagnostics.
+    # 1. 0 B CPU allocations for lazy 3D mass-flux-weighted EDMF diagnostics
+    #    and `fneq`.
     for name in (
         "rhoaaup", "mfaup", "mfaentr", "mfadetr", "mfataup",
-        "mfahusup", "mfahuslup", "mfahusiup",
+        "mfahusup", "mfahuslup", "mfahusiup", "fneq",
     )
         f = getdiag(name).compute
         bc = f(Y_1m_pedmfx, p_1m_pedmfx, 0)
         @test _mf_mat_alloc!(out_c, bc) == 0
     end
+    fneq_vals = Array(
+        parent(Base.materialize(getdiag("fneq").compute(Y_1m_pedmfx, p_1m_pedmfx, 0))),
+    )
+    @test all(isfinite, fneq_vals)
+    @test all(x -> zero(FT) <= x <= one(FT), fneq_vals)
 
     # 2. 0 B CPU allocations for 1M precipitation diagnostics after warmup.
     for name in ("pr1mup", "pr1men", "prprod1mup", "prprod1men")
@@ -1107,7 +1117,7 @@ end
     mf_names = Set((
         "rhoaaup", "mfaup", "mfaentr", "mfadetr", "mfataup",
         "mfahusup", "mfahuslup", "mfahusiup",
-        "pr1mup", "pr1men", "prprod1mup", "prprod1men",
+        "pr1mup", "pr1men", "prprod1mup", "prprod1men", "fneq",
     ))
     model_mf = CA.AtmosModel(column; model_1m_pedmfx...)
     defaults_1m = CA.Diagnostics.default_diagnostics(
