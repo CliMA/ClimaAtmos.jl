@@ -517,6 +517,8 @@ end
 
     ᶜρ1 = edmf.ᶜρ1
     ᶜρ_diff1 = edmf.ᶜρ_diff1
+    ᶜdetr_buoy_scale1 = edmf.ᶜdetr_buoy_scale1
+    ᶜdetr_nonbuoy_rate1 = edmf.ᶜdetr_nonbuoy_rate1
 
     ᶠset_zero = Operators.SetBoundaryOperator(;
         bottom = Operators.SetValue(z),
@@ -539,6 +541,8 @@ end
         ᶜbit,
         ᶜdiv_mf,
         op.detr_model,
+        ᶜdetr_buoy_scale1,
+        ᶜdetr_nonbuoy_rate1,
     )
 
     shed_op = _EDMFHydrometeorSheddingOp{TPS, FT}(

@@ -595,6 +595,8 @@ end
         edmf.ᶜρ_diff1,
         edmf.ᶜevs1,
         edmf.ᶜenr1,
+        edmf.ᶜdetr_buoy_scale1,
+        edmf.ᶜdetr_nonbuoy_rate1,
     )
     geom_u3 = (;
         geom.ᶜlg,
@@ -612,6 +614,8 @@ end
         edmf.ᶜρ_ref_excess,
         edmf.ᶜevs1,
         edmf.ᶜenr1,
+        edmf.ᶜdetr_buoy_scale1,
+        edmf.ᶜdetr_nonbuoy_rate1,
     )
     tail_args = if hasproperty(p.precomputed, :ᶜT′T′)
         (
@@ -1250,7 +1254,12 @@ one (sub)step over all columns. Static kernel type parameters follow from
 
     if has_q === Val(true) && has_nonequil === Val(true)
         edmf_cloud = (; edmf.ᶜT0)
-        edmf_shed = (; edmf.ᶜρ1, edmf.ᶜρ_diff1)
+        edmf_shed = (;
+            edmf.ᶜρ1,
+            edmf.ᶜρ_diff1,
+            edmf.ᶜdetr_buoy_scale1,
+            edmf.ᶜdetr_nonbuoy_rate1,
+        )
         geom_shed = (; ᶜJ, geom.ᶜΦ, geom.ᶠlg, geom.ᶠuₕ³, geom.ᶠgradᵥ_ᶜΦ)
         has_blend_fields =
             hasproperty(p.precomputed, :ᶜl_mix) &&
@@ -1402,6 +1411,8 @@ function step_edmf_and_env_turbulence!(
         p.precomputed.ᶜρ_ref_excess,
         ᶜevs1 = p.precomputed.ᶜentr_vel_scaleʲs.:(1),
         ᶜenr1 = p.precomputed.ᶜentr_nonvel_rateʲs.:(1),
+        ᶜdetr_buoy_scale1 = p.precomputed.ᶜdetr_buoy_scaleʲs.:(1),
+        ᶜdetr_nonbuoy_rate1 = p.precomputed.ᶜdetr_nonbuoy_rateʲs.:(1),
         sfc_mf_src = Fields.level(p.precomputed.sfc_mass_flux_sourceʲs.:(1), 1),
         sfc_mse_buoy = Fields.level(p.precomputed.sfc_mse_buoyantʲs.:(1), 1),
         sfc_qt_buoy = Fields.level(p.precomputed.sfc_q_tot_buoyantʲs.:(1), 1),

@@ -271,12 +271,19 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     Weight `ω_org ∈ [0, 1]` on organized lateral inflow of ascending
     environment air into rising, cloudy, buoyant updrafts
     (`organized_entrainment_rate`); `0` (default) disables organized inflow [-].
+  - `edmf_detr_mix_coeff`:
+    Non-negative base coefficient `c_mix,0 ≥ 0` for GP-gated non-buoyant
+    lateral mixing detrainment in `GPBuoyancyDetrainment`; `0` (default) turns
+    the mixing term off [-].
   - `edmf_updraft_cloud_ice_number_max`:
-    Upper cap `N_maxʲ ≥ 0` on `TemperatureDependentIceNumber`'s cloud-ice
+    Upper cap `N_maxʲ ≥ 0` on `TemperatureDependentIceNumber`'s ice crystal
     number concentration inside `PrognosticEDMFX` updrafts [1/m³]; `0`
     (default) inherits `cloud_ice_number_max` [-].
+  - `gp_entr_detr`:
+    Host-built `isbits` `SparseMultiHeadMaternGP32` parameter table shared by
+    `GPInvZEntrainment` and `GPBuoyancyDetrainment`.
 """
-@params struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
+@params struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3, GP} <: ATCP
     max_surface_area::FT
     max_area::FT
     min_area::FT
@@ -332,8 +339,10 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     pressure_drag_plume_radius_max::FT
     edmf_condensate_detr_coeff::FT
     edmf_precip_detr_coeff::FT
+    edmf_detr_mix_coeff::FT
     edmf_updraft_cloud_ice_number_max::FT
     edmf_organized_entr_weight::FT
+    gp_entr_detr::GP
 end
 
 """
