@@ -864,7 +864,11 @@ liquid fraction `λ_env` of the environment condensate `(ᶜq_lcl, ᶜq_icl)`, a
 its non-equilibrium fraction `f_neq` (`env_detrained_condensate_fraction`)
 against the equilibrium condensate `equilibrium_condensate` at the mean
 saturation excess `μ_S = q_tot − q_precip − q_sat`, the same one as the
-equilibrium rule and the environment autoconversion. Otherwise do nothing.
+equilibrium rule and the environment autoconversion. When
+`sgs_fidelity_updraft_coeff_stratiform >= 0` differs from
+`sgs_fidelity_updraft_coeff`, the updraft coefficient blends between them via
+`_updraft_fidelity_coeff` using the environment cloud condensate
+`ᶜq_lcl + ᶜq_icl` and `ᶜT_mean`. Otherwise do nothing.
 """
 set_updraft_variance_fidelity!(
     fidelity_model,
@@ -880,7 +884,9 @@ function set_updraft_variance_fidelity!(
     ᶜq_lcl, ᶜq_icl, w_eq, ᶜq_mean, ᶜq_precip,
 )
     FT = eltype(p.params)
-    c_u = FT(CAP.sgs_fidelity_updraft_coeff(p.params))
+    c_u_conv = FT(CAP.sgs_fidelity_updraft_coeff(p.params))
+    c_u_strat_raw = FT(CAP.sgs_fidelity_updraft_coeff_stratiform(p.params))
+    c_u_strat = c_u_strat_raw >= zero(FT) ? c_u_strat_raw : c_u_conv
     α_min = FT(CAP.sgs_fidelity_updraft_min(p.params))
     α_max = inv(one(FT) - FT(w_eq))  # `Inf` for `w_eq = 1`
     σ_abs = FT(CAP.cloud_fraction_sigma_abs(p.params))
@@ -920,11 +926,26 @@ function set_updraft_variance_fidelity!(
             max(0, ᶜq_lcl) + max(0, ᶜq_icl), ᶜq_c_eq,
         ),
     )
-    @. ᶜα = updraft_state_variance_fidelity(
-        ᶜα, Y.c.sgsʲs, ᶜρʲs, ᶜstateʲs,
-        ᶜsigma_S, thermo_params, microphysics_model, turbconv_params, σ_abs,
-        c_u, α_min, α_max, ᶜλ_env, ᶜf_neq,
-    )
+    if c_u_strat == c_u_conv
+        @. ᶜα = updraft_state_variance_fidelity(
+            ᶜα, Y.c.sgsʲs, ᶜρʲs, ᶜstateʲs,
+            ᶜsigma_S, thermo_params, microphysics_model, turbconv_params, σ_abs,
+            c_u_conv, α_min, α_max, ᶜλ_env, ᶜf_neq,
+        )
+    else
+        φ_ref = FT(CAP.sgs_fidelity_updraft_share_ref(p.params))
+        T_warm_start = FT(CAP.sgs_fidelity_updraft_warm_ramp_start(p.params))
+        T_warm_end = FT(CAP.sgs_fidelity_updraft_warm_ramp_end(p.params))
+        inv_blend = CAP.sgs_fidelity_updraft_inv_blend(p.params) > zero(FT)
+        ᶜq_c_env = @. lazy(max(0, ᶜq_lcl) + max(0, ᶜq_icl))
+        @. ᶜα = updraft_state_variance_fidelity(
+            ᶜα, Y.c.sgsʲs, ᶜρʲs, ᶜstateʲs,
+            ᶜsigma_S, thermo_params, microphysics_model, turbconv_params, σ_abs,
+            c_u_conv, α_min, α_max, ᶜλ_env, ᶜf_neq,
+            c_u_strat, φ_ref, ᶜq_c_env, ᶜT_mean,
+            T_warm_start, T_warm_end, inv_blend,
+        )
+    end
     return nothing
 end
 
@@ -1268,9 +1289,14 @@ struct CovCacheCloudFractionEDMFColumnSweep{
     σ_floor::SFL
     cov::_SGSCovScalars{FT}
     c_u::FT
+    c_u_strat::FT
+    φ_ref::FT
+    T_warm_start::FT
+    T_warm_end::FT
     α_min::FT
     α_max::FT
     T_min_sgs::FT
+    inv_blend::Bool
     pre::_CovCFPrecomputed{FT}
 end
 
@@ -1373,7 +1399,7 @@ DataLayouts.uses_shared_memory(::CovCacheCloudFractionEDMFColumnSweep, args...) 
             lvl.q_c_up,
             σ_S,
             lvl.W_up * env_detrained_condensate_fraction(lvl.q_c, q_c_eq),
-            sw.c_u,
+            lvl.c_u_eff,
             sw.α_min,
             sw.α_max,
         )
@@ -1661,6 +1687,12 @@ end
             Val(use_updraft_α),
         )
         q_c_up = use_updraft_α ? aq / max(af, fmin_FT) : z_FT
+        c_u_eff =
+            use_updraft_α ?
+            _updraft_fidelity_coeff(
+                sw.c_u, sw.c_u_strat, sw.φ_ref, aq, a_sum, q_c, T_mean,
+                sw.T_warm_start, sw.T_warm_end, sw.inv_blend,
+            ) : sw.c_u
         # The blend weight of `updraft_variance_fidelity` times the liquid
         # fraction `λ_env` of the environment condensate;
         # `_cov_cache_scalar_step` multiplies in its non-equilibrium fraction
@@ -1676,7 +1708,7 @@ end
             ustar = col.ustar, L_mo = col.L_mo, sfc_tke = col.sfc_tke,
             tke_k, tke_pos, srn_k,
             inv_q, inv_θq, inv_θ, T_mean, q_mean, ∂T_∂θ, γ_k,
-            q_c, mu_S_raw, τ_mp_k, q_c_up, W_up,
+            q_c, mu_S_raw, τ_mp_k, q_c_up, W_up, c_u_eff,
         )
 
         st3, c_ait = _picard_cov_aitken_step(
@@ -1743,9 +1775,14 @@ end
     σ_floor,
     cov::_SGSCovScalars{FT},
     c_u::FT,
+    c_u_strat::FT,
+    φ_ref::FT,
+    T_warm_start::FT,
+    T_warm_end::FT,
     α_min::FT,
     α_max::FT,
     T_min_sgs::FT,
+    inv_blend::Bool,
     pre::_CovCFPrecomputed{FT},
     out,
     Yc,
@@ -1775,9 +1812,14 @@ end
         σ_floor,
         cov,
         c_u,
+        c_u_strat,
+        φ_ref,
+        T_warm_start,
+        T_warm_end,
         α_min,
         α_max,
         T_min_sgs,
+        inv_blend,
         pre,
     )
     # Cap registers at 48/thread (512–1024 threads/SM on Ampere/Hopper) so
@@ -1817,6 +1859,12 @@ function _set_covariance_cache_and_cloud_fraction_fused_edmf!(
     cp = _sgs_covariance_params(Y, p, thermo_params)
     σ_floor = cloud_fraction_floor(p.params)
     c_u = FT(CAP.sgs_fidelity_updraft_coeff(p.params))
+    c_u_strat_raw = FT(CAP.sgs_fidelity_updraft_coeff_stratiform(p.params))
+    c_u_strat = c_u_strat_raw >= zero(FT) ? c_u_strat_raw : c_u
+    φ_ref = FT(CAP.sgs_fidelity_updraft_share_ref(p.params))
+    T_warm_start = FT(CAP.sgs_fidelity_updraft_warm_ramp_start(p.params))
+    T_warm_end = FT(CAP.sgs_fidelity_updraft_warm_ramp_end(p.params))
+    inv_blend = CAP.sgs_fidelity_updraft_inv_blend(p.params) > zero(FT)
     α_min = FT(CAP.sgs_fidelity_updraft_min(p.params))
     α_max = inv(one(FT) - cp.cov.w_eq)
     pre = _CovCFPrecomputed(cp.cov.c_trunc)
@@ -1875,9 +1923,14 @@ function _set_covariance_cache_and_cloud_fraction_fused_edmf!(
         σ_floor,
         cp.cov,
         c_u,
+        c_u_strat,
+        φ_ref,
+        T_warm_start,
+        T_warm_end,
         α_min,
         α_max,
         FT(CAP.T_min_sgs(p.params)),
+        inv_blend,
         pre,
         out,
         Y.c,
@@ -2547,20 +2600,68 @@ end
 end
 
 """
+    _updraft_fidelity_coeff(
+        c_u_conv, c_u_strat, φ_ref, aq, a, q_c_env, T_mean,
+        [T_warm_start, T_warm_end, inv_blend],
+    )
+
+Effective updraft-fidelity coefficient with stratiform weight
+`w_st = (1 − min(1, φ_up / φ_ref)) w_warm`, updraft condensate share
+`φ_up = aq / (aq + (1 − a) q_c,env)`, and warm-cloud ramp
+`w_warm = clamp((T_mean − T_warm_start) / (T_warm_end − T_warm_start), 0, 1)`.
+Blends linearly in `c_u` (`c_u,conv + (c_u,strat − c_u,conv) w_st`) when
+`inv_blend == false`, or linearly in `1 / c_u`
+(`1 / (1 / c_u,conv + (1 / c_u,strat − 1 / c_u,conv) w_st)`) when
+`inv_blend == true`. Returns `c_u,conv` directly when `c_u,strat == c_u,conv`.
+"""
+@inline function _updraft_fidelity_coeff(
+    c_u_conv,
+    c_u_strat,
+    φ_ref,
+    aq,
+    a,
+    q_c_env,
+    T_mean,
+    T_warm_start = typeof(T_mean)(263.15),
+    T_warm_end = typeof(T_mean)(273.15),
+    inv_blend::Bool = false,
+)
+    FT = typeof(T_mean)
+    c_u_strat == c_u_conv && return FT(c_u_conv)
+    a_0 = max(zero(FT), one(FT) - a)
+    q_c_0 = max(zero(FT), FT(q_c_env))
+    φ_up = aq / max(aq + a_0 * q_c_0, floatmin(FT))
+    w_warm = clamp(
+        (T_mean - FT(T_warm_start)) / (FT(T_warm_end) - FT(T_warm_start)),
+        zero(FT),
+        one(FT),
+    )
+    w_st = (one(FT) - min(one(FT), φ_up / FT(φ_ref))) * w_warm
+    if inv_blend
+        inv_conv = inv(max(FT(c_u_conv), floatmin(FT)))
+        inv_strat = inv(max(FT(c_u_strat), floatmin(FT)))
+        return inv(inv_conv + (inv_strat - inv_conv) * w_st)
+    end
+    return FT(c_u_conv) + (FT(c_u_strat) - FT(c_u_conv)) * w_st
+end
+
+"""
     updraft_variance_fidelity(
         α, sgsʲs, ρʲs, Tʲs, q_totʲs, q_liqʲs, q_iceʲs, sigma_S,
         thermo_params, microphysics_model, turbconv_params, σ_abs,
         c_u, α_min, α_max, [λ_env, f_neq],
+        [c_u_strat, φ_ref, q_c_env, T_mean, T_warm_start, T_warm_end, inv_blend],
     )
 
 Variance fidelity of the updraft rule (`sgs_variance_fidelity_model: updraft`):
 the width `α σ_S` of the environment's condensate ramp is set by the in-cloud
 condensate of the updrafts,
 
-    α_up = clamp(c_u q_c,up / σ_S, α_min, α_max),    q_c,up = Σ a_j q_c,j / Σ a_j f_j,
+    α_up = clamp(c_u,eff q_c,up / σ_S, α_min, α_max),    q_c,up = Σ a_j q_c,j / Σ a_j f_j,
 
 with `a_j` the area, `q_c,j = q_lcl + q_icl` the condensate and `f_j` the cloud
-cover (`_updraft_cloud_fraction`) of updraft `j`, and `α_max = 1 / (1 − w_eq)`
+cover (`_updraft_cloud_fraction`) of updraft `j`, `c_u,eff` from
+`_updraft_fidelity_coeff`, and `α_max = 1 / (1 − w_eq)`
 the bound of the equilibrium rule. The result is `(1 − W) α + W α_up`, with
 
     W = (Σ a_j f_j L_j / Σ a_j) λ_env f_neq,
@@ -2588,7 +2689,9 @@ Both default to 1, which gives `W = Σ a_j f_j L_j / Σ a_j`.
     α, sgsʲs, ρʲs, Tʲs, q_totʲs, q_liqʲs, q_iceʲs, sigma_S,
     thermo_params, microphysics_model, turbconv_params, σ_abs,
     c_u, α_min, α_max,
-    λ_env = one(typeof(α)), f_neq = one(typeof(α)),
+    λ_env, f_neq,
+    c_u_strat, φ_ref, q_c_env, T_mean,
+    T_warm_start, T_warm_end, inv_blend::Bool,
 )
     FT = typeof(α)
     terms = unrolled_map(
@@ -2608,12 +2711,53 @@ Both default to 1, which gives `W = Σ a_j f_j L_j / Σ a_j`.
         terms,
     )
     σ_S = max(FT(sigma_S), ϵ_numerics(FT))
+    c_u_eff = _updraft_fidelity_coeff(
+        FT(c_u), FT(c_u_strat), FT(φ_ref), aq, a, FT(q_c_env), FT(T_mean),
+        FT(T_warm_start), FT(T_warm_end), inv_blend,
+    )
     q_c_up = aq / max(af, floatmin(FT))
     W =
         afL / max(a, floatmin(FT)) *
         clamp(FT(λ_env), zero(FT), one(FT)) * clamp(FT(f_neq), zero(FT), one(FT))
-    return _sgs_blend_updraft_fidelity(α, q_c_up, σ_S, W, c_u, α_min, α_max)
+    return _sgs_blend_updraft_fidelity(α, q_c_up, σ_S, W, c_u_eff, α_min, α_max)
 end
+@inline updraft_variance_fidelity(
+    α, sgsʲs, ρʲs, Tʲs, q_totʲs, q_liqʲs, q_iceʲs, sigma_S,
+    thermo_params, microphysics_model, turbconv_params, σ_abs,
+    c_u, α_min, α_max,
+    λ_env = one(typeof(α)), f_neq = one(typeof(α)),
+) = updraft_variance_fidelity(
+    α, sgsʲs, ρʲs, Tʲs, q_totʲs, q_liqʲs, q_iceʲs, sigma_S,
+    thermo_params, microphysics_model, turbconv_params, σ_abs,
+    c_u, α_min, α_max, λ_env, f_neq,
+    c_u, one(typeof(α)), zero(typeof(α)), zero(typeof(α)),
+    typeof(α)(263.15), typeof(α)(273.15), false,
+)
+@inline updraft_variance_fidelity(
+    α, sgsʲs, ρʲs, Tʲs, q_totʲs, q_liqʲs, q_iceʲs, sigma_S,
+    thermo_params, microphysics_model, turbconv_params, σ_abs,
+    c_u, α_min, α_max,
+    c_u_strat, φ_ref, q_c_env, T_mean,
+) = updraft_variance_fidelity(
+    α, sgsʲs, ρʲs, Tʲs, q_totʲs, q_liqʲs, q_iceʲs, sigma_S,
+    thermo_params, microphysics_model, turbconv_params, σ_abs,
+    c_u, α_min, α_max, one(typeof(α)), one(typeof(α)),
+    c_u_strat, φ_ref, q_c_env, T_mean,
+    typeof(α)(263.15), typeof(α)(273.15), false,
+)
+@inline updraft_variance_fidelity(
+    α, sgsʲs, ρʲs, Tʲs, q_totʲs, q_liqʲs, q_iceʲs, sigma_S,
+    thermo_params, microphysics_model, turbconv_params, σ_abs,
+    c_u, α_min, α_max,
+    c_u_strat, φ_ref, q_c_env, T_mean,
+    T_warm_start, T_warm_end, inv_blend::Bool,
+) = updraft_variance_fidelity(
+    α, sgsʲs, ρʲs, Tʲs, q_totʲs, q_liqʲs, q_iceʲs, sigma_S,
+    thermo_params, microphysics_model, turbconv_params, σ_abs,
+    c_u, α_min, α_max, one(typeof(α)), one(typeof(α)),
+    c_u_strat, φ_ref, q_c_env, T_mean,
+    T_warm_start, T_warm_end, inv_blend,
+)
 
 # For one updraft of area `a_raw = ρa/ρʲ` and cloud cover `f`:
 # `(a f, a q_c, a f L, a)`, with `a = max(0, a_raw)`,
