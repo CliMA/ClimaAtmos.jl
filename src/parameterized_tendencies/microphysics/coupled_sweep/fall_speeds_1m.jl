@@ -23,6 +23,9 @@ struct VelocityConfig1M{ML, MI, MR, MS, FT, TVC, CMP1}
     fixed_w_icl::FT
     fixed_w_rai::FT
     fixed_w_sno::FT
+    r_cold::FT
+    T_c::FT
+    ΔT_sed::FT
     cmc_tv::TVC
     cmp::CMP1
 end
@@ -40,6 +43,9 @@ function VelocityConfig1M(water, params, cmp)
         CAP.fixed_cloud_ice_terminal_velocity(params),
         CAP.fixed_rain_terminal_velocity(params),
         CAP.fixed_snow_terminal_velocity(params),
+        cmc.cloud_ice_sed_number_cold_ratio,
+        cmc.cloud_ice_sed_number_temp_mid,
+        cmc.cloud_ice_sed_number_temp_width,
         tv,
         cmp,
     )
@@ -67,6 +73,31 @@ end
     NonEquilibriumMicrophysics1M(), vc.mode_icl, @name(q_icl), nothing,
     vc.cmc_tv, vc.cmp, ρ, q,
 )
+@inline _terminal_velocity_1m_cloud_ice_env(
+    vc::VelocityConfig1M{<:Any, FixedTerminalVelocity},
+    ρ,
+    q,
+    T,
+) = vc.fixed_w_icl
+@inline _terminal_velocity_1m_cloud_ice_env(vc::VelocityConfig1M, ρ, q, T) =
+    env_terminal_velocity(
+        NonEquilibriumMicrophysics1M(),
+        vc.mode_icl,
+        @name(q_icl),
+        nothing,
+        vc.cmc_tv,
+        vc.cmp,
+        ρ,
+        q,
+        T,
+        vc.r_cold,
+        vc.T_c,
+        vc.ΔT_sed,
+    )
+struct _EnvIclTV{FT} <: Function
+    T::FT
+end
+@inline (f::_EnvIclTV)(vc, ρ, q) = _terminal_velocity_1m_cloud_ice_env(vc, ρ, q, f.T)
 @inline _terminal_velocity_1m_rain(
     vc::VelocityConfig1M{<:Any, <:Any, FixedTerminalVelocity},
     ρ,
@@ -234,13 +265,15 @@ end
     dt::FT,
     cloud_place,
     precip_place,
-) where {FT <: AbstractFloat}
+    ::Val{EnvIcl} = Val(false),
+) where {FT <: AbstractFloat, EnvIcl}
     w_lcl, q̄_lcl = _two_step_sedimentation_velocity(
         _terminal_velocity_1m_cloud_liquid, vc, ρ, q[1], S_in[1], w_above[1], dz, dt,
         cloud_place,
     )
+    tv_icl = EnvIcl ? _EnvIclTV(T) : _terminal_velocity_1m_cloud_ice
     w_icl, q̄_icl = _two_step_sedimentation_velocity(
-        _terminal_velocity_1m_cloud_ice, vc, ρ, q[2], S_in[2], w_above[2], dz, dt,
+        tv_icl, vc, ρ, q[2], S_in[2], w_above[2], dz, dt,
         cloud_place,
     )
     inv_dz = one(FT) / max(dz, floatmin(FT))
@@ -316,7 +349,8 @@ capacity of `constraint`. They set the fall speeds only: the species change by
     dt::FT,
     cloud_place,
     precip_place,
-) where {FT <: AbstractFloat}
+    ::Val{EnvIcl} = Val(false),
+) where {FT <: AbstractFloat, EnvIcl}
     z = zero(FT)
     if _is_empty_condensate_and_inflow(q, S_in, z)
         return (; w = _empty_fall_speeds_1m(vc, ρ), q̄ = zero(SA.SVector{4, FT}))
@@ -337,6 +371,7 @@ capacity of `constraint`. They set the fall speeds only: the species change by
         dt,
         cloud_place,
         precip_place,
+        Val(EnvIcl),
     )
 end
 

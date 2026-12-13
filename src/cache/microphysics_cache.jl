@@ -100,7 +100,7 @@ function set_precipitation_velocities!(
     microphysics_model::NonEquilibriumMicrophysics1M,
     _,
 )
-    (; ᶜwₗ, ᶜwᵢ, ᶜwᵣ, ᶜwₛ, ᶜcloud_fraction) = p.precomputed
+    (; ᶜwₗ, ᶜwᵢ, ᶜwᵣ, ᶜwₛ, ᶜcloud_fraction, ᶜT) = p.precomputed
     ᶜρ = Y.c.ρ
     atmos = p.atmos
     params = p.params
@@ -109,6 +109,9 @@ function set_precipitation_velocities!(
     cmc = CAP.microphysics_cloud_params(params)
     cmp = CAP.microphysics_1m_params(params)
 
+    r_cold = cmc.cloud_ice_sed_number_cold_ratio
+    T_c = cmc.cloud_ice_sed_number_temp_mid
+    ΔT_sed = cmc.cloud_ice_sed_number_temp_width
     terminal_velocity_function(name, ρ, q) = terminal_velocity(
         microphysics_model,
         velocity_mode(atmos, name),
@@ -118,6 +121,20 @@ function set_precipitation_velocities!(
         cmp,
         ρ,
         q,
+    )
+    env_tv_function(name, ρ, q, T) = env_terminal_velocity(
+        microphysics_model,
+        velocity_mode(atmos, name),
+        name,
+        params,
+        cmc,
+        cmp,
+        ρ,
+        q,
+        T,
+        r_cold,
+        T_c,
+        ΔT_sed,
     )
     (; β_p, a_floor, shaft_placement) = precip_shaft_options(atmos, params)
     shaft_terminal_velocity_function(name, ρ, q, a_p) =
@@ -137,10 +154,11 @@ function set_precipitation_velocities!(
         ᶜρχ = MatrixFields.get_field(Y.c, get_ρχ_name(χ_name))
         ᶜw = MatrixFields.get_field(p.precomputed, w_name)
         if use_incloud && is_cloud_condensate(χ_name)
-            @. ᶜw = terminal_velocity_function(
+            @. ᶜw = env_tv_function(
                 χ_name,
                 ᶜρ,
                 incloud_specific_humidity(ᶜρχ / ᶜρ, ᶜcloud_fraction, cf_floor),
+                ᶜT,
             )
         elseif shaft_placement && on_precip_shaft(χ_name)
             (; ᶜprecip_frac) = p.precomputed
@@ -148,7 +166,7 @@ function set_precipitation_velocities!(
                 χ_name, ᶜρ, ᶜρχ / ᶜρ, ᶜprecip_frac,
             )
         else
-            @. ᶜw = terminal_velocity_function(χ_name, ᶜρ, max(zero(ᶜρ), ᶜρχ / ᶜρ))
+            @. ᶜw = env_tv_function(χ_name, ᶜρ, max(zero(ᶜρ), ᶜρχ / ᶜρ), ᶜT)
         end
     end
 
@@ -177,6 +195,9 @@ function set_precipitation_velocities!(
     eps_FT = eps(eltype(thp))
     draft_indices = StaticOneTo(n_mass_flux_subdomains(turbconv_model))
 
+    r_cold = cmc.cloud_ice_sed_number_cold_ratio
+    T_c = cmc.cloud_ice_sed_number_temp_mid
+    ΔT_sed = cmc.cloud_ice_sed_number_temp_width
     terminal_velocity_function(name, ρ, q) = terminal_velocity(
         microphysics_model,
         velocity_mode(water, name),
@@ -186,6 +207,22 @@ function set_precipitation_velocities!(
         cmp,
         ρ,
         q,
+    )
+    # Environment-only wrapper (convective updraft `ᶜwʲ` stays on the unmodified
+    # `terminal_velocity_function` for consistency with updraft `N_i`).
+    env_tv_function(name, ρ, q, T) = env_terminal_velocity(
+        microphysics_model,
+        velocity_mode(water, name),
+        name,
+        params,
+        cmc,
+        cmp,
+        ρ,
+        q,
+        T,
+        r_cold,
+        T_c,
+        ΔT_sed,
     )
     (; β_p, a_floor, shaft_placement) =
         precip_shaft_options(p.atmos, params)
@@ -198,8 +235,8 @@ function set_precipitation_velocities!(
     ᶜa_p = shaft_placement ? p.precomputed.ᶜprecip_frac : ᶜp
     # The sedimentation fluxes `ρχ w` of the environment. Their velocities are
     # evaluated only where the environment holds the species.
-    env_flux(name, ρχ, ρ, q) =
-        ρχ <= 0 ? zero(ρχ) : ρχ * terminal_velocity_function(name, ρ, q)
+    env_flux(name, ρχ, ρ, q, T) =
+        ρχ <= 0 ? zero(ρχ) : ρχ * env_tv_function(name, ρ, q, T)
     env_shaft_flux(name, ρχ, ρ, q, a_p) =
         ρχ <= 0 ? zero(ρχ) : ρχ * shaft_terminal_velocity_function(name, ρ, q, a_p)
 
@@ -247,11 +284,12 @@ function set_precipitation_velocities!(
                     ᶜρa⁰χ⁰,
                     ᶜρ⁰,
                     incloud_specific_humidity(ᶜχ⁰, ᶜcloud_fraction⁰, cf_floor),
+                    ᶜT⁰,
                 )
             elseif shaft_placement && on_precip_shaft(χ_name)
                 @. ᶜw = env_shaft_flux(χ_name, ᶜρa⁰χ⁰, ᶜρ⁰, ᶜχ⁰, ᶜa_p)
             else
-                @. ᶜw = env_flux(χ_name, ᶜρa⁰χ⁰, ᶜρ⁰, max(zero(Yc.ρ), ᶜχ⁰))
+                @. ᶜw = env_flux(χ_name, ᶜρa⁰χ⁰, ᶜρ⁰, max(zero(Yc.ρ), ᶜχ⁰), ᶜT⁰)
             end
 
             for j in draft_indices
