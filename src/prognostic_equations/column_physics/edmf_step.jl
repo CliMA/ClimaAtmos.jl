@@ -955,8 +955,10 @@ end
     Y,
     p,
     geom_scalar,
+    geom_shed,
     pre_scalar,
     edmf_cloud,
+    edmf_shed,
     scratch_core,
     inter,
     blend_args,
@@ -1094,6 +1096,43 @@ end
         inter_post,
         lvl1_cloud,
     )
+    c_detr_cond = FT(CAP.edmf_condensate_detr_coeff(turbconv_params))
+    c_detr_prec = FT(CAP.edmf_precip_detr_coeff(turbconv_params))
+    if c_detr_cond > zero(FT) || c_detr_prec > zero(FT)
+        detr_model = p.atmos.edmfx_model.detr_model
+        inv_tau_max = FT(CAP.entr_detr_buoy_inv_tau_max(turbconv_params))
+        state_shed = (;
+            ᶜρ = Y.c.ρ,
+            ᶜρa1 = sgs1.ρa,
+            ᶜmse1 = sgs1.mse,
+            ᶜqt1 = sgs1.q_tot,
+            ᶜρql = Y.c.ρq_lcl,
+            ᶜql1 = sgs1.q_lcl,
+            ᶜρqi = Y.c.ρq_icl,
+            ᶜqi1 = sgs1.q_icl,
+            ᶜρqr = Y.c.ρq_rai,
+            ᶜqr1 = sgs1.q_rai,
+            ᶜρqs = Y.c.ρq_sno,
+            ᶜqs1 = sgs1.q_sno,
+            ᶠu₃1 = Y.f.sgsʲs.:(1).u₃,
+        )
+        k_shed = _EDMFHydrometeorSheddingKernel{
+            typeof(thermo_params),
+            typeof(turbconv_params),
+            typeof(detr_model),
+            FT,
+        }(
+            thermo_params,
+            turbconv_params,
+            detr_model,
+            c_detr_cond,
+            c_detr_prec,
+            inv_tau_max,
+            T_min_sgs,
+            opts.Δt_FT,
+        )
+        _launch_column_kernel!(k_shed, mask, state_shed, geom_shed, edmf_shed)
+    end
     return nothing
 end
 
@@ -1211,6 +1250,8 @@ one (sub)step over all columns. Static kernel type parameters follow from
 
     if has_q === Val(true) && has_nonequil === Val(true)
         edmf_cloud = (; edmf.ᶜT0)
+        edmf_shed = (; edmf.ᶜρ1, edmf.ᶜρ_diff1)
+        geom_shed = (; ᶜJ, geom.ᶜΦ, geom.ᶠlg, geom.ᶠuₕ³, geom.ᶠgradᵥ_ᶜΦ)
         has_blend_fields =
             hasproperty(p.precomputed, :ᶜl_mix) &&
             hasproperty(p.precomputed, :ᶜsgs_moments)
@@ -1231,8 +1272,10 @@ one (sub)step over all columns. Static kernel type parameters follow from
             Y,
             p,
             geom_scalar,
+            geom_shed,
             pre_scalar,
             edmf_cloud,
+            edmf_shed,
             scratch_core,
             inter,
             blend_args,

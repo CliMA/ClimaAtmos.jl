@@ -456,6 +456,18 @@ function entrainment_nonvel_rate(
 end
 
 """
+    _hydrometeor_enthalpy_diff(thermo_params, T, ::Val{is_ice})
+
+Specific enthalpy difference `h_l(T) - h_d(T)` (`is_ice = false`) or
+`h_i(T) - h_d(T)` (`is_ice = true`) [J/kg] carried by lateral hydrometeor
+shedding at constant temperature and fixed updraft mass.
+"""
+@inline _hydrometeor_enthalpy_diff(thermo_params, T, ::Val{false}) =
+    TD.enthalpy_liquid(thermo_params, T) - TD.enthalpy_dry(thermo_params, T)
+@inline _hydrometeor_enthalpy_diff(thermo_params, T, ::Val{true}) =
+    TD.enthalpy_ice(thermo_params, T) - TD.enthalpy_dry(thermo_params, T)
+
+"""
     compute_detrainment(turbconv_params, aʲ, ρaʲ, buoy_inv_time_scale,
                         massflux_vert_div, detr_model)
 

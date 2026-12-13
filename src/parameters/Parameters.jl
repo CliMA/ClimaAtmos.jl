@@ -244,6 +244,14 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
   - `pressure_drag_plume_radius_slope`, `pressure_drag_plume_radius_max`: Slope
     `c_R` [-] and cap `R_max` [m] of the minimum updraft radius
     `min(c_R (z − z_sfc), R_max)` in `plume_radius`; `0` (default) is off.
+  - `edmf_condensate_detr_coeff`:
+    Non-negative lateral shedding factor `c_detr,cond ≥ 0` on excess updraft
+    cloud liquid and cloud ice (`q_lcl`, `q_icl`) at fixed updraft mass; `0`
+    (default) disables condensate shedding [-].
+  - `edmf_precip_detr_coeff`:
+    Non-negative lateral shedding factor `c_detr,prec ≥ 0` on excess updraft
+    rain and snow (`q_rai`, `q_sno`) at fixed updraft mass; `0`
+    (default) disables precipitation shedding [-].
 """
 @params struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     max_surface_area::FT
@@ -295,6 +303,8 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     turb_entr_tke_coeff::FT
     pressure_drag_plume_radius_slope::FT
     pressure_drag_plume_radius_max::FT
+    edmf_condensate_detr_coeff::FT
+    edmf_precip_detr_coeff::FT
 end
 
 """
