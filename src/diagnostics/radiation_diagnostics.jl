@@ -511,6 +511,66 @@ add_diagnostic_variable!(short_name = "reffcli", units = "m",
 )
 
 ###
+# Shortwave cloud optical depth inhomogeneity factor (3d)
+###
+compute_swcldchi(state, cache, time) =
+    compute_swcldchi(state, cache, time, cache.atmos.radiation_mode)
+compute_swcldchi(_, _, _, radiation_mode) =
+    error_diagnostic_variable("swcldchi", radiation_mode)
+
+function compute_swcldchi(
+    state,
+    cache,
+    _,
+    ::Union{
+        RRTMGPI.AllSkyRadiationWithClearSkyDiagnostics,
+        RRTMGPI.AllSkyRadiation,
+    },
+)
+    if hasproperty(cache.radiation, :ᶜsw_cloud_optical_depth_factor)
+        return cache.radiation.ᶜsw_cloud_optical_depth_factor
+    end
+    return @. lazy(one(state.c.ρ))
+end
+
+add_diagnostic_variable!(short_name = "swcldchi", units = "",
+    long_name = "Shortwave Cloud Optical Depth Inhomogeneity Factor",
+    comments = "Multiplicative subgrid inhomogeneity factor χ ∈ (0, 1] applied \
+                to in-cloud liquid and ice water paths in shortwave radiation \
+                (1 when subgrid cloud inhomogeneity scaling is disabled).",
+    compute = compute_swcldchi,
+)
+
+###
+# Cloud liquid droplet number concentration seen by radiation (3d)
+###
+compute_nd_liq(state, cache, time) =
+    compute_nd_liq(state, cache, time, cache.atmos.radiation_mode)
+compute_nd_liq(_, _, _, radiation_mode) =
+    error_diagnostic_variable("nd_liq", radiation_mode)
+
+compute_nd_liq(
+    _,
+    cache,
+    _,
+    ::Union{
+        RRTMGPI.AllSkyRadiationWithClearSkyDiagnostics,
+        RRTMGPI.AllSkyRadiation,
+    },
+) = cache.precomputed.ᶜN_d
+
+add_diagnostic_variable!(short_name = "nd_liq", units = "m^-3",
+    long_name = "Cloud Liquid Droplet Number Concentration",
+    standard_name = "number_concentration_of_cloud_liquid_water_particles_in_air",
+    comments = "In-model cloud liquid droplet number concentration N_d [m^-3] \
+                passed to RRTMGP Liu–Hallett effective radius in \
+                update_cloud_properties! (aerosol-coupled N_d when \
+                aerosol_radiation_nd is enabled, otherwise constant \
+                N_cloud_liquid_droplets).",
+    compute = compute_nd_liq,
+)
+
+###
 # Aerosol optical depth diagnostics (2d)
 ###
 
