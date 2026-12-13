@@ -43,7 +43,7 @@ struct Coupled1MColumnSweep{
     HasUpdraft,
     HasSGS,
     HasPrecipFrac,
-    HasEnvAcnvVel,
+    EnvAcnvVelMode,
     MP,
     TPS,
     VC,
@@ -66,19 +66,19 @@ end
 
 # Sweep with the given static flags; the remaining type parameters are those
 # of the arguments.
-function Coupled1MColumnSweep{HasUpdraft, HasSGS, HasPrecipFrac, HasEnvAcnvVel}(
+function Coupled1MColumnSweep{HasUpdraft, HasSGS, HasPrecipFrac, EnvAcnvVelMode}(
     mp::MP, tps::TPS, vc::VC, sgs_quad::SGQ, sgs_opts::SGO, updraft::UP,
     dt::FT, f_decay::FT, q_precip_min::FT, cf_floor::FT,
-) where {HasUpdraft, HasSGS, HasPrecipFrac, HasEnvAcnvVel, MP, TPS, VC, SGQ, SGO, UP, FT}
+) where {HasUpdraft, HasSGS, HasPrecipFrac, EnvAcnvVelMode, MP, TPS, VC, SGQ, SGO, UP, FT}
     return Coupled1MColumnSweep{
-        HasUpdraft, HasSGS, HasPrecipFrac, HasEnvAcnvVel, MP, TPS, VC, SGQ, SGO, UP, FT,
+        HasUpdraft, HasSGS, HasPrecipFrac, EnvAcnvVelMode, MP, TPS, VC, SGQ, SGO, UP, FT,
     }(
         mp, tps, vc, sgs_quad, sgs_opts, updraft, dt, f_decay, q_precip_min, cf_floor,
     )
 end
 
 const Coupled1MGridMeanSweep{HasSGS, HasPrecipFrac} =
-    Coupled1MColumnSweep{false, HasSGS, HasPrecipFrac, false}
+    Coupled1MColumnSweep{false, HasSGS, HasPrecipFrac, :none}
 
 """
     _subgrid_placements_1m(sw, pre_col, k, is_top, a_p_above)
@@ -445,7 +445,7 @@ end
 
 # Environment vertical velocity passed to microphysics autoconversion.
 Base.@propagate_inbounds @inline function _edmfx_env_acnv_velocity(
-    sw::Coupled1MColumnSweep{true, HasSGS, HasPrecipFrac, HasEnvAcnvVel},
+    sw::Coupled1MColumnSweep{true, HasSGS, HasPrecipFrac, EnvAcnvVelMode},
     pre_col,
     edmf_fvs,
     uₕ_k,
@@ -455,9 +455,11 @@ Base.@propagate_inbounds @inline function _edmfx_env_acnv_velocity(
     sub_m,
     q0_env::SA.SVector{4, FT},
     uvw0,
-) where {HasSGS, HasPrecipFrac, HasEnvAcnvVel, FT}
+) where {HasSGS, HasPrecipFrac, EnvAcnvVelMode, FT}
     z = zero(FT)
-    if HasEnvAcnvVel && ((q0_env[1] > z) | (q0_env[2] > z))
+    if EnvAcnvVelMode === :depth
+        return edmf_fvs.w0_mp_fv[k]
+    elseif EnvAcnvVelMode === :updraft && ((q0_env[1] > z) | (q0_env[2] > z))
         up = sw.updraft
         sgs_m0 = pre_col.ᶜsgs_moments[k]
         f_neq0 = env_detrained_condensate_fraction(
@@ -599,14 +601,14 @@ end
 ) = _coupled_1m_sweep!(sw, Yc_col, geom_col, pre_col, edmf_col, sfc_col)
 
 @inline function _coupled_1m_sweep!(
-    sw::Coupled1MColumnSweep{HasUpdraft, HasSGS, HasPrecipFrac, HasEnvAcnvVel},
+    sw::Coupled1MColumnSweep{HasUpdraft, HasSGS, HasPrecipFrac, EnvAcnvVelMode},
     Yc_col,
     geom_col,
     pre_col,
     edmf_col,
     sfc_col,
     k_start::Int = column_length(Yc_col.ρ),
-) where {HasUpdraft, HasSGS, HasPrecipFrac, HasEnvAcnvVel}
+) where {HasUpdraft, HasSGS, HasPrecipFrac, EnvAcnvVelMode}
     FT = typeof(sw.dt)
     tps = sw.tps
     constraint = BMT.FixedDensityEnergy()
@@ -645,6 +647,8 @@ end
         nothing
     end
     edmf_fvs = if HasUpdraft
+        w0_mp_tuple =
+            EnvAcnvVelMode === :depth ? (; w0_mp_fv = edmf_col.ᶜw⁰_mp) : (;)
         (;
             ρ1_fv = edmf_col.ᶜρ¹,
             T1_fv = edmf_col.ᶜT¹,
@@ -653,6 +657,7 @@ end
             T0_env_fv = edmf_col.ᶜT⁰,
             p_fv = edmf_col.ᶜp,
             u0_fv = edmf_col.ᶜu⁰,
+            w0_mp_tuple...,
         )
     else
         nothing

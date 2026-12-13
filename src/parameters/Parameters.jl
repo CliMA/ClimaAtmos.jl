@@ -458,6 +458,45 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     condensate that has outlived its drafts; `0` by default [m/s]. This
     velocity and `c_w` act relative to the `Kessler1M` velocity scale
     `rain_autoconversion_velocity_scale`.
+  - `sgs_env_autoconversion_depth_velocity`: Asymptotic velocity scale `w_H`
+    [m/s] of the stratiform-only contiguous liquid-cloud deck depth/LWP
+    autoconversion velocity (`env_depth_autoconversion_velocity`); `0` by
+    default (disabled, leaving environment `Kessler1M` unchanged). Never
+    applied to EDMF updrafts.
+  - `sgs_env_autoconversion_depth_min`, `sgs_env_autoconversion_depth_scale`:
+    Minimum contiguous liquid-deck geometric thickness `H_0` [m] (default
+    `600`) and rational ramp scale `ΔH` [m] (default `500`) in
+    `g_H = u_H / (1 + u_H)` with `u_H = max(0, H_deck - H_0) / ΔH`.
+  - `sgs_env_autoconversion_lwp_min`, `sgs_env_autoconversion_lwp_scale`:
+    Optional contiguous liquid-deck environment LWP threshold `LWP_0` [kg/m²]
+    (default `0`, disabling the LWP gate so `g_LWP = 1`) and rational ramp
+    scale `ΔLWP` [kg/m²] (default `0.08`).
+  - `sgs_env_autoconversion_stab_min`, `sgs_env_autoconversion_stab_scale`:
+    Optional lower-tropospheric dry-stability threshold `Δθ_0` [K]
+    (default `0`, disabling the `C¹` cubic smoothstep gate so `g_stab = 1`) and
+    ramp width `Δθ_s` [K] (default `4.0`) applied to terrain-following
+    piecewise-linearly interpolated `Δθ_3km = θ(z_sfc + 3050 m) - θ(z_sfc + 50 m)`
+    in `set_env_autoconversion_velocity!`.
+  - `sgs_env_autoconversion_temp_min`:
+    Warm-phase temperature ramp onset `T_min` [K] (default `273.15`, fixed ramp
+    width `ΔT_warm = 2.0 K`) in `env_warm_liquid_weight`; `0` disables the
+    temperature gate (`w_T = 1`, unconstrained-`T` smooth deck autoconversion).
+  - `sgs_env_autoconversion_eq_power`:
+    Non-negative exponent `p_neq ≥ 0` [-] (default `0`, disabling the gate so
+    `g_eq = 1`) for the local stratiform equilibrium condensate gate
+    `g_eq = max(0, 1 - f_neq)^p_neq` in `set_env_autoconversion_velocity!`,
+    suppressing deck autoconversion in subsaturated convective detrainment
+    layers (`f_neq → 1`) while preserving equilibrium stratiform decks
+    (`f_neq ≈ 0`).
+  - `sgs_env_autoconversion_mup_veto`:
+    Non-negative mid-tropospheric (`3–6 km` AGL) scale-aware upward mass-flux
+    veto scale `M_0 ≥ 0` [kg m⁻² s⁻¹] (default `0`, disabling the gate so
+    `g_mup = 1`) for the grid-invariant column gate
+    `g_mup = 1 / (1 + min(M_tot,mid / M_0, 1e4)²)` with
+    `M_tot = max(0, ρa¹) max(0, w¹) + max(0, ρ - max(0, ρa¹)) max(0, w⁰)`
+    in `set_env_autoconversion_velocity!`, suppressing deck autoconversion
+    inside both subgrid and grid-scale deep convective cores while preserving
+    shallow marine BL and extratropical stratiform decks.
   - `cloud_condensate_relative_variance_floor`: Relative variance of an
     unresolved, unit-mean in-cloud condensate inhomogeneity that multiplies the
     truncated-Gaussian in-cloud distribution in the radiative
@@ -500,6 +539,16 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     sgs_cloud_species_constant_timescales::FT
     sgs_env_autoconversion_updraft_velocity_weight::FT
     sgs_env_autoconversion_detrained_velocity::FT
+    sgs_env_autoconversion_depth_velocity::FT
+    sgs_env_autoconversion_depth_min::FT
+    sgs_env_autoconversion_depth_scale::FT
+    sgs_env_autoconversion_lwp_min::FT
+    sgs_env_autoconversion_lwp_scale::FT
+    sgs_env_autoconversion_stab_min::FT
+    sgs_env_autoconversion_stab_scale::FT
+    sgs_env_autoconversion_temp_min::FT
+    sgs_env_autoconversion_eq_power::FT
+    sgs_env_autoconversion_mup_veto::FT
     cloud_condensate_relative_variance_floor::FT
     cloud_inhomogeneity_model::CloudInhomogeneityModel
 end

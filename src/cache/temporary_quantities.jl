@@ -107,9 +107,14 @@ function temporary_quantities(Y, atmos)
         ᶜtemp_scalar_6 = Fields.Field(FT, center_space),
         # `ᶜq_precip` of the environment in the cloud fraction
         ᶜtemp_scalar_7 = Fields.Field(FT, center_space),
+        # Contiguous liquid-deck LWP scratch for `set_env_autoconversion_velocity!`
+        ᶜtemp_scalar_8 = Fields.Field(FT, center_space),
         cosp_temporary_quantities(Y, atmos.cosp)...,
         ᶠtemp_field_level = Fields.level(Fields.Field(FT, face_space), half),
         temp_field_level = Fields.level(Fields.Field(FT, center_space), 1),
+        # Scratch 2D level for `set_env_autoconversion_velocity!` stability gate
+        # (disjoint from `temp_field_level`, used by EDMFX/radiation/GWD).
+        temp_field_level_4 = Fields.level(Fields.Field(FT, center_space), 1),
         temp_data = Fields.field_values(Fields.Field(FT, center_space)),
         # DSS buffer for the three horizontal-gradient invariants of the
         # geometric SGS variance (`set_covariance_cache_and_cloud_fraction!`),

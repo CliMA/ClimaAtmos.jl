@@ -816,7 +816,7 @@ Lazy field of `env_autoconversion_velocity` for the environment cloud liquid
 draft states of `Y` and `p.precomputed`. The draft velocities are evaluated from
 `Y` (`ᶜdraft_velocities`), so point loops cannot read the result.
 """
-function ᶜenv_autoconversion_velocity(Y, p, ᶜq_lcl⁰, ᶜq_icl⁰)
+@inline function ᶜenv_autoconversion_velocity(Y, p, ᶜq_lcl⁰, ᶜq_icl⁰)
     (; ᶜρʲs, ᶜsgs_moments) = p.precomputed
     ᶜu⁰ = ᶜenv_velocity(Y, p)
     # (a lazy field of tuples over the drafts, as `draft_mean_updraft_velocity` reads)
@@ -838,4 +838,743 @@ function ᶜenv_autoconversion_velocity(Y, p, ᶜq_lcl⁰, ᶜq_icl⁰)
             w_d,
         ),
     )
+end
+
+# Fixed physical constants for the smooth warm-phase gap-tolerant liquid-deck
+# autoconversion closure (`set_env_autoconversion_velocity!`):
+#   q_min / q_full   : cloud-liquid occupancy ramp bounds [kg/kg]
+#   T_warm_min / dT  : warm-phase temperature ramp bounds [K] (0 for T <= 273.15 K)
+#   L_gap            : exponential interior-gap bridging length [m]
+#   z_lo / z_hi AGL  : terrain-following heights [m] defining Δθ_3km
+#   MUP z_lo / z_hi  : mid-tropospheric AGL bounds [m] defining M_up,mid (3-6 km)
+const ENV_ACNV_DECK_QL_MIN = 1.0e-5
+const ENV_ACNV_DECK_QL_FULL = 3.0e-5
+const ENV_ACNV_DECK_T_WARM_MIN = 273.15
+const ENV_ACNV_DECK_DT_WARM = 2.0
+const ENV_ACNV_DECK_L_GAP = 150.0
+const ENV_ACNV_STAB_Z_LO_AGL = 50.0
+const ENV_ACNV_STAB_Z_HI_AGL = 3050.0
+const ENV_ACNV_MUP_Z_LO_AGL = 3000.0
+const ENV_ACNV_MUP_Z_HI_AGL = 6000.0
+const ENV_ACNV_MUP_RATIO_CAP = 1.0e4
+
+"""
+    uses_env_autoconversion_depth(cmp, params)
+
+Whether the environment rain autoconversion of the 1M parameters `cmp` includes
+the stratiform-only warm-phase liquid-deck depth/LWP velocity
+(`env_depth_autoconversion_velocity`): requires `Kessler1M` and
+`sgs_env_autoconversion_depth_velocity > 0`.
+"""
+uses_env_autoconversion_depth(cmp, params) =
+    cmp.processes.rain_autoconversion isa CMP.Kessler1M &&
+    CAP.sgs_env_autoconversion_depth_velocity(params) > 0
+
+"""
+    env_warm_liquid_weight(q_l, T, T_min = FT(ENV_ACNV_DECK_T_WARM_MIN))
+
+Return the smooth liquid-deck occupancy weight `w ∈ [0, 1]` from environment
+cloud-liquid specific humidity `q_l` [kg/kg], temperature `T` [K], and warm-phase
+onset `T_min` [K] (`sgs_env_autoconversion_temp_min`, default `273.15 K`):
+
+    w_q = clamp((q_l - q_min) / (q_full - q_min), 0, 1),
+    w_T = T_min > 0 ? clamp((T - T_min) / ΔT_warm, 0, 1) : 1,
+    w   = w_q * w_T.
+
+Strictly `0` wherever `q_l <= 1e-5 kg/kg` or (when `T_min > 0`) `T <= T_min`.
+`T_min == 0` disables the temperature gate (`w_T = 1`) for unconstrained-`T`
+smooth gap-tolerant autoconversion and is continuous as `T_min → 0⁺` for all
+`T >= ΔT_warm = 2.0 K`.
+"""
+@inline function env_warm_liquid_weight(
+    q_l::FT,
+    T::FT,
+    T_min::FT = FT(ENV_ACNV_DECK_T_WARM_MIN),
+) where {FT}
+    zero_FT = zero(FT)
+    one_FT = one(FT)
+    q_min = FT(ENV_ACNV_DECK_QL_MIN)
+    dq = FT(ENV_ACNV_DECK_QL_FULL - ENV_ACNV_DECK_QL_MIN)
+    dT = FT(ENV_ACNV_DECK_DT_WARM)
+    wq = clamp((q_l - q_min) / dq, zero_FT, one_FT)
+    wT = ifelse(T_min > zero_FT, clamp((T - T_min) / dT, zero_FT, one_FT), one_FT)
+    return wq * wT
+end
+
+"""
+    env_depth_stability_gate(Δθ, Δθ_0, Δθ_s)
+
+Return the `C¹` cubic smoothstep lower-tropospheric stability gate `g_stab ∈ [0, 1]`
+for dry potential temperature difference `Δθ = θ(z_sfc + 3050 m) - θ(z_sfc + 50 m)` [K]:
+
+    ξ      = clamp((Δθ - Δθ_0) / Δθ_s, 0, 1),
+    g_stab = Δθ_0 > 0 ? ξ² (3 - 2ξ) : 1.
+
+`Δθ_0 == 0` disables the gate (`g_stab == 1`).
+"""
+@inline function env_depth_stability_gate(
+    Δθ::FT,
+    Δθ_0::FT,
+    Δθ_s::FT,
+) where {FT}
+    zero_FT = zero(FT)
+    one_FT = one(FT)
+    ξ = clamp((Δθ - Δθ_0) / Δθ_s, zero_FT, one_FT)
+    smooth = ξ * ξ * (FT(3) - FT(2) * ξ)
+    return ifelse(Δθ_0 > zero_FT, smooth, one_FT)
+end
+
+"""
+    env_depth_autoconversion_velocity(H_deck, LWP_deck, w_H, H_0, ΔH, LWP_0, ΔLWP)
+
+Return the stratiform-only effective `Kessler1M` velocity [m/s] induced by a
+warm environment liquid-cloud deck of effective geometric thickness `H_deck` [m]
+and effective environment liquid water path `LWP_deck` [kg/m²]:
+
+    u_H     = max(0, (H_deck - H_0) / ΔH),        g_H   = u_H / (1 + u_H),
+    u_L     = max(0, (LWP_deck - LWP_0) / ΔLWP),  g_LWP = LWP_0 > 0 ? u_L / (1 + u_L) : 1,
+    w_depth = w_H * g_H * g_LWP.
+
+Bounded in `[0, w_H)`, identically `0` for thin layers (`H_deck <= H_0`) or,
+when `LWP_0 > 0`, low-LWP layers (`LWP_deck <= LWP_0`), and enters `Kessler1M`
+through `w_+² / (w_+² + w_0²)` so both `q_threshold` and `τ` are `C¹`-smooth
+across `H_deck = H_0` and `LWP_deck = LWP_0`.
+"""
+@inline function env_depth_autoconversion_velocity(
+    H_deck::FT,
+    LWP_deck::FT,
+    w_H::FT,
+    H_0::FT,
+    ΔH::FT,
+    LWP_0::FT,
+    ΔLWP::FT,
+) where {FT}
+    zero_FT = zero(FT)
+    one_FT = one(FT)
+    u_H = max(zero_FT, (H_deck - H_0) / ΔH)
+    g_H = u_H / (one_FT + u_H)
+    u_L = max(zero_FT, (LWP_deck - LWP_0) / ΔLWP)
+    g_LWP = ifelse(LWP_0 > zero_FT, u_L / (one_FT + u_L), one_FT)
+    return w_H * g_H * g_LWP
+end
+
+"""
+    smooth_warm_liquid_deck_sum!(
+        ᶜout, ᶜq_lcl⁰, ᶜT⁰, ᶜΔz, ᶜinc;
+        L_gap = ENV_ACNV_DECK_L_GAP, T_min = ENV_ACNV_DECK_T_WARM_MIN,
+    )
+
+Compute in-place in `ᶜout` the symmetric exponential gap-tolerant column
+integral of non-negative per-cell increments `ᶜinc` weighted by the smooth
+liquid-deck occupancy `w_k = env_warm_liquid_weight(q_{l,k}⁰, T_k⁰, T_min)`:
+
+    α_k     = exp((w_k - 1) * Δz_k / L_gap),
+    A_k^↑   = α_k * A_{k-1}^↑ + w_k * ι_k        (A_0^↑ = 0),
+    A_k^↓   = α_k * A_{k+1}^↓ + w_k * ι_k        (A_{N+1}^↓ = 0),
+    I_eff,k = A_k^↑ + A_k^↓ - w_k * ι_k = A_k^↑ + α_k * A_{k+1}^↓.
+
+The algebraic form `A_k^↑ + α_k * A_{k+1}^↓` eliminates subtractive cancellation
+and updates `ᶜout` in-place via two sequential `Operators.column_accumulate!`
+passes (carrying `(A_k^↓, I_eff,k)` on the reverse pass with `transform = last`),
+accepting both materialized `Field`s and `lazy` broadcasts with zero allocation.
+For piecewise-constant `w_k ∈ {0, 1}`, attenuation across a clear gap of total
+thickness `δ` is `exp(-δ / L_gap)` independently of vertical grid spacing `Δz`.
+"""
+function smooth_warm_liquid_deck_sum!(
+    ᶜout,
+    ᶜq_lcl⁰,
+    ᶜT⁰,
+    ᶜΔz,
+    ᶜinc;
+    L_gap::Real = ENV_ACNV_DECK_L_GAP,
+    T_min::Real = ENV_ACNV_DECK_T_WARM_MIN,
+)
+    FT = eltype(ᶜout)
+    zero_FT = zero(FT)
+    one_FT = one(FT)
+    inv_L = one_FT / FT(L_gap)
+    T_min_ft = FT(T_min)
+    up_in = @. lazy(tuple(ᶜq_lcl⁰, ᶜT⁰, ᶜΔz, ᶜinc))
+    Operators.column_accumulate!(
+        ᶜout,
+        up_in;
+        init = zero_FT,
+    ) do acc, (q_l, T, dz, inc)
+        @inline
+        w = env_warm_liquid_weight(q_l, T, T_min_ft)
+        α = exp((w - one_FT) * dz * inv_L)
+        α * acc + w * inc
+    end
+    dn_in = @. lazy(tuple(ᶜout, ᶜq_lcl⁰, ᶜT⁰, ᶜΔz, ᶜinc))
+    Operators.column_accumulate!(
+        ᶜout,
+        dn_in;
+        init = (zero_FT, zero_FT),
+        transform = last,
+        reverse = true,
+    ) do (acc_dn, _), (a_up, q_l, T, dz, inc)
+        @inline
+        w = env_warm_liquid_weight(q_l, T, T_min_ft)
+        α = exp((w - one_FT) * dz * inv_L)
+        dn_prev = α * acc_dn
+        (dn_prev + w * inc, a_up + dn_prev)
+    end
+    return ᶜout
+end
+
+@inline function _update_column_lin_interp(
+    has_prev::Bool,
+    z_prev::FT,
+    θ_prev::FT,
+    done::Bool,
+    θ_val::FT,
+    z_cur::FT,
+    θ_cur::FT,
+    z_tgt::FT,
+) where {FT}
+    if !has_prev
+        return (z_tgt <= z_cur, θ_cur)
+    elseif done
+        return (true, θ_val)
+    elseif z_cur >= z_tgt
+        frac = (z_tgt - z_prev) / (z_cur - z_prev)
+        return (true, θ_prev + frac * (θ_cur - θ_prev))
+    else
+        return (false, θ_cur)
+    end
+end
+
+"""
+    set_env_lower_trop_stability!(dθ_2d, ᶜT⁰, ᶜp, ᶜz, z_sfc, thp)
+
+Compute the terrain-following lower-tropospheric dry potential temperature
+difference `Δθ_3km = θ(z_sfc + 3050 m) - θ(z_sfc + 50 m)` [K] in `dθ_2d` using
+`TD.potential_temperature_given_pressure(thp, T⁰, p)` (dry default) and
+piecewise-linear vertical interpolation in `z` (clamped to `θ_1` if
+`z_target <= z_1` and to `θ_N` if `z_target >= z_N`).
+"""
+function set_env_lower_trop_stability!(dθ_2d, ᶜT⁰, ᶜp, ᶜz, z_sfc, thp)
+    FT = eltype(dθ_2d)
+    zero_FT = zero(FT)
+    z_lo_agl = FT(ENV_ACNV_STAB_Z_LO_AGL)
+    z_hi_agl = FT(ENV_ACNV_STAB_Z_HI_AGL)
+    z_sfc_c = Fields.Field(Fields.field_values(z_sfc), axes(dθ_2d))
+    input = @. lazy(tuple(ᶜz - z_sfc_c, ᶜT⁰, ᶜp))
+    init_state = (false, zero_FT, zero_FT, false, zero_FT, false, zero_FT)
+    Operators.column_reduce!(
+        dθ_2d,
+        input;
+        init = init_state,
+        transform = s -> s[7] - s[5],
+    ) do (has_prev, z_prev, θ_prev, done_lo, θ_lo, done_hi, θ_hi), (z_agl, T, p_val)
+        @inline
+        θ_cur = TD.potential_temperature_given_pressure(thp, T, p_val)
+        new_done_lo, new_θ_lo = _update_column_lin_interp(
+            has_prev, z_prev, θ_prev, done_lo, θ_lo, z_agl, θ_cur, z_lo_agl,
+        )
+        new_done_hi, new_θ_hi = _update_column_lin_interp(
+            has_prev, z_prev, θ_prev, done_hi, θ_hi, z_agl, θ_cur, z_hi_agl,
+        )
+        (true, z_agl, θ_cur, new_done_lo, new_θ_lo, new_done_hi, new_θ_hi)
+    end
+    return dθ_2d
+end
+
+"""
+    env_depth_eq_gate(f_neq, p_neq)
+
+Stratiform equilibrium condensate weight `g_eq ∈ [0, 1]` applied to the
+environment liquid-deck autoconversion velocity:
+
+    g_eq = p_neq > 0 ? max(0, 1 - f_neq)^p_neq : 1,
+
+with branchless `Float32`-safe zero handling (`0^p_neq = 0` for `p_neq > 0`,
+`1` for `p_neq = 0`). Preserves equilibrium stratiform decks (`f_neq ≈ 0` ->
+`g_eq ≈ 1`) while suppressing subsaturated convective detrainment layers
+(`f_neq → 1` -> `g_eq → 0`).
+"""
+@inline function env_depth_eq_gate(f_neq::FT, p_neq::FT) where {FT}
+    zero_FT = zero(FT)
+    one_FT = one(FT)
+    one_minus_f = max(zero_FT, one_FT - f_neq)
+    return ifelse(
+        p_neq > zero_FT,
+        ifelse(one_minus_f > zero_FT, one_minus_f^p_neq, zero_FT),
+        one_FT,
+    )
+end
+
+"""
+    env_depth_mup_gate(M_up_mid, M_0)
+
+Smooth `C^∞` mid-tropospheric convective-core mass-flux veto `g_mup ∈ (0, 1]`:
+
+    g_mup = M_0 > 0 ? 1 / (1 + min(max(0, M_up_mid) / M_0, 1e4)²) : 1.
+
+Suppresses deck autoconversion inside active deep convective columns
+(`M_up_mid >> M_0`) while leaving shallow marine boundary-layer and
+extratropical stratiform columns (`M_up_mid = 0`) untouched (`g_mup = 1`).
+"""
+@inline function env_depth_mup_gate(M_up_mid::FT, M_0::FT) where {FT}
+    zero_FT = zero(FT)
+    one_FT = one(FT)
+    r_cap = FT(ENV_ACNV_MUP_RATIO_CAP)
+    r = min(max(zero_FT, M_up_mid) / max(M_0, floatmin(FT)), r_cap)
+    return ifelse(M_0 > zero_FT, one_FT / (one_FT + r * r), one_FT)
+end
+
+"""
+    set_env_mid_trop_updraft_mass_flux!(
+        mup_2d, ᶜρa¹, ᶜw¹, ᶜρ, ᶜw⁰, ᶜz, z_sfc, ᶜΔz,
+    )
+    set_env_mid_trop_updraft_mass_flux!(mup_2d, ᶜρa¹, ᶜw¹, ᶜz, z_sfc, ᶜΔz)
+
+Compute the grid-invariant thickness-weighted mid-tropospheric (`3–6 km` AGL)
+scale-aware total upward mass flux `M_tot,mid` [kg m⁻² s⁻¹] in `mup_2d`:
+
+    M_tot,mid = Σ_{3000 ≤ z_agl ≤ 6000} m_pos Δz /
+                max(Σ_{3000 ≤ z_agl ≤ 6000} Δz, eps),
+    m_pos = max(0, ρa¹) max(0, w¹) + max(0, ρ - max(0, ρa¹)) max(0, w⁰).
+
+Using the disjoint subgrid (`ρa¹ w¹`) and environment (`ρa⁰ w⁰`) upward mass
+fluxes avoids double-counting `M_up` when the environment subsides (`w⁰ ≤ 0`)
+while reducing seamlessly to resolved ascent `ρ max(0, w)` as `a¹ → 0` inside
+resolved gridpoint storms. The 6-argument overload sets `(ᶜρ, ᶜw⁰) = (0, 0)`
+for subgrid-only evaluation. Uses a single zero-allocation
+`Operators.column_reduce!` pass and accepts both materialized `Field`s and
+`lazy` broadcasts. Returns `mup_2d`.
+"""
+function set_env_mid_trop_updraft_mass_flux!(
+    mup_2d,
+    ᶜρa¹,
+    ᶜw¹,
+    ᶜρ,
+    ᶜw⁰,
+    ᶜz,
+    z_sfc,
+    ᶜΔz,
+)
+    FT = eltype(mup_2d)
+    zero_FT = zero(FT)
+    eps_FT = eps(FT)
+    z_lo = FT(ENV_ACNV_MUP_Z_LO_AGL)
+    z_hi = FT(ENV_ACNV_MUP_Z_HI_AGL)
+    z_sfc_c = Fields.Field(Fields.field_values(z_sfc), axes(mup_2d))
+    input = @. lazy(tuple(ᶜz - z_sfc_c, ᶜΔz, ᶜρa¹, ᶜw¹, ᶜρ, ᶜw⁰))
+    Operators.column_reduce!(
+        mup_2d,
+        input;
+        init = (zero_FT, zero_FT),
+        transform = ((num, den),) -> num / max(den, eps_FT),
+    ) do (num, den), (z_agl, dz, ρa, w, ρ, w0)
+        @inline
+        in_band = (z_agl >= z_lo) & (z_agl <= z_hi)
+        ρa1_pos = max(zero_FT, ρa)
+        ρa0_pos = max(zero_FT, ρ - ρa1_pos)
+        m_pos = ρa1_pos * max(zero_FT, w) + ρa0_pos * max(zero_FT, w0)
+        (
+            num + ifelse(in_band, m_pos * dz, zero_FT),
+            den + ifelse(in_band, dz, zero_FT),
+        )
+    end
+    return mup_2d
+end
+set_env_mid_trop_updraft_mass_flux!(mup_2d, ᶜρa¹, ᶜw¹, ᶜz, z_sfc, ᶜΔz) =
+    set_env_mid_trop_updraft_mass_flux!(
+        mup_2d,
+        ᶜρa¹,
+        ᶜw¹,
+        zero(eltype(mup_2d)),
+        zero(eltype(mup_2d)),
+        ᶜz,
+        z_sfc,
+        ᶜΔz,
+    )
+
+"""
+    set_env_stability_and_mup_gate!(
+        g_col_2d, ᶜT⁰, ᶜp, ᶜρa¹, ᶜw¹, ᶜρ, ᶜw⁰, ᶜz, z_sfc, ᶜΔz,
+        thp, Δθ_0, Δθ_s, M_0,
+    )
+    set_env_stability_and_mup_gate!(
+        g_col_2d, ᶜT⁰, ᶜp, ᶜρa¹, ᶜw¹, ᶜz, z_sfc, ᶜΔz, thp, Δθ_0, Δθ_s, M_0,
+    )
+
+Fused single-pass `Operators.column_reduce!` computing
+`g_stab(Δθ_3km) * g_mup(M_tot,mid)` directly into `g_col_2d`
+(`p.scratch.temp_field_level_4`) when both `sgs_env_autoconversion_stab_min > 0`
+and `sgs_env_autoconversion_mup_veto > 0`, using the non-double-counted
+scale-aware upward mass flux
+`m_pos = max(0, ρa¹) max(0, w¹) + max(0, ρ - max(0, ρa¹)) max(0, w⁰)` with zero
+extra scratch fields and zero allocation.
+"""
+function set_env_stability_and_mup_gate!(
+    g_col_2d,
+    ᶜT⁰,
+    ᶜp,
+    ᶜρa¹,
+    ᶜw¹,
+    ᶜρ,
+    ᶜw⁰,
+    ᶜz,
+    z_sfc,
+    ᶜΔz,
+    thp,
+    Δθ_0::FT,
+    Δθ_s::FT,
+    M_0::FT,
+) where {FT}
+    zero_FT = zero(FT)
+    eps_FT = eps(FT)
+    z_lo_stab = FT(ENV_ACNV_STAB_Z_LO_AGL)
+    z_hi_stab = FT(ENV_ACNV_STAB_Z_HI_AGL)
+    z_lo_mup = FT(ENV_ACNV_MUP_Z_LO_AGL)
+    z_hi_mup = FT(ENV_ACNV_MUP_Z_HI_AGL)
+    z_sfc_c = Fields.Field(Fields.field_values(z_sfc), axes(g_col_2d))
+    input = @. lazy(tuple(ᶜz - z_sfc_c, ᶜT⁰, ᶜp, ᶜΔz, ᶜρa¹, ᶜw¹, ᶜρ, ᶜw⁰))
+    init_state = (
+        false, zero_FT, zero_FT, false, zero_FT, false, zero_FT,
+        zero_FT, zero_FT,
+    )
+    Operators.column_reduce!(
+        g_col_2d,
+        input;
+        init = init_state,
+        transform = s ->
+            env_depth_stability_gate(s[7] - s[5], Δθ_0, Δθ_s) *
+            env_depth_mup_gate(s[8] / max(s[9], eps_FT), M_0),
+    ) do (has_prev, z_prev, θ_prev, done_lo, θ_lo, done_hi, θ_hi, m_num, m_den),
+    (z_agl, T, p_val, dz, ρa, w, ρ, w0)
+        @inline
+        θ_cur = TD.potential_temperature_given_pressure(thp, T, p_val)
+        new_done_lo, new_θ_lo = _update_column_lin_interp(
+            has_prev, z_prev, θ_prev, done_lo, θ_lo, z_agl, θ_cur, z_lo_stab,
+        )
+        new_done_hi, new_θ_hi = _update_column_lin_interp(
+            has_prev, z_prev, θ_prev, done_hi, θ_hi, z_agl, θ_cur, z_hi_stab,
+        )
+        in_band = (z_agl >= z_lo_mup) & (z_agl <= z_hi_mup)
+        ρa1_pos = max(zero_FT, ρa)
+        ρa0_pos = max(zero_FT, ρ - ρa1_pos)
+        m_pos = ρa1_pos * max(zero_FT, w) + ρa0_pos * max(zero_FT, w0)
+        (
+            true, z_agl, θ_cur, new_done_lo, new_θ_lo, new_done_hi, new_θ_hi,
+            m_num + ifelse(in_band, m_pos * dz, zero_FT),
+            m_den + ifelse(in_band, dz, zero_FT),
+        )
+    end
+    return g_col_2d
+end
+set_env_stability_and_mup_gate!(
+    g_col_2d,
+    ᶜT⁰,
+    ᶜp,
+    ᶜρa¹,
+    ᶜw¹,
+    ᶜz,
+    z_sfc,
+    ᶜΔz,
+    thp,
+    Δθ_0::FT,
+    Δθ_s::FT,
+    M_0::FT,
+) where {FT} = set_env_stability_and_mup_gate!(
+    g_col_2d,
+    ᶜT⁰,
+    ᶜp,
+    ᶜρa¹,
+    ᶜw¹,
+    zero(FT),
+    zero(FT),
+    ᶜz,
+    z_sfc,
+    ᶜΔz,
+    thp,
+    Δθ_0,
+    Δθ_s,
+    M_0,
+)
+
+@inline function _env_depth_vel_point(
+    H_eff,
+    lwp_eff,
+    w_base,
+    q_lcl,
+    T,
+    g_col,
+    g_eq,
+    T_min,
+    w_H,
+    H_0,
+    ΔH,
+    LWP_0,
+    ΔLWP,
+)
+    w_depth =
+        env_warm_liquid_weight(q_lcl, T, T_min) *
+        env_depth_autoconversion_velocity(
+            H_eff, lwp_eff, w_H, H_0, ΔH, LWP_0, ΔLWP,
+        ) *
+        g_col *
+        g_eq
+    return max(w_base, w_depth)
+end
+
+@inline function _env_depth_vel_fused_point(
+    H_eff,
+    lwp_eff,
+    w⁰,
+    sgsʲs,
+    ρʲs,
+    uʲs,
+    lg,
+    q_lcl,
+    q_icl,
+    T,
+    σ_S,
+    λ_eq,
+    g_col,
+    c_w,
+    w_d,
+    a_min,
+    T_min,
+    w_H,
+    H_0,
+    ΔH,
+    LWP_0,
+    ΔLWP,
+    p_neq,
+)
+    f_neq = env_detrained_condensate_fraction(q_lcl, q_icl, σ_S, λ_eq)
+    w_base = env_autoconversion_velocity(
+        w⁰,
+        draft_mean_updraft_velocity(sgsʲs, ρʲs, uʲs, lg, a_min),
+        f_neq,
+        c_w,
+        w_d,
+    )
+    g_eq = env_depth_eq_gate(f_neq, p_neq)
+    return _env_depth_vel_point(
+        H_eff, lwp_eff, w_base, q_lcl, T, g_col, g_eq,
+        T_min, w_H, H_0, ΔH, LWP_0, ΔLWP,
+    )
+end
+
+@inline function _apply_env_depth_velocity!(
+    ᶜw⁰_mp,
+    ᶜlwp,
+    ᶜw_base,
+    ᶜq_lcl⁰,
+    ᶜT⁰,
+    g_col,
+    T_min,
+    w_H,
+    H_0,
+    ΔH,
+    LWP_0,
+    ΔLWP,
+)
+    @. ᶜw⁰_mp = max(
+        ᶜw_base,
+        env_warm_liquid_weight(ᶜq_lcl⁰, ᶜT⁰, T_min) *
+        env_depth_autoconversion_velocity(
+            ᶜw⁰_mp, ᶜlwp, w_H, H_0, ΔH, LWP_0, ΔLWP,
+        ) *
+        g_col,
+    )
+    return ᶜw⁰_mp
+end
+
+@inline function _finalize_env_depth_velocity!(
+    ᶜw⁰_mp,
+    ᶜlwp,
+    g_col,
+    T_min,
+    Y,
+    p,
+    cmp,
+    ᶜq_lcl⁰,
+    ᶜq_icl⁰,
+    ᶜT⁰,
+    w_H,
+    H_0,
+    ΔH,
+    LWP_0,
+    ΔLWP,
+    p_neq,
+)
+    FT = eltype(p.params)
+    zero_FT = zero(FT)
+    if hasproperty(p.precomputed, :ᶜsgs_moments) &&
+       uses_env_autoconversion_velocity(cmp, p.params)
+        # Evaluate `f_neq` once per cell in a single fused broadcast feeding both
+        # `w_base` (`env_autoconversion_velocity`) and `g_eq` (`env_depth_eq_gate`).
+        (; ᶜρʲs, ᶜsgs_moments) = p.precomputed
+        ᶜu⁰ = ᶜenv_velocity(Y, p)
+        ᶜw⁰ = @. lazy(w_component(WVec(ᶜu⁰)))
+        ᶜuʲs = lazy.(tuple.(ᶜdraft_velocities(Y, p)...))
+        c_w = FT(CAP.sgs_env_autoconversion_updraft_velocity_weight(p.params))
+        w_d = FT(CAP.sgs_env_autoconversion_detrained_velocity(p.params))
+        a_min = FT(CAP.min_area(CAP.turbconv_params(p.params)))
+        ᶜsgsʲs = Y.c.sgsʲs
+        ᶜlg = Fields.local_geometry_field(Y.c)
+        ᶜσ_S = ᶜsgs_moments.sigma_S
+        ᶜλ_eq = ᶜsgs_moments.λ_eq
+        @. ᶜw⁰_mp = _env_depth_vel_fused_point(
+            ᶜw⁰_mp, ᶜlwp, ᶜw⁰, ᶜsgsʲs, ᶜρʲs, ᶜuʲs, ᶜlg,
+            ᶜq_lcl⁰, ᶜq_icl⁰, ᶜT⁰, ᶜσ_S, ᶜλ_eq, g_col,
+            c_w, w_d, a_min, T_min, w_H, H_0, ΔH, LWP_0, ΔLWP, p_neq,
+        )
+        return ᶜw⁰_mp
+    elseif hasproperty(p.precomputed, :ᶜsgs_moments) && p_neq > zero_FT
+        (; ᶜu⁰, ᶜsgs_moments) = p.precomputed
+        ᶜw⁰ = @. lazy(w_component(WVec(ᶜu⁰)))
+        ᶜσ_S = ᶜsgs_moments.sigma_S
+        ᶜλ_eq = ᶜsgs_moments.λ_eq
+        @. ᶜw⁰_mp = _env_depth_vel_point(
+            ᶜw⁰_mp,
+            ᶜlwp,
+            ᶜw⁰,
+            ᶜq_lcl⁰,
+            ᶜT⁰,
+            g_col,
+            env_depth_eq_gate(
+                env_detrained_condensate_fraction(
+                    ᶜq_lcl⁰, ᶜq_icl⁰, ᶜσ_S, ᶜλ_eq,
+                ),
+                p_neq,
+            ),
+            T_min, w_H, H_0, ΔH, LWP_0, ΔLWP,
+        )
+        return ᶜw⁰_mp
+    else
+        (; ᶜu⁰) = p.precomputed
+        ᶜw_base = @. lazy(w_component(WVec(ᶜu⁰)))
+        return _apply_env_depth_velocity!(
+            ᶜw⁰_mp, ᶜlwp, ᶜw_base, ᶜq_lcl⁰, ᶜT⁰, g_col, T_min,
+            w_H, H_0, ΔH, LWP_0, ΔLWP,
+        )
+    end
+end
+
+"""
+    set_env_autoconversion_velocity!(
+        ᶜw⁰_mp, ᶜlwp_scratch, Y, p, cmp, ᶜρ⁰, ᶜq_lcl⁰, ᶜq_icl⁰,
+    )
+
+Materialize the environment `Kessler1M` autoconversion velocity in `ᶜw⁰_mp` when
+`uses_env_autoconversion_depth(cmp, p.params)` is active, combining the
+detrained-condensate velocity (`ᶜenv_autoconversion_velocity`, or `w⁰` if both
+`c_w` and `w_d` are zero) with the smooth warm-phase gap-tolerant deck velocity
+`w_k * w_H * g_H(H_eff,k) * g_LWP(LWP_eff,k) * g_eq(f_neq,k) * g_mup(M_tot,mid) * g_stab(Δθ_3km)`
+via `max(w_base, w_depth)`. Accepts both materialized `Field`s and `lazy`
+broadcasts for `ᶜρ⁰`, `ᶜq_lcl⁰`, `ᶜq_icl⁰` with zero allocation. Leaves EDMF
+updraft autoconversion completely untouched. Uses `ᶜlwp_scratch` when
+`sgs_env_autoconversion_lwp_min > 0` and `p.scratch.temp_field_level_4` when
+`sgs_env_autoconversion_stab_min > 0` or `sgs_env_autoconversion_mup_veto > 0`
+(disjoint from `temp_field_level` and `temp_precip_{rain,snow,energy}_level`,
+which hold general surface scratch and substep-mean precipitation fluxes across
+`PrognosticEDMFX` column-physics substeps).
+Returns `ᶜw⁰_mp`.
+"""
+function set_env_autoconversion_velocity!(
+    ᶜw⁰_mp,
+    ᶜlwp_scratch,
+    Y,
+    p,
+    cmp,
+    ᶜρ⁰,
+    ᶜq_lcl⁰,
+    ᶜq_icl⁰,
+)
+    FT = eltype(p.params)
+    zero_FT = zero(FT)
+    one_FT = one(FT)
+    w_H = FT(CAP.sgs_env_autoconversion_depth_velocity(p.params))
+    H_0 = FT(CAP.sgs_env_autoconversion_depth_min(p.params))
+    ΔH = FT(CAP.sgs_env_autoconversion_depth_scale(p.params))
+    LWP_0 = FT(CAP.sgs_env_autoconversion_lwp_min(p.params))
+    ΔLWP = FT(CAP.sgs_env_autoconversion_lwp_scale(p.params))
+    Δθ_0 = FT(CAP.sgs_env_autoconversion_stab_min(p.params))
+    Δθ_s = FT(CAP.sgs_env_autoconversion_stab_scale(p.params))
+    T_min = FT(CAP.sgs_env_autoconversion_temp_min(p.params))
+    p_neq = FT(CAP.sgs_env_autoconversion_eq_power(p.params))
+    M_0 = FT(CAP.sgs_env_autoconversion_mup_veto(p.params))
+    (; ᶜT⁰, ᶜp) = p.precomputed
+    ᶜΔz = Fields.Δz_field(axes(Y.c))
+
+    # Store effective liquid-deck thickness H_eff [m] in ᶜw⁰_mp in-place.
+    smooth_warm_liquid_deck_sum!(ᶜw⁰_mp, ᶜq_lcl⁰, ᶜT⁰, ᶜΔz, ᶜΔz; T_min)
+
+    use_stab = Δθ_0 > zero_FT
+    use_mup =
+        M_0 > zero_FT &&
+        p.atmos.turbconv_model isa PrognosticEDMFX &&
+        n_mass_flux_subdomains(p.atmos.turbconv_model) >= 1
+    use_col_gate = use_stab || use_mup
+    if use_col_gate
+        ᶜz = Fields.coordinate_field(Y.c).z
+        z_sfc = Fields.level(Fields.coordinate_field(Y.f).z, half)
+        g_col_2d = p.scratch.temp_field_level_4
+        if use_stab && use_mup
+            thp = CAP.thermodynamics_params(p.params)
+            ᶜρa¹ = Y.c.sgsʲs.:(1).ρa
+            ᶜu¹ = ᶜdraft_velocities(Y, p)[1]
+            ᶜw¹ = @. lazy(w_component(WVec(ᶜu¹)))
+            ᶜu⁰ = ᶜenv_velocity(Y, p)
+            ᶜw⁰ = @. lazy(w_component(WVec(ᶜu⁰)))
+            set_env_stability_and_mup_gate!(
+                g_col_2d, ᶜT⁰, ᶜp, ᶜρa¹, ᶜw¹, Y.c.ρ, ᶜw⁰, ᶜz, z_sfc, ᶜΔz,
+                thp, Δθ_0, Δθ_s, M_0,
+            )
+        elseif use_stab
+            thp = CAP.thermodynamics_params(p.params)
+            set_env_lower_trop_stability!(g_col_2d, ᶜT⁰, ᶜp, ᶜz, z_sfc, thp)
+            @. g_col_2d = env_depth_stability_gate(g_col_2d, Δθ_0, Δθ_s)
+        else
+            ᶜρa¹ = Y.c.sgsʲs.:(1).ρa
+            ᶜu¹ = ᶜdraft_velocities(Y, p)[1]
+            ᶜw¹ = @. lazy(w_component(WVec(ᶜu¹)))
+            ᶜu⁰ = ᶜenv_velocity(Y, p)
+            ᶜw⁰ = @. lazy(w_component(WVec(ᶜu⁰)))
+            set_env_mid_trop_updraft_mass_flux!(
+                g_col_2d, ᶜρa¹, ᶜw¹, Y.c.ρ, ᶜw⁰, ᶜz, z_sfc, ᶜΔz,
+            )
+            @. g_col_2d = env_depth_mup_gate(g_col_2d, M_0)
+        end
+    end
+
+    if LWP_0 > zero_FT
+        ᶜdlwp = @. lazy(ᶜρ⁰ * max(zero_FT, ᶜq_lcl⁰) * ᶜΔz)
+        smooth_warm_liquid_deck_sum!(
+            ᶜlwp_scratch, ᶜq_lcl⁰, ᶜT⁰, ᶜΔz, ᶜdlwp; T_min,
+        )
+        if use_col_gate
+            return _finalize_env_depth_velocity!(
+                ᶜw⁰_mp, ᶜlwp_scratch, p.scratch.temp_field_level_4, T_min,
+                Y, p, cmp, ᶜq_lcl⁰, ᶜq_icl⁰, ᶜT⁰, w_H, H_0, ΔH, LWP_0, ΔLWP,
+                p_neq,
+            )
+        else
+            return _finalize_env_depth_velocity!(
+                ᶜw⁰_mp, ᶜlwp_scratch, one_FT, T_min,
+                Y, p, cmp, ᶜq_lcl⁰, ᶜq_icl⁰, ᶜT⁰, w_H, H_0, ΔH, LWP_0, ΔLWP,
+                p_neq,
+            )
+        end
+    else
+        if use_col_gate
+            return _finalize_env_depth_velocity!(
+                ᶜw⁰_mp, zero_FT, p.scratch.temp_field_level_4, T_min,
+                Y, p, cmp, ᶜq_lcl⁰, ᶜq_icl⁰, ᶜT⁰, w_H, H_0, ΔH, LWP_0, ΔLWP,
+                p_neq,
+            )
+        else
+            return _finalize_env_depth_velocity!(
+                ᶜw⁰_mp, zero_FT, one_FT, T_min,
+                Y, p, cmp, ᶜq_lcl⁰, ᶜq_icl⁰, ᶜT⁰, w_H, H_0, ΔH, LWP_0, ΔLWP,
+                p_neq,
+            )
+        end
+    end
 end

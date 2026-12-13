@@ -215,8 +215,19 @@ function compute_mp1m_source_env(state, cache, ::Val{F}) where {F}
     ᶜq_icl⁰ = ᶜspecific_env_value(@name(q_icl), state, cache)
     # Environment autoconversion velocity (`env_autoconversion_velocity`).
     ᶜw⁰ =
-        if hasproperty(cache.precomputed, :ᶜsgs_moments) &&
-           uses_env_autoconversion_velocity(cmp, cache.params)
+        if uses_env_autoconversion_depth(cmp, cache.params)
+            set_env_autoconversion_velocity!(
+                cache.scratch.ᶜtemp_scalar_7,
+                cache.scratch.ᶜtemp_scalar_8,
+                state,
+                cache,
+                cmp,
+                ᶜρ⁰,
+                ᶜq_lcl⁰,
+                ᶜq_icl⁰,
+            )
+        elseif hasproperty(cache.precomputed, :ᶜsgs_moments) &&
+               uses_env_autoconversion_velocity(cmp, cache.params)
             ᶜenv_autoconversion_velocity(state, cache, ᶜq_lcl⁰, ᶜq_icl⁰)
         else
             @. lazy(w_component(Geometry.WVector($(ᶜenv_velocity(state, cache)))))
