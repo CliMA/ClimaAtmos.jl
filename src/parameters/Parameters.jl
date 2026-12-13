@@ -256,6 +256,10 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     Weight `ω_org ∈ [0, 1]` on organized lateral inflow of ascending
     environment air into rising, cloudy, buoyant updrafts
     (`organized_entrainment_rate`); `0` (default) disables organized inflow [-].
+  - `edmf_updraft_cloud_ice_number_max`:
+    Upper cap `N_maxʲ ≥ 0` on `TemperatureDependentIceNumber`'s cloud-ice
+    number concentration inside `PrognosticEDMFX` updrafts [1/m³]; `0`
+    (default) inherits `cloud_ice_number_max` [-].
 """
 @params struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     max_surface_area::FT
@@ -309,6 +313,7 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     pressure_drag_plume_radius_max::FT
     edmf_condensate_detr_coeff::FT
     edmf_precip_detr_coeff::FT
+    edmf_updraft_cloud_ice_number_max::FT
     edmf_organized_entr_weight::FT
 end
 
@@ -735,6 +740,10 @@ accessors generated at the bottom of this module, e.g.
   - `microphysics_1m_params`: `CloudMicrophysics` 1-moment parameters with the
     process options of the microphysics model, or `nothing` outside 1M and 2M
     configurations.
+  - `microphysics_1m_updraft_params`: Same 1-moment parameter bundle for
+    convective updrafts, with `TemperatureDependentIceNumber`'s `N_max` set to
+    `edmf_updraft_cloud_ice_number_max` when positive (identical `===` to
+    `microphysics_1m_params` when `0`).
   - `microphysics_2m_params`: `CloudMicrophysics` 2-moment warm-rain parameters,
     or `nothing`.
   - `microphysics_2mp3_params`: `CloudMicrophysics` 2-moment plus P3-ice
@@ -810,6 +819,7 @@ load.
     MPC,
     MP0M,
     MP1M,
+    MP1MU,
     MP2M,
     MP2MP3,
     SFP,
@@ -830,6 +840,7 @@ load.
     microphysics_cloud_params::MPC
     microphysics_0m_params::MP0M
     microphysics_1m_params::MP1M
+    microphysics_1m_updraft_params::MP1MU
     microphysics_2m_params::MP2M
     microphysics_2mp3_params::MP2MP3
     surface_fluxes_params::SFP

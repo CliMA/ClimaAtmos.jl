@@ -1162,7 +1162,7 @@ one (sub)step over all columns. Static kernel type parameters follow from
 
     cmp =
         p.atmos.microphysics_model isa NonEquilibriumMicrophysics1M ?
-        CAP.microphysics_1m_params(params) : nothing
+        CAP.microphysics_1m_updraft_params(params) : nothing
     a_min = FT(CAP.min_area(turbconv_params))
     T_min_sgs = FT(CAP.T_min_sgs(params))
     has_tail_entr = hasproperty(p.precomputed, :ᶜT′T′) && opts.f_tail < one(FT)

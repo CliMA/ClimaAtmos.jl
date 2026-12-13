@@ -710,7 +710,7 @@ function compute_beres_convective_heating!(Y, p, ᶜN)
     # The grid-mean gw_Q_conv (Q₁) above is left untouched, as it still drives activation criteria and the z_bot threshold, which are calibrated to grid-mean Q₁ magnitudes.
     # The heating_latent flag requires 1M + PrognosticEDMFX at construction.
     if gw_beres_source.heating_latent
-        mp = CAP.microphysics_1m_params(p.params)
+        mp = CAP.microphysics_1m_updraft_params(p.params)
         thp = CAP.thermodynamics_params(p.params)
         (; ᶜq_tot_nonnegʲs) = ᶜdraft_thermo_tuples(Y, p)
         gw_Q_conv_ic .= FT(0)

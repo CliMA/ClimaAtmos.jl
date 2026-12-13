@@ -17,6 +17,7 @@ function _eist_params(
     slope = nothing,
     T_ref = nothing,
     e_min = nothing,
+    n_max_up = nothing,
 ) where {FT}
     td = CP.create_toml_dict(FT)
     if !isnothing(e_0)
@@ -35,6 +36,10 @@ function _eist_params(
         td.data["cloud_ice_snow_collision_efficiency_min"] =
             Dict{String, Any}("value" => Float64(e_min), "type" => "float")
     end
+    if !isnothing(n_max_up)
+        td.data["edmf_updraft_cloud_ice_number_max"] =
+            Dict{String, Any}("value" => Float64(n_max_up), "type" => "float")
+    end
     mp_model = CA.NonEquilibriumMicrophysics1M(;
         cloud_ice_formation = CMP.TemperatureDependentIceNumber(),
         snow_deposition_sublimation = CMP.DepositionAndSublimation(),
@@ -46,6 +51,14 @@ end
     p_def = _eist_params(FT)
     p_off = _eist_params(FT; slope = 0.0, T_ref = 273.15, e_min = 0.0)
     p_cot = _eist_params(FT; e_0 = 0.2, slope = 0.080590478, T_ref = 273.15, e_min = 0.0)
+    p_cot_up = _eist_params(
+        FT;
+        e_0 = 0.2,
+        slope = 0.080590478,
+        T_ref = 273.15,
+        e_min = 0.0,
+        n_max_up = 3.0e6,
+    )
     p_c3 = _eist_params(FT; e_0 = 0.1, slope = 0.10, T_ref = 253.15, e_min = 0.001)
     p_const02 = _eist_params(FT; e_0 = 0.2, slope = 0.0)
 
@@ -67,6 +80,8 @@ end
         @test CMP.expected_process_params(CA.ColdIceSnowAccretion) ===
               (:e, :T_ref, :slope, :e_min)
         @test p_off.microphysics_1m_params === p_def.microphysics_1m_params
+        @test p_off.microphysics_1m_updraft_params ===
+              p_def.microphysics_1m_updraft_params
         @test p_off.microphysics_1m_params.processes.cloud_ice_snow_accretion ===
               CMP.CloudIceSnowAccretion()
         @test isbits(p_cot.microphysics_1m_params)
@@ -180,11 +195,19 @@ end
         @test v_c3_190.S_accr_icl_sno / v_b01_190.S_accr_icl_sno ≈ FT(0.01) rtol = rtol
     end
 
-    @testset "4. Process preservation and coupled_step_1m active path" begin
-        @test p_cot.microphysics_1m_params.processes.cloud_ice_snow_accretion ===
-              CA.ColdIceSnowAccretion()
-        @test p_cot.microphysics_1m_params.processes.snow_deposition_sublimation ===
-              CMP.DepositionAndSublimation()
+    @testset "4. Updraft, process preservation, and coupled_step_1m active path" begin
+        for ps in (p_cot, p_cot_up)
+            @test ps.microphysics_1m_params.processes.cloud_ice_snow_accretion ===
+                  CA.ColdIceSnowAccretion()
+            @test ps.microphysics_1m_updraft_params.processes.cloud_ice_snow_accretion ===
+                  CA.ColdIceSnowAccretion()
+            @test ps.microphysics_1m_params.processes.snow_deposition_sublimation ===
+                  CMP.DepositionAndSublimation()
+            @test ps.microphysics_1m_updraft_params.processes.snow_deposition_sublimation ===
+                  CMP.DepositionAndSublimation()
+        end
+        @test p_cot_up.microphysics_1m_updraft_params.process_params.cloud_ice_formation.N_max ===
+              FT(3.0e6)
         q0 = BMT.Condensates1M(q_lcl, q_icl, q_rai, q_sno)
         z4 = zero(q0)
         s_cot = BMT.coupled_step_1m(

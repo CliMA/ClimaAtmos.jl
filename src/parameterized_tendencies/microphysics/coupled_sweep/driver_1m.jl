@@ -289,9 +289,11 @@ function _step_coupled_microphysics_sedimentation!(
     options,
 )
     cmp = CAP.microphysics_1m_params(p.params)
-    if options.skip_updraft_cloud_formation &&
-       (turbconv_model isa PrognosticEDMFX)
-        mp_up = _without_cloud_formation(cmp)
+    if turbconv_model isa PrognosticEDMFX
+        cmp_up = CAP.microphysics_1m_updraft_params(p.params)
+        mp_up =
+            options.skip_updraft_cloud_formation ?
+            _without_cloud_formation(cmp_up) : cmp_up
         _launch_coupled_1m_sweep!(Y, p, dt, turbconv_model, cmp, mp_up)
     else
         _launch_coupled_1m_sweep!(Y, p, dt, turbconv_model, cmp, cmp)
