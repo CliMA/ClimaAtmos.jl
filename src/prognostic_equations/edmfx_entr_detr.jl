@@ -285,6 +285,17 @@ which damps entrainment near the upper bound `a_max`. Together they keep
 end
 
 """
+    ρa_mass_flux_detr_prefactor(a, turbconv_params, c_div)
+
+Multiplicative convergence-detrainment prefactor
+`P = U(a) * (1 - L(a) * c_div)` applied to the upward-flux terms of
+`_EDMFRhoaMatrixF2C` under converging updraft mass flux (`D < 0`).
+"""
+@inline ρa_mass_flux_detr_prefactor(a, turbconv_params, c_div) =
+    upper_area_limiter_factor(a, turbconv_params) *
+    (one(a) - lower_area_limiter_factor(a, turbconv_params) * c_div)
+
+"""
     entr_buoy_inv_time_scale(Δwʲ, Δbuoyʲ, entr_detr_buoy_inv_tau_max)
 
 Clipped inverse buoyancy time-scale [1/s] used by the buoyancy-driven
