@@ -749,6 +749,12 @@ Cloud-microphysics parameters shared by all microphysics models, assembled by
     `aerosol_N_cloud_liquid_droplets`.
   - `aerosol_nd_mass_exponent`: Power-law exponent `β_N` [-] on the ambient
     submicron CCN mass in `aerosol_N_cloud_liquid_droplets`.
+  - `cloud_ice_sed_number_cold_ratio`: Cold-TTL asymptotic ratio
+    `r_cold = N_{0,cold} / N_{0,base}` [-] in `cloud_ice_sed_number_ratio` for
+    environment/grid-scale 1M `Chen2022` cloud-ice sedimentation (`1` = off).
+  - `cloud_ice_sed_number_temp_mid`, `cloud_ice_sed_number_temp_width`:
+    Midpoint temperature `T_c` [K] and logistic transition width `ΔT` [K] for
+    `cloud_ice_sed_number_ratio`.
   - `activation`: `CloudMicrophysics` aerosol-activation parameters.
 """
 @params struct CloudParameters{L, I, S, C, FT, AP}
@@ -759,6 +765,9 @@ Cloud-microphysics parameters shared by all microphysics models, assembled by
     N_cloud_liquid_droplets::FT
     aerosol_nd_reference_number::FT
     aerosol_nd_mass_exponent::FT
+    cloud_ice_sed_number_cold_ratio::FT
+    cloud_ice_sed_number_temp_mid::FT
+    cloud_ice_sed_number_temp_width::FT
     activation::AP
 end
 

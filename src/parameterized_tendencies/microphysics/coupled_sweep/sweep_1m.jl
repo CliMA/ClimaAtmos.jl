@@ -808,6 +808,7 @@ end
             sw.dt,
             cloud_place,
             precip_place,
+            Val(true),
         )
         w0_k = fall0.w
         q̄0 = fall0.q̄
