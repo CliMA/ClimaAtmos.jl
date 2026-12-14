@@ -14,7 +14,7 @@ mkdir -p "$STAGING"
 BASE="$(readlink -f "$SHARED_DEPOT_ROOT/shared" 2>/dev/null || true)"
 if [ ! -d "$BASE" ]; then
   latest=$(find "$SHARED_DEPOT_ROOT/versions" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null |
-           grep -Ex '[0-9]+' | grep -vx "$(basename "$STAGING")" | sort -n | tail -1)
+           grep -Ex '[0-9]+' | grep -vx "$(basename "$STAGING")" | sort -n | tail -1 || true)
   BASE="${latest:+$SHARED_DEPOT_ROOT/versions/$latest}"
 fi
 if [ -n "$BASE" ] && [ -d "$BASE" ]; then

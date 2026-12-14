@@ -15,8 +15,8 @@ env:
   JULIA_MAX_NUM_PRECOMPILE_FILES: 100
   # Shared location, hard-coded to climaatmos-ci so the seed writes exactly where
   # the consumer reads (both run on the same agents, same ${BUILDKITE_BUILD_PATH}).
-  SHARED_DEPOT_ROOT: "${BUILDKITE_BUILD_PATH}/climaatmos-ci/depot"
-  JULIA_DEPOT_PATH: "${BUILDKITE_BUILD_PATH}/climaatmos-ci/depot/versions/${BUILDKITE_BUILD_NUMBER}"
+  SHARED_DEPOT_ROOT: "${BUILDKITE_BUILD_PATH}/climaatmos-ci/shared-depot"
+  JULIA_DEPOT_PATH: "${BUILDKITE_BUILD_PATH}/climaatmos-ci/shared-depot/versions/${BUILDKITE_BUILD_NUMBER}"
 
 steps:
   - label: ":package: Build & publish shared depot"
