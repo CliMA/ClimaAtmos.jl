@@ -9,6 +9,7 @@ dg_lmars_floor: 0.05
 dg_fddg_vertical: "full_flux"
 hyperdiff: ~
 config: "sphere"
+curl_form_metric: true
 h_elem: 16
 z_elem: 30
 z_max: 30000.0

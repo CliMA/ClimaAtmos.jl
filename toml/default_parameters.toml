@@ -1,7 +1,7 @@
 # sponge
 
 [zd_rayleigh]
-value = 40000.0
+value = 20000.0
 type = "float"
 
 [zd_viscous]

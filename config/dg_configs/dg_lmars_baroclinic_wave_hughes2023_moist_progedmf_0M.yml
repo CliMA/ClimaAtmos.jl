@@ -17,13 +17,16 @@ dz_bottom: 100.0
 dt: "120secs"
 t_end: "10days"
 disable_surface_flux_tendency: true
+rayleigh_sponge: true
 dt_save_state_to_disk: "2days"
 initial_condition: "MoistBaroclinicWave"
 microphysics_model: "0M"
 topography: "Hughes2023"
-topo_smoothing: false
+topo_smoothing: true
+topography_damping_factor: 2.0
 mesh_warp_type: "SLEVE"
 turbconv: "prognostic_edmfx"
+ode_algo: "ARS222"
 prognostic_tke: true
 edmfx_entr_model: "Generalized"
 edmfx_detr_model: "Generalized"
