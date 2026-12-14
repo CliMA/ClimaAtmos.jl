@@ -43,8 +43,8 @@ ProfileCanvas.html_file(joinpath(output_dir, "flame.html"), results)
 allocs_limit = Dict()
 allocs_limit["flame_baroclinic_wave_moist_gpu"] = 1_311_728
 allocs_limit["flame_default"] = 14_240
-allocs_limit["flame_default_1m"] = 64_112
-allocs_limit["flame_diagnostics"] = 10_482_624
+allocs_limit["flame_default_1m"] = 30_000
+allocs_limit["flame_diagnostics"] = 1_400_000
 allocs_limit["flame_aquaplanet_diagedmf"] = 11_644_128
 allocs_limit["flame_aquaplanet_progedmf"] = 124_320
 allocs_limit["flame_aquaplanet_progedmf_1m"] = 138_152
@@ -90,9 +90,10 @@ else
 end
 
 
-## old allocation profiler (TODO: remove this)
-allocs = @allocated CTS.step!(integrator)
-@timev CTS.step!(integrator)
+## Single timed step for both allocation count and wall time
+timed = @timed CTS.step!(integrator)
+allocs = timed.bytes
+@info "step timing ($job_id)" time_s = timed.time gctime_s = timed.gctime bytes = allocs
 @info "`allocs ($job_id)`: $(allocs)"
 
 if allocs < allocs_limit[job_id] * buffer

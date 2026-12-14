@@ -1178,8 +1178,8 @@ steps:
         env:
           CLIMACOMMS_CONTEXT: "MPI"
         agents:
-          slurm_ntasks: 2
-          slurm_mem: 16G
+          slurm_ntasks: 6
+          slurm_mem: 32G
 
       - label: ":metro: MPI: Test restart for baroclinic wave"
         retry: *retry_policy
@@ -1196,8 +1196,8 @@ steps:
         env:
           CLIMACOMMS_CONTEXT: "MPI"
         agents:
-          slurm_ntasks: 2
-          slurm_mem: 16G
+          slurm_ntasks: 6
+          slurm_mem: 32G
         timeout_in_minutes: 40
         #retry:
         #  automatic: true
@@ -1440,7 +1440,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_default.yml
           --job_id flame_default
         artifact_paths: "flame_default/*"
@@ -1451,7 +1451,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_default_1m.yml
           --job_id flame_default_1m
         artifact_paths: "flame_default_1m/*"
@@ -1462,7 +1462,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_diagnostics.yml
           --job_id flame_diagnostics
         artifact_paths: "flame_diagnostics/*"
@@ -1473,7 +1473,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_aquaplanet_progedmf.yml
           --job_id flame_aquaplanet_progedmf
         artifact_paths: "flame_aquaplanet_progedmf/*"
@@ -1484,7 +1484,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_aquaplanet_progedmf_1m.yml
           --job_id flame_aquaplanet_progedmf_1m
         artifact_paths: "flame_aquaplanet_progedmf_1m/*"
@@ -1517,7 +1517,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_diffusion.yml
           --job_id flame_diffusion
         artifact_paths: "flame_diffusion/*"
@@ -1528,7 +1528,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_callbacks.yml
           --job_id flame_callbacks
         artifact_paths: "flame_callbacks/*"
@@ -1539,7 +1539,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_gravity_wave.yml
           --job_id flame_gravity_wave
         artifact_paths: "flame_gravity_wave/*"
