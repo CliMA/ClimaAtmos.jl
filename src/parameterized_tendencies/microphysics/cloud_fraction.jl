@@ -22,6 +22,12 @@ The accelerated update is only applied when the first two Picard increments
 change sign, since in that case the Aitken value lies between the previously
 computed iterates. Otherwise, the second Picard iterate is retained.
 
+For the 1M and 2M schemes, a final update after the last covariance refresh
+sets the SGS moments `ᶜsgs_moments` and the precipitation fraction
+`ᶜprecip_frac`, and recomputes the cloud fraction with the cloud model
+(`set_sgs_moments_and_cloud_fraction!` for a moist `QuadratureCloud`,
+`set_cloud_fraction!` otherwise).
+
 For reproducible restart, the initial cloud fraction is first recomputed using
 `GridScaleCloud()` so that the starting iterate is deterministic.
 
@@ -115,9 +121,9 @@ function set_covariance_cache_and_cloud_fraction!(Y, p)
     # Final post-Aitken covariance, then, for the 1M and 2M schemes, the SGS
     # moments, the cloud fraction, and the precipitation fraction. A moist
     # `QuadratureCloud` computes the cloud fraction consistently with the SGS
-    # moments in one column loop; the other cloud models recompute their own
-    # cloud fraction with the final covariance, so that the quadrature closure
-    # does not overwrite it.
+    # moments in one column loop. Other cloud models recompute their own cloud
+    # fraction (only `MLCloud` depends on the final covariance), then refresh
+    # the SGS moments and the precipitation fraction from it.
     set_covariance_cache!(Y, p, thermo_params; env_state)
     hasproperty(p.precomputed, :ᶜsgs_moments) || return nothing
     if fused
@@ -2495,13 +2501,13 @@ Dispatches on `microphysics_model` and `cloud_model`:
 
   - `DryModel`: cloud fraction is zero everywhere.
   - `GridScaleCloud`: 1 where grid-scale condensate is present, 0 otherwise.
-  - `MLCloud`: the neural-network prediction (see
-    `set_ml_cloud_fraction!`).
+  - `MLCloud`: the neural-network prediction (see `set_ml_cloud_fraction!`).
 
 A moist `QuadratureCloud` is updated in fused column loops instead
 (`set_quadrature_cloud_fraction!`).
 
-Mutates `p.precomputed.ᶜcloud_fraction`; the return value is unused.
+Mutates `p.precomputed.ᶜcloud_fraction` (and, for `MLCloud`,
+`ᶜcloud_fraction⁰` when allocated); the return value is unused.
 """
 NVTX.@annotate function set_cloud_fraction!(Y, p, ::DryModel, cloud_model, c0 = nothing)
     FT = eltype(p.params)
@@ -2867,6 +2873,7 @@ function set_ml_cloud_fraction!(
 
     (; microphysics_model) = p.atmos
     σ_abs = CAP.cloud_fraction_sigma_abs(p.params)
+    draft_state = draft_thermo_state_function(p)
     nn_model = ml_cloud.model
     @inline eval_ml_cf(l_mix, ∇q, ∇θ, ρ, T, q, θ) = compute_ml_cloud_fraction(
         nn_model,
@@ -2880,6 +2887,9 @@ function set_ml_cloud_fraction!(
         thermo_params,
     )
     ᶜcloud_fraction = p.precomputed.ᶜcloud_fraction
+    # Without `ᶜcloud_fraction⁰`, its slot holds `ᶜcloud_fraction`, which the
+    # copy of the environment cloud fraction skips: the Aitken step still reads
+    # the current iterate from it.
     has_cf⁰ = hasproperty(p.precomputed, :ᶜcloud_fraction⁰)
     ᶜcloud_fraction⁰ =
         has_cf⁰ ? p.precomputed.ᶜcloud_fraction⁰ : ᶜcloud_fraction
@@ -2922,6 +2932,7 @@ function set_ml_cloud_fraction!(
             microphysics_model,
             thermo_params,
             σ_abs,
+            draft_state,
         )
         if has_c0
             @. ᶜcloud_fraction =
