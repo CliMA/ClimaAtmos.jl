@@ -238,6 +238,15 @@ NVTX.@annotate function additional_tendency!(Yₜ, Y, p, t)
 
     surface_flux_tendency!(Yₜ, Y, p, t)
 
+    edmfx_updraft_precip_fallout_tendency!(
+        Yₜ,
+        Y,
+        p,
+        t,
+        p.atmos.turbconv_model,
+        p.atmos.microphysics_model,
+    )
+
     radiation_tendency!(Yₜ, Y, p, t, p.atmos.radiation_mode)
 
     # Chemistry tendencies

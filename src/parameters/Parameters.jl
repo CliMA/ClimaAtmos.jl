@@ -227,6 +227,24 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
   - `pressure_drag_plume_radius_slope`, `pressure_drag_plume_radius_max`: Slope
     `c_R` [-] and cap `R_max` [m] of the minimum updraft radius
     `min(c_R (z − z_sfc), R_max)` in `plume_radius`; `0` (default) is off.
+  - `edmf_updraft_precip_fallout_timescale`: Time scale `τ_fo ≥ 0` on which
+    rain and snow fall out of updraft 1 where they fall relative to it
+    (`edmfx_updraft_precip_fallout_tendency!`; 1M with one prognostic
+    updraft; explicit); `0` (default) is off [s].
+  - `edmf_updraft_precip_fallout_velocity_weight`: Weight `β ∈ [0, 1]` of the
+    velocity factor of the fallout rate, `k (1 − β + β clamp(1 − wʲ/v_t, 0, 1))` per species: with `β = 1` (default) nothing falls out where the
+    updraft carries the species up (`wʲ ≥ v_t`), and `β = 0` is the unlimited
+    lateral fallout [-].
+  - `edmf_updraft_precip_shaft`: Destination of the released rain and snow,
+    `0` (default) or `1`: `0` releases them into the environment at their own
+    level; `1` sends what is released above the updraft cloud base down a
+    precipitation shaft to the grid level just below the cloud base, with the
+    melting and warming enthalpy taken at the melting level
+    (`edmfx_updraft_precip_shaft_tendency!`) [-].
+  - `edmf_updraft_precip_shaft_min_depth`: Depth gate `D_min ≥ 0` of the
+    shaft: the release ramps with the updraft depth from 0 at `D_min` to 1 at
+    `D_min + 1 km`, so shallow updrafts keep their precipitation; `0`
+    (default) is no gate [m].
 """
 @params struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     max_surface_area::FT
@@ -278,6 +296,12 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     turb_entr_tke_coeff::FT
     pressure_drag_plume_radius_slope::FT
     pressure_drag_plume_radius_max::FT
+    # Updraft precipitation fallout and shaft
+    # (`edmfx_updraft_precip_fallout_tendency!`).
+    edmf_updraft_precip_fallout_timescale::FT
+    edmf_updraft_precip_fallout_velocity_weight::FT
+    edmf_updraft_precip_shaft::FT
+    edmf_updraft_precip_shaft_min_depth::FT
 end
 
 """

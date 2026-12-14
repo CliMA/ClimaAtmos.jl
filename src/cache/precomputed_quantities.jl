@@ -536,6 +536,13 @@ function precomputed_quantities(Y, atmos)
             precipitation_sgs_quantities...,
         ) : (;)
 
+    # Updraft precipitation shaft (`edmfx_updraft_precip_shaft_tendency!`):
+    # 2D column fields, written only when the shaft is on.
+    precip_shaft_quantities =
+        atmos.turbconv_model isa PrognosticEDMFX &&
+        atmos.microphysics_model isa NonEquilibriumMicrophysics1M ?
+        updraft_precip_shaft_quantities(Y) : (;)
+
     edonly_quantities =
         atmos.turbconv_model isa EDOnlyEDMFX ?
         (; ρtke_flux = similar(Fields.level(Y.f, half), C3{FT}),) : (;)
@@ -551,6 +558,7 @@ function precomputed_quantities(Y, atmos)
         implicit_precomputed_quantities(Y, atmos)...,
         gs_quantities...,
         advective_sgs_quantities...,
+        precip_shaft_quantities...,
         edonly_quantities...,
         sedimentation_quantities...,
         precipitation_quantities...,

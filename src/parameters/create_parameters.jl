@@ -699,6 +699,16 @@ function TurbulenceConvectionParameters(
         turb_entr_tke_coeff = FT(0),
         pressure_drag_plume_radius_slope = FT(0),
         pressure_drag_plume_radius_max = FT(0),
+        # Updraft rain and snow fallout (1M; `edmfx_precip_fallout.jl`): time
+        # scale (0 = off) and velocity weight (1 = only where the species
+        # falls relative to the updraft).
+        edmf_updraft_precip_fallout_timescale = FT(0),
+        edmf_updraft_precip_fallout_velocity_weight = FT(1),
+        # Destination of the released water: 0 = the environment at the same
+        # level, 1 = a precipitation shaft to just below the updraft cloud
+        # base. Depth gate of the shaft [m] (0 = no gate).
+        edmf_updraft_precip_shaft = FT(0),
+        edmf_updraft_precip_shaft_min_depth = FT(0),
     )
     provisional_present = filter(collect(keys(provisional_defaults))) do name
         haskey(toml_dict.data, string(name))
@@ -712,6 +722,30 @@ function TurbulenceConvectionParameters(
         )
     parameters =
         merge(parameters, provisional_defaults, provisional_params, overrides)
+    τ_fo = parameters.edmf_updraft_precip_fallout_timescale
+    τ_fo >= 0 || throw(
+        ArgumentError(
+            "edmf_updraft_precip_fallout_timescale must be nonnegative; got $τ_fo",
+        ),
+    )
+    β_fo = parameters.edmf_updraft_precip_fallout_velocity_weight
+    0 <= β_fo <= 1 || throw(
+        ArgumentError(
+            "edmf_updraft_precip_fallout_velocity_weight must lie in [0, 1]; got $β_fo",
+        ),
+    )
+    shaft = parameters.edmf_updraft_precip_shaft
+    shaft in (0, 1) || throw(
+        ArgumentError(
+            "edmf_updraft_precip_shaft must be 0 (off) or 1 (on); got $shaft",
+        ),
+    )
+    D_min = parameters.edmf_updraft_precip_shaft_min_depth
+    D_min >= 0 || throw(
+        ArgumentError(
+            "edmf_updraft_precip_shaft_min_depth must be nonnegative; got $D_min",
+        ),
+    )
     f_tail = parameters.edmf_tail_entr_fraction
     # The entrained air is the mean of a nonempty top fraction of the
     # environment, at most all of it.

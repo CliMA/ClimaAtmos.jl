@@ -3,6 +3,20 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] Opt-in updraft precipitation fallout and
+  precipitation shaft for `PrognosticEDMFX` with 1M microphysics and one updraft
+  (`edmfx_precip_fallout.jl`). With `edmf_updraft_precip_fallout_timescale` `τ > 0`,
+  rain and snow leave updraft 1 at the rate `min(1/τ, 1/(2Δt))` where they fall
+  relative to it (velocity weight `edmf_updraft_precip_fallout_velocity_weight`,
+  default `1`), at the updraft temperature. With `edmf_updraft_precip_shaft = 0`
+  they join the environment at the same level (the grid mean is untouched); with
+  `edmf_updraft_precip_shaft = 1` what is released above the updraft cloud base
+  falls in a shaft to the level just below the cloud base, with the melting and
+  warming enthalpy taken at the melting level, conserving column mass, water and
+  energy to round-off. `edmf_updraft_precip_shaft_min_depth` ramps the shaft off
+  for updrafts shallower than the given depth (plus 1 km). New diagnostics
+  `edmfprecipfo`, `prshaft` and `zshaftd`. All keys default to off, and the
+  default path is unchanged.
 
 0.43.3
 ------

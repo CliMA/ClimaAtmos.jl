@@ -1000,3 +1000,73 @@ add_diagnostic_variable!(
     comments = "Concentration of passive gas tracer A in the first updraft",
     compute = compute_q_gas_Aup,
 )
+
+###
+# Updraft precipitation fallout and shaft (`edmfx_precip_fallout.jl`; 1M with
+# `edmf_updraft_precip_fallout_timescale > 0`)
+###
+function compute_edmfprecipfo(state, cache, time)
+    k = updraft_precip_fallout_rate(cache)
+    (
+        cache.atmos.turbconv_model isa PrognosticEDMFX &&
+        cache.atmos.microphysics_model isa NonEquilibriumMicrophysics1M &&
+        k > 0
+    ) || error_diagnostic_variable(
+        "edmfprecipfo requires prognostic_edmfx, 1M microphysics and \
+         edmf_updraft_precip_fallout_timescale > 0",
+    )
+    sgsʲ = state.c.sgsʲs.:(1)
+    (ᶜf_r, ᶜf_s) = ᶜupdraft_precip_fallout_rates(state, cache, k)
+    return @. lazy(max(sgsʲ.ρa, 0) * (ᶜf_r + ᶜf_s))
+end
+
+add_diagnostic_variable!(short_name = "edmfprecipfo", units = "kg m^-3 s^-1",
+    long_name = "Updraft Precipitation Fallout",
+    comments = "Rain and snow mass leaving the first updraft per unit volume, \
+                rho a (k_r q_rai + k_s q_sno) with k_x = k (1 - beta + beta \
+                clamp(1 - w/v_x, 0, 1)), k = \
+                min(1/edmf_updraft_precip_fallout_timescale, 1/(2 dt)) and \
+                beta = edmf_updraft_precip_fallout_velocity_weight, before \
+                the masking and depth gate of the precipitation shaft",
+    compute = compute_edmfprecipfo,
+)
+
+function updraft_precip_shaft_cache(cache, short_name)
+    (
+        hasproperty(cache.precomputed, :shaft_W) &&
+        CAP.edmf_updraft_precip_shaft(cache.params) > 0 &&
+        updraft_precip_fallout_rate(cache) > 0
+    ) || error_diagnostic_variable(
+        "$short_name requires prognostic_edmfx, 1M microphysics, \
+         edmf_updraft_precip_shaft = 1 and \
+         edmf_updraft_precip_fallout_timescale > 0",
+    )
+    return cache.precomputed
+end
+
+compute_prshaft(state, cache, time) =
+    updraft_precip_shaft_cache(cache, "prshaft").shaft_W
+
+add_diagnostic_variable!(short_name = "prshaft", units = "kg m^-2 s^-1",
+    long_name = "Updraft Precipitation Shaft Flux",
+    comments = "Rain and snow released from the first updraft above its \
+                cloud base and moved down the precipitation shaft to the \
+                level just below the updraft cloud base (column integral of \
+                rho a (k_r q_rai + k_s q_sno) on the release levels), at the \
+                last tendency evaluation",
+    compute = compute_prshaft,
+)
+
+function compute_zshaftd(state, cache, time)
+    pc = updraft_precip_shaft_cache(cache, "zshaftd")
+    o = zero(eltype(pc.shaft_W))
+    return @. lazy(ifelse(pc.shaft_W > 0, pc.shaft_zd, o))
+end
+
+add_diagnostic_variable!(short_name = "zshaftd", units = "m",
+    long_name = "Updraft Precipitation Shaft Deposit Altitude",
+    comments = "Altitude of the cell center just below the first updraft's \
+                cloud base, where the shaft precipitation is deposited; 0 \
+                where nothing is released, at the last tendency evaluation",
+    compute = compute_zshaftd,
+)

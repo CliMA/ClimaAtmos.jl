@@ -100,6 +100,8 @@ import ..ᶜenv_velocity
 import ..ᶜdraft_thermo_tuples
 import ..compute_ᶠu
 import ..ᶜdraft_velocities
+import ..updraft_precip_fallout_rate
+import ..ᶜupdraft_precip_fallout_rates
 
 
 # We need the abbreviations for symbols like curl, grad, and so on
