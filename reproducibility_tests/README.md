@@ -6,7 +6,7 @@ This document outlines how reproducibility tests work and how to update PRs to p
 
 When a job opts into reproducibility testing (via the `reproducibility_test` command-line option), we compare its final prognostic state against a reference dataset stored on Caltech's central cluster.
 
-The comparison computes **root-mean-square (RMS) differences** for each prognostic variable, reports them in a table with physical labels and SI units, and applies a tolerance of `eps_factor * eps(Float32) * data_scale`, where `data_scale` is the mean absolute value of the reference field. This means tiny floating-point perturbations (e.g., from reordered reductions or dependency updates) pass automatically, while genuine physics changes are flagged.
+The comparison computes **root-mean-square (RMS) differences** for each prognostic variable, reports them in a table with physical labels and SI units, and applies a tolerance of `eps_factor * eps(Float32) * data_scale`, where `data_scale` is the RMS of the reference field, the same norm as the difference. The wind is compared as a single vector: the horizontal and vertical components are converted from covariant to physical components (m/s) and combined, so each component is judged against the RMS wind speed, with a floor of 1 m/s on `data_scale` for states at rest (see `PHYSICAL_SCALE_FLOORS`). This means tiny floating-point perturbations (e.g., from reordered reductions or dependency updates) pass automatically, while genuine physics changes are flagged.
 
 ### What the output looks like
 
@@ -17,8 +17,7 @@ The comparison computes **root-mean-square (RMS) differences** for each prognost
 ├───────────────────────────┼────────┼──────────┼────────────┼──────────┼────────┤
 │ ρ (density)               │ kg/m³  │ 0.00e+00 │ 1.17e+00   │ 1.40e-06 │   🟢   │
 │ ρe_tot (total energy)     │ J/m³   │ 0.00e+00 │ 2.50e+05   │ 2.98e-01 │   🟢   │
-│ u₁ (covariant horiz. u₁)  │ m/s    │ 0.00e+00 │ 1.23e+01   │ 1.47e-05 │   🟢   │
-│ u₃ (covariant vert. u₃)   │ m/s    │ 0.00e+00 │ 3.45e-02   │ 1.19e-06 │   🟢   │
+│ u (wind vector)           │ m/s    │ 0.00e+00 │ 1.23e+01   │ 1.47e-05 │   🟢   │
 └───────────────────────────┴────────┴──────────┴────────────┴──────────┴────────┘
 ```
 

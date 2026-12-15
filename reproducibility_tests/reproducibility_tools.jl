@@ -1,4 +1,4 @@
-import ClimaCore: InputOutput, Fields
+import ClimaCore: InputOutput, Fields, Geometry
 import ClimaComms
 import OrderedCollections
 import PrettyTables
@@ -25,35 +25,70 @@ const RMSResult = @NamedTuple{
 # ────────────────────────────────────────────────────────────────────
 
 """
+Property-chain keys of the prognostic fields that make up the grid-mean wind:
+horizontal components at cell centers and the vertical component at cell faces.
+"""
+const WIND_VECTOR_FIELDS = ("c.uₕ", "f.u₃")
+
+"""
+Key of the comparison variable that combines [`WIND_VECTOR_FIELDS`](@ref).
+"""
+const WIND_VARIABLE = "u"
+
+"""
     PHYSICAL_VAR_METADATA
 
-Constant mapping ClimaCore property-chain names to `(label, unit)` tuples
-for human-readable table output. Add entries here when new prognostic
-variables are introduced.
+Constant mapping comparison-variable names (see [`comparison_variable`](@ref))
+to `(label, unit)` tuples for human-readable table output. Add entries here
+when new prognostic variables are introduced.
 """
 const PHYSICAL_VAR_METADATA =
     Dict{String, NamedTuple{(:label, :unit), Tuple{String, String}}}(
         "c.ρ" => (label = "ρ (density)", unit = "kg/m³"),
         "c.ρe_tot" => (label = "ρe_tot (total energy density)", unit = "J/m³"),
         "c.ρq_tot" => (label = "ρq_tot (total moisture density)", unit = "kg/m³"),
-        "c.ρq_liq" => (label = "ρq_liq (liquid water density)", unit = "kg/m³"),
-        "c.ρq_ice" => (label = "ρq_ice (ice water density)", unit = "kg/m³"),
+        "c.ρq_lcl" => (label = "ρq_lcl (cloud liquid density)", unit = "kg/m³"),
+        "c.ρq_icl" => (label = "ρq_icl (cloud ice density)", unit = "kg/m³"),
         "c.ρq_rai" => (label = "ρq_rai (rain water density)", unit = "kg/m³"),
         "c.ρq_sno" => (label = "ρq_sno (snow water density)", unit = "kg/m³"),
-        "c.ρn_liq" => (label = "ρn_liq (cloud droplet number)", unit = "1/m³"),
+        "c.ρn_lcl" => (label = "ρn_lcl (cloud droplet number)", unit = "1/m³"),
         "c.ρn_rai" => (label = "ρn_rai (rain droplet number)", unit = "1/m³"),
-        "c.uₕ.components.data.:1" =>
-            (label = "u₁ (covariant horiz. wind 1)", unit = "m²/s"),
-        "c.uₕ.components.data.:2" =>
-            (label = "u₂ (covariant horiz. wind 2)", unit = "m²/s"),
-        "f.u₃.components.data.:1" => (label = "u₃ (covariant vert. wind)", unit = "m/s"),
-        "c.sgs⁰.ρatke" => (label = "ρa·TKE (subgrid TKE)", unit = "kg/(m·s²)"),
-        "c.sgsʲs.:1.ρa" => (label = "ρaʲ (updraft ρa)", unit = "kg/m³"),
-        "c.sgsʲs.:1.ρae_tot" => (label = "ρae_totʲ (updraft energy)", unit = "J/m³"),
-        "c.sgsʲs.:1.ρaq_tot" => (label = "ρaq_totʲ (updraft moisture)", unit = "kg/m³"),
-        "f.sgsʲs.:1.u₃.components.data.:1" =>
-            (label = "u₃ʲ (updraft vert. wind)", unit = "m/s"),
+        WIND_VARIABLE => (label = "u (wind vector)", unit = "m/s"),
+        "c.ρtke" => (label = "ρtke (subgrid TKE density)", unit = "J/m³"),
+        "c.sgsʲs.1.ρa" => (label = "ρaʲ (updraft ρa)", unit = "kg/m³"),
+        "c.sgsʲs.1.mse" => (label = "mseʲ (updraft moist static energy)", unit = "J/kg"),
+        "c.sgsʲs.1.q_tot" => (label = "q_totʲ (updraft total moisture)", unit = "kg/kg"),
+        "c.sgsʲs.1.q_lcl" => (label = "q_lclʲ (updraft cloud liquid)", unit = "kg/kg"),
+        "c.sgsʲs.1.q_icl" => (label = "q_iclʲ (updraft cloud ice)", unit = "kg/kg"),
+        "c.sgsʲs.1.q_rai" => (label = "q_raiʲ (updraft rain)", unit = "kg/kg"),
+        "c.sgsʲs.1.q_sno" => (label = "q_snoʲ (updraft snow)", unit = "kg/kg"),
+        "f.sgsʲs.1.u₃" => (label = "u₃ʲ (updraft vert. wind)", unit = "m/s"),
     )
+
+"""
+    PHYSICAL_SCALE_FLOORS
+
+Lower bounds on the data scale used in the tolerance, in the units of
+[`PHYSICAL_VAR_METADATA`](@ref). A velocity that is small because large terms
+cancel (vertical velocity, or any wind in a state at rest) carries roundoff
+noise set by those terms rather than by its own magnitude, so its tolerance is
+based on a characteristic wind speed whenever the field itself is smaller.
+"""
+const PHYSICAL_SCALE_FLOORS =
+    Dict{String, Float64}(WIND_VARIABLE => 1.0, "f.sgsʲs.1.u₃" => 1.0)
+
+"""
+    physical_scale_floor(key) -> Float64
+
+Look up the data-scale floor for a comparison variable, falling back to zero.
+"""
+physical_scale_floor(key::String) = get(PHYSICAL_SCALE_FLOORS, key, 0.0)
+
+"""
+Suffix that `Fields.property_chains` appends to the key of a vector field for
+each of its components.
+"""
+const VECTOR_COMPONENT_SUFFIX = r"\.components\.data\.\d+$"
 
 """
     prop_chain_key(prop_chain) -> String
@@ -65,7 +100,35 @@ used in [`PHYSICAL_VAR_METADATA`](@ref).
 prop_chain_key(pc) = join(string.(pc), ".")
 
 """
-Look up the human-readable label for a property-chain key, falling back to the key itself.
+    comparison_variable(key) -> String
+
+Map the property-chain key of a scalar array (as returned by [`to_dict`](@ref))
+to the variable it is compared under. A scalar field is its own variable. The
+components of a vector field are compared together under the key of that
+field, and the fields in [`WIND_VECTOR_FIELDS`](@ref) are further combined into
+the single variable [`WIND_VARIABLE`](@ref), so that each wind component is
+judged against the magnitude of the whole wind vector.
+"""
+function comparison_variable(key::String)
+    vector_key = replace(key, VECTOR_COMPONENT_SUFFIX => "")
+    return vector_key in WIND_VECTOR_FIELDS ? WIND_VARIABLE : vector_key
+end
+
+"""
+    comparison_groups(keys) -> OrderedDict{String, Vector{String}}
+
+Group property-chain keys by [`comparison_variable`](@ref), in sorted order.
+"""
+function comparison_groups(keys)
+    groups = OrderedCollections.OrderedDict{String, Vector{String}}()
+    for key in sort!(collect(String, keys))
+        push!(get!(groups, comparison_variable(key), String[]), key)
+    end
+    return groups
+end
+
+"""
+Look up the human-readable label for a comparison-variable key, falling back to the key itself.
 """
 function physical_var_label(key::String)
     if haskey(PHYSICAL_VAR_METADATA, key)
@@ -93,6 +156,24 @@ end
 # ────────────────────────────────────────────────────────────────────
 
 """
+    mean_square(arr)
+    mean_square(computed_arr, reference_arr)
+
+Mean of the squared values of `arr`, or of the squared differences between
+`computed_arr` and `reference_arr`. Accumulated in `Float64` so that the
+squares of small `Float32` values do not underflow.
+"""
+mean_square(arr) = sum(x -> abs2(Float64(x)), arr; init = 0.0) / length(arr)
+mean_square(computed_arr, reference_arr) =
+    mapreduce(
+        (c, r) -> abs2(Float64(c) - Float64(r)),
+        +,
+        computed_arr,
+        reference_arr;
+        init = 0.0,
+    ) / length(reference_arr)
+
+"""
     compute_rms(;
         job_name::String,
         reference_keys::Vector{String},
@@ -101,14 +182,22 @@ end
     )
 
 Compute the root-mean-square (RMS) difference between `dict_computed` and
-`dict_reference` for each key in `reference_keys`.
+`dict_reference` for each comparison variable formed from `reference_keys`
+(see [`comparison_variable`](@ref)).
 
-Returns an `OrderedDict{String, RMSResult}` mapping each key to:
+Returns an `OrderedDict{String, RMSResult}` mapping each variable to:
 
   - `rms_diff`     = √(mean((computed - reference)²))  [same units as field]
-  - `data_scale`   = mean(|reference|)                  [same units as field]
+  - `data_scale`   = √(mean(reference²))                [same units as field]
   - `relative_rms` = rms_diff / data_scale              [dimensionless]
-  - `n_points`     = number of grid points compared
+  - `n_points`     = number of values compared
+
+The difference and the scale use the same norm, so a uniform relative
+perturbation gives the same `relative_rms` whether a field is nonzero
+everywhere or only in a few cells. For a variable with several component
+arrays, the mean squares of the components are added, which makes `rms_diff`
+and `data_scale` the RMS magnitudes of the vector difference and of the
+reference vector.
 """
 function compute_rms(;
     job_name::String,
@@ -121,23 +210,26 @@ function compute_rms(;
 )
     results = OrderedCollections.OrderedDict{String, RMSResult}()
 
-    n_keys = length(reference_keys)
+    groups = comparison_groups(reference_keys)
+    n_keys = length(groups)
     display_names = Vector{String}(undef, n_keys)
     display_units = Vector{String}(undef, n_keys)
     rms_diffs = zeros(n_keys)
     data_scales = zeros(n_keys)
     relative_rmss = zeros(n_keys)
 
-    for (i, key) in enumerate(reference_keys)
-        computed_arr = dict_computed[key]
-        reference_arr = dict_reference[key]
-        n = length(reference_arr)
+    for (i, (key, member_keys)) in enumerate(groups)
+        n = sum(k -> length(dict_reference[k]), member_keys)
 
-        # Data scale: mean of absolute reference values
-        data_scale = sum(abs, reference_arr) / n
+        # Data scale: RMS of the reference values
+        data_scale = sqrt(sum(k -> mean_square(dict_reference[k]), member_keys))
 
         # RMS difference
-        rms = sqrt(sum((computed_arr .- reference_arr) .^ 2) / n)
+        rms = sqrt(
+            sum(member_keys) do k
+                mean_square(dict_computed[k], dict_reference[k])
+            end,
+        )
 
         # Relative RMS (guard against zero data scale)
         rel = iszero(data_scale) ? rms : rms / data_scale
@@ -202,14 +294,21 @@ end
 # ────────────────────────────────────────────────────────────────────
 
 """
-    default_tolerance(data_scale; eps_factor = 10, FT = Float32)
+    default_tolerance(data_scale; scale_floor = 0, eps_factor = 10, FT = Float32)
 
 Return a physically meaningful tolerance for an RMS difference. Uses a standard
-relative tolerance matching the field's data scale: `eps_factor * eps(FT) * data_scale`.
-(If `data_scale` is strictly zero, falls back to `eps_factor * eps(FT)`).
+relative tolerance matching the field's data scale, bounded below by
+`scale_floor`: `eps_factor * eps(FT) * max(data_scale, scale_floor)`.
+(If that scale is strictly zero, falls back to `eps_factor * eps(FT)`).
 """
-function default_tolerance(data_scale; eps_factor = 10, FT = Float32)
-    return iszero(data_scale) ? eps_factor * eps(FT) : eps_factor * eps(FT) * data_scale
+function default_tolerance(
+    data_scale;
+    scale_floor = 0,
+    eps_factor = 10,
+    FT = Float32,
+)
+    scale = max(data_scale, scale_floor)
+    return iszero(scale) ? eps_factor * eps(FT) : eps_factor * eps(FT) * scale
 end
 
 
@@ -220,7 +319,8 @@ end
         FT = Float32,
     )
 
-Test whether each variable's RMS difference is within tolerance.
+Test whether each variable's RMS difference is within tolerance. The data
+scale of each variable is bounded below by [`physical_scale_floor`](@ref).
 
 Returns an `OrderedDict{String, NamedTuple}` mapping each key to:
 (reproducible::Bool, rms_diff::Float64, tolerance::Float64)
@@ -235,7 +335,8 @@ function test_reproducibility(;
         @NamedTuple{reproducible::Bool, rms_diff::Float64, tolerance::Float64}
     }()
     for (key, r) in rms_results
-        tol = default_tolerance(r.data_scale; eps_factor, FT)
+        scale_floor = physical_scale_floor(key)
+        tol = default_tolerance(r.data_scale; scale_floor, eps_factor, FT)
         pass = r.rms_diff ≤ tol
         results[key] =
             (; reproducible = pass, rms_diff = r.rms_diff, tolerance = tol)
@@ -253,6 +354,10 @@ end
 Read the HDF5 `file` containing a FieldVector stored under `name` and
 return a `Dict{String, AbstractArray}` keyed by property-chain strings.
 
+Vector fields are converted to the local orthonormal basis, so their arrays
+hold the physical components (`u`, `v`, `w`) rather than covariant components
+that carry a factor of the local grid spacing.
+
 If `zero_fill = true`, all arrays are filled with zeros (used for
 placeholder comparisons when no reference exists).
 """
@@ -266,11 +371,29 @@ function _read_field_dict(
     reader = InputOutput.HDF5Reader(file, comms_ctx)
     Y = InputOutput.read_field(reader, name)
     Base.close(reader)
-    for prop_chain in Fields.property_chains(Y)
-        arr = vec(Array(parent(Fields.single_field(Y, prop_chain))))
-        zero_fill && fill!(arr, 0)
-        dict[prop_chain_key(prop_chain)] = arr
+    scalar_chains = filter(pc -> !(:components in pc), Fields.property_chains(Y))
+    vector_chains = unique(
+        map(
+            pc -> pc[1:(findfirst(==(:components), pc) - 1)],
+            filter(pc -> :components in pc, Fields.property_chains(Y)),
+        ),
+    )
+    for prop_chain in scalar_chains
+        field = Fields.single_field(Y, prop_chain)
+        dict[prop_chain_key(prop_chain)] = vec(Array(parent(field)))
     end
+    for vector_chain in vector_chains
+        vector_field = foldl(getproperty, vector_chain; init = Y)
+        local_vector = Fields.FieldVector(;
+            vector = Geometry.LocalVector.(vector_field),
+        )
+        for prop_chain in Fields.property_chains(local_vector)
+            component_chain = (vector_chain..., prop_chain[2:end]...)
+            field = Fields.single_field(local_vector, prop_chain)
+            dict[prop_chain_key(component_chain)] = vec(Array(parent(field)))
+        end
+    end
+    zero_fill && foreach(arr -> fill!(arr, 0), values(dict))
     return dict
 end
 
@@ -447,12 +570,12 @@ Used as a placeholder when no comparison is possible.
 function zero_rms_results(file, name, comms_ctx)
     zd = zero_dict(file, name, comms_ctx)
     results = OrderedCollections.OrderedDict{String, RMSResult}()
-    for key in keys(zd)
+    for (key, member_keys) in comparison_groups(keys(zd))
         results[key] = (;
             rms_diff = 0.0,
             data_scale = 0.0,
             relative_rms = 0.0,
-            n_points = length(zd[key]),
+            n_points = sum(k -> length(zd[k]), member_keys),
         )
     end
     return results

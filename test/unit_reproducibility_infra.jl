@@ -372,6 +372,114 @@ import OrderedCollections: OrderedDict
     )
 end
 
+@testset "Reproducibility infrastructure: comparison_variable" begin
+    @test comparison_variable("c.ρ") == "c.ρ"
+    @test comparison_variable("c.sgsʲs.1.ρa") == "c.sgsʲs.1.ρa"
+    # Every component of the grid-mean wind is compared as one vector
+    @test comparison_variable("c.uₕ.components.data.1") == "u"
+    @test comparison_variable("c.uₕ.components.data.2") == "u"
+    @test comparison_variable("f.u₃.components.data.3") == "u"
+    # Other vector fields are compared per field
+    @test comparison_variable("f.sgsʲs.1.u₃.components.data.3") ==
+          "f.sgsʲs.1.u₃"
+
+    groups = comparison_groups([
+        "f.u₃.components.data.3",
+        "c.ρ",
+        "c.uₕ.components.data.1",
+    ])
+    @test collect(keys(groups)) == ["u", "c.ρ"]
+    @test groups["u"] == ["c.uₕ.components.data.1", "f.u₃.components.data.3"]
+end
+
+quiet_compute_rms(dict_computed, dict_reference) =
+    redirect_stdout(devnull) do
+        Logging.with_logger(Logging.NullLogger()) do
+            compute_rms(;
+                job_name = "job",
+                reference_keys = collect(keys(dict_reference)),
+                dict_computed,
+                dict_reference,
+            )
+        end
+    end
+
+@testset "Reproducibility infrastructure: compute_rms" begin
+    # The scale is the RMS of the reference, so a uniform relative
+    # perturbation has the same relative RMS in a dense and a sparse field.
+    δ = 1e-3
+    dense = fill(2.0, 100)
+    sparse = vcat(fill(2.0, 4), zeros(96))
+    reference = Dict("c.ρ" => dense, "c.ρq_rai" => sparse)
+    computed = Dict("c.ρ" => dense .* (1 + δ), "c.ρq_rai" => sparse .* (1 + δ))
+    results = quiet_compute_rms(computed, reference)
+    @test results["c.ρ"].data_scale ≈ 2
+    @test results["c.ρq_rai"].data_scale ≈ 2 * sqrt(4 / 100)
+    @test results["c.ρ"].relative_rms ≈ δ
+    @test results["c.ρq_rai"].relative_rms ≈ δ
+    @test results["c.ρq_rai"].n_points == 100
+
+    # Wind components on centers and faces form one variable whose scale is
+    # the RMS wind speed, so a small vertical velocity is judged against it.
+    reference = Dict(
+        "c.uₕ.components.data.1" => fill(3.0, 10),
+        "c.uₕ.components.data.2" => fill(4.0, 10),
+        "f.u₃.components.data.3" => fill(1e-3, 11),
+    )
+    computed = copy(reference)
+    computed["f.u₃.components.data.3"] = fill(1e-3 + 1e-6, 11)
+    results = quiet_compute_rms(computed, reference)
+    @test collect(keys(results)) == ["u"]
+    @test results["u"].data_scale ≈ sqrt(3^2 + 4^2 + 1e-3^2)
+    @test results["u"].rms_diff ≈ 1e-6 rtol = 1e-6
+    @test results["u"].n_points == 31
+    @test test_reproducibility(; rms_results = results)["u"].reproducible
+
+    # A uniform relative perturbation passes at roundoff level and fails once
+    # it is a real change, for a scalar and for the wind.
+    reference = Dict(
+        "c.ρ" => fill(1.2, 50),
+        "c.uₕ.components.data.1" => fill(10.0, 50),
+        "f.u₃.components.data.3" => fill(0.01, 51),
+    )
+    for (δ, reproducible) in ((1e-7, true), (1e-4, false))
+        computed = Dict(k => v .* (1 + δ) for (k, v) in reference)
+        results = quiet_compute_rms(computed, reference)
+        repro = test_reproducibility(; rms_results = results)
+        @test repro["c.ρ"].reproducible == reproducible
+        @test repro["u"].reproducible == reproducible
+    end
+
+    # Squares of small Float32 values do not underflow
+    reference = Dict("c.ρq_rai" => fill(1.0f-25, 10))
+    computed = Dict("c.ρq_rai" => fill(2.0f-25, 10))
+    results = quiet_compute_rms(computed, reference)
+    @test results["c.ρq_rai"].rms_diff ≈ 1e-25 rtol = 1e-6
+    @test results["c.ρq_rai"].relative_rms ≈ 1 rtol = 1e-6
+end
+
+@testset "Reproducibility infrastructure: tolerance" begin
+    ϵ = Float64(eps(Float32))
+    @test default_tolerance(2.0) ≈ 10 * ϵ * 2
+    @test default_tolerance(0.0) ≈ 10 * ϵ
+    @test default_tolerance(2.0; scale_floor = 1) ≈ 10 * ϵ * 2
+    @test default_tolerance(1e-4; scale_floor = 1) ≈ 10 * ϵ
+    @test default_tolerance(1.0; FT = Float64) ≈ 10 * eps(Float64)
+
+    @test physical_scale_floor("u") == 1
+    @test physical_scale_floor("c.ρ") == 0
+
+    # A wind at rest is held to the floor rather than to its own noise level,
+    # while a scalar of the same magnitude is not.
+    noise = (rms_diff = 1e-8, data_scale = 1e-7, relative_rms = 0.1, n_points = 1)
+    repro = test_reproducibility(;
+        rms_results = OrderedCollections.OrderedDict("u" => noise, "c.ρ" => noise),
+    )
+    @test repro["u"].reproducible
+    @test repro["u"].tolerance ≈ 10 * ϵ
+    @test !repro["c.ρ"].reproducible
+end
+
 # Helper: create a zero-diff RMS result dict
 _rms_pass(keys...) = OrderedDict(
     k => (rms_diff = 0.0, data_scale = 1.0, relative_rms = 0.0, n_points = 1)
@@ -1121,9 +1229,10 @@ end
 end
 
 using ClimaComms
-using ClimaCore: Spaces, Fields, Grids, InputOutput
+using ClimaCore: Spaces, Fields, Grids, Geometry, Hypsography, InputOutput
 using ClimaCore
 using ClimaCore.CommonGrids
+import LinearAlgebra
 @testset "Reproducibility infrastructure: to_dict" begin
     make_and_cd() do dir
         grid = ExtrudedCubedSphereGrid(;
@@ -1151,6 +1260,260 @@ using ClimaCore.CommonGrids
         @test zdict["y"] isa Vector{Float64}
         @test all(x -> iszero(x), zdict["x"])
         @test all(x -> iszero(x), zdict["y"])
+    end
+end
+
+# A state holding a density and a wind with uniform physical components
+# `(u, v)` at cell centers and `w` at cell faces, stored in the covariant
+# components that the model uses.
+function wind_state(grid; u = 3, v = 4, w = 2)
+    center_space =
+        Spaces.ExtrudedFiniteDifferenceSpace(grid, Grids.CellCenter())
+    face_space = Spaces.ExtrudedFiniteDifferenceSpace(grid, Grids.CellFace())
+    FT = Spaces.undertype(center_space)
+    uₕ_local = fill(Geometry.UVVector(FT(u), FT(v)), center_space)
+    u₃_local = fill(Geometry.WVector(FT(w)), face_space)
+    return Fields.FieldVector(;
+        c = (;
+            ρ = ones(FT, center_space),
+            uₕ = Geometry.Covariant12Vector.(uₕ_local),
+        ),
+        f = (; u₃ = Geometry.Covariant3Vector.(u₃_local)),
+    )
+end
+
+sphere_grid(FT; h_elem, z_elem) = ExtrudedCubedSphereGrid(
+    FT;
+    z_elem,
+    z_min = 0,
+    z_max = 1000,
+    radius = 6.4e6,
+    h_elem,
+    n_quad_points = 3,
+)
+
+function box_grid(FT; hypsography_fun = (h_grid, z_grid) -> Grids.Flat())
+    return Box3DGrid(
+        FT;
+        z_elem = 4,
+        x_min = 0,
+        x_max = 1000,
+        y_min = 0,
+        y_max = 1000,
+        z_min = 0,
+        z_max = 2000,
+        periodic_x = true,
+        periodic_y = true,
+        n_quad_points = 3,
+        x_elem = 2,
+        y_elem = 2,
+        hypsography_fun,
+    )
+end
+
+function sinusoidal_hypsography(h_grid, z_grid)
+    h_space = Spaces.SpectralElementSpace2D(h_grid)
+    surface_elevation(coord) = Geometry.ZPoint(
+        200 * (1 + sinpi(2 * coord.x / 1000) * cospi(2 * coord.y / 1000)),
+    )
+    z_surface = surface_elevation.(Fields.coordinate_field(h_space))
+    return Hypsography.LinearAdaption(z_surface)
+end
+
+# Write `Y` to a file in `dir` and read it back with `to_dict`.
+function write_and_read_dict(dir, Y)
+    comms_ctx = ClimaComms.context(Y.c)
+    put_data_file(dir, Y, comms_ctx)
+    return to_dict(joinpath(dir, "my_prog_state.hdf5"), "Y", comms_ctx)
+end
+
+@testset "Reproducibility infrastructure: physical wind on $name" for (
+    name,
+    grid,
+) in (
+    ("a sphere", sphere_grid(Float32; h_elem = 2, z_elem = 4)),
+    ("a box", box_grid(Float64)),
+    (
+        "a box with topography",
+        box_grid(Float64; hypsography_fun = sinusoidal_hypsography),
+    ),
+)
+    make_and_cd() do dir
+        Y = wind_state(grid)
+        dict = write_and_read_dict(dir, Y)
+        FT = eltype(dict["c.ρ"])
+
+        # At every point the stored components have the magnitude of the
+        # vector in the metric of the grid.
+        for (key, field) in (("c.uₕ", Y.c.uₕ), ("f.u₃", Y.f.u₃))
+            components = filter(startswith(key * ".components"), keys(dict))
+            @test length(components) == 3
+            speed² = sum(k -> dict[k] .^ 2, components)
+            @test speed² ≈ vec(Array(parent(LinearAlgebra.norm_sqr.(field)))) rtol =
+                100 * eps(FT)
+        end
+
+        results = quiet_compute_rms(dict, dict)
+        @test results["u"].rms_diff == 0
+        if name == "a box with topography"
+            # Terrain-following surfaces tilt the vertical covariant basis
+            # vector, so `u₃` has horizontal physical components.
+            @test any(!iszero, dict["f.u₃.components.data.1"])
+        else
+            @test results["u"].data_scale ≈ sqrt(3^2 + 4^2 + 2^2) rtol =
+                100 * eps(FT)
+        end
+    end
+end
+
+@testset "Reproducibility infrastructure: wind scale is independent of resolution" begin
+    make_and_cd() do dir
+        scales = map(((2, 4), (4, 8))) do (h_elem, z_elem)
+            Y = wind_state(sphere_grid(Float32; h_elem, z_elem))
+            dict = write_and_read_dict(joinpath(dir, "h_elem_$h_elem"), Y)
+            covariant_scale = sqrt(
+                mean_square(parent(Y.c.uₕ)) + mean_square(parent(Y.f.u₃)),
+            )
+            (; physical = quiet_compute_rms(dict, dict)["u"].data_scale, covariant_scale)
+        end
+        @test scales[1].physical ≈ scales[2].physical rtol = 1e-5
+        # The covariant components carry the grid spacing, which halves here.
+        @test scales[1].covariant_scale > 1.5 * scales[2].covariant_scale
+    end
+end
+
+@testset "Reproducibility infrastructure: export_reproducibility_results with a wind" begin
+    mktempdir2_cd_computed() do (save_dir, computed_dir)
+        grid = sphere_grid(Float64; h_elem = 2, z_elem = 4)
+        Y_reference = wind_state(grid; w = 1e-3)
+        comms_ctx = ClimaComms.context(Y_reference.c)
+        job_id = "unit_test_wind"
+        rfolder = "rbundle"
+        commit_sha = "sha_01"
+        d01 = make_ref_file_counter(1, save_dir, commit_sha)
+        put_data_file(
+            joinpath(d01, job_id),
+            Y_reference,
+            comms_ctx;
+            filename = "ref_prog_state.hdf5",
+        )
+
+        # Export `Y`, compare it against the reference, and report on the
+        # comparison that was written to file.
+        function exported_report(Y)
+            (_, _, dirs, how) = redirect_stdout(devnull) do
+                export_reproducibility_results(
+                    Y,
+                    comms_ctx;
+                    job_id,
+                    save_dir,
+                    computed_dir,
+                    name = "Y",
+                    reference_filename = "ref_prog_state.hdf5",
+                    computed_filename = "computed_prog_state.hdf5",
+                    n = 10,
+                    ref_counter_PR = 1,
+                    skip = false,
+                    repro_folder = rfolder,
+                )
+            end
+            @test how == :successful_comparison
+            @test dirs == [d01]
+            rms_file =
+                joinpath(computed_dir, rfolder, "computed_rms_$commit_sha.dat")
+            rms_results = parse_file(rms_file)
+            io = IOBuffer()
+            status = report_reproducibility_results(
+                io,
+                [commit_sha],
+                [rms_results];
+                test_broken_report_flakiness = false,
+            )
+            return (; rms_results, status, table = String(take!(io)))
+        end
+
+        # A relative change of 1e-3 in a vertical velocity of 1 mm/s is far
+        # below roundoff for a 5 m/s wind.
+        Y = wind_state(grid; w = 1e-3 * (1 + 1e-3))
+        (; rms_results, status, table) = exported_report(Y)
+        @test collect(keys(rms_results)) == ["u", "c.ρ"]
+        @test rms_results["u"].data_scale ≈ 5 rtol = 1e-6
+        @test rms_results["u"].rms_diff ≈ 1e-6 rtol = 1e-6
+        @test rms_results["c.ρ"].rms_diff == 0
+        @test status == :reproducible
+        @test occursin("u (wind vector)", table)
+
+        # A relative change of 1e-4 in the horizontal wind is a real change.
+        Y = wind_state(grid; u = 3 * (1 + 1e-4), v = 4 * (1 + 1e-4), w = 1e-3)
+        (; rms_results, status) = exported_report(Y)
+        @test rms_results["u"].rms_diff ≈ 5e-4 rtol = 1e-6
+        @test rms_results["c.ρ"].rms_diff == 0
+        @test status == :not_reproducible
+    end
+end
+
+@testset "Reproducibility infrastructure: to_dict with vector fields" begin
+    make_and_cd() do dir
+        FT = Float32
+        grid = ExtrudedCubedSphereGrid(
+            FT;
+            z_elem = 4,
+            z_min = 0,
+            z_max = 1000,
+            radius = 6.4e6,
+            h_elem = 2,
+            n_quad_points = 3,
+        )
+        center_space =
+            Spaces.ExtrudedFiniteDifferenceSpace(grid, Grids.CellCenter())
+        face_space =
+            Spaces.ExtrudedFiniteDifferenceSpace(grid, Grids.CellFace())
+        comms_ctx = ClimaComms.context(center_space)
+
+        uₕ_local = fill(Geometry.UVVector(FT(3), FT(4)), center_space)
+        u₃_local = fill(Geometry.WVector(FT(2)), face_space)
+        u₃ = Geometry.Covariant3Vector.(u₃_local)
+        Y = Fields.FieldVector(;
+            c = (;
+                ρ = ones(FT, center_space),
+                uₕ = Geometry.Covariant12Vector.(uₕ_local),
+                sgsʲs = fill(((; ρa = FT(1)),), center_space),
+            ),
+            f = (; u₃, sgsʲs = (u₃ʲ -> ((; u₃ = u₃ʲ),)).(u₃)),
+        )
+        file = joinpath(dir, "Y.hdf5")
+        hdfwriter = InputOutput.HDF5Writer(file, comms_ctx)
+        InputOutput.write!(hdfwriter, Y, "Y")
+        Base.close(hdfwriter)
+
+        # Vector fields are stored as physical components, free of the grid
+        # spacing carried by the covariant components.
+        dict = to_dict(file, "Y", comms_ctx)
+        @test all(≈(3), dict["c.uₕ.components.data.1"])
+        @test all(≈(4), dict["c.uₕ.components.data.2"])
+        @test all(≈(2), dict["f.u₃.components.data.3"])
+        @test all(≈(2), dict["f.sgsʲs.1.u₃.components.data.3"])
+        @test all(isone, dict["c.sgsʲs.1.ρa"])
+
+        @test sort!(collect(keys(comparison_groups(keys(dict))))) ==
+              ["c.sgsʲs.1.ρa", "c.ρ", "f.sgsʲs.1.u₃", "u"]
+        @test all(k -> haskey(PHYSICAL_VAR_METADATA, comparison_variable(k)), keys(dict))
+
+        # The wind is one variable with the RMS wind speed as its scale
+        results = redirect_stdout(devnull) do
+            compute_rms(;
+                job_name = "job",
+                reference_keys = collect(keys(dict)),
+                dict_computed = dict,
+                dict_reference = dict,
+            )
+        end
+        @test results["u"].data_scale ≈ sqrt(3^2 + 4^2 + 2^2)
+        @test results["u"].rms_diff == 0
+
+        zero_results = zero_rms_results(file, "Y", comms_ctx)
+        @test keys(zero_results) == keys(results)
+        @test zero_results["u"].n_points == results["u"].n_points
     end
 end
 
@@ -1825,5 +2188,29 @@ end
         @test isfile(joinpath(repro_dir, "computed_rms_$commit_sha_05.dat"))
         @test isfile(joinpath(repro_dir, "computed_rms_$commit_sha_04.dat"))
         @test isfile(joinpath(repro_dir, "computed_rms_$commit_sha_03.dat"))
+    end
+end
+
+import ClimaAtmos as CA
+@testset "Reproducibility infrastructure: metadata covers a model state" begin
+    make_and_cd() do dir
+        # The reproducibility job with the most prognostic variables: prognostic
+        # EDMF with one-moment microphysics.
+        config_file = joinpath(
+            pkgdir(CA),
+            "config",
+            "model_configs",
+            "prognostic_edmfx_trmm_column.yml",
+        )
+        simulation = Logging.with_logger(Logging.NullLogger()) do
+            config = CA.AtmosConfig(config_file; job_id = "unit_test_metadata")
+            CA.get_simulation(config)
+        end
+        dict = write_and_read_dict(joinpath(dir, "state"), simulation.integrator.u)
+        variables = collect(keys(comparison_groups(keys(dict))))
+        @test "u" in variables
+        @test "f.sgsʲs.1.u₃" in variables
+        @test filter(!in(keys(PHYSICAL_VAR_METADATA)), variables) == String[]
+        @test all(k -> haskey(PHYSICAL_VAR_METADATA, k), keys(PHYSICAL_SCALE_FLOORS))
     end
 end
