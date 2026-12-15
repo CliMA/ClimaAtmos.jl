@@ -899,8 +899,8 @@ density derivative, which is nonzero only in the `ρ` column. Sound and gravity
 waves are therefore both treated fully implicitly. See the comment in the body
 for the algebra.
 
-Runs in two column loops without topography (three with topography), mutates
-`matrix`, and returns `nothing`.
+Runs in two column loops and one per tracer row without topography (one more with
+topography), mutates `matrix`, and returns `nothing`.
 """
 function update_advection_jacobian!(
     matrix,
@@ -989,50 +989,13 @@ function update_advection_jacobian!(
     env_upwinding = jacobian_sgs_upwinding(p.atmos.numerics.grid_mean_upwinding)
     ᶠset_upwind_matrix_bcs =
         sgs_upwinding_operators(FT, Val(:first_order)).ᶠset_upwind_matrix_bcs
-    DataLayouts.foreach_column(
-        matrix[@name(c.ρ), @name(f.u₃)],
-        matrix[@name(c.ρe_tot), @name(f.u₃)],
-        Y.c,
-        ᶜp,
-        ᶜJ,
-        ᶠJ,
-        ᶠgⁱʲ,
-        ∂ᶜρχ_err_∂ᶠu₃s,
-        ρe_tot_mass_flux_cols,
-        tracer_mass_flux_cols,
-        mass_flux_inputs,
-    ) do ∂ᶜρ_err_∂ᶠu₃,
-    ∂ᶜρe_tot_err_∂ᶠu₃,
-    Yc,
-    ᶜp,
-    ᶜJ,
-    ᶠJ,
-    ᶠgⁱʲ,
-    u₃_blocks,
-    ρe_tot_mass_flux_cols,
-    tracer_mass_flux_cols,
-    mass_flux_inputs
-        ᶜρχs = (
-            (MatrixFields.has_field(Yc, @name(ρq_tot)) ? (Yc.ρq_tot,) : ())...,
-            unrolled_map(n -> MatrixFields.get_field(Yc, n), sedimenting_names)...,
-        )
-        ᶠρ = @. lazy(ᶠinterp(Yc.ρ * ᶜJ) / ᶠJ)
-        ᶜe_tot = @. lazy(specific(Yc.ρe_tot, Yc.ρ))
-        ᶜadv_mat = @. -(ᶜadvdivᵥ_matrix()) * DiagonalMatrixRow(ᶠρ)
-        @. ∂ᶜρ_err_∂ᶠu₃ = dtγ * ᶜadv_mat * DiagonalMatrixRow(g³³(ᶠgⁱʲ))
-        if isempty(mass_flux_inputs)
-            @. ∂ᶜρe_tot_err_∂ᶠu₃ =
-                dtγ *
-                (-(ᶜadvdivᵥ_matrix())) *
-                DiagonalMatrixRow((ᶠρ * ᶠinterp(ᶜe_tot) + ᶠinterp(ᶜp)) * g³³(ᶠgⁱʲ))
-            MatrixFields.unrolled_foreach(u₃_blocks, ᶜρχs) do ∂ᶜρχ_err_∂ᶠu₃, ᶜρχ
-                @inline
-                ᶜχ = @. lazy(specific(ᶜρχ, Yc.ρ))
-                @. ∂ᶜρχ_err_∂ᶠu₃ =
-                    dtγ * ᶜadv_mat * DiagonalMatrixRow(ᶠinterp(ᶜχ) * g³³(ᶠgⁱʲ))
-            end
-            return
-        end
+    # The SGS mass-flux terms that the rows of loop 1 share in a column, and the
+    # function that assigns the (u₃ʲ, ρaʲ) blocks of a row with the draft,
+    # environment, and grid-mean values ᶜχʲ, ᶜχ⁰, and ᶜχ, and returns the
+    # mass-flux term of its u₃ block. ρaʲ enters D through the upwinded face
+    # values of its two parts, linearized without the clipping at ρaʲ = 0. It
+    # also enters χ⁰ = (ρχ - ρaʲχʲ)/ρ⁰, with ∂χ⁰/∂ρaʲ = -(χʲ - χ⁰)/ρ⁰.
+    @inline function sgs_mass_flux_column_terms(Yc, ᶠgⁱʲ, ᶠρ, mass_flux_inputs)
         (ᶜρʲ, ᶜh_tot, ᶜK, ᶜK⁰, ᶜΦ, ᶠu₃ʲ, ᶠu³, ᶠu³⁰) = mass_flux_inputs
         ᶜsgsʲ = Yc.sgsʲs.:(1)
         ᶠuₕ³ = compute_ᶠuₕ³(Yc.uₕ, Yc.ρ)
@@ -1044,11 +1007,6 @@ function update_advection_jacobian!(
         ᶜtridiag_env = @. lazy(dtγ * ᶜadvdivᵥ_matrix() * ᶠflux_env)
         ᶠupward_g³³ = @. lazy(upward_g³³(ᶠu₃ʲ, ᶠgⁱʲ))
         ᶜρa⁰ = @. lazy(ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model))
-        # Assign the (u₃ʲ, ρaʲ) blocks of a row with the draft, environment, and grid-mean
-        # values ᶜχʲ, ᶜχ⁰, and ᶜχ, and return the mass-flux term of its u₃ block. ρaʲ enters
-        # D through the upwinded face values of its two parts, linearized without the
-        # clipping at ρaʲ = 0. It also enters χ⁰ = (ρχ - ρaʲχʲ)/ρ⁰, with
-        # ∂χ⁰/∂ρaʲ = -(χʲ - χ⁰)/ρ⁰.
         @inline function set_mass_flux_cols!((u₃ʲ_cols, ρaʲ_cols), ᶜχʲ, ᶜχ⁰, ᶜχ)
             ᶠχʲ = sgs_face_value(ᶠu³ʲ_up, ᶜχʲ, draft_jacobian_upwinding)
             ᶠχʲ_wind = sgs_face_value(ᶠuₕ³, ᶜχʲ, draft_jacobian_upwinding)
@@ -1082,6 +1040,44 @@ function update_advection_jacobian!(
                 dtγ * ᶜadvdivᵥ_matrix() * DiagonalMatrixRow(ᶠρ * (ᶠχ⁰ - ᶠχ) * g³³(ᶠgⁱʲ)),
             )
         end
+        return (; set_mass_flux_cols!, ᶜsgsʲ, ᶜρa⁰)
+    end
+    # The ρ and ρe_tot rows run in one column loop, and each tracer row in a loop
+    # of its own: with the mass flux inlined for every row, a single loop's code
+    # does not fit in the instruction cache.
+    DataLayouts.foreach_column(
+        matrix[@name(c.ρ), @name(f.u₃)],
+        matrix[@name(c.ρe_tot), @name(f.u₃)],
+        Y.c,
+        ᶜp,
+        ᶜJ,
+        ᶠJ,
+        ᶠgⁱʲ,
+        ρe_tot_mass_flux_cols,
+        mass_flux_inputs,
+    ) do ∂ᶜρ_err_∂ᶠu₃,
+    ∂ᶜρe_tot_err_∂ᶠu₃,
+    Yc,
+    ᶜp,
+    ᶜJ,
+    ᶠJ,
+    ᶠgⁱʲ,
+    ρe_tot_mass_flux_cols,
+    mass_flux_inputs
+        ᶠρ = @. lazy(ᶠinterp(Yc.ρ * ᶜJ) / ᶠJ)
+        ᶜe_tot = @. lazy(specific(Yc.ρe_tot, Yc.ρ))
+        ᶜadv_mat = @. -(ᶜadvdivᵥ_matrix()) * DiagonalMatrixRow(ᶠρ)
+        @. ∂ᶜρ_err_∂ᶠu₃ = dtγ * ᶜadv_mat * DiagonalMatrixRow(g³³(ᶠgⁱʲ))
+        if isempty(mass_flux_inputs)
+            @. ∂ᶜρe_tot_err_∂ᶠu₃ =
+                dtγ *
+                (-(ᶜadvdivᵥ_matrix())) *
+                DiagonalMatrixRow((ᶠρ * ᶠinterp(ᶜe_tot) + ᶠinterp(ᶜp)) * g³³(ᶠgⁱʲ))
+            return
+        end
+        (ᶜρʲ, ᶜh_tot, ᶜK, ᶜK⁰, ᶜΦ, ᶠu₃ʲ, ᶠu³, ᶠu³⁰) = mass_flux_inputs
+        (; set_mass_flux_cols!, ᶜsgsʲ, ᶜρa⁰) =
+            sgs_mass_flux_column_terms(Yc, ᶠgⁱʲ, ᶠρ, mass_flux_inputs)
         # The energies h - Φ - p/ρ of the draft and the environment (h = mse + K),
         # and e_tot - Φ of the grid mean
         ᶜp_over_ρ_plus_Φ = @. lazy(ᶜp / Yc.ρ + ᶜΦ)
@@ -1100,19 +1096,39 @@ function update_advection_jacobian!(
             (-(ᶜadvdivᵥ_matrix())) *
             DiagonalMatrixRow((ᶠρ * ᶠinterp(ᶜe_tot) + ᶠinterp(ᶜp)) * g³³(ᶠgⁱʲ)) -
             ᶜρe_tot_mass_flux
-        MatrixFields.unrolled_foreach(
-            u₃_blocks,
-            ᶜρχs,
-            tracer_mass_flux_cols,
-            central_tracer_specific_names,
-        ) do ∂ᶜρχ_err_∂ᶠu₃, ᶜρχ, mass_flux_cols, χ_name
-            @inline
+    end
+    ᶜρχs = (
+        (has_q_tot ? (Y.c.ρq_tot,) : ())...,
+        unrolled_map(n -> MatrixFields.get_field(Y.c, n), sedimenting_names)...,
+    )
+    MatrixFields.unrolled_foreach(
+        ∂ᶜρχ_err_∂ᶠu₃s,
+        ᶜρχs,
+        tracer_mass_flux_cols,
+        central_tracer_specific_names,
+    ) do ∂ᶜρχ_err_∂ᶠu₃, ᶜρχ, mass_flux_cols, χ_name
+        # A row without mass-flux blocks takes none of the mass-flux inputs.
+        row_mass_flux_inputs = isempty(mass_flux_cols) ? () : mass_flux_inputs
+        DataLayouts.foreach_column(
+            ∂ᶜρχ_err_∂ᶠu₃,
+            ᶜρχ,
+            Y.c,
+            ᶜJ,
+            ᶠJ,
+            ᶠgⁱʲ,
+            mass_flux_cols,
+            row_mass_flux_inputs,
+        ) do ∂ᶜρχ_err_∂ᶠu₃, ᶜρχ, Yc, ᶜJ, ᶠJ, ᶠgⁱʲ, mass_flux_cols, mass_flux_inputs
+            ᶠρ = @. lazy(ᶠinterp(Yc.ρ * ᶜJ) / ᶠJ)
+            ᶜadv_mat = @. -(ᶜadvdivᵥ_matrix()) * DiagonalMatrixRow(ᶠρ)
             ᶜχ = @. lazy(specific(ᶜρχ, Yc.ρ))
             if isempty(mass_flux_cols)
                 @. ∂ᶜρχ_err_∂ᶠu₃ =
                     dtγ * ᶜadv_mat * DiagonalMatrixRow(ᶠinterp(ᶜχ) * g³³(ᶠgⁱʲ))
                 return
             end
+            (; set_mass_flux_cols!, ᶜsgsʲ, ᶜρa⁰) =
+                sgs_mass_flux_column_terms(Yc, ᶠgⁱʲ, ᶠρ, mass_flux_inputs)
             ᶜχ_mass_flux = set_mass_flux_cols!(
                 mass_flux_cols,
                 MatrixFields.get_field(ᶜsgsʲ, χ_name),
