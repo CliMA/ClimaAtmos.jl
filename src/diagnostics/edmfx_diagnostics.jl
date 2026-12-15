@@ -1038,7 +1038,7 @@ function updraft_precip_shaft_cache(cache, short_name)
         updraft_precip_fallout_rate(cache) > 0
     ) || error_diagnostic_variable(
         "$short_name requires prognostic_edmfx, 1M microphysics, \
-         edmf_updraft_precip_shaft = 1 and \
+         edmf_updraft_precip_shaft = 1 or 2 and \
          edmf_updraft_precip_fallout_timescale > 0",
     )
     return cache.precomputed
@@ -1066,7 +1066,100 @@ end
 add_diagnostic_variable!(short_name = "zshaftd", units = "m",
     long_name = "Updraft Precipitation Shaft Deposit Altitude",
     comments = "Altitude of the cell center just below the first updraft's \
-                cloud base, where the shaft precipitation is deposited; 0 \
-                where nothing is released, at the last tendency evaluation",
+                cloud base, where the shaft precipitation is deposited \
+                (edmf_updraft_precip_shaft = 1; with 2, the top of the \
+                sub-cloud layer of the precipitating shaft); 0 where nothing \
+                is released, at the last tendency evaluation",
     compute = compute_zshaftd,
+)
+
+###
+# Precipitating shaft + diagnostic downdraft (PDS, `edmf_updraft_precip_shaft
+# = 2`; `edmfx_precip_fallout.jl`): 2d and model levels
+###
+function pds_cache(cache, short_name)
+    (
+        hasproperty(cache.precomputed, :pds_E) &&
+        CAP.edmf_updraft_precip_shaft(cache.params) == 2 &&
+        updraft_precip_fallout_rate(cache) > 0
+    ) || error_diagnostic_variable(
+        "$short_name requires prognostic_edmfx, 1M microphysics, \
+         edmf_updraft_precip_shaft = 2 and \
+         edmf_updraft_precip_fallout_timescale > 0",
+    )
+    return cache.precomputed
+end
+
+compute_prpdssfc(state, cache, time) = pds_cache(cache, "prpdssfc").pds_Psfc
+
+add_diagnostic_variable!(short_name = "prpdssfc", units = "kg m^-2 s^-1",
+    long_name = "Precipitating Shaft Surface Precipitation",
+    comments = "Updraft rain and snow released into the precipitating shaft \
+                that reach the surface (deposited in the lowest cell), at \
+                the last tendency evaluation",
+    compute = compute_prpdssfc,
+)
+
+compute_pdsevap(state, cache, time) = pds_cache(cache, "pdsevap").pds_E
+
+add_diagnostic_variable!(short_name = "pdsevap", units = "kg m^-2 s^-1",
+    long_name = "Precipitating Shaft Evaporation",
+    comments = "Column evaporation and sublimation of the precipitating \
+                shaft (in the downdraft and in exposed air), prshaft - \
+                prpdssfc, at the last tendency evaluation",
+    compute = compute_pdsevap,
+)
+
+compute_pdsddmf(state, cache, time) = pds_cache(cache, "pdsddmf").pds_Mzd
+
+add_diagnostic_variable!(short_name = "pdsddmf", units = "kg m^-2 s^-1",
+    long_name = "Precipitating Shaft Downdraft Mass Flux",
+    comments = "Column maximum of the downward grid-mean mass flux of the \
+                precipitating-shaft downdraft (its value at the updraft \
+                cloud base), at the last tendency evaluation; 0 without a \
+                downdraft",
+    compute = compute_pdsddmf,
+)
+
+compute_zpdslfs(state, cache, time) = pds_cache(cache, "zpdslfs").pds_zdd
+
+add_diagnostic_variable!(short_name = "zpdslfs", units = "m",
+    long_name = "Precipitating Shaft Downdraft Source Altitude",
+    comments = "Altitude of the highest face with a precipitating-shaft \
+                downdraft (the bottom face of its source cell), at the last \
+                tendency evaluation; 0 without a downdraft",
+    compute = compute_zpdslfs,
+)
+
+function compute_pdsmf(state, cache, time)
+    pc = pds_cache(cache, "pdsmf")
+    return @. lazy(ᶜinterp(getindex(pc.ᶠpds_out, 4)))
+end
+
+add_diagnostic_variable!(short_name = "pdsmf", units = "kg m^-2 s^-1",
+    long_name = "Precipitating Shaft Downdraft Mass Flux Profile",
+    comments = "Downward grid-mean mass flux of the precipitating-shaft \
+                downdraft interpolated to cell centers, at the last tendency \
+                evaluation (model levels only)",
+    compute = compute_pdsmf,
+)
+
+function compute_pdsevap3d(state, cache, time)
+    pc = pds_cache(cache, "pdsevap3d")
+    ᶠo = pc.ᶠpds_out
+    ᶜlv = pc.ᶜpds_lv
+    return @. lazy(
+        ᶜdivᵥ(Geometry.WVector(getindex(ᶠo, 1) + getindex(ᶠo, 2))) +
+        getindex(ᶜlv, 1) +
+        getindex(ᶜlv, 2),
+    )
+end
+
+add_diagnostic_variable!(short_name = "pdsevap3d", units = "kg m^-3 s^-1",
+    long_name = "Precipitating Shaft Evaporation Rate",
+    comments = "Evaporation and sublimation of the precipitating-shaft \
+                rain and snow per unit volume (in the downdraft and in \
+                exposed air), at the last tendency evaluation (model levels \
+                only)",
+    compute = compute_pdsevap3d,
 )

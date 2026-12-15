@@ -17,6 +17,17 @@ main
   for updrafts shallower than the given depth (plus 1 km). New diagnostics
   `edmfprecipfo`, `prshaft` and `zshaftd`. All keys default to off, and the
   default path is unchanged.
+- ![][badge-✨feature/enhancement] Opt-in precipitating shaft and diagnostic
+  downdraft (PDS) for the updraft precipitation shaft
+  (`edmf_updraft_precip_shaft = 2`, `edmfx_precip_fallout.jl`). The released
+  updraft rain and snow fall through a shaft with 1M melting, evaporation and
+  sublimation at the in-shaft concentrations, and drive a saturated downdraft
+  from the level of minimum moist static energy in the lowest
+  `edmf_pds_source_depth` (precipitation-limited mass flux, fraction
+  `edmf_pds_downdraft_fraction` of the updraft mass flux). Flux-form grid
+  tendencies conserve column mass, water and energy to round-off. Keys
+  `edmf_pds_*` (validated only in mode 2); diagnostics `prpdssfc`, `pdsevap`,
+  `pdsddmf`, `zpdslfs`, `pdsmf`, `pdsevap3d`. Off by default.
 
 0.43.3
 ------

@@ -953,6 +953,49 @@ down; it has no downdraft.
 The diagnostics `edmfprecipfo` (fallout per unit volume), `prshaft` (``W``) and
 `zshaftd` (``z_d``) monitor both pieces.
 
+**Precipitating shaft and downdraft (PDS).** With `edmf_updraft_precip_shaft`
+``= 2`` the release is that of the shaft (same rates, masks and depth gate), but
+the water falls through a precipitating shaft instead of arriving at ``z_d`` in
+the same step. One top-down column sweep (`Operators.column_accumulate!`)
+carries the rain and snow fluxes ``P_r``, ``P_s`` through a shaft of area
+``a_p = \mathrm{clamp}(\kappa_p a^j(z_{cb}), a_{\min}, a_{\max})`` and, per
+cell, computes the in-shaft rain and snow densities from the 1M terminal
+velocities, melts snow at the 1M melting rate, and evaporates and sublimates
+at the 1M rates of the in-shaft densities. A saturated downdraft
+[Tiedtke1989](@cite) starts once per column at the level ``z_s`` of minimum
+grid moist static energy in the low window ``[z_{cb}, \max(z_{cb}, z_{sfc} + D_s)]``
+(downdraft air comes from the lowest kilometre or two, [Torri2016](@cite)),
+where wet-bulb air loaded with the shaft precipitation is negatively buoyant.
+Its mass flux is limited by the precipitation that keeps it saturated,
+
+```math
+M_d = \frac{\gamma M^j P}{P + \gamma M^j \Delta q_{wb}} ,
+```
+
+with ``M^j`` the updraft mass flux at ``z_s``, ``P = P_r + P_s`` and
+``\Delta q_{wb}`` the water that brings the source air to its wet-bulb point.
+The downdraft entrains grid air at ``\varepsilon_d`` above the cloud base,
+detrains where it is no longer negatively buoyant, and detrains by mass in the
+sub-cloud layer down to the surface. The shaft precipitation in the downdraft
+evaporates in downdraft air, limited by its wet-bulb deficit; below ``z_d`` the
+rest of the shaft evaporates in grid air, and above the cloud base the exposed
+fraction ``\lambda`` (default 0, a saturated shaft) does. The precipitation in
+the downdraft part of the shaft leaves each cell at the downdraft temperature,
+and the downdraft with its precipitation conserves energy, so the downdraft
+temperature departure is a heat-capacity-weighted mean, bounded for any
+precipitation-to-downdraft ratio. The grid tendencies are flux convergences
+(precipitation, its energy, and the downdraft transport with the compensating
+ascent), so the column mass, water and energy are conserved to round-off; the
+residual precipitation at the surface stays in the lowest cell as rain and
+snow. The keys are `edmf_pds_downdraft_fraction` (``\gamma``, 0.3),
+`edmf_pds_source_depth` (``D_s``, 1500 m), `edmf_pds_downdraft_entrainment`
+(``\varepsilon_d``, ``2 \times 10^{-4}`` m⁻¹), `edmf_pds_exposure` (``\lambda``, 0),
+and `edmf_pds_area_factor`, `edmf_pds_area_min`, `edmf_pds_area_max`
+(``\kappa_p``, ``a_{\min}``, ``a_{\max}``: 1, 0.01, 0.3). The diagnostics are
+`prpdssfc` (shaft precipitation reaching the surface), `pdsevap` (column
+evaporation), `pdsddmf` (cloud-base downdraft mass flux), `zpdslfs` (downdraft
+source height), and the model-level profiles `pdsmf` and `pdsevap3d`.
+
 ## Boundary conditions
 
 **Vertical velocity.** The rigid lower boundary gives every subdomain the same
@@ -1080,6 +1123,7 @@ covariance, quadrature and cloud-fraction closures,
 | ``\mathrm{Pr}_n``, ``\omega_{\mathrm{pr}}``, ``\mathrm{Pr}_{\max}``                             | `Prandtl_number_0`, `Prandtl_number_scale`, `Pr_max`                                                                                                                                                                                 | `mixing_length_Prandtl_number_0`, `mixing_length_Prandtl_number_scale`, `mixing_length_Prandtl_maximum` |
 | ``c_k``                                                                                         | `tke_surf_flux_coeff`                                                                                                                                                                                                                | `mixing_length_tke_surf_flux_coeff`                                                                     |
 | ``\tau_{fo}``, ``\beta``, ``D_{\min}``, shaft | `edmf_updraft_precip_fallout_timescale`, `edmf_updraft_precip_fallout_velocity_weight`, `edmf_updraft_precip_shaft_min_depth`, `edmf_updraft_precip_shaft` | — |
+| ``\gamma``, ``D_s``, ``\varepsilon_d``, ``\lambda``, ``\kappa_p``, ``a_{\min}``, ``a_{\max}`` (PDS) | `edmf_pds_downdraft_fraction`, `edmf_pds_source_depth`, `edmf_pds_downdraft_entrainment`, `edmf_pds_exposure`, `edmf_pds_area_factor`, `edmf_pds_area_min`, `edmf_pds_area_max` | — |
 | ``f_m``                                                                                         | `edmfx_updraft_kh_diffusion_factor`                                                                                                                                                                                                  | `edmfx_updraft_kh_diffusion_factor`                                                                     |
 | ``c_\sigma``                                                                                    | `diagnostic_covariance_coeff` (``\ell_v^2 = 2 c_\sigma l_d^2``)                                                                                                                                                                      | `diagnostic_covariance_coeff`                                                                           |
 | ``r_{T,q_t}``                                                                                   | `Tq_correlation_coefficient`                                                                                                                                                                                                         | `Tq_correlation_coefficient`                                                                            |
@@ -1105,6 +1149,6 @@ these to change first.
 | Variances, cloud fraction, Picard iteration          | [microphysics/cloud_fraction.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/cloud_fraction.jl)           |
 | In-cloud condensate inhomogeneity for SW radiation   | [microphysics/cloud_inhomogeneity.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/cloud_inhomogeneity.jl) |
 | SGS quadrature over ``(T, q_t)``                     | [microphysics/sgs_quadrature.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/sgs_quadrature.jl)           |
-| Updraft precipitation fallout and shaft | [edmfx_precip_fallout.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/edmfx_precip_fallout.jl) |
+| Updraft precipitation fallout, shaft and PDS | [edmfx_precip_fallout.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/edmfx_precip_fallout.jl) |
 | Surface conditions for the drafts                    | [edmfx_boundary_condition.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/edmfx_boundary_condition.jl)                     |
 | Closure parameter set                                | [parameters/Parameters.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameters/Parameters.jl)                                                |

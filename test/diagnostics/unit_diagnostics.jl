@@ -566,6 +566,9 @@ SKIP_CASES = Set([
     # edmfx_diagnostics.jl — need the opt-in updraft precipitation fallout
     # (and shaft) keys; covered by edmfx_precip_shaft_tests.jl.
     "edmfprecipfo", "prshaft", "zshaftd",
+    # edmfx_diagnostics.jl — need edmf_updraft_precip_shaft = 2 (PDS);
+    # covered by edmfx_precip_pds_tests.jl.
+    "prpdssfc", "pdsevap", "pdsddmf", "zpdslfs", "pdsmf", "pdsevap3d",
     # tendency_diagnostics.jl — debug-only, expensive per-sample (each runs a
     # full tendency evaluation). Exercised in single-column runs when the
     # `debug_tendency_diagnostics` config flag is enabled.

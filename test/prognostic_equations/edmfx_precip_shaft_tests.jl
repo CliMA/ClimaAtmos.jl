@@ -464,7 +464,7 @@ end
             (:edmf_updraft_precip_fallout_velocity_weight, -0.1),
             (:edmf_updraft_precip_fallout_velocity_weight, 1.5),
             (:edmf_updraft_precip_shaft, 0.5),
-            (:edmf_updraft_precip_shaft, 2),
+            (:edmf_updraft_precip_shaft, 3),
             (:edmf_updraft_precip_shaft, -1),
             (:edmf_updraft_precip_shaft_min_depth, -1),
         )

@@ -236,15 +236,30 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     updraft carries the species up (`wʲ ≥ v_t`), and `β = 0` is the unlimited
     lateral fallout [-].
   - `edmf_updraft_precip_shaft`: Destination of the released rain and snow,
-    `0` (default) or `1`: `0` releases them into the environment at their own
-    level; `1` sends what is released above the updraft cloud base down a
+    `0` (default), `1` or `2`: `0` releases them into the environment at their
+    own level; `1` sends what is released above the updraft cloud base down a
     precipitation shaft to the grid level just below the cloud base, with the
     melting and warming enthalpy taken at the melting level
-    (`edmfx_updraft_precip_shaft_tendency!`) [-].
+    (`edmfx_updraft_precip_shaft_tendency!`); `2` lets it fall through a
+    precipitating shaft with in-shaft melting, evaporation and a diagnostic
+    downdraft (PDS, `edmfx_updraft_precip_pds_tendency!`) [-].
   - `edmf_updraft_precip_shaft_min_depth`: Depth gate `D_min ≥ 0` of the
     shaft: the release ramps with the updraft depth from 0 at `D_min` to 1 at
     `D_min + 1 km`, so shallow updrafts keep their precipitation; `0`
     (default) is no gate [m].
+  - PDS keys (read and validated only with `edmf_updraft_precip_shaft = 2`):
+    `edmf_pds_downdraft_fraction` `γ ∈ [0, 1]` (default 0.3; 0 = no
+    downdraft) of the downdraft mass flux
+    `M_d = γ M_u P/(P + γ M_u Δq_wb)` [-], with `M_u` the updraft mass flux at
+    the downdraft source; `edmf_pds_source_depth` `D_s > 0` (1500): the source
+    is the level of minimum grid moist static energy in
+    `[z_cb, max(z_cb, z_sfc + D_s)]`, capped at the updraft top [m];
+    `edmf_pds_downdraft_entrainment` `ε_d ≥ 0` (2e-4) above the cloud base
+    [1/m]; `edmf_pds_exposure` `λ ∈ [0, 1]` (0): fraction of the shaft above
+    the cloud base without a downdraft that evaporates into grid-mean air
+    [-]; `edmf_pds_area_factor` `κ_p > 0` (1), `edmf_pds_area_min`,
+    `edmf_pds_area_max` (`0 < a_min ≤ a_max ≤ 1`; 0.01, 0.3): shaft area
+    `a_p = clamp(κ_p a_u(z_cb), a_min, a_max)` [-].
 """
 @params struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     max_surface_area::FT
@@ -302,6 +317,15 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     edmf_updraft_precip_fallout_velocity_weight::FT
     edmf_updraft_precip_shaft::FT
     edmf_updraft_precip_shaft_min_depth::FT
+    # Precipitating shaft + diagnostic downdraft (PDS,
+    # `edmf_updraft_precip_shaft = 2`; `edmfx_updraft_precip_pds_tendency!`).
+    edmf_pds_downdraft_fraction::FT
+    edmf_pds_source_depth::FT
+    edmf_pds_downdraft_entrainment::FT
+    edmf_pds_exposure::FT
+    edmf_pds_area_factor::FT
+    edmf_pds_area_min::FT
+    edmf_pds_area_max::FT
 end
 
 """

@@ -2,6 +2,8 @@
 ##### Updraft precipitation fallout (opt-in; `edmf_updraft_precip_fallout_timescale`)
 #####
 
+import CloudMicrophysics.Microphysics1M as CM1
+
 # With 1M microphysics the PROPHET updraft keeps the rain and snow it forms
 # (`q_raiʲ`, `q_snoʲ`) while its velocity exceeds their fall speed, so the
 # loading lowers its buoyancy aloft. This opt-in tendency lets them fall out
@@ -45,6 +47,9 @@
 #     sublimates with the environment microphysics.
 #   - 1: above the updraft cloud base it falls in a precipitation shaft to the
 #     level just below the cloud base (see the shaft section below).
+#   - 2: above the updraft cloud base it falls through a precipitating shaft
+#     with in-shaft melting and evaporation and a diagnostic downdraft (PDS;
+#     see the PDS section at the end of the file).
 #
 # Explicit, outside the Jacobian (in the remaining tendency). Off: the tendency
 # returns on the host before any broadcast.
@@ -139,7 +144,9 @@ Explicit fallout of rain and snow from updraft 1 (see the file header), for
 error when it is positive with any other model. With
 `edmf_updraft_precip_shaft = 0` it mutates `Yₜ.c.sgsʲs.:(1)` only; with `1`
 it also moves the released water down the shaft
-(`edmfx_updraft_precip_shaft_tendency!`). Returns `nothing`.
+(`edmfx_updraft_precip_shaft_tendency!`), and with `2` through the
+precipitating shaft and its downdraft (`edmfx_updraft_precip_pds_tendency!`).
+Returns `nothing`.
 """
 function edmfx_updraft_precip_fallout_tendency!(
     Yₜ,
@@ -166,8 +173,9 @@ function edmfx_updraft_precip_fallout_tendency!(
 )
     k = updraft_precip_fallout_rate(p)
     iszero(k) && return nothing
-    iszero(CAP.edmf_updraft_precip_shaft(p.params)) ||
-        return edmfx_updraft_precip_shaft_tendency!(Yₜ, Y, p, k)
+    shaft = CAP.edmf_updraft_precip_shaft(p.params)
+    shaft == 2 && return edmfx_updraft_precip_pds_tendency!(Yₜ, Y, p, k)
+    iszero(shaft) || return edmfx_updraft_precip_shaft_tendency!(Yₜ, Y, p, k)
     thp = CAP.thermodynamics_params(p.params)
     (ᶜf_r, ᶜf_s) = ᶜupdraft_precip_fallout_rates(Y, p, k)
     updraft_fallout_loss_tendency!(
@@ -225,7 +233,7 @@ end
 
 Build-time check of the opt-in updraft precipitation keys, which would
 otherwise be silent no-ops: `edmf_updraft_precip_fallout_timescale > 0` and
-`edmf_updraft_precip_shaft = 1` need `PrognosticEDMFX` with one updraft and
+`edmf_updraft_precip_shaft ≥ 1` need `PrognosticEDMFX` with one updraft and
 1M microphysics. Errors otherwise; warns when the shaft is on while the
 fallout is off. Returns `nothing`.
 """
@@ -245,7 +253,7 @@ function check_updraft_precip_fallout(atmos, turbconv_params)
         "the updraft precipitation fallout supports one updraft only",
     )
     (shaft > 0 && iszero(τ_fo)) &&
-        @warn "edmf_updraft_precip_shaft = 1 does nothing while \
+        @warn "edmf_updraft_precip_shaft = $shaft does nothing while \
                edmf_updraft_precip_fallout_timescale = 0"
     return nothing
 end
@@ -386,7 +394,7 @@ once written), `shaft_Td`, `shaft_Φd`, `shaft_Kd`, `shaft_ztop`, the depth
 weight `shaft_g` (`shaft_depth_weight`), the column integrals `shaft_W`,
 `shaft_R`, `shaft_S` [kg m⁻² s⁻¹] and `shaft_H` [W m⁻²], the deposit energy
 `shaft_Ed` [W m⁻²] and the bottom area factor `shaft_ΔA` (`J/Δz` on the
-bottom face).
+bottom face), and the PDS fields (`pds_quantities`).
 """
 function updraft_precip_shaft_quantities(Y)
     FT = Spaces.undertype(axes(Y.c))
@@ -410,6 +418,8 @@ function updraft_precip_shaft_quantities(Y)
         shaft_H = c2(),
         shaft_Ed = c2(),
         shaft_ΔA = c2(),
+        # Precipitating shaft + downdraft (PDS; written only in mode 2).
+        pds_quantities(Y)...,
     )
 end
 
@@ -562,5 +572,659 @@ function edmfx_updraft_precip_shaft_tendency!(Yₜ, Y, p, k)
     @. Yₜ.c.ρq_sno += ᶜδ_d * ifelse(ᶜwarm_d, o, pc.shaft_S) - ᶜs
     @. Yₜ.c.ρe_tot +=
         ᶜδ_d * pc.shaft_Ed + ᶜδ_m * (pc.shaft_H - pc.shaft_Ed) - ᶜe
+    return nothing
+end
+
+#####
+##### Precipitating shaft + diagnostic downdraft (PDS; opt-in,
+##### `edmf_updraft_precip_shaft = 2`)
+#####
+
+# The release is the shaft's (same rates, masks, depth gate and updraft-side
+# loss), but instead of arriving at `z_d` in the same step the released rain
+# and snow fall, in a steady top-down column sweep, through a precipitating
+# shaft of grid-mean area
+#
+#     a_p = clamp(κ_p a_u(z_cb), a_min, a_max)
+#
+# (`a_u(z_cb) = ρaʲ/ρ` at the updraft cloud base; `edmf_pds_area_factor`,
+# `edmf_pds_area_min`, `edmf_pds_area_max`), and drive a saturated downdraft.
+# Per cell (top down; precipitation fluxes `P_r`, `P_s` [kg m⁻² s⁻¹] positive
+# down, grid-mean):
+#
+#   1. release: `P_x += x Δz` (`x = r, s` [kg m⁻³ s⁻¹], the shaft rates);
+#   2. in-shaft densities `ρq_x = P_x/(a_p v_x(ρq_x))` (3 fixed-point steps
+#      on the CloudMicrophysics 1M terminal velocities);
+#   3. melting at the 1M snow-melt rate of the in-shaft snow in the shaft air
+#      (downdraft air where the downdraft flows, else grid air),
+#      `μ Δz = min(ρ a_p m Δz, P_s)`; where a downdraft takes its heat also
+#      at most the heat the downdraft air and the shaft precipitation hold
+#      above freezing, `(M c_pm + P_r c_l + P_s c_i)(T_d − T_freeze)/L_f`;
+#   4. downdraft start (once per column) at the source level `z_s`: the
+#      lowest minimum of the grid moist static energy `h` in the low window
+#      `[z_cb, z_w]`, `z_w = min(max(z_cb, z_sfc + D_s), z_top)`
+#      (`edmf_pds_source_depth` `D_s`; downdraft air comes from the lowest
+#      ~1.5 km, Torri and Kuang 2016), where `P > 0`, the updraft mass flux
+#      `M_u = ρaʲ max(wʲ, 0) > 0` and the start air is negatively buoyant:
+#      grid air brought to its wet-bulb point by evaporating shaft
+#      precipitation,
+#      `Δq_wb = (q*(T_w) − q_v)/(1 + L² q*/(c_p R_v T_w²))` (2 fixed steps),
+#      loaded with the in-shaft precipitation,
+#      `T_w (1 + ε_v q_w − l) < T (1 + ε_v q_v − q_c)`. The mass flux
+#      (Tiedtke 1989 fraction γ = `edmf_pds_downdraft_fraction`, limited by
+#      the precipitation available to keep it saturated, as in Zhang and
+#      McFarlane 1995) is
+#
+#          M_d = γ M_u P/(P + γ M_u Δq_wb),
+#
+#      which evaporates `M_d Δq_wb < P` at the start; the downdraft air is
+#      the cell's (`h`, `q_n = q_tot − q_rai − q_sno`; its cloud evaporates
+#      in it);
+#   5. descent: above the cloud base it entrains grid air at `ε_d`
+#      (`edmf_pds_downdraft_entrainment` [1/m]); in the sub-cloud layer
+#      (`z ≤ z_d`) it detrains by mass, `M(z) = M(z_d) I(z)/I_sub` (`I` the
+#      air mass below the face), 0 at the surface; above `z_d` it detrains
+#      all its mass where it is no longer negatively buoyant;
+#   6. evaporation and sublimation at the 1M rates of the in-shaft densities:
+#      in the downdraft part of the shaft (fraction `y`: 1 above `z_d`,
+#      `M/M(z_d)` below) in downdraft air, limited by the downdraft's
+#      wet-bulb deficit `M Δq_wb(T_d, q_d)`; in the exposed fraction `x` in
+#      grid air (`x = λ` = `edmf_pds_exposure` above the cloud base where
+#      there is no downdraft: `λ = 0` is the saturated shaft of Tiedtke/IFS;
+#      0 in a downdraft above `z_d`; `1 − y` below `z_d`); each part
+#      evaporates only the precipitation falling through it;
+#   7. energy: the precipitation reaches the temperature of the air it falls
+#      through, the cell's `T` in the grid-air part of the shaft and the
+#      downdraft's exit temperature `T_d` in its downdraft part
+#      `D_x = y P_x − E_dx`, so the energy flux leaving the cell is
+#      `G = Σ_x [P_x (e_x(T) + Φ + K) + D_x c_x (T_d − T)]` (`e_x` the liquid
+#      or ice internal energy, `c_x` its heat capacity). The downdraft (its
+#      air and its precipitation) conserves energy,
+#      `M h_d + Σ_x D_x ê_x(T_d) = M h_d↑ + y (G_in + (r e_l + s e_i) Δz)`
+#      (after entrainment and evaporation), which is linear in `T_d`: its
+#      departure from `T` is the heat-capacity-weighted mean, bounded for any
+#      precipitation-to-downdraft ratio `P/M`. The grid air gets the rest of
+#      `G_in + (r e_l + s e_i) Δz − G` (melting, warming or cooling of the
+#      falling precipitation, its potential-energy drop and the evaporated
+#      water). (Relaxing all the shaft precipitation to the cell's `T` and
+#      giving the downdraft that heat would cool it by ~(P/M)(c_l Γ − g)/c_p
+#      per metre of descent, unbounded as `M → 0`.)
+#
+# Grid tendencies (flux form; the shaft and the downdraft are diagnostic
+# parts of the environment): `∂ρ = ∂ρq_tot = −∇·(P ẑ)` with `P = P_r + P_s`
+# positive down (no flux through the surface: the residual surface
+# precipitation stays in the lowest cell as rain and snow),
+# `∂ρq_rai = δ_1 P_r(sfc) − r`, `∂ρq_sno = δ_1 P_s(sfc) − s`, `∂ρe_tot` from
+# the convergence of `G`, and the downdraft transport with its compensating
+# ascent (upwind) `∂ρχ −= ∇·[M (χ̄↓ − χ_d) ẑ]` for `χ = h` (`ρe_tot`) and
+# `q_n` (`ρq_tot`), `∂ρq_c −= ∇·(M q̄_c↓ ẑ) − ε_c q̄_c` for the grid cloud
+# `q_c = q_lcl, q_icl` (`ε_c` the downdraft's entrainment per volume; the
+# entrained cloud evaporates in the downdraft). Column `ρ`, `ρq_tot` and
+# `ρe_tot` are conserved to round-off; `uₕ`, `u₃` and the grid rain and snow
+# sedimentation are untouched. Explicit, in the remaining tendency. All
+# per-level inputs of the column operators are materialized (no lazy 2D/3D
+# mixes reach them, and their kernel argument lists stay short).
+
+"""
+    pds_quantities(Y)
+
+Cache fields of the PDS (zero until it runs): the materialized per-level
+inputs `ᶜpds_lv::NTuple{6}` (`r`, `s` [kg m⁻³ s⁻¹], `M_u` [kg m⁻² s⁻¹], level
+flags, `I_sub` at `z_d` [kg m⁻²], `a_p`), the face outputs of the sweep
+`ᶠpds_out::NTuple{7}` (`P_r`, `P_s` [kg m⁻² s⁻¹], `G` [W m⁻²], downdraft `M`
+[kg m⁻² s⁻¹], `h_d` [J kg⁻¹], `q_d` [kg kg⁻¹], cumulative entrainment `C`
+[kg m⁻² s⁻¹]), the materialized grid state `ᶜpds_st::NTuple{3}` (`q_v`, `q_n`
+[kg/kg], `h` [J/kg]), the levels reduce `pds_col::NTuple{4}` and the 2D fields
+`pds_zw` (window top), `pds_zs` (source level), `pds_Isub` (sub-cloud air
+mass), `pds_ap` (shaft area), `pds_Psfc`, `pds_Prsfc`, `pds_Pssfc` (shaft
+precipitation at the surface), `pds_E` (column evaporation and
+sublimation), `pds_Mzd` (maximum downdraft mass flux, at the cloud base) and
+`pds_zdd` (highest face with a downdraft).
+"""
+function pds_quantities(Y)
+    FT = Spaces.undertype(axes(Y.c))
+    level = Fields.level(Y.c.ρ, 1)
+    c2() = (f = similar(level); fill!(parent(f), 0); f)
+    ᶜpds_lv = Fields.Field(NTuple{6, FT}, axes(Y.c))
+    fill!(parent(ᶜpds_lv), 0)
+    ᶠpds_out = Fields.Field(NTuple{7, FT}, axes(Y.f))
+    fill!(parent(ᶠpds_out), 0)
+    ᶜpds_st = Fields.Field(NTuple{3, FT}, axes(Y.c))
+    fill!(parent(ᶜpds_st), 0)
+    pds_col = similar(level, NTuple{4, FT})
+    fill!(parent(pds_col), 0)
+    return (;
+        ᶜpds_lv,
+        ᶠpds_out,
+        ᶜpds_st,
+        pds_col,
+        pds_zw = c2(),
+        pds_zs = c2(),
+        pds_Isub = c2(),
+        pds_ap = c2(),
+        pds_Psfc = c2(),
+        pds_Prsfc = c2(),
+        pds_Pssfc = c2(),
+        pds_E = c2(),
+        pds_Mzd = c2(),
+        pds_zdd = c2(),
+    )
+end
+
+# Level flags (sums of distinct powers of 2, exact in Float32).
+const PDS_SRC = 1
+const PDS_WIN = 2
+const PDS_SUB = 4
+const PDS_FIRST = 8
+const PDS_CB = 16
+
+"""
+    pds_flag_bits(flag)
+
+`(src, win, sub, first, cb)` Bools of a PDS level flag (branch-free).
+"""
+@inline function pds_flag_bits(flag)
+    FT = typeof(flag)
+    cb = flag >= FT(PDS_CB)
+    f = flag - ifelse(cb, FT(PDS_CB), zero(FT))
+    first = f >= FT(PDS_FIRST)
+    f = f - ifelse(first, FT(PDS_FIRST), zero(FT))
+    sub = f >= FT(PDS_SUB)
+    f = f - ifelse(sub, FT(PDS_SUB), zero(FT))
+    win = f >= FT(PDS_WIN)
+    f = f - ifelse(win, FT(PDS_WIN), zero(FT))
+    src = f >= FT(PDS_SRC)
+    return (src, win, sub, first, cb)
+end
+
+"""
+    pds_level_flag(z, z_cb, z_d, z_w, z_first)
+
+Level flag (without the source bit) of a center at `z`: window
+(`z_cb ≤ z ≤ z_w`), sub-cloud (`z ≤ z_d`), first (lowest) center, cloud base.
+"""
+@inline function pds_level_flag(z, z_cb, z_d, z_w, z_first)
+    FT = typeof(z)
+    o = zero(FT)
+    return ifelse((z >= z_cb) & (z <= z_w), FT(PDS_WIN), o) +
+           ifelse(z <= z_d, FT(PDS_SUB), o) +
+           ifelse(z == z_first, FT(PDS_FIRST), o) +
+           ifelse(z == z_cb, FT(PDS_CB), o)
+end
+
+"""
+    PDSLevelsStep()
+
+`isbits` reduction operator (bottom to top) for the PDS column levels. Input
+`(z, h, ρΔz, a, flag)` (grid moist static energy `h`, layer mass, updraft area
+fraction `ρaʲ/ρ`, level flag); state and output `(h_min, z_s, I_sub, a_cb)`:
+the lowest minimum of `h` in the window (`z_s = Inf` without a window), the
+sub-cloud air mass and the updraft area fraction at the cloud base.
+"""
+struct PDSLevelsStep end
+@inline function (::PDSLevelsStep)(state, input)
+    (h_min, z_s, I_sub, a_cb) = state
+    (z, h, ρΔz, a, flag) = input
+    (_, win, sub, _, cb) = pds_flag_bits(flag)
+    lower = win & (h < h_min)
+    return (
+        ifelse(lower, h, h_min),
+        ifelse(lower, z, z_s),
+        I_sub + ifelse(sub, ρΔz, zero(ρΔz)),
+        ifelse(cb, a, a_cb),
+    )
+end
+@inline pds_levels_init(::Type{FT}) where {FT} =
+    (FT(Inf), FT(Inf), zero(FT), zero(FT))
+
+"""
+    pds_level_update(lv, z, z_s, z_d, I_sub, a_p)
+
+Second pass of the per-level inputs: the source bit at `z_s`, `I_sub` at
+`z_d` and the shaft area `a_p`.
+"""
+@inline function pds_level_update(lv, z, z_s, z_d, I_sub, a_p)
+    FT = typeof(z)
+    o = zero(FT)
+    (r, s, m_u, flag, _, _) = lv
+    flag = flag + ifelse(z == z_s, FT(PDS_SRC), o)
+    return (r, s, m_u, flag, ifelse(z == z_d, I_sub, o), a_p)
+end
+
+"""
+    pds_q_sat_liquid(thp, T, p)
+
+Saturation specific humidity over liquid `ε e*/(p − (1 − ε) e*)` at `T`, `p`
+(`ε = R_d/R_v`), with `e*` capped at `p/2` so it stays finite.
+"""
+@inline function pds_q_sat_liquid(thp, T, p)
+    ε = TD.Parameters.R_d(thp) / TD.Parameters.R_v(thp)
+    e = min(TD.saturation_vapor_pressure(thp, T, TD.Liquid()), p / 2)
+    return ε * e / (p - (1 - ε) * e)
+end
+
+"""
+    pds_wet_bulb_deficit(thp, T, q_v, p)
+
+Water `Δq ≥ 0` [kg/kg] that evaporation adds to air at `T`, `q_v`, `p` to
+bring it to saturation over liquid at its wet-bulb temperature
+`T − L_v Δq/c_p` (2 fixed linearized steps); 0 for saturated air.
+"""
+@inline function pds_wet_bulb_deficit(thp, T, q_v, p)
+    FT = typeof(T)
+    cp = FT(TD.Parameters.cp_d(thp))
+    L = FT(TD.Parameters.LH_v0(thp))
+    R_v = FT(TD.Parameters.R_v(thp))
+    Δ = zero(FT)
+    for _ in 1:2
+        T_w = T - L * Δ / cp
+        q_s = pds_q_sat_liquid(thp, T_w, p)
+        Δ = Δ + (q_s - (q_v + Δ)) / (1 + L * L * q_s / (cp * R_v * T_w * T_w))
+    end
+    return max(Δ, zero(FT))
+end
+
+"""
+    pds_temperature(thp, h, q, Φ, T_ref)
+
+Temperature of cloud-free air with moist static energy `h` (enthalpy plus
+`Φ`) and total water `q` (all vapour); exact (the enthalpy is linear in `T`
+at fixed `q`), from the reference temperature `T_ref`.
+"""
+@inline pds_temperature(thp, h, q, Φ, T_ref) =
+    T_ref + (h - Φ - TD.enthalpy(thp, T_ref, q)) / TD.cp_m(thp, q)
+
+"""
+    pds_shaft_density(vel_args, ρ, P, a_p, v_0)
+
+In-shaft precipitation density `ρq = P/(a_p v_t(ρq))` [kg m⁻³] of a flux
+`P` on the shaft area `a_p` (3 fixed-point steps from the fall speed `v_0`;
+`vel_args = (precip, velocity)` CloudMicrophysics 1M parameters); 0 for
+`P = 0`.
+"""
+@inline function pds_shaft_density(vel_args, ρ, P, a_p, v_0)
+    FT = typeof(ρ)
+    (precip, vel) = vel_args
+    x = P / (a_p * v_0)
+    for _ in 1:3
+        v = CM1.terminal_velocity(precip, vel, ρ, max(x / ρ, FT(1e-8)))
+        x = P / (a_p * max(v, FT(0.1)))
+    end
+    return ifelse(P > zero(FT), x, zero(FT))
+end
+
+"""
+    pds_rates(mp, thp, ρ, T, q_v, ρq_r, ρq_s)
+
+CloudMicrophysics 1M rates [1/s] of the in-shaft rain and snow densities
+`ρq_r`, `ρq_s` in air at `ρ`, `T` with vapour `q_v`: rain evaporation
+`e_r ≥ 0`, snow sublimation `e_s ≥ 0` (no deposition) and snow melting
+`m ≥ 0`, as `d(q_x)/dt` of the in-shaft specific contents.
+"""
+@inline function pds_rates(mp, thp, ρ, T, q_v, ρq_r, ρq_s)
+    FT = typeof(ρ)
+    o = zero(FT)
+    q_r = ρq_r / ρ
+    q_s = ρq_s / ρ
+    micro = (; q_tot = q_v + q_r + q_s, q_lcl = o, q_icl = o, q_rai = q_r, q_sno = q_s)
+    thermo = (; ρ, T)
+    e_r = -min(
+        CM1.conv_q_rai_to_q_vap(CMP.RainEvaporation(), mp, thp, micro, thermo),
+        o,
+    )
+    e_s = -min(
+        CM1.conv_q_sno_to_q_vap(CMP.SublimationOnly(), mp, thp, micro, thermo),
+        o,
+    )
+    m = max(CM1.conv_q_sno_to_q_rai(CMP.SnowMelt(), mp, thp, micro, thermo), o)
+    return (e_r, e_s, m)
+end
+
+"""
+    PDSColumnStep(thp, mp, γ, ε, λ)
+
+`isbits` accumulation operator of the PDS sweep (top down, center to face;
+section header). Input per center
+`(z, Δz, ρ, p, T, q_v, q_n, h, Φ, K, r, s, M_u, flag, I_sub, a_p)`; state
+`(P_r, P_s, G, M, h_d, q_d, C, M_zd, R, started)`; the output on the face
+below the center is the first 7 (`pds_column_outputs`).
+"""
+struct PDSColumnStep{FT, TP, MP}
+    thp::TP
+    mp::MP
+    γ::FT
+    ε::FT
+    λ::FT
+end
+@inline pds_column_init(::Type{FT}) where {FT} = ntuple(_ -> zero(FT), Val(10))
+@inline pds_column_outputs(state) =
+    (state[1], state[2], state[3], state[4], state[5], state[6], state[7])
+@inline function (st::PDSColumnStep)(state, input)
+    (P_r, P_s, G_in, M, h_d, q_d, C, M_zd, R, started) = state
+    (z, Δz, ρ, p, T, q_v, q_n, h, Φ, K, r, s, m_u, flag, I_sub, a_p) = input
+    (; thp, mp) = st
+    FT = typeof(z)
+    o = zero(FT)
+    l = one(FT)
+    tiny = floatmin(FT)
+    cp = FT(TD.Parameters.cp_d(thp))
+    L = FT(TD.Parameters.LH_v0(thp))
+    ε_v = FT(TD.Parameters.R_v(thp) / TD.Parameters.R_d(thp)) - l
+    c_l = FT(TD.Parameters.cv_l(thp))
+    c_i = FT(TD.Parameters.cv_i(thp))
+    L_f = FT(TD.Parameters.LH_f0(thp))
+    T_f = FT(TD.Parameters.T_freeze(thp))
+    (src, _, sub, first, _) = pds_flag_bits(flag)
+    e_l = TD.internal_energy_liquid(thp, T) + Φ + K
+    e_i = TD.internal_energy_ice(thp, T) + Φ + K
+    vr = (mp.precip.rain, mp.terminal_velocity.rain)
+    vs = (mp.precip.snow, mp.terminal_velocity.snow)
+
+    # 1-2. Release; in-shaft densities.
+    P_r = P_r + r * Δz
+    P_s = P_s + s * Δz
+    ρq_r = pds_shaft_density(vr, ρ, P_r, a_p, FT(5))
+    ρq_s = pds_shaft_density(vs, ρ, P_s, a_p, FT(1))
+    load = (ρq_r + ρq_s) / ρ
+
+    # 4. Downdraft start (once): wet-bulb, loaded, negatively buoyant.
+    # Evaluated before the melting (which changes neither `P` nor the
+    # loading) so that the melting knows whether a downdraft takes its heat.
+    in_dd = M > o
+    P = P_r + P_s
+    Δq_0 = pds_wet_bulb_deficit(thp, T, q_v, p)
+    T_w = T - L * Δq_0 / cp
+    Tv_e = T * (1 + ε_v * q_v - max(q_n - q_v, o))
+    neg_0 = T_w * (1 + ε_v * (q_v + Δq_0) - load) < Tv_e
+    start =
+        (started < FT(0.5)) & src & neg_0 & (P > o) & (m_u > o) &
+        (st.γ > o) & !in_dd
+    γM = st.γ * m_u
+    M_0 = γM * P / max(P + γM * Δq_0, tiny)
+    started = ifelse(start, l, started)
+
+    # 3. Melting in the shaft air (the incoming downdraft if any). Where a
+    # downdraft takes its heat (it flows in, or starts here) the melting is
+    # limited by the heat that the downdraft air and the shaft precipitation
+    # hold above freezing, `H (T_in − T_f)/L_f` with
+    # `H = M c_pm + P_r c_l + P_s c_i` (the melting counterpart of the
+    # evaporation's wet-bulb limit).
+    T_in = ifelse(in_dd, pds_temperature(thp, h_d, q_d, Φ, T), T)
+    q_in = ifelse(in_dd, q_d, q_v)
+    (_, _, m_rate) = pds_rates(mp, thp, ρ, T_in, q_in, ρq_r, ρq_s)
+    μ = min(ρ * a_p * m_rate * Δz, P_s)
+    M_in = ifelse(in_dd, M, M_0)
+    H_in = M_in * TD.cp_m(thp, q_in) + P_r * c_l + P_s * c_i
+    μ = ifelse(in_dd | start, min(μ, H_in * max(T_in - T_f, o) / L_f), μ)
+    P_s = P_s - μ
+    P_r = P_r + μ
+    P_r0 = P_r
+    P_s0 = P_s
+
+    # 5. Downdraft through the cell: start, or entrain above the cloud base.
+    ent = ifelse(in_dd & !sub, st.ε * Δz, o)
+    M_a = ifelse(start, M_0, M)
+    h_a = ifelse(start, h, h_d)
+    q_a = ifelse(start, q_n, q_d)
+    M_b = M_a * (1 + ent)
+    h_b = (h_a + ent * h) / (1 + ent)
+    q_b = (q_a + ent * q_n) / (1 + ent)
+    C = C + ifelse(start, M_0, M_a * ent)
+    has = M_b > o
+    # Sub-cloud mass bookkeeping (I_sub > 0 only at z_d).
+    at_zd = I_sub > o
+    R = ifelse(at_zd, I_sub, R)
+    M_zd = ifelse(at_zd, M_b, M_zd)
+    y = ifelse(has, ifelse(sub, min(M_b / max(M_zd, tiny), l), l), o)
+    x = ifelse(sub, l - y, ifelse(has, o, st.λ))
+
+    # 6. Evaporation and sublimation: downdraft part (wet-bulb limited; the
+    # start evaporation is the wet-bulb amount), exposed part in grid air.
+    T_b = ifelse(has, pds_temperature(thp, h_b, q_b, Φ, T), T)
+    q_bs = ifelse(has, q_b, q_v)
+    (e_rd, e_sd, _) = pds_rates(mp, thp, ρ, T_b, q_bs, ρq_r, ρq_s)
+    cap_r = ρ * a_p * y * e_rd * Δz
+    cap_s = ρ * a_p * y * e_sd * Δz
+    lim = M_b * pds_wet_bulb_deficit(thp, T_b, q_bs, p)
+    # Each part of the shaft evaporates only the precipitation falling
+    # through it: at most `y P_x` in the downdraft, `(1 − y) P_x` exposed.
+    E_d = ifelse(start, M_0 * Δq_0, min(cap_r + cap_s, lim))
+    E_d = ifelse(has, min(E_d, y * P), o)
+    w_r = ifelse(start, P_r / max(P, tiny), cap_r / max(cap_r + cap_s, tiny))
+    E_dr = min(E_d * w_r, y * P_r)
+    E_ds = min(E_d - E_dr, y * P_s)
+    P_r = P_r - E_dr
+    P_s = P_s - E_ds
+    (e_rx, e_sx, _) = pds_rates(mp, thp, ρ, T, q_v, ρq_r, ρq_s)
+    E_xr = min(ρ * a_p * x * e_rx * Δz, max(l - y, o) * P_r0, P_r)
+    E_xs = min(ρ * a_p * x * e_sx * Δz, max(l - y, o) * P_s0, P_s)
+    P_r = P_r - E_xr
+    P_s = P_s - E_xs
+
+    # 7. Energy: the precipitation leaving the cell is at the cell's `T` in
+    # the grid-air part of the shaft and at the downdraft's exit temperature
+    # `T_c` in its downdraft part `D_x = y P_x − E_dx`. The downdraft (air
+    # and its precipitation) conserves energy,
+    #   M_b h_c + D_r ê_l(T_c) + D_s ê_i(T_c) = M_b h_b + y (G_in + release),
+    # linear in `T_c`, so `T_c − T` is the heat-capacity-weighted mean
+    # departure: bounded for any `P/M`.
+    q_c = q_b + (E_dr + E_ds) / max(M_b, tiny)
+    D_r = clamp(y * P_r0 - E_dr, o, P_r)
+    D_s = clamp(y * P_s0 - E_ds, o, P_s)
+    c_pm = TD.cp_m(thp, q_c)
+    h_0 = TD.enthalpy(thp, T, q_c) + Φ
+    num =
+        M_b * (h_b - h_0) + y * (G_in + (r * e_l + s * e_i) * Δz) -
+        D_r * e_l - D_s * e_i
+    den = M_b * c_pm + D_r * c_l + D_s * c_i
+    ΔT_c = ifelse(has, num / max(den, tiny), o)
+    h_c = h_0 + c_pm * ΔT_c
+    G = P_r * e_l + P_s * e_i + (D_r * c_l + D_s * c_i) * ΔT_c
+    # Above z_d the downdraft ends where it is no longer negatively buoyant;
+    # below it detrains by mass (all of it in the lowest cell).
+    T_c = T + ΔT_c
+    neg = T_c * (1 + ε_v * q_c - load) < Tv_e
+    M_c = ifelse(neg | sub, M_b, o)
+    f_det = ifelse(first, l, min(ρ * Δz / max(R, tiny), l))
+    M_out = ifelse(first, o, ifelse(sub, M_c * (l - f_det), M_c))
+    R = ifelse(sub, max(R - ρ * Δz, o), R)
+    alive = M_out > o
+    h_out = ifelse(alive, h_c, o)
+    q_out = ifelse(alive, q_c, o)
+    return (P_r, P_s, G, M_out, h_out, q_out, C, M_zd, R, started)
+end
+
+"""
+    pds_highest_dd(acc, input)
+
+Reduction for the highest face `z` with a downdraft mass flux `M > 0`.
+"""
+@inline pds_highest_dd(acc, input) =
+    (ifelse(input[2] > zero(input[2]), max(acc[1], input[1]), acc[1]), acc[2])
+
+"""
+    edmfx_updraft_precip_pds_tendency!(Yₜ, Y, p, k)
+
+The PDS (section header above) for the fallout rate scale `k > 0`: the
+updraft loss on the release levels, the levels reduce, the materialized
+per-level inputs, the top-down sweep and the grid tendencies. Mutates
+`Yₜ.c.sgsʲs.:(1)`, `Yₜ.c.ρ`, `Yₜ.c.ρq_tot`, `Yₜ.c.ρq_rai`, `Yₜ.c.ρq_sno`,
+`Yₜ.c.ρq_lcl`, `Yₜ.c.ρq_icl`, `Yₜ.c.ρe_tot` and the `shaft_*`/`pds_*`
+cache fields; returns `nothing`.
+"""
+function edmfx_updraft_precip_pds_tendency!(Yₜ, Y, p, k)
+    FT = eltype(p.params)
+    thp = CAP.thermodynamics_params(p.params)
+    mp = CAP.microphysics_1m_params(p.params)
+    pc = p.precomputed
+    ᶜΦ = p.core.ᶜΦ
+    ᶜK = pc.ᶜK
+    ᶜTʲ = pc.ᶜTʲs.:(1)
+    sgsʲ = Y.c.sgsʲs.:(1)
+    sgsʲₜ = Yₜ.c.sgsʲs.:(1)
+    o = zero(FT)
+
+    # Release (the shaft's) and the updraft loss.
+    set_updraft_precip_shaft_levels!(Y, p)
+    (ᶜf_r, ᶜf_s) = ᶜupdraft_precip_shaft_rates(Y, p, k)
+    updraft_fallout_loss_tendency!(sgsʲₜ, sgsʲ, Y, thp, ᶜTʲ, ᶜΦ, ᶜf_r, ᶜf_s)
+
+    # 2D window top, surface and first center.
+    on_level(x) = Fields.Field(Fields.field_values(x), axes(pc.shaft_W))
+    ᶜz = Fields.coordinate_field(Y.c).z
+    z_sfc = on_level(Fields.level(Fields.coordinate_field(Y.f).z, half))
+    z_first = Fields.level(ᶜz, 1)
+    D_s = FT(CAP.edmf_pds_source_depth(p.params))
+    @. pc.pds_zw = min(max(pc.shaft_zcb, z_sfc + D_s), pc.shaft_ztop)
+    # Per-level inputs, first pass (materialized: no lazy 2D/3D mixes reach
+    # the column operators).
+    ᶜwʲ = ᶜupdraft_center_w(Y)
+    @. pc.ᶜpds_lv = tuple(
+        max(sgsʲ.ρa, 0) * ᶜf_r,
+        max(sgsʲ.ρa, 0) * ᶜf_s,
+        max(sgsʲ.ρa, 0) * max(ᶜwʲ, 0),
+        pds_level_flag(ᶜz, pc.shaft_zcb, pc.shaft_zd, pc.pds_zw, z_first),
+        o,
+        o,
+    )
+    ᶜlv = pc.ᶜpds_lv
+    Operators.column_integral_definite!(
+        pc.shaft_W,
+        (@. lazy(getindex(ᶜlv, 1) + getindex(ᶜlv, 2))),
+    )
+    # Grid state (3D only), materialized as (q_v, q_n, h): keeps the
+    # column-operator kernels' argument lists short.
+    ᶜq_n = @. lazy(max(specific(Y.c.ρq_tot - Y.c.ρq_rai - Y.c.ρq_sno, Y.c.ρ), 0))
+    ᶜq_l = @. lazy(max(specific(Y.c.ρq_lcl, Y.c.ρ), 0))
+    ᶜq_i = @. lazy(max(specific(Y.c.ρq_icl, Y.c.ρ), 0))
+    @. pc.ᶜpds_st = tuple(
+        max(ᶜq_n - ᶜq_l - ᶜq_i, 0),
+        ᶜq_n,
+        TD.enthalpy(thp, pc.ᶜT, ᶜq_n, ᶜq_l, ᶜq_i) + ᶜΦ,
+    )
+    ᶜst = pc.ᶜpds_st
+    ᶜΔz = Fields.Δz_field(axes(Y.c))
+    Operators.column_reduce!(
+        PDSLevelsStep(),
+        pc.pds_col,
+        (@. lazy(
+            tuple(
+                ᶜz,
+                getindex(ᶜst, 3),
+                Y.c.ρ * ᶜΔz,
+                max(sgsʲ.ρa, 0) / Y.c.ρ,
+                getindex(ᶜlv, 4),
+            ),
+        ));
+        init = pds_levels_init(FT),
+    )
+    @. pc.pds_zs = getindex(pc.pds_col, 2)
+    @. pc.pds_Isub = getindex(pc.pds_col, 3)
+    κ = FT(CAP.edmf_pds_area_factor(p.params))
+    a_lo = FT(CAP.edmf_pds_area_min(p.params))
+    a_hi = FT(CAP.edmf_pds_area_max(p.params))
+    @. pc.pds_ap = clamp(κ * getindex(pc.pds_col, 4), a_lo, a_hi)
+    @. pc.ᶜpds_lv = pds_level_update(
+        pc.ᶜpds_lv,
+        ᶜz,
+        pc.pds_zs,
+        pc.shaft_zd,
+        pc.pds_Isub,
+        pc.pds_ap,
+    )
+
+    # The sweep (top down, center to face).
+    step = PDSColumnStep(
+        thp,
+        mp,
+        FT(CAP.edmf_pds_downdraft_fraction(p.params)),
+        FT(CAP.edmf_pds_downdraft_entrainment(p.params)),
+        FT(CAP.edmf_pds_exposure(p.params)),
+    )
+    Operators.column_accumulate!(
+        step,
+        pc.ᶠpds_out,
+        (@. lazy(
+            tuple(
+                ᶜz,
+                ᶜΔz,
+                Y.c.ρ,
+                pc.ᶜp,
+                pc.ᶜT,
+                getindex(ᶜst, 1),
+                getindex(ᶜst, 2),
+                getindex(ᶜst, 3),
+                ᶜΦ,
+                ᶜK,
+                getindex(ᶜlv, 1),
+                getindex(ᶜlv, 2),
+                getindex(ᶜlv, 3),
+                getindex(ᶜlv, 4),
+                getindex(ᶜlv, 5),
+                getindex(ᶜlv, 6),
+            ),
+        ));
+        init = pds_column_init(FT),
+        transform = pds_column_outputs,
+        reverse = true,
+    )
+    ᶠout = pc.ᶠpds_out
+    out_sfc = on_level(Fields.level(ᶠout, half))
+    @. pc.pds_Prsfc = getindex(out_sfc, 1)
+    @. pc.pds_Pssfc = getindex(out_sfc, 2)
+    @. pc.pds_Psfc = pc.pds_Prsfc + pc.pds_Pssfc
+    @. pc.pds_E = pc.shaft_W - pc.pds_Psfc
+
+    # Grid tendencies: precipitation and energy flux convergence (the surface
+    # flux stays in the lowest cell), residual surface rain and snow.
+    ᶜJ = Fields.local_geometry_field(axes(Y.c)).J
+    ᶠlg = Fields.local_geometry_field(axes(Y.f))
+    J_bot = on_level(Fields.level(ᶠlg.J, half))
+    Δz_bot = on_level(Fields.level(Fields.Δz_field(axes(Y.f)), half))
+    @. pc.shaft_ΔA = J_bot / Δz_bot
+    ᶜδ_1 = @. lazy(ifelse(ᶜz == z_first, pc.shaft_ΔA / ᶜJ, o))
+    @. Yₜ.c.ρ += ᶜadvdivᵥ(WVec(getindex(ᶠout, 1) + getindex(ᶠout, 2)))
+    @. Yₜ.c.ρq_tot += ᶜadvdivᵥ(WVec(getindex(ᶠout, 1) + getindex(ᶠout, 2)))
+    @. Yₜ.c.ρq_rai += ᶜδ_1 * pc.pds_Prsfc - getindex(ᶜlv, 1)
+    @. Yₜ.c.ρq_sno += ᶜδ_1 * pc.pds_Pssfc - getindex(ᶜlv, 2)
+    @. Yₜ.c.ρe_tot += ᶜadvdivᵥ(WVec(getindex(ᶠout, 3)))
+    # Downdraft transport with the compensating (upwind) ascent, and the
+    # entrained grid cloud (it evaporates in the downdraft).
+    @. Yₜ.c.ρe_tot -= ᶜadvdivᵥ(
+        WVec(
+            getindex(ᶠout, 4) *
+            (ᶠbottom_bias(getindex(ᶜst, 3)) - getindex(ᶠout, 5)),
+        ),
+    )
+    @. Yₜ.c.ρq_tot -= ᶜadvdivᵥ(
+        WVec(
+            getindex(ᶠout, 4) *
+            (ᶠbottom_bias(getindex(ᶜst, 2)) - getindex(ᶠout, 6)),
+        ),
+    )
+    @. Yₜ.c.ρq_lcl -=
+        ᶜadvdivᵥ(WVec(getindex(ᶠout, 4) * ᶠbottom_bias(ᶜq_l))) -
+        ᶜdivᵥ(WVec(getindex(ᶠout, 7))) * ᶜq_l
+    @. Yₜ.c.ρq_icl -=
+        ᶜadvdivᵥ(WVec(getindex(ᶠout, 4) * ᶠbottom_bias(ᶜq_i))) -
+        ᶜdivᵥ(WVec(getindex(ᶠout, 7))) * ᶜq_i
+
+    # 2D diagnostics: downdraft mass flux at the cloud base (its maximum) and
+    # the highest face with a downdraft.
+    ᶠz = Fields.coordinate_field(Y.f).z
+    face2d(x) = Fields.Field(Fields.field_values(x), axes(Fields.level(ᶠz, half)))
+    Operators.column_reduce!(
+        max,
+        face2d(pc.pds_Mzd),
+        (@. lazy(getindex(ᶠout, 4)));
+        init = o,
+    )
+    Operators.column_reduce!(
+        pds_highest_dd,
+        face2d(pc.pds_zdd),
+        (@. lazy(tuple(ᶠz, getindex(ᶠout, 4))));
+        init = (o, o),
+        transform = first,
+    )
     return nothing
 end
