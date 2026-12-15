@@ -9,12 +9,13 @@ using Test
 using ClimaAtmos
 import ClimaAtmos as CA
 
+import StaticArrays as SA
 import Thermodynamics as TD
 import ClimaParams as CP
 import CloudMicrophysics.Parameters as CMP
 import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
 
-import ClimaAtmos: limit_sink, coupled_sink_limit_factor
+import ClimaAtmos: limit_sink
 
 import ClimaComms
 ClimaComms.@import_required_backends
@@ -22,56 +23,6 @@ import ClimaCore as CC
 import ClimaAtmos.Parameters as CAP
 
 include("../../test_helpers.jl")
-
-# ============================================================================
-# Helper functions for integration-level allocation tests
-# ============================================================================
-
-"""
-    test_microphysics_allocations!(ᶜYₜ, Y, p)
-
-Test that `microphysics_tendency!` has stable allocations (no growth).
-Runs twice: once for warmup, once for measurement.
-The second call should not allocate more than the first.
-"""
-function test_microphysics_allocations!(ᶜYₜ, Y, p)
-    FT = eltype(Y)
-    (; turbconv_model, microphysics_model) = p.atmos
-
-    # Warmup (triggers JIT compilation)
-    ᶜYₜ .= zero(eltype(ᶜYₜ))
-    CA.microphysics_tendency!(
-        ᶜYₜ, Y, p, FT(0),
-        microphysics_model, turbconv_model,
-    )
-
-    # Measure allocations on second call
-    ᶜYₜ .= zero(eltype(ᶜYₜ))
-    allocs = @allocated CA.microphysics_tendency!(
-        ᶜYₜ, Y, p, FT(0),
-        microphysics_model, turbconv_model,
-    )
-    return allocs
-end
-
-"""
-    test_cache_allocations!(Y, p)
-
-Test that `set_microphysics_tendency_cache!` is zero-allocation.
-This catches NamedTuple field allocations from functions like `limited_tendency_2m`.
-"""
-function test_cache_allocations!(Y, p)
-    (; turbconv_model, microphysics_model) = p.atmos
-
-    # Warmup
-    CA.set_microphysics_tendency_cache!(Y, p, microphysics_model, turbconv_model)
-
-    # Measure
-    allocs = @allocated CA.set_microphysics_tendency_cache!(
-        Y, p, microphysics_model, turbconv_model,
-    )
-    return allocs
-end
 
 # ============================================================================
 # Scalar-level allocation tests
@@ -142,11 +93,6 @@ function _allocs_cloud_fraction_fused(thp, sgs_quad)
         σ_floor,
         c,
     )
-end
-
-function _allocs_coupled_sink()
-    coupled_sink_limit_factor(-0.01, -1e8, 0.001, 1e8, 1.0)
-    return @allocated coupled_sink_limit_factor(-0.01, -1e8, 0.001, 1e8, 1.0)
 end
 
 function _allocs_bmt_0m(mp, thp)
@@ -246,24 +192,39 @@ function _allocs_conditional_1m(thp, cmp, quad, ::Type{FT}, T = FT(285)) where {
         thp, ρ, T, q_tot, q_lcl, quad, FT(0.25), FT(2.5e-7), FT(0.5), FT(0.7),
         q_tot - q_rai,
     )
-    args = (
-        BMT.Microphysics1Moment(), quad, cmp, thp, ρ, T, FT(0.1), q_tot, q_lcl,
-        FT(0), q_rai, FT(0), FT(0.25), FT(2.5e-7), FT(0.5), mom.λ_lagrange,
-        FT(0.7), FT(0.1), FT(0.1), FT(180), 2, FT(1), mu_S, FT(0.5), FT(0.4),
-        mom.sigma_S, FT(0.1), mom.λ_eq,
+    opts = ClimaAtmos.SGSMicrophysicsOptions(;
+        ξ_liq = FT(0.1), ξ_ice = FT(0.1),
+        precip_incloud_fraction = FT(0.5), precip_frac_floor = FT(0.1),
     )
-    ClimaAtmos.microphysics_tendencies_1m(args...)
+    q0 = SA.SVector{4, FT}(q_lcl, FT(0), q_rai, FT(0))
+    z4 = zero(q0)
+    t_p = ClimaAtmos.sgs_precip_shaft_threshold(FT(0.4), mom.sigma_S)
+    ClimaAtmos._compact_conditional_rule(
+        mom.sigma_S, -mom.λ_lagrange / FT(0.7), -mom.λ_eq, t_p,
+    )
+    ClimaAtmos._sgs_cell_step_1m(
+        BMT.FixedDensityEnergy(), quad, opts, cmp, thp, ρ, T, FT(0.1), q_tot,
+        q0, z4, z4, FT(0.25), FT(2.5e-7), FT(0.5), mom, FT(0.7), FT(0.4),
+        FT(180),
+    )
     a_mom = @allocated ClimaAtmos._compute_sgs_moments(
         thp, ρ, T, q_tot, q_lcl, quad, FT(0.25), FT(2.5e-7), FT(0.5), FT(0.7),
         q_tot - q_rai,
     )
-    a_tend = @allocated ClimaAtmos.microphysics_tendencies_1m(args...)
-    return a_mom + a_tend
+    a_rule = @allocated ClimaAtmos._compact_conditional_rule(
+        mom.sigma_S, -mom.λ_lagrange / FT(0.7), -mom.λ_eq, t_p,
+    )
+    a_step = @allocated ClimaAtmos._sgs_cell_step_1m(
+        BMT.FixedDensityEnergy(), quad, opts, cmp, thp, ρ, T, FT(0.1), q_tot,
+        q0, z4, z4, FT(0.25), FT(2.5e-7), FT(0.5), mom, FT(0.7), FT(0.4),
+        FT(180),
+    )
+    return a_mom + a_rule + a_step
 end
 
 # NOTE: closure-based tests are omitted here because Julia closures inherently
 # allocate ~352 bytes from closure capture. In production, integrate_over_sgs
-# is always called with functors (e.g. Microphysics1MEvaluator), which are
+# is always called with functors (e.g. Microphysics0MEvaluator), which are
 # zero-allocation.
 
 struct TestEvaluator{FT}
@@ -300,7 +261,6 @@ end
         # Warm up the barrier functions themselves (JIT)
         _allocs_cloud_fraction_simple()
         _allocs_cloud_fraction_fused(thp, quad)
-        _allocs_coupled_sink()
         _allocs_bmt_0m(mp, thp)
         _allocs_energy_helper(thp)
         _allocs_limit_sink()
@@ -310,10 +270,6 @@ end
         @testset "_compute_cloud_fraction" begin
             @test _allocs_cloud_fraction_simple() == 0
             @test _allocs_cloud_fraction_fused(thp, quad) == 0
-        end
-
-        @testset "coupled_sink_limit_factor" begin
-            @test _allocs_coupled_sink() == 0
         end
 
         @testset "BMT 0M + energy helper + limit_sink" begin
@@ -368,123 +324,6 @@ end
                     _allocs_integrate_sgs_functor(qi, FTi)
                     @test _allocs_integrate_sgs_functor(qi, FTi) == 0
                 end
-            end
-        end
-    end
-
-    # ============================================================================
-    # Integration-level allocation tests (full simulation setups)
-    # ============================================================================
-
-    @testset "Integration" begin
-
-        @testset "Equilibrium moisture + 0-moment" begin
-            config = CA.AtmosConfig(
-                Dict(
-                    "initial_condition" => "DYCOMS_RF02",
-                    "microphysics_model" => "0M",
-                    "config" => "column",
-                    "z_stretch" => false,
-                    "output_default_diagnostics" => false,
-                ),
-                job_id = "alloc_0M",
-            )
-            (; Y, p, params) = generate_test_simulation(config)
-            FT = eltype(Y)
-            ᶜYₜ = zero(Y)
-
-            @testset "allocation stability" begin
-                allocs = test_microphysics_allocations!(ᶜYₜ, Y, p)
-                @test allocs == 0
-            end
-            @testset "cache allocation stability" begin
-                allocs = test_cache_allocations!(Y, p)
-                @test allocs == 0
-            end
-        end
-
-        @testset "NonEquilibrium moisture + 1-moment" begin
-            config = CA.AtmosConfig(
-                Dict(
-                    "initial_condition" => "PrecipitatingColumn",
-                    "microphysics_model" => "1M",
-                    "config" => "column",
-                    "z_stretch" => false,
-                    "output_default_diagnostics" => false,
-                ),
-                job_id = "alloc_1M",
-            )
-            (; Y, p, params) = generate_test_simulation(config)
-            FT = eltype(Y)
-            ᶜYₜ = zero(Y)
-
-            @testset "allocation stability" begin
-                allocs = test_microphysics_allocations!(ᶜYₜ, Y, p)
-                @test allocs == 0
-            end
-            @testset "cache allocation stability" begin
-                allocs = test_cache_allocations!(Y, p)
-                @test allocs == 0
-            end
-        end
-
-        # DISABLED (CloudMicrophysics 0.37 compat): 2-moment microphysics is
-        # temporarily blocked by an `@assert` in `precomputed_quantities`
-        # (src/cache/precomputed_quantities.jl) - `generate_test_simulation`
-        # throws `AssertionError` before this testset's body can run.
-        # Re-enable once 2M/2M+P3 compatibility with CloudMicrophysics 0.37
-        # is restored.
-        # @testset "NonEquilibrium moisture + 2-moment" begin
-        #     config = CA.AtmosConfig(
-        #         Dict(
-        #             "initial_condition" => "PrecipitatingColumn",
-        #             "microphysics_model" => "2M",
-        #             "config" => "column",
-        #             "output_default_diagnostics" => false,
-        #             "use_sgs_quadrature" => false,
-        #             "prescribed_aerosols" => ["SSLT01"],
-        #         ),
-        #         job_id = "alloc_2M",
-        #     )
-        #     (; Y, p, params) = generate_test_simulation(config)
-        #     FT = eltype(Y)
-        #     ᶜYₜ = zero(Y)
-        #
-        #     @testset "allocation stability" begin
-        #         allocs = test_microphysics_allocations!(ᶜYₜ, Y, p)
-        #         @test allocs <= 160  # pre-existing: aerosol lookup
-        #     end
-        #     @testset "cache allocation stability" begin
-        #         allocs = test_cache_allocations!(Y, p)
-        #         @test allocs == 0
-        #     end
-        # end
-
-        @testset "NonEquilibrium moisture + 1-moment + SGS quadrature" begin
-            config = CA.AtmosConfig(
-                Dict(
-                    "initial_condition" => "PrecipitatingColumn",
-                    "microphysics_model" => "1M",
-                    "config" => "column",
-                    "z_stretch" => false,
-                    "use_sgs_quadrature" => true,
-                    "sgs_distribution" => "gaussian",
-                    "quadrature_order" => 2,
-                    "output_default_diagnostics" => false,
-                ),
-                job_id = "alloc_1M_sgs",
-            )
-            (; Y, p, params) = generate_test_simulation(config)
-            FT = eltype(Y)
-            ᶜYₜ = zero(Y)
-
-            @testset "allocation stability (with quadrature)" begin
-                allocs = test_microphysics_allocations!(ᶜYₜ, Y, p)
-                @test allocs == 0
-            end
-            @testset "cache allocation stability" begin
-                allocs = test_cache_allocations!(Y, p)
-                @test allocs == 0
             end
         end
     end

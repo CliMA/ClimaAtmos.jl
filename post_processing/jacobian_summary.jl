@@ -9,13 +9,16 @@ function print_jacobian_summary(integrator)
     Y = integrator.u
     t = integrator.t
     (; p) = integrator
-    timestepper_alg = integrator.alg
+    dyn_integrator =
+        integrator.cache isa ClimaTimeSteppers.OperatorSplittingCache ?
+        first(integrator.cache.integrators) : integrator
+    dyn_alg = dyn_integrator.alg
     tableau_coefficients =
-        timestepper_alg isa CA.CTS.RosenbrockAlgorithm ?
-        timestepper_alg.tableau.Γ : timestepper_alg.tableau.a_imp
+        hasproperty(dyn_alg.tableau, :a_imp) ?
+        dyn_alg.tableau.a_imp : dyn_alg.tableau.Γ
     jacobian =
-        timestepper_alg isa CA.CTS.RosenbrockAlgorithm ? integrator.cache.W :
-        integrator.cache.newtons_method_cache.j
+        hasproperty(dyn_integrator.cache, :W) ? dyn_integrator.cache.W :
+        dyn_integrator.cache.newtons_method_cache.j
 
     FT = eltype(Y)
     γs = filter(!iszero, CA.LinearAlgebra.diag(tableau_coefficients))

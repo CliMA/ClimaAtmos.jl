@@ -62,59 +62,6 @@ function gauss_hermite(::Type{FT}, N::Int) where {FT}
     end
 end
 
-"""
-    gauss_legendre_01(FT, N)
-
-Return Gauss-Legendre quadrature nodes and weights of order `N` on ``[0, 1]``.
-
-Mapped from the standard ``[-1, 1]`` rule via ``x = (t + 1)/2``, ``w_{01} = w/2``.
-
-# Arguments
-
-  - `FT`: Floating-point type.
-  - `N::Int`: Quadrature order; `N ∈ {1, 2, 3, 4, 5}`, otherwise an error is thrown.
-
-# Returns
-
-Tuple `(nodes, weights)` of `Vector{FT}`.
-"""
-function gauss_legendre_01(::Type{FT}, N::Int) where {FT}
-    half = FT(1) / FT(2)
-    if N == 1
-        return (FT[half], FT[1])
-    elseif N == 2
-        a = one(FT) / sqrt(FT(3))
-        return (FT[(1 - a) * half, (1 + a) * half], FT[half, half])
-    elseif N == 3
-        a = sqrt(FT(3) / FT(5))
-        return (
-            FT[(1 - a) * half, half, (1 + a) * half],
-            FT[FT(5) / 18, FT(4) / 9, FT(5) / 18],
-        )
-    elseif N == 4
-        a1 = sqrt(FT(3) / FT(7) - FT(2) / FT(7) * sqrt(FT(6) / FT(5)))
-        a2 = sqrt(FT(3) / FT(7) + FT(2) / FT(7) * sqrt(FT(6) / FT(5)))
-        w1 = (FT(18) + sqrt(FT(30))) / FT(36)
-        w2 = (FT(18) - sqrt(FT(30))) / FT(36)
-        return (
-            FT[(1 - a2) * half, (1 - a1) * half, (1 + a1) * half, (1 + a2) * half],
-            FT[w2 * half, w1 * half, w1 * half, w2 * half],
-        )
-    elseif N == 5
-        a1 = FT(1) / FT(3) * sqrt(FT(5) - FT(2) * sqrt(FT(10) / FT(7)))
-        a2 = FT(1) / FT(3) * sqrt(FT(5) + FT(2) * sqrt(FT(10) / FT(7)))
-        w0 = FT(128) / FT(225)
-        w1 = (FT(322) + FT(13) * sqrt(FT(70))) / FT(900)
-        w2 = (FT(322) - FT(13) * sqrt(FT(70))) / FT(900)
-        return (
-            FT[(1 - a2) * half, (1 - a1) * half, half, (1 + a1) * half, (1 + a2) * half],
-            FT[w2 * half, w1 * half, w0 * half, w1 * half, w2 * half],
-        )
-    else
-        error("Gauss-Legendre quadrature order $N not implemented. Use N ∈ {1,2,3,4,5}.")
-    end
-end
-
 # ============================================================================
 # Distribution Types
 # ============================================================================
@@ -139,15 +86,16 @@ abstract type AbstractSGSDistribution end
 
 Bivariate Gaussian SGS distribution of `(T, q)`.
 
-The 1M microphysics tendencies are integrated over it by the conditional-moment
-node rule (`conditional_rule`): the nodes sit at the conditional moments of the
-saturation excess on the intervals between the cloud edges of the actual and
-the equilibrium condensate and the edge of the precipitation shaft, so that the
-condensate means are integrated exactly for any cloud fraction, and every
+The 1M microphysics steps are integrated over it by the conditional-moment
+node rule (`_compact_conditional_rule`): the nodes are placed at the
+conditional moments of the saturation excess on the intervals between the cloud
+edges of the actual and the equilibrium condensate and the edge of the
+precipitation shaft, so that linear condensate means are integrated accurately
+for any cloud fraction (to the CDF approximation tolerance), and every cloudy
 interval that carries cloud gets the two-point Gauss rule of the truncated
 distribution for the in-cloud spread. A node whose temperature spread at fixed
 saturation excess straddles the freezing point is split there into the
-conditional means of the two sides (`sum_over_conditional_nodes`). The
+conditional means of the two sides (`_freezing_split`). The
 Lagrange multipliers of `_compute_sgs_moments` are the continuous ones, and
 `σ_S`, which sets the nodes, the multipliers and the cloud fraction, is the
 linearized width `_sgs_linear_sigma_S`.

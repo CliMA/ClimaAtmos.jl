@@ -9,10 +9,8 @@ given by `sparse_jacobian_alg`.
 
 Only entries that are expected to be nonzero according to the sparsity
 structure are updated, but any other entries that are nonzero can introduce
-errors to the updated entries. This issue can be avoided by adding padding bands
-to blocks that are likely to introduce errors. In cases where the default
-padding bands are insufficient, `padding_bands_per_block` can be specified to
-add a fixed number of padding bands to every block.
+errors to the updated entries. Padding bands avoid this issue:
+`padding_bands_per_block` adds a fixed number of them to every block.
 
 The sparsity structure is colored with `SparseMatrixColorings`, so that one
 evaluation of `implicit_tendency!` per color suffices to fill every block. The
@@ -24,7 +22,7 @@ same `sparse_jacobian_alg` also supplies the linear solver used by
   - `sparse_jacobian_alg`: The `SparseJacobian` algorithm whose sparsity
     structure and linear solver are reused.
   - `padding_bands_per_block`: Number of padding bands added to every block, or
-    `nothing` to use the per-block defaults [-].
+    `nothing` for none [-].
 
 For more information about this algorithm, see [Implicit Solver](@ref).
 """
@@ -43,18 +41,13 @@ AutoSparseJacobian(sparse_jacobian_alg) =
     AutoSparseJacobian(sparse_jacobian_alg, nothing)
 
 """
-    AutoSparseJacobian(; approximate_solve_iters = 2, padding_bands_per_block = nothing)
+    AutoSparseJacobian(; padding_bands_per_block = nothing)
 
 Construct an [`AutoSparseJacobian`](@ref) that reuses the sparsity structure
-of an inner [`ManualSparseJacobian`](@ref) built from `approximate_solve_iters`.
+of [`ManualSparseJacobian`](@ref).
 """
-AutoSparseJacobian(;
-    approximate_solve_iters::Int = 2,
-    padding_bands_per_block = nothing,
-) = AutoSparseJacobian(
-    ManualSparseJacobian(; approximate_solve_iters),
-    padding_bands_per_block,
-)
+AutoSparseJacobian(; padding_bands_per_block = nothing) =
+    AutoSparseJacobian(ManualSparseJacobian(), padding_bands_per_block)
 
 """
     jacobian_cache(alg::AutoSparseJacobian, Y, atmos; verbose = true)
@@ -64,10 +57,9 @@ dual-number state used by an [`AutoSparseJacobian`](@ref), and precompute the
 matrix coloring that drives the automatic differentiation.
 
 The sparsity structure comes from `alg.sparse_jacobian_alg`, expanded by
-padding bands (per-block defaults, or `alg.padding_bands_per_block` when
-specified) around blocks whose omitted entries would otherwise pollute
-important diagonal blocks. Every coloring order offered by
-`SparseMatrixColorings` is tried and the one with the fewest colors is kept.
+`alg.padding_bands_per_block` padding bands around every block when specified.
+Every coloring order offered by `SparseMatrixColorings` is tried and the one
+with the fewest colors is kept.
 On GPUs the colors are split into as few partitions as fit in the currently
 free memory, one evaluation of `implicit_tendency!` per partition. Set
 `verbose = false` to suppress the `@info` messages about padding bands,
@@ -186,77 +178,12 @@ function jacobian_cache(alg::AutoSparseJacobian, Y, atmos; verbose = true)
                 (n_rows_in_block < n_columns_in_block ? (1, 0) : (0, -1))
         end
 
-        # Symmetrically expand the range of band indices, with the number of
-        # new bands either limited by padding_bands_per_block, or hardcoded
-        # for each block when padding_bands_per_block is not specified.
-        mass_names = (@name(c.ρ), @name(c.sgsʲs.:(1).ρa))
-        uₕ_component_names =
-            (@name(c.uₕ.components.data.:(1)), @name(c.uₕ.components.data.:(2)))
-        condensate_names =
-            (@name(c.ρq_lcl), @name(c.ρq_icl), @name(c.ρq_rai), @name(c.ρq_sno))
-        max_padding_bands = if !isnothing(padding_bands_per_block)
-            padding_bands_per_block
-        elseif (
-            (
-                block_row_name in uₕ_component_names &&
-                block_column_name in (mass_names..., @name(c.ρtke)) ||
-                block_row_name == @name(c.ρe_tot) &&
-                block_column_name in (
-                    mass_names...,
-                    condensate_names...,
-                    @name(c.ρtke),
-                    @name(c.sgsʲs.:(1).q_tot),
-                ) ||
-                block_row_name == @name(c.sgsʲs.:(1).ρa) &&
-                block_column_name == @name(c.ρq_tot) ||
-                block_row_name == @name(f.sgsʲs.:(1).u₃.components.data.:(1)) &&
-                block_column_name in uₕ_component_names
-            ) &&
-            !(block_key in keys(autodiff_matrix)) &&
-            (block_row_name, block_row_name) in keys(autodiff_matrix)
-        )
-            # Missing off-diagonal blocks whose entries typically have
-            # magnitudes that are larger than (or similar to) diagonal blocks in
-            # the same rows:
-            # - ‖∂ᶜuᵢₜ/∂ᶜρ‖, ‖∂ᶜuᵢₜ/∂ᶜρaʲ‖ ≳ ‖∂ᶜuᵢₜ/∂ᶜuᵢ‖, and ‖∂ᶜuᵢₜ/∂ᶜρtke‖
-            #   where uᵢ is either u₁ or u₂, as long as ‖δᶜρ‖, ‖δᶜρaʲ‖ and
-            #   ‖δᶜρtke‖ are relatively smaller than ‖δᶜuᵢ‖.
-            # - ‖∂ᶜρe_totₜ/∂ᶜρ‖, ‖∂ᶜρe_totₜ/∂ᶜχ‖, and ‖∂ᶜρe_totₜ/∂ᶜρχ‖ ≳
-            #   ‖∂ᶜρe_totₜ/∂ᶜρe_tot‖ when χ is any scalar of order unity, as
-            #   long as ‖δᶜρ‖ and ‖δᶜχ‖ are relatively smaller than ‖δᶜρe_tot‖.
-            # - ‖∂ᶜρaʲₜ/∂ᶜρq_tot‖ ≳ ‖∂ᶜρaʲₜ/∂ᶜρaʲ‖, as long as ‖δᶜρq_tot‖ is
-            #   relatively smaller than ‖δᶜρaʲ‖.
-            # - ‖∂ᶠu₃ʲₜ/∂ᶜu₁‖ and ‖∂ᶠu₃ʲₜ/∂ᶜu₁‖ ≳ ‖∂ᶠu₃ʲₜ/∂ᶠu₃ʲ‖, as long as
-            #   ‖δᶜu₁‖ and ‖δᶜu₂‖ are relatively smaller than ‖δᶠu₃ʲ‖.
-            # Diagonal blocks are critical for conservation and stability, so
-            # these potential errors from off-diagonal blocks should be avoided.
-            3
-        elseif (
-            block_row_name == @name(c.sgsʲs.:(1).ρa) &&
-            block_column_name == @name(c.ρ) &&
-            !(block_key in keys(autodiff_matrix)) &&
-            (block_row_name, @name(c.sgsʲs.:(1).mse)) in keys(autodiff_matrix)
-        )
-            # ‖∂ᶜρaʲₜ/∂ᶜρ‖ ≳ ‖∂ᶜρaʲₜ/∂ᶜmseʲ‖, as long as ‖δᶜρ‖ is relatively
-            # smaller than ‖δᶜmseʲ‖. The ∂ᶜρaʲₜ/∂ᶜmseʲ block is important for
-            # stability in some simulations with turbulence, so this potential
-            # error from the ∂ᶜρaʲₜ/∂ᶜρ block should be avoided.
-            3
-        elseif (
-            block_row_name == @name(f.u₃.components.data.:(1)) &&
-            block_column_name in condensate_names &&
-            !(block_key in keys(autodiff_matrix)) &&
-            (block_row_name, uₕ_component_names[1]) in keys(autodiff_matrix)
-        )
-            # ‖∂ᶜu₃ₜ/∂ᶜρχ‖ ≳ ‖∂ᶜu₃ₜ/∂ᶜuₕ‖ when χ is any specific humidity, as
-            # long as ‖δᶜρχ‖ is relatively smaller than ‖δᶜuₕ‖. The ∂ᶜu₃ₜ/∂ᶜuₕ
-            # block is important for stability in some simulations with
-            # topography, so this potential error from ∂ᶜu₃ₜ/∂ᶜρχ blocks should
-            # be avoided.
-            2
-        else
-            0
-        end
+        # Symmetrically expand the range of band indices by
+        # `padding_bands_per_block` new bands. The wave-core sparsity pattern
+        # needs no padding by default: its only non-constant diagonal block is
+        # `(f.u₃, f.u₃)`, and it has every `(f.u₃, condensate)` block.
+        max_padding_bands =
+            isnothing(padding_bands_per_block) ? 0 : padding_bands_per_block
         padded_lower_band = ceil(Int, lower_band - max_padding_bands / 2)
         padded_upper_band = floor(Int, upper_band + max_padding_bands / 2)
 

@@ -8,6 +8,7 @@ Sign convention: all microphysics tendencies representing SINKS should be ≤ 0.
 using Test
 using ClimaAtmos
 
+import StaticArrays as SA
 import Thermodynamics as TD
 import CloudMicrophysics as CM
 import ClimaParams as CP
@@ -15,9 +16,8 @@ import CloudMicrophysics.Parameters as CMP
 import CloudMicrophysics.Microphysics0M as CM0
 import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
 
-# Import limiters
-import ClimaAtmos:
-    limit_sink, microphysics_tendencies_1m, Microphysics1MEvaluator, sgs_local_condensate
+# Import limiters and SGS helpers
+import ClimaAtmos: limit_sink, sgs_local_condensate
 
 @testset "Microphysics Wrappers" begin
 
@@ -213,72 +213,44 @@ import ClimaAtmos:
                 w_rest = FT(0)
                 w_up = FT(10)
 
-                # Reference: direct BMT calls with the two velocities
-                bmt(w) = BMT.bulk_microphysics_tendencies(
-                    BMT.LinearizedAverage(), BMT.Microphysics1Moment(),
-                    mp, thp, ρ, T, w, q_tot, q_lcl, q_icl, q_rai, q_sno, dt, nsubs,
+                # Reference: direct coupled step with the two velocities
+                q0 = SA.SVector{4, FT}(q_lcl, q_icl, q_rai, q_sno)
+                z4 = zero(q0)
+                cell(w) = ClimaAtmos._cell_step_1m(
+                    BMT.FixedDensityEnergy(), mp, thp, ρ, T, w, q_tot, q0, z4, z4, dt,
                 )
-                ref_rest = bmt(w_rest)
-                ref_up = bmt(w_up)
-                @test ref_up.dq_rai_dt > ref_rest.dq_rai_dt > FT(0)
+                ref_rest = cell(w_rest)
+                ref_up = cell(w_up)
+                @test ref_up.q_new[3] > ref_rest.q_new[3] > q_rai
 
-                @testset "non-quadrature wrapper forwards w" begin
-                    r_rest = microphysics_tendencies_1m(
-                        ρ, q_tot, q_lcl, q_icl, q_rai, q_sno, T, w_rest, mp, thp, dt,
-                        nsubs,
-                    )
-                    r_up = microphysics_tendencies_1m(
-                        ρ, q_tot, q_lcl, q_icl, q_rai, q_sno, T, w_up, mp, thp, dt,
-                        nsubs,
-                    )
-                    @test r_up.dq_rai_dt > r_rest.dq_rai_dt
-                    @test r_rest.dq_rai_dt == ref_rest.dq_rai_dt
-                    @test r_up.dq_rai_dt == ref_up.dq_rai_dt
-                end
-
-                # Lagrange-multiplier moments at zero SGS variance: the single quadrature
-                # point sits at the mean, so the quadrature wrapper must reproduce the
-                # direct call (see sgs_quadrature.jl "Single Point = Grid Mean").
-                λ = TD.liquid_fraction(thp, T, q_lcl, q_icl)
-                mu_S = q_tot - TD.q_vap_saturation(thp, T, ρ)
-                λ_lagrange = q_lcl + q_icl
-                α = FT(1)
-
-                @testset "quadrature wrapper forwards w" begin
+                @testset "SGS cell step forwards w" begin
                     quad = ClimaAtmos.SGSQuadrature(
                         FT;
-                        quadrature_order = 1,
+                        quadrature_order = 3,
                         distribution = ClimaAtmos.GaussianSGS(),
                     )
-                    quad_1m(w) = microphysics_tendencies_1m(
-                        BMT.Microphysics1Moment(), quad, mp, thp, ρ, T, w,
-                        q_tot, q_lcl, q_icl, q_rai, q_sno,
-                        FT(0), FT(0), FT(0), λ_lagrange, α, FT(0), FT(0), dt, nsubs,
+                    opts = ClimaAtmos.SGSMicrophysicsOptions(
+                        FT(0), FT(0), FT(0), FT(0.5),
                     )
-                    q_rest = quad_1m(w_rest)
-                    q_up = quad_1m(w_up)
-                    @test q_up.dq_rai_dt > q_rest.dq_rai_dt
-                    @test q_rest.dq_rai_dt ≈ ref_rest.dq_rai_dt rtol = FT(1e-5)
-                    @test q_up.dq_rai_dt ≈ ref_up.dq_rai_dt rtol = FT(1e-5)
-                end
-
-                @testset "Microphysics1MEvaluator forwards w" begin
-                    evaluator(w) = Microphysics1MEvaluator(
-                        BMT.Microphysics1Moment(), mp, thp, ρ, w,
-                        q_rai, q_sno, λ, FT(0), FT(0), FT(0), FT(0),
-                        λ_lagrange, mu_S, α,
-                        FT(0), FT(1),   # β_precip, shaft_frac: no placement
-                        dt, nsubs, ())
-                    e_rest = evaluator(w_rest)(T, q_tot, FT(0))
-                    e_up = evaluator(w_up)(T, q_tot, FT(0))
-                    @test e_up.dq_rai_dt > e_rest.dq_rai_dt
-                    @test e_rest.dq_rai_dt ≈ ref_rest.dq_rai_dt rtol = FT(1e-5)
-                    @test e_up.dq_rai_dt ≈ ref_up.dq_rai_dt rtol = FT(1e-5)
+                    mom = ClimaAtmos._compute_sgs_moments(
+                        thp, ρ, T, q_tot, q_lcl + q_icl, quad,
+                        FT(0), FT(0), FT(0), FT(1), q_tot - q_rai - q_sno,
+                    )
+                    sgs_cell(w) = ClimaAtmos._sgs_cell_step_1m(
+                        BMT.FixedDensityEnergy(), quad, opts, mp, thp, ρ, T, w,
+                        q_tot, q0, z4, z4, FT(0), FT(0), FT(0), mom, FT(1),
+                        FT(1), dt,
+                    )
+                    q_rest = sgs_cell(w_rest)
+                    q_up = sgs_cell(w_up)
+                    @test q_up.q_new[3] > q_rest.q_new[3]
+                    @test q_rest.q_new[3] ≈ ref_rest.q_new[3] rtol = FT(1e-5)
+                    @test q_up.q_new[3] ≈ ref_up.q_new[3] rtol = FT(1e-5)
                 end
 
                 pkgversion(CM) < v"0.44" && continue
                 @testset "descending air is stratiform" begin
-                    @test bmt(-w_up).dq_rai_dt == ref_rest.dq_rai_dt
+                    @test cell(-w_up).q_new[3] == ref_rest.q_new[3]
                 end
             end
         end
@@ -330,143 +302,18 @@ import ClimaAtmos:
         end
     end
 
-    @testset "Microphysics1MEvaluator Lagrange-Multiplier Logic" begin
-        import CloudMicrophysics.Parameters as CMP
-        import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
-        import Thermodynamics as TD
-        import ClimaParams as CP
-        using ClimaAtmos: Microphysics1MEvaluator
-
-        for FT in (Float32, Float64)
-            @testset "FT = $FT" begin
-                toml_dict = CP.create_toml_dict(FT)
-                mp = CMP.Microphysics1MParams(toml_dict)
-                thp = TD.Parameters.ThermodynamicsParameters(toml_dict)
-
-                ρ = FT(1.0)
-                T_mean = FT(280.0)
-                q_sat_mean = TD.q_vap_saturation(thp, T_mean, ρ)
-                q_tot_mean = q_sat_mean + FT(2e-3)
-                # mu_S centres S′: at the grid-mean point S′_hat = 0 by construction.
-                mu_S = q_tot_mean - q_sat_mean
-                dt = FT(60)
-                nsubs = 1
-
-                @testset "Large-negative λ_lagrange → zero shifted excess → no condensate" begin
-                    # λ_lagrange << 0 means even the most saturated quadrature
-                    # point has max(0, λ_lagrange + α·S′_hat) = 0, so BMT
-                    # receives zero cloud condensate (only rain/snow evaporation).
-                    eval_clear = Microphysics1MEvaluator(
-                        BMT.Microphysics1Moment(), mp, thp, ρ, FT(0),
-                        FT(0), FT(0),           # q_rai, q_sno
-                        FT(1), FT(0), FT(0), FT(0), FT(0),  # λ, ξ_liq, ξ_ice, q_lcl, q_icl
-                        FT(-1), mu_S, FT(1),   # λ_lagrange, mu_S, α
-                        FT(0), FT(1),   # β_precip, shaft_frac: no placement
-                        dt, nsubs, ())
-                    # At the grid-mean point S′_hat = 0, so shifted_excess = max(0,-1) = 0.
-                    result = eval_clear(T_mean, q_tot_mean, FT(0))
-                    ref = BMT.bulk_microphysics_tendencies(
-                        BMT.LinearizedAverage(),
-                        BMT.Microphysics1Moment(), mp, thp, ρ, T_mean, FT(0),
-                        q_tot_mean, FT(0), FT(0), FT(0), FT(0), dt, nsubs,
-                    )
-                    @test result.dq_lcl_dt ≈ ref.dq_lcl_dt rtol = FT(1e-4)
-                    @test result.dq_icl_dt ≈ ref.dq_icl_dt rtol = FT(1e-4)
-                end
-
-                @testset "Positive λ_lagrange → condensate at grid-mean point" begin
-                    # At the grid-mean quadrature point S′_hat = 0, so
-                    # shifted_excess = λ_lagrange.  With λ=1 (all liquid) and
-                    # q_rai=0 we get q_lcl_hat = λ_lagrange exactly.
-                    q_c = FT(1e-3)
-                    eval_cloud = Microphysics1MEvaluator(
-                        BMT.Microphysics1Moment(), mp, thp, ρ, FT(0),
-                        FT(0), FT(0),            # q_rai, q_sno
-                        FT(1), FT(0), FT(0), FT(0), FT(0),  # λ, ξ_liq, ξ_ice, q_lcl, q_icl
-                        q_c, mu_S, FT(1),   # λ_lagrange, mu_S, α
-                        FT(0), FT(1),   # β_precip, shaft_frac: no placement
-                        dt, nsubs, ())
-                    result = eval_cloud(T_mean, q_tot_mean, FT(0))
-                    ref = BMT.bulk_microphysics_tendencies(
-                        BMT.LinearizedAverage(),
-                        BMT.Microphysics1Moment(), mp, thp, ρ, T_mean, FT(0),
-                        q_tot_mean, q_c, FT(0), FT(0), FT(0), dt, nsubs,
-                    )
-                    @test result.dq_lcl_dt ≈ ref.dq_lcl_dt rtol = FT(1e-4)
-                    @test result.dq_icl_dt ≈ ref.dq_icl_dt rtol = FT(1e-4)
-                end
-
-                @testset "Precipitation does not reduce reconstructed condensate" begin
-                    # λ_lagrange enforces E[shifted_excess] = q_c on *cloud*
-                    # condensate only, so at the mean point (S′_hat = 0), the
-                    # reconstruction must recover q_lcl_hat = λ·q_c and
-                    # q_icl_hat = (1−λ)·q_c regardless of q_rai / q_sno.
-                    #
-                    # Mixed-phase temperature so 0 < λ < 1 and both partitions
-                    # (liquid vs q_rai, ice vs q_sno) are exercised.
-                    T_mix = FT(263.15)
-                    q_sat_mix = TD.q_vap_saturation(thp, T_mix, ρ)
-                    q_tot_mix = q_sat_mix + FT(2e-3)
-                    mu_S_mix = q_tot_mix - q_sat_mix
-                    q_c = FT(1.5e-4)
-                    # Temperature-ramp liquid fraction (≈0.75 at 263.15 K). Used
-                    # identically below in the evaluator and the reference, so
-                    # the exact value only needs to lie strictly in (0, 1).
-                    λ_mix = TD.liquid_fraction_ramp(thp, T_mix)
-                    q_rai = FT(1e-3)
-                    q_sno = FT(5e-4)
-
-                    eval_precip = Microphysics1MEvaluator(
-                        BMT.Microphysics1Moment(), mp, thp, ρ, FT(0),
-                        q_rai, q_sno,               # q_rai, q_sno
-                        λ_mix, FT(0), FT(0), FT(0), FT(0),  # λ, ξ_liq, ξ_ice, q_lcl, q_icl
-                        q_c, mu_S_mix, FT(1),   # λ_lagrange, mu_S, α
-                        FT(0), FT(1),   # β_precip, shaft_frac: no placement
-                        dt, nsubs, ())
-                    result = eval_precip(T_mix, q_tot_mix, FT(0))
-                    # Reference: the condensate the closure must reconstruct at
-                    # the mean point, plus the true precipitation.
-                    ref = BMT.bulk_microphysics_tendencies(
-                        BMT.LinearizedAverage(),
-                        BMT.Microphysics1Moment(), mp, thp, ρ, T_mix, FT(0),
-                        q_tot_mix, λ_mix * q_c, (1 - λ_mix) * q_c,
-                        q_rai, q_sno, dt, nsubs,
-                    )
-                    @test result.dq_lcl_dt ≈ ref.dq_lcl_dt rtol = FT(1e-4)
-                    @test result.dq_icl_dt ≈ ref.dq_icl_dt rtol = FT(1e-4)
-                    @test result.dq_rai_dt ≈ ref.dq_rai_dt rtol = FT(1e-4)
-                    @test result.dq_sno_dt ≈ ref.dq_sno_dt rtol = FT(1e-4)
-                end
-
-                @testset "Output is finite NamedTuple" begin
-                    eval = Microphysics1MEvaluator(
-                        BMT.Microphysics1Moment(), mp, thp, ρ, FT(0),
-                        FT(0), FT(0),
-                        FT(1), FT(0), FT(0), FT(0), FT(0),
-                        FT(5e-4), mu_S, FT(1),
-                        FT(0), FT(1),   # β_precip, shaft_frac: no placement
-                        dt, nsubs, ())
-                    result = eval(T_mean, q_tot_mean, FT(0))
-                    @test result isa NamedTuple
-                    @test isfinite(result.dq_lcl_dt)
-                    @test isfinite(result.dq_icl_dt)
-                    @test isfinite(result.dq_rai_dt)
-                    @test isfinite(result.dq_sno_dt)
-                end
-            end
-        end
-    end
-
-    @testset "uniform fractions of the condensate reconstruction" begin
+    @testset "uniform fractions and precipitation placement helpers" begin
         for FT in (Float32, Float64)
             @testset "FT = $FT" begin
                 toml_dict = CP.create_toml_dict(FT)
                 thp = TD.Parameters.ThermodynamicsParameters(toml_dict)
-                mp = CMP.Microphysics1MParams(toml_dict)
-                dt = FT(60)
-                nsubs = 1
                 ρ = FT(0.6)
-                w = FT(0)
+                T = FT(248)
+                q_icl = FT(3e-5)
+                q_c = q_icl
+                q_sat = TD.q_vap_saturation(thp, T, ρ)
+                q_tot = q_sat + q_c
+                mu_S = q_tot - q_sat
 
                 @testset "sgs_local_condensate: limits and blend" begin
                     for λ in (FT(0), FT(0.3), FT(1)), se in (FT(0), FT(2e-4))
@@ -477,7 +324,7 @@ import ClimaAtmos:
                         # ξ = 1: the subdomain mean at the node
                         ql, qi = sgs_local_condensate(λ, se, FT(1), FT(1), q_l, q_i)
                         @test ql == q_l && qi == q_i
-                        # mixed: liquid excess, ice uniform (the run-15 configuration)
+                        # mixed: liquid excess, ice uniform
                         ql, qi = sgs_local_condensate(λ, se, FT(0), FT(1), q_l, q_i)
                         @test ql === λ * se && qi == q_i
                         # interior blend and type stability
@@ -488,70 +335,9 @@ import ClimaAtmos:
                     end
                 end
 
-                # ---- ice-only cell at −25 °C (λ = 0)
-                T = FT(248)
-                q_icl = FT(3e-5)
-                q_c = q_icl
-                λ_i = FT(TD.liquid_fraction(thp, T, FT(0), q_icl))
-                @test λ_i == 0
-                q_sat = TD.q_vap_saturation(thp, T, ρ)
-                q_tot = q_sat + q_c
-                mu_S = q_tot - q_sat
-                make(ξ_l, ξ_i) = Microphysics1MEvaluator(
-                    BMT.Microphysics1Moment(), mp, thp, ρ, w, FT(0), FT(0), λ_i,
-                    ξ_l, ξ_i, FT(0), q_icl, q_c, mu_S, FT(1),
-                    FT(0), FT(1),   # β_precip, shaft_frac: no placement
-                    dt, nsubs, ())
-                ev_e = make(FT(0), FT(0))
-                ev_u = make(FT(0), FT(1))
-                ev_h = make(FT(0), FT(0.5))
-
-                @testset "precipitation-fraction placement" begin
-                    q_r, q_s = FT(2e-5), FT(3e-5)
-                    # evaluator with the precipitation `q_r`, `q_s`, the mean `μ` and the
-                    # placement `β_p`, `frac_p`; the dry node lies outside the shaft
-                    # (flag 0), the moist node inside it (flag 1)
-                    ev(q_r, q_s, μ, β_p, frac_p) = Microphysics1MEvaluator(
-                        BMT.Microphysics1Moment(), mp, thp, ρ, w, q_r, q_s, λ_i,
-                        FT(0), FT(1), FT(0), q_icl, q_c, μ, FT(1),
-                        β_p, frac_p, dt, nsubs, (),
-                    )
-                    ref = ev(q_r, q_s, mu_S, FT(0), FT(1))
-                    q̂_dry = FT(0.9) * TD.q_vap_saturation(thp, T, ρ, TD.Ice())   # S′ < 0
-                    q̂_moist = q_tot + FT(2e-4)                                     # S′ > 0
-                    # off == no placement
-                    @test ev(q_r, q_s, mu_S, FT(0), FT(0.5))(T, q̂_moist, FT(1)) ==
-                          ref(T, q̂_moist, FT(1))
-                    # on: no precipitation at the dry node (no rain evaporation / snow
-                    # sublimation there), doubled precipitation at the moist node, with
-                    # the node total water shifted so that the node vapour is unchanged
-                    # (mu_S shifted with q_tot so that the centred excess, hence the
-                    # condensate reconstruction, is identical)
-                    on = ev(q_r, q_s, mu_S, FT(1), FT(0.5))
-                    noprecip = ev(FT(0), FT(0), mu_S - q_r - q_s, FT(0), FT(1))
-                    @test all(
-                        isapprox.(
-                            values(on(T, q̂_dry, FT(0))),
-                            values(noprecip(T, q̂_dry - q_r - q_s, FT(0)));
-                            rtol = FT(1e-5),
-                            atol = FT(1e-14),
-                        ),
-                    )
-                    doubled = ev(2q_r, 2q_s, mu_S + q_r + q_s, FT(0), FT(1))
-                    @test all(
-                        isapprox.(
-                            values(on(T, q̂_moist, FT(1))),
-                            values(doubled(T, q̂_moist + q_r + q_s, FT(1)));
-                            rtol = FT(1e-5),
-                            atol = FT(1e-14),
-                        ),
-                    )
-                    @test on(T, q̂_moist, FT(1)) != ref(T, q̂_moist, FT(1))
-                end
-
                 @testset "overlap precipitation fraction: shaft threshold and fraction" begin
                     # threshold: a_p = 1 puts it far below the nodes, a_p = 0.5 at the median,
-                    # a_p below the floor is floored, larger a_p ⇒ lower threshold
+                    # larger a_p ⇒ lower threshold
                     σ = FT(1e-4)
                     st = ClimaAtmos.sgs_precip_shaft_threshold
                     @test st(FT(1), σ) < -4σ
@@ -564,181 +350,30 @@ import ClimaAtmos:
                     # the shaft edge is an edge of the node rule: the node weight of the
                     # shaft is a_p, and the placement conserves the cell mean, ⟨φ⟩ = 1 with
                     # φ = (1 − β) + β flag / f, f the node weight of the shaft
-                    quad = ClimaAtmos.SGSQuadrature(FT; quadrature_order = 3)
-                    T′T′ = FT(1)
-                    q′q′ = (FT(0.1) * q_tot)^2
                     for (a_p, σ_S) in
                         ((FT(0.3), FT(2e-4)), (FT(0.15), FT(5e-5)), (FT(1), FT(1e-4)))
-                        rule = ClimaAtmos.conditional_rule(
-                            T, σ_S, FT(0), -q_c, -mu_S, st(a_p, σ_S), FT(150),
+                        rule = ClimaAtmos._compact_conditional_rule(
+                            σ_S, -q_c, -mu_S, st(a_p, σ_S),
                         )
-                        frac = ClimaAtmos.conditional_rule_shaft_fraction(rule)
+                        frac = ClimaAtmos._compact_rule_shaft_fraction(rule)
                         # exact up to the quantile approximation of the threshold:
                         # |δz| < 4.5e-4 in `normal_cdf_inv`, so |frac − a_p| ≤ φ(0)·4.5e-4 < 2e-4
                         @test frac ≈ a_p atol = FT(2e-4)
                         φ_mean = sum(
-                            n.w * ClimaAtmos.sgs_placement_factor(FT(1), n.shaft, frac)
-                            for n in rule.nodes
+                            rule.w[k] * ClimaAtmos.sgs_placement_factor(
+                                FT(1),
+                                ifelse(
+                                    ((rule.shaft_mask >> UInt32(k - 1)) & UInt8(1)) !=
+                                    UInt8(0),
+                                    FT(1),
+                                    FT(0),
+                                ),
+                                frac,
+                            ) for k in 1:8
                         )
                         @test φ_mean ≈ FT(1) rtol = FT(1e-4)
                     end
-                    # driver: off is bitwise the uniform result, a_p = 1 is the uniform
-                    # result to rounding, a thin shaft differs from it, the
-                    # packed-options form equals the positional form, and the
-                    # shaft-width floor acts as a_p (the default floor is inert)
-                    m = ClimaAtmos._compute_sgs_moments(
-                        thp, ρ, T, q_tot, q_c, quad, T′T′, q′q′, FT(0.6), FT(1),
-                    )
-                    args_m = (BMT.Microphysics1Moment(), quad, mp, thp, ρ, T, w, q_tot,
-                        FT(0), q_icl, FT(2e-5), FT(3e-5), T′T′, q′q′, FT(0.6),
-                        m.λ_lagrange, FT(1), FT(0), FT(1), dt, nsubs, λ_i, mu_S)
-                    uni_m = microphysics_tendencies_1m(args_m..., FT(0))
-                    @test microphysics_tendencies_1m(
-                        args_m..., FT(0), FT(0.3), m.sigma_S,
-                    ) == uni_m
-                    @test all(
-                        isapprox.(
-                            values(
-                                microphysics_tendencies_1m(
-                                    args_m..., FT(1), FT(1), m.sigma_S,
-                                ),
-                            ),
-                            values(uni_m);
-                            rtol = FT(1e-6),
-                            atol = FT(1e-14),
-                        ),
-                    )
-                    rank_thin = microphysics_tendencies_1m(
-                        args_m..., FT(1), FT(0.3), m.sigma_S,
-                    )
-                    @test all(isfinite, values(rank_thin))
-                    @test rank_thin.dq_rai_dt != uni_m.dq_rai_dt
-                    opts = ClimaAtmos.SGSMicrophysicsOptions(;
-                        ξ_liq = FT(0), ξ_ice = FT(1),
-                        precip_incloud_fraction = FT(1), precip_frac_floor = FT(0.1),
-                    )
-                    # The packed form forwards `sgs_moments.λ_eq`, so it equals
-                    # the positional form with the same `λ_eq` passed explicitly.
-                    @test microphysics_tendencies_1m(
-                        BMT.Microphysics1Moment(), quad, mp, thp, ρ, T, w, q_tot,
-                        FT(0), q_icl, FT(2e-5), FT(3e-5), T′T′, q′q′, FT(0.6),
-                        m, FT(1), dt, nsubs, λ_i, mu_S, FT(0.3), opts,
-                    ) == microphysics_tendencies_1m(
-                        args_m..., FT(1), FT(0.3), m.sigma_S, FT(0.1), m.λ_eq,
-                    )
-                    @test microphysics_tendencies_1m(
-                        args_m..., FT(1), FT(0.3), m.sigma_S, FT(0.5),
-                    ) == microphysics_tendencies_1m(
-                        args_m..., FT(1), FT(0.5), m.sigma_S,
-                    )
-                    @test microphysics_tendencies_1m(
-                        args_m..., FT(1), FT(0.3), m.sigma_S, FT(0.1),
-                    ) == rank_thin
                 end
-
-                @testset "dry node: ice sublimates when uniform, absent when excess" begin
-                    q̂ = FT(0.9) * TD.q_vap_saturation(thp, T, ρ, TD.Ice())
-                    @test q_c + q̂ - q_tot < 0   # shifted_excess = 0 at this node
-                    out_e = ev_e(T, q̂, FT(0))
-                    out_u = ev_u(T, q̂, FT(0))
-                    out_h = ev_h(T, q̂, FT(0))
-                    @test out_e.dq_icl_dt == 0
-                    @test out_u.dq_icl_dt < 0
-                    @test out_h.dq_icl_dt < 0 && out_h.dq_icl_dt > out_u.dq_icl_dt
-                end
-
-                @testset "mean node: all fractions hold q_icl" begin
-                    ref = BMT.bulk_microphysics_tendencies(
-                        BMT.LinearizedAverage(),
-                        BMT.Microphysics1Moment(), mp, thp, ρ, T, w,
-                        q_tot, FT(0), q_icl, FT(0), FT(0), dt, nsubs,
-                    )
-                    for ev in (ev_e, ev_u, ev_h)
-                        out = ev(T, q_tot, FT(0))
-                        @test out.dq_icl_dt ≈ ref.dq_icl_dt rtol = FT(1e-4)
-                    end
-                end
-
-                @testset "quadrature wrapper: explicit λ, mu_S equal their defaults; ξ_ice = 1 differs" begin
-                    quad = ClimaAtmos.SGSQuadrature(FT; quadrature_order = 3)
-                    T′T′ = FT(1)
-                    q′q′ = (FT(0.1) * q_tot)^2
-                    base = microphysics_tendencies_1m(
-                        BMT.Microphysics1Moment(), quad, mp, thp, ρ, T, w, q_tot,
-                        FT(0), q_icl, FT(0), FT(0), T′T′, q′q′, FT(0.6),
-                        q_c, FT(1), FT(0), FT(0), dt, nsubs,
-                    )
-                    same = microphysics_tendencies_1m(
-                        BMT.Microphysics1Moment(), quad, mp, thp, ρ, T, w, q_tot,
-                        FT(0), q_icl, FT(0), FT(0), T′T′, q′q′, FT(0.6),
-                        q_c, FT(1), FT(0), FT(0), dt, nsubs, λ_i, mu_S,
-                    )
-                    @test same === base
-                    uni = microphysics_tendencies_1m(
-                        BMT.Microphysics1Moment(), quad, mp, thp, ρ, T, w, q_tot,
-                        FT(0), q_icl, FT(0), FT(0), T′T′, q′q′, FT(0.6),
-                        q_c, FT(1), FT(0), FT(1), dt, nsubs, λ_i, mu_S,
-                    )
-                    @test all(isfinite, values(uni))
-                    @test uni.dq_icl_dt != base.dq_icl_dt
-                    transform = ClimaAtmos.build_physical_transform(
-                        quad, q_tot, T, q′q′, T′T′, FT(0.6),
-                    )
-                end
-            end
-        end
-    end
-
-    @testset "1M wrappers return zero where no process rate remains" begin
-        for FT in (Float32, Float64)
-            @testset "FT = $FT" begin
-                toml_dict = CP.create_toml_dict(FT)
-                thp = TD.Parameters.ThermodynamicsParameters(toml_dict)
-                T_freeze = TD.Parameters.T_freeze(thp)
-                # the bulk set of `implicit_microphysics: true` and that of
-                # `implicit_microphysics: false`
-                mp_bulk = CMP.Microphysics1MParams(toml_dict;
-                    cloud_liquid_formation = nothing,
-                    cloud_ice_formation = nothing,
-                    rain_condensation_evaporation = nothing,
-                    snow_deposition_sublimation = nothing,
-                )
-                mp_unsplit = CMP.Microphysics1MParams(toml_dict;
-                    cloud_ice_formation = CMP.TemperatureDependentIceNumber(),
-                )
-                ρ = FT(0.8)
-                w = FT(0.2)
-                dt = FT(120)
-                nsubs = 2
-
-                T = T_freeze - 15
-                q_sno = FT(2e-4)
-                q_tot = FT(0.8) * TD.q_vap_saturation(thp, T, ρ) + q_sno
-                zero_tendency = ClimaAtmos.zero_1m_tendency(FT)
-                @test microphysics_tendencies_1m(
-                    ρ, q_tot, FT(0), FT(0), FT(0), q_sno, T, w,
-                    mp_bulk, thp, dt, nsubs,
-                ) === zero_tendency
-                quad = ClimaAtmos.SGSQuadrature(FT; quadrature_order = 3)
-                T′T′ = FT(0.25)
-                q′q′ = (FT(0.05) * q_tot)^2
-                args = (BMT.Microphysics1Moment(), quad, mp_bulk, thp, ρ, T, w,
-                    q_tot, FT(0), FT(0), FT(0), q_sno, T′T′, q′q′, FT(0.6),
-                    FT(0), FT(1), FT(0), FT(0), dt, nsubs)
-                @test microphysics_tendencies_1m(args...) === zero_tendency
-                # with the precipitation placement the nodes hold multiples
-                # of the cell mean; they are still without rates
-                λ = FT(0)
-                mu_S = q_tot - TD.q_vap_saturation(thp, T, ρ)
-                @test microphysics_tendencies_1m(
-                    args..., λ, mu_S, FT(1), FT(0.3),
-                ) === zero_tendency
-                # the same cell above freezing melts its snow, and with
-                # vapor exchange it sublimates
-                warm = Base.setindex(args, T_freeze + 5, 6)
-                @test microphysics_tendencies_1m(warm...).dq_sno_dt < 0
-                sublimating = Base.setindex(args, mp_unsplit, 3)
-                @test microphysics_tendencies_1m(sublimating...).dq_sno_dt < 0
             end
         end
     end

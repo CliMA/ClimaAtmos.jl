@@ -7,4 +7,3 @@ dz_bottom: 28.0
 dt: 90secs
 ode_algo: ARS343
 hyperdiff: Hyperdiffusion
-max_newton_iters_ode: 2
