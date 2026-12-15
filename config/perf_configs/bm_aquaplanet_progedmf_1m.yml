@@ -1,4 +1,3 @@
-h_elem: 12
 dt: 10secs
 t_end: 61mins
 dt_save_state_to_disk: "Inf"
