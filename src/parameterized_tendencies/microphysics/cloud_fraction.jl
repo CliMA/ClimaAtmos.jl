@@ -22,6 +22,12 @@ The accelerated update is only applied when the first two Picard increments
 change sign, since in that case the Aitken value lies between the previously
 computed iterates. Otherwise, the second Picard iterate is retained.
 
+For the 1M and 2M schemes, a final update after the last covariance refresh
+sets the SGS moments `ᶜsgs_moments` and the precipitation fraction
+`ᶜprecip_frac`, and recomputes the cloud fraction with the cloud model
+(`set_sgs_moments_and_cloud_fraction!` for a moist `QuadratureCloud`,
+`set_cloud_fraction!` otherwise).
+
 For reproducible restart, the initial cloud fraction is first recomputed using
 `GridScaleCloud()` so that the starting iterate is deterministic.
 
@@ -113,15 +119,21 @@ function set_covariance_cache_and_cloud_fraction!(Y, p)
     end
 
     # Final post-Aitken covariance, then, for the 1M and 2M schemes, the SGS
-    # moments, the cloud fraction consistent with them, and the precipitation
-    # fraction.
+    # moments, the cloud fraction, and the precipitation fraction. A moist
+    # `QuadratureCloud` computes the cloud fraction consistently with the SGS
+    # moments in one column loop. Other cloud models recompute their own cloud
+    # fraction (only `MLCloud` depends on the final covariance), then refresh
+    # the SGS moments and the precipitation fraction from it.
     set_covariance_cache!(Y, p, thermo_params; env_state)
     hasproperty(p.precomputed, :ᶜsgs_moments) || return nothing
-    final_env_state =
-        fused ? env_state :
-        cloud_env_state(Y, p, thermo_params; materialize = is_edmf)
-    set_sgs_moments_and_cloud_fraction!(Y, p, final_env_state)
-    set_precip_fraction!(Y, p, final_env_state.ᶜq_precip)
+    if fused
+        set_sgs_moments_and_cloud_fraction!(Y, p, env_state)
+        set_precip_fraction!(Y, p, env_state.ᶜq_precip)
+    else
+        set_cloud_fraction!(Y, p, microphysics_model, cloud_model)
+        set_sgs_moments!(Y, p)
+        set_precip_fraction!(Y, p)
+    end
     return nothing
 end
 
@@ -2138,9 +2150,9 @@ Refresh `ᶜsgs_moments = (sigma_S, λ_lagrange, λ_eq)` from the current state
 follows `q_lcl + q_icl`, which Newton moves): the implicit 1M BMT reads
 `ᶜsgs_moments` directly, while `ᶜcloud_fraction` is not a BMT input and
 `ᶜprecip_frac` only enters the BMT when `sgs_precip_incloud_fraction > 0`
-(off by default). `set_precomputed_quantities!` does not call this helper
-because `set_covariance_cache_and_cloud_fraction!` in its explicit half
-already left `ᶜsgs_moments` current. No-op when `ᶜsgs_moments` is not
+(off by default). `set_covariance_cache_and_cloud_fraction!` calls it for
+cloud models other than a moist `QuadratureCloud`, which fills `ᶜsgs_moments`
+together with its cloud fraction. No-op when `ᶜsgs_moments` is not
 allocated (dry / 0M).
 """
 NVTX.@annotate function set_sgs_moments!(Y, p)
@@ -2489,13 +2501,15 @@ Dispatches on `microphysics_model` and `cloud_model`:
 
   - `DryModel`: cloud fraction is zero everywhere.
   - `GridScaleCloud`: 1 where grid-scale condensate is present, 0 otherwise.
-  - `MLCloud`: the neural-network prediction (see
-    `set_ml_cloud_fraction!`).
+    Under `PrognosticEDMFX`, the environment cloud fraction is the same cover of
+    the environment cloud condensate.
+  - `MLCloud`: the neural-network prediction (see `set_ml_cloud_fraction!`).
 
 A moist `QuadratureCloud` is updated in fused column loops instead
 (`set_quadrature_cloud_fraction!`).
 
-Mutates `p.precomputed.ᶜcloud_fraction`; the return value is unused.
+Mutates `p.precomputed.ᶜcloud_fraction` (and, for `GridScaleCloud` and
+`MLCloud`, `ᶜcloud_fraction⁰` when allocated); the return value is unused.
 """
 NVTX.@annotate function set_cloud_fraction!(Y, p, ::DryModel, cloud_model, c0 = nothing)
     FT = eltype(p.params)
@@ -2517,6 +2531,18 @@ NVTX.@annotate function set_cloud_fraction!(
             FT(1),
             FT(0),
         )
+    # Under `PrognosticEDMFX`, the environment cloud fraction is the same binary
+    # cover of the environment cloud condensate.
+    if hasproperty(p.precomputed, :ᶜcloud_fraction⁰)
+        ᶜq_lcl⁰, ᶜq_icl⁰ = _get_condensate_means(
+            Y, p, p.atmos.turbconv_model, microphysics_model,
+        )
+        @. p.precomputed.ᶜcloud_fraction⁰ = ifelse(
+            TD.has_condensate(thermo_params, ᶜq_lcl⁰ + ᶜq_icl⁰),
+            FT(1),
+            FT(0),
+        )
+    end
 end
 
 """
@@ -2815,10 +2841,11 @@ initial Picard iterate `c0`, with the guarded Aitken acceleration
 (`_aitken_picard_helper`) of `c0`, the current cloud fraction, and the prediction.
 
 The network is evaluated point-wise on non-dimensional π groups built from the
-thermodynamic state, the mixing length, and the vertical gradients of `q_tot` and
-`θ_liq_ice` (see `compute_ml_cloud_fraction`). Only cloud fraction is
-predicted; the condensate is left as diagnosed elsewhere. EDMF area weighting is
-not applied in machine learning cloud fracrtion.
+environment thermodynamic state, the mixing length, and the vertical gradients of
+`q_tot` and `θ_liq_ice` (see `compute_ml_cloud_fraction`). Under
+`PrognosticEDMFX`, the network sets the environment cloud fraction
+(`ᶜcloud_fraction⁰` when allocated) and `_edmf_weight_cloud_fraction!` combines
+it with the updraft cloudy area fractions to form `ᶜcloud_fraction`.
 
 # Arguments
 
@@ -2835,7 +2862,8 @@ not applied in machine learning cloud fracrtion.
   - `ᶜθ_mean`: Mean liquid-ice potential temperature [K].
   - `c0`: Initial Picard iterate of the cloud fraction, or `nothing`.
 
-Mutates `p.precomputed.ᶜcloud_fraction`; the return value is unused.
+Mutates `p.precomputed.ᶜcloud_fraction` (and `ᶜcloud_fraction⁰` when allocated);
+the return value is unused.
 """
 function set_ml_cloud_fraction!(
     Y,
@@ -2857,25 +2885,75 @@ function set_ml_cloud_fraction!(
     ᶜ∇θ = p.scratch.ᶜtemp_scalar_3
     ᶜ∇θ .= ᶜVanLeer_gradient(p.precomputed.ᶠ∂θli∂z)
 
+    (; microphysics_model) = p.atmos
+    σ_abs = CAP.cloud_fraction_sigma_abs(p.params)
+    draft_state = draft_thermo_state_function(p)
+    nn_model = ml_cloud.model
+    @inline eval_ml_cf(l_mix, ∇q, ∇θ, ρ, T, q, θ) = compute_ml_cloud_fraction(
+        nn_model,
+        l_mix,
+        ∇q,
+        ∇θ,
+        ρ,
+        T,
+        q,
+        θ,
+        thermo_params,
+    )
     ᶜcloud_fraction = p.precomputed.ᶜcloud_fraction
-    ᶜcloud_fraction_ml = lazy.(
-        compute_ml_cloud_fraction.(
-            Ref(ml_cloud.model),
-            ᶜmixing_length_field,
+    # Without `ᶜcloud_fraction⁰`, its slot holds `ᶜcloud_fraction`, which the
+    # copy of the environment cloud fraction skips: the Aitken step still reads
+    # the current iterate from it.
+    has_cf⁰ = hasproperty(p.precomputed, :ᶜcloud_fraction⁰)
+    ᶜcloud_fraction⁰ =
+        has_cf⁰ ? p.precomputed.ᶜcloud_fraction⁰ : ᶜcloud_fraction
+    has_c0 = !isnothing(c0)
+    c0_or_cf = has_c0 ? c0 : ᶜcloud_fraction
+
+    DataLayouts.foreach_column(
+        ᶜcloud_fraction,
+        c0_or_cf,
+        ᶜcloud_fraction⁰,
+        Y.c,
+        ᶜmixing_length_field,
+        ᶜ∇q,
+        ᶜ∇θ,
+        ᶜρ_env,
+        ᶜT_mean,
+        ᶜq_mean,
+        ᶜθ_mean,
+        _edmf_weighting_fields(Y, p),
+    ) do ᶜcloud_fraction, c0_col, ᶜcloud_fraction⁰, Yc, ᶜl_mix, ᶜ∇q, ᶜ∇θ,
+    ᶜρ_env, ᶜT_mean, ᶜq_mean, ᶜθ_mean, drafts
+        ᶜcf = @. eval_ml_cf(
+            ᶜl_mix,
             ᶜ∇q,
             ᶜ∇θ,
             ᶜρ_env,
             ᶜT_mean,
             ᶜq_mean,
             ᶜθ_mean,
+        )
+        if has_cf⁰
+            @. ᶜcloud_fraction⁰ = ᶜcf
+        end
+        _edmf_weight_cloud_fraction!(
+            ᶜcf,
+            Yc,
+            drafts,
+            ᶜρ_env,
+            turbconv_model,
+            microphysics_model,
             thermo_params,
-        ),
-    )
-    if isnothing(c0)
-        ᶜcloud_fraction .= ᶜcloud_fraction_ml
-    else
-        @. ᶜcloud_fraction =
-            _aitken_picard_helper(c0, ᶜcloud_fraction, ᶜcloud_fraction_ml)
+            σ_abs,
+            draft_state,
+        )
+        if has_c0
+            @. ᶜcloud_fraction =
+                _aitken_picard_helper(c0_col, ᶜcloud_fraction, ᶜcf)
+        else
+            @. ᶜcloud_fraction = ᶜcf
+        end
     end
 end
 

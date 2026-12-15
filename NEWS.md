@@ -3,6 +3,16 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-🐛bugfix] With 1-moment or 2-moment microphysics, the final
+  cloud-fraction update of `set_covariance_cache_and_cloud_fraction!`
+  dispatches on the cloud model. It always applied the quadrature closure
+  (`set_sgs_moments_and_cloud_fraction!`), which overwrote the `MLCloud` and
+  `GridScaleCloud` cloud fractions. Under `PrognosticEDMFX`, `MLCloud` now
+  predicts the environment cloud fraction (kept in `ᶜcloud_fraction⁰`) and
+  combines it with the updraft cloudy area fractions, as the quadrature closure
+  does, and `GridScaleCloud` sets `ᶜcloud_fraction⁰` to the binary cover of the
+  environment cloud condensate. Results with `MLCloud` or `GridScaleCloud` and
+  1M/2M microphysics change.
 
 0.43.3
 ------

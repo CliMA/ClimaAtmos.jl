@@ -1,4 +1,4 @@
-496
+497
 
 # **README**
 #
@@ -32,6 +32,12 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+497
+- With 1M/2M microphysics, the final cloud-fraction update dispatches on the
+  cloud model, so the quadrature closure no longer overwrites the
+  `GridScaleCloud` and `MLCloud` cloud fractions. Changes the output of jobs
+  with those cloud models and 1M/2M microphysics.
+
 496
 - Update RRTMGP to v1.3.0
 
