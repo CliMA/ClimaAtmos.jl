@@ -2501,13 +2501,15 @@ Dispatches on `microphysics_model` and `cloud_model`:
 
   - `DryModel`: cloud fraction is zero everywhere.
   - `GridScaleCloud`: 1 where grid-scale condensate is present, 0 otherwise.
+    Under `PrognosticEDMFX`, the environment cloud fraction is the same cover of
+    the environment cloud condensate.
   - `MLCloud`: the neural-network prediction (see `set_ml_cloud_fraction!`).
 
 A moist `QuadratureCloud` is updated in fused column loops instead
 (`set_quadrature_cloud_fraction!`).
 
-Mutates `p.precomputed.ᶜcloud_fraction` (and, for `MLCloud`,
-`ᶜcloud_fraction⁰` when allocated); the return value is unused.
+Mutates `p.precomputed.ᶜcloud_fraction` (and, for `GridScaleCloud` and
+`MLCloud`, `ᶜcloud_fraction⁰` when allocated); the return value is unused.
 """
 NVTX.@annotate function set_cloud_fraction!(Y, p, ::DryModel, cloud_model, c0 = nothing)
     FT = eltype(p.params)
@@ -2529,6 +2531,18 @@ NVTX.@annotate function set_cloud_fraction!(
             FT(1),
             FT(0),
         )
+    # Under `PrognosticEDMFX`, the environment cloud fraction is the same binary
+    # cover of the environment cloud condensate.
+    if hasproperty(p.precomputed, :ᶜcloud_fraction⁰)
+        ᶜq_lcl⁰, ᶜq_icl⁰ = _get_condensate_means(
+            Y, p, p.atmos.turbconv_model, microphysics_model,
+        )
+        @. p.precomputed.ᶜcloud_fraction⁰ = ifelse(
+            TD.has_condensate(thermo_params, ᶜq_lcl⁰ + ᶜq_icl⁰),
+            FT(1),
+            FT(0),
+        )
+    end
 end
 
 """

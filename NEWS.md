@@ -10,7 +10,9 @@ main
   `GridScaleCloud` cloud fractions. Under `PrognosticEDMFX`, `MLCloud` now
   predicts the environment cloud fraction (kept in `ᶜcloud_fraction⁰`) and
   combines it with the updraft cloudy area fractions, as the quadrature closure
-  does. Results with `MLCloud` or `GridScaleCloud` and 1M/2M microphysics change.
+  does, and `GridScaleCloud` sets `ᶜcloud_fraction⁰` to the binary cover of the
+  environment cloud condensate. Results with `MLCloud` or `GridScaleCloud` and
+  1M/2M microphysics change.
 
 0.43.3
 ------

@@ -58,10 +58,14 @@ end
     CA.set_precomputed_quantities!(Y, p, simulation.integrator.t)
     is_cloudy = parent(Y.c.ρq_lcl) .> 0
 
+    # Every cloud model must set the environment cloud fraction, so it starts
+    # as NaN rather than as the value of the previous model.
     function cloud_fractions(cloud_model)
         p_model = with_cloud_model(p, cloud_model)
-        CA.set_covariance_cache_and_cloud_fraction!(Y, p_model)
         (; ᶜcloud_fraction, ᶜcloud_fraction⁰) = p_model.precomputed
+        fill!(parent(ᶜcloud_fraction⁰), NaN)
+        CA.set_covariance_cache_and_cloud_fraction!(Y, p_model)
+        @test !any(isnan, parent(ᶜcloud_fraction⁰))
         return parent(ᶜcloud_fraction), parent(ᶜcloud_fraction⁰)
     end
 
@@ -74,8 +78,11 @@ end
     end
 
     @testset "GridScaleCloud: binary cover of the grid-mean condensate" begin
-        cf, _ = cloud_fractions(CA.GridScaleCloud())
+        # The initial updraft area is zero, so the environment condensate is the
+        # grid-mean condensate.
+        cf, cf⁰ = cloud_fractions(CA.GridScaleCloud())
         @test cf == FT.(is_cloudy)
+        @test cf⁰ == FT.(is_cloudy)
     end
 
     @testset "MLCloud: network prediction in the environment, weighted by EDMF" begin
