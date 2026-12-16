@@ -2,7 +2,7 @@
 
 julia_version = "1.13.3"
 manifest_format = "2.1"
-project_hash = "033f14f525d8ca8aeed9c95c130ccd1b40b08d10"
+project_hash = "9ebeee7c4accdcfb713a4e44266b7f7a1cbedd0d"
 
 [[deps.ADTypes]]
 deps = ["PrecompileTools"]
@@ -463,11 +463,11 @@ version = "0.6.13"
     Metal = "dde4c033-4e86-420c-a63e-0dd931031962"
 
 [[deps.ClimaCore]]
-deps = ["Adapt", "BandedMatrices", "BlockArrays", "ClimaComms", "ClimaInterpolations", "CubedSphere", "DataStructures", "ForwardDiff", "GaussQuadrature", "GilbertCurves", "HDF5", "InteractiveUtils", "IntervalSets", "KrylovKit", "LLVM", "LazyBroadcast", "LinearAlgebra", "MultiBroadcastFusion", "NVTX", "PkgVersion", "Random", "RootSolvers", "SparseArrays", "StaticArrays", "Statistics", "UnrolledUtilities"]
-git-tree-sha1 = "3524145996489a5d60a895caed0703cee4260275"
+deps = ["Adapt", "BandedMatrices", "BlockArrays", "ClimaComms", "ClimaInterpolations", "CubedSphere", "DataStructures", "ForwardDiff", "GaussQuadrature", "GilbertCurves", "HDF5", "InteractiveUtils", "IntervalSets", "KrylovKit", "LLVM", "LazyBroadcast", "LinearAlgebra", "NVTX", "PkgVersion", "Random", "RootSolvers", "SparseArrays", "StaticArrays", "Statistics", "UnrolledUtilities"]
+git-tree-sha1 = "afa46a062087910e939163866b0d97117ffb8bb9"
 registries = "General"
 uuid = "d414da3d-4745-48bb-8d80-42e94e092884"
-version = "1.1.0"
+version = "1.2.1"
 
     [deps.ClimaCore.extensions]
     ClimaCoreCUDAExt = "CUDA"
@@ -2114,16 +2114,6 @@ git-tree-sha1 = "283bf85d4a767481dd924dff0eee1735e95f449e"
 registries = "General"
 uuid = "46d2c3a1-f734-5fdb-9937-b9b9aeba4221"
 version = "0.2.7"
-
-[[deps.MultiBroadcastFusion]]
-git-tree-sha1 = "bdbbad5375a802f983bd3ad4a68e091e6297f90b"
-registries = "General"
-uuid = "c3c07f87-98de-43f2-a76f-835b330b2cbb"
-version = "0.3.5"
-weakdeps = ["Adapt", "CUDA"]
-
-    [deps.MultiBroadcastFusion.extensions]
-    MultiBroadcastFusionCUDAExt = ["CUDA", "Adapt"]
 
 [[deps.NCDatasets]]
 deps = ["CFTime", "CommonDataModel", "DataStructures", "Dates", "DiskArrays", "NetCDF_jll", "NetworkOptions", "Printf"]

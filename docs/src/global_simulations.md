@@ -81,7 +81,7 @@ configuration with a model configuration.
 ## Choosing a timestep
 
 The tested timesteps scale roughly linearly with horizontal resolution: 400 s at
-550 km, 120 s at 206 km, 90 s at 110 km, and 30 s at 55 km. Acoustic and
+550 km, 360 s at 206 km, 180 s at 110 km, and 30 s at 55 km. Acoustic and
 gravity-wave propagation in the vertical is handled implicitly, so the vertical
 grid spacing does not enter the stability limit. What limits the timestep is
 the horizontal acoustic Courant–Friedrichs–Lewy (CFL) bound, since the
@@ -89,18 +89,27 @@ horizontal terms are explicit. See [Implicit Solver](implicit_solver.md) for
 the split and [Discretization and Operators](discretization.md) for which terms
 fall on each side of it.
 
-Two related keys matter at these resolutions:
+Four related keys matter at these resolutions:
 
-  - `ode_algo` selects the implicit–explicit scheme, `ARS343` by default.
-    `ARS222` has fewer stages per step, but its explicit tableau amplifies
-    undamped oscillatory modes, so it is only selected in 1D column setups
-    (which have no horizontal modes) and in 3D configurations whose horizontal
-    damping per step is strong enough to absorb that (such as
-    `amip_target.yml` and the aquaplanet setups).
+  - `ode_algo` selects the implicit–explicit scheme, `ARS343` by default (used
+    by `amip_target.yml` and the sphere longruns). `ARS222` has fewer stages per
+    step, but its explicit tableau amplifies undamped oscillatory modes, so it
+    is primarily used in 1D column setups (which have no horizontal modes) and
+    in 3D configurations whose horizontal damping per step is strong enough to
+    absorb that.
+  - `dt_physics_substep` caps the post-ARK column-physics substep under
+    `PrognosticEDMFX` (`90secs` by default), so larger acoustic timesteps still
+    bound the splitting error between updraft transport and microphysics.
+    `dt_microphysics_substep` (`180secs` by default; `null` matches
+    `dt_physics_substep`) caps the coupled microphysics-sedimentation substep
+    on a coarser stride within those substeps.
   - `dt_rad` sets how often radiation is called, 6 hours by default and 1 hour
     in the production configurations. Radiation takes more run time than any
     other parameterization in a global run, so this interval needs to be set
     carefully; see [Running with Radiation](radiation_howto.md).
+  - `dt_nogw` sets how often the non-orographic gravity-wave tendency is
+    recomputed, 30 minutes by default and 1 hour in `amip_target.yml` and the
+    prognostic-EDMF aquaplanet configurations.
 
 An explicit parameterization with its own stability limit can also limit the
 timestep before the dynamics do. Explicit horizontal diffusion is the usual

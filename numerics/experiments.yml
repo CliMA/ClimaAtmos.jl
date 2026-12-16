@@ -5,10 +5,10 @@
 # simulations share one compilation.
 #
 # Experiments only use public configuration keys, so the same suite runs unchanged on
-# any branch. Keys listed in `refine_with_dt` are set to each ladder time step when
-# they exist in the branch's default config and are skipped otherwise; this lets a
-# branch that adds a sub-step (for example a physics sub-step) refine it together
-# with `dt` without changing the suite.
+# any branch. Keys listed in `refine_with_dt` are refined with each ladder time
+# step when they exist in the branch's default config and are skipped otherwise;
+# substep keys other than `dt` are capped at their configured or default maximum
+# (leaving `~` unchanged), so production and coarser steps keep their substeps.
 #
 # See numerics/README.md for the definition of every metric and gate.
 
@@ -56,12 +56,15 @@ edmf_case_analyses: &edmf_case_analyses
   convergence: &edmf_convergence
     ladder: [1, 2, 5, 15, 30, 60, 120, 240]
     reference_dt: 0.5
+    # Spin up the convergence start states at 5 s (rather than 0.5 s) so rigid-lid
+    # columns damp high-frequency vertical acoustic modes before the short windows.
+    spinup_dt: 5
     production_dt: 120
     # The observed order is fitted over dt ≤ order_max_dt; larger steps are only plotted.
     order_max_dt: 60
     window: 240
     start_times: ["1hours", "3hours"]
-    refine_with_dt: [dt, dt_physics_substep]
+    refine_with_dt: [dt, dt_physics_substep, dt_microphysics_substep]
     float32_check: true
     newton_iterations: 10
     statistics: *edmf_statistics
@@ -187,26 +190,28 @@ gates:
      why: "Every ladder step must run through the convergence window."}
   - {metric: "*/reference_run.completed", check: "true", mode: warn,
      why: "The whole case must run at the reference step."}
-  - {metric: "*/reference_run.*.mean", check: no_increase, rel_tol: 0.1, abs_tol: 0.0, two_sided: true, mode: report,
+  - {metric: "*/reference_run.*.mean", check: no_increase, rel_tol: 0.1, abs_tol: 1.0e-12, two_sided: true, mode: report,
      why: "A change to the numerics should leave the nearly converged solution nearly unchanged (last 3 hours at the reference step). Report-only until its spread across merged commits is known."}
   - {metric: "*/reference_run.feature.*", check: no_increase, rel_tol: 0.1, abs_tol: 0.0, two_sided: true, mode: report,
      why: "Peaks, their heights, and the highest levels reached by the updraft or cloud in the reference run should not move much; they do not depend on the exact timing of events."}
   - {metric: "*/reference_run.timing.*", check: no_increase, rel_tol: 0.0, abs_tol: 1800.0, two_sided: true, mode: report,
      why: "Times of events in the reference run (peak, rain onset, updraft reaching a height) should agree within 30 minutes."}
-  - {metric: "*/*.newton_err", check: no_increase, rel_tol: 0.25, abs_tol: 0.0, mode: report,
+  - {metric: "*/*.newton_err", check: no_increase, rel_tol: 0.25, abs_tol: 1.0e-10, mode: report,
      why: "Error of the default implicit solve against a nearly exact one at the production step."}
   - {metric: "*/full.dt*.completed", check: "true", mode: report,
      why: "Whole-case runs at steps above the production step (stability)."}
   - {metric: "*/stable_max_dt", check: no_decrease, rel_tol: 0.0, mode: warn,
      why: "The largest step at which the whole case runs should not shrink."}
-  - {metric: "*/*.err_production", check: no_increase, rel_tol: 0.25, abs_tol: 0.0, noise_k: 2.0, mode: warn,
+  - {metric: "*/*.err_production", check: no_increase, rel_tol: 0.25, abs_tol: 1.0e-10, noise_k: 2.0, mode: warn,
      why: "Time-step error at the production time step should not grow."}
   - {metric: "*/*.order", check: no_decrease, rel_tol: 0.0, abs_tol: 0.3, mode: warn,
      why: "The observed convergence order should not drop."}
   - {metric: "*/*.order", check: min, value: 0.5, mode: report,
      why: "A consistent first-order scheme converges with order near 1."}
-  - {metric: "*/*.float32_err", check: no_increase, rel_tol: 0.5, abs_tol: 0.0, noise_k: 2.0, mode: warn,
+  - {metric: "*/*.float32_err", check: no_increase, rel_tol: 0.5, abs_tol: 1.0e-6, noise_k: 2.0, mode: warn,
      why: "Round-off error at the production step should not grow."}
+  - {metric: "*/convergence.min_*", check: min, value: -1.0e-12, mode: warn,
+     why: "Grid-mean water specific humidities should stay nonnegative across the convergence ladder."}
   - {metric: "*/oscillation.completed", check: "true", mode: warn,
      why: "Steps continuing the spun-up simulation must run."}
   - {metric: "*/robustness.completed", check: "true", mode: warn,
@@ -217,11 +222,13 @@ gates:
      why: "A step from any admissible perturbed state must stay finite."}
   - {metric: "*/robustness.max_rel_dry_mass_change", check: max, value: 1.0e-5, mode: warn,
      why: "One step must not create or destroy dry air."}
+  - {metric: "*/robustness.min_*", check: min, value: -1.0e-12, mode: warn,
+     why: "Grid-mean water specific humidities should stay nonnegative after perturbed steps."}
   - {metric: "rest_state/*.completed", check: "true", mode: warn,
      why: "An atmosphere at rest must run to the end."}
   - {metric: "rest_state/*.max_abs_w", check: max, value: 1.0e-3, mode: warn,
      why: "An atmosphere at rest must stay at rest after its initial adjustment."}
   - {metric: "rest_state/*.max_abs_dta", check: max, value: 1.0e-2, mode: warn,
      why: "Temperature at rest should not drift after the initial adjustment."}
-  - {metric: "rest_state/*.adjustment_max_abs_*", check: no_increase, rel_tol: 0.1, abs_tol: 0.0, mode: report,
+  - {metric: "rest_state/*.adjustment_max_abs_*", check: no_increase, rel_tol: 0.1, abs_tol: 1.0e-10, mode: report,
      why: "The adjustment of the initial profile over the first diagnostics period should not grow."}

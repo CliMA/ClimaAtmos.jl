@@ -31,18 +31,6 @@ using ClimaAtmos
         end
     end
 
-    @testset "Gauss-Legendre Quadrature" begin
-        for FT in (Float32, Float64)
-            @testset "FT = $FT" begin
-                # Test order 3 on [0,1]
-                a01, w01 = ClimaAtmos.gauss_legendre_01(FT, 3)
-                @test length(a01) == 3
-                @test all(0 .<= a01 .<= 1)
-                @test sum(w01) ≈ FT(1) atol = FT(1e-10)  # ∫₀¹ dx = 1
-            end
-        end
-    end
-
     @testset "SGSQuadrature Struct" begin
         for FT in (Float32, Float64)
             @testset "FT = $FT" begin
@@ -296,23 +284,25 @@ using ClimaAtmos
         end
     end
 
-    @testset "Microphysics Tendencies 1M" begin
+    @testset "1M SGS Cell Step" begin
+        import StaticArrays as SA
         import Thermodynamics as TD
         import ClimaParams as CP
         import CloudMicrophysics.Parameters as CMP
         import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
-        using ClimaAtmos: microphysics_tendencies_1m
+        using Test: @inferred
 
         for FT in (Float32, Float64)
             @testset "FT = $FT" begin
-                # Setup parameters
                 toml_dict = CP.create_toml_dict(FT)
                 tps = TD.Parameters.ThermodynamicsParameters(toml_dict)
                 mp = CMP.Microphysics1MParams(toml_dict)
+                quad = ClimaAtmos.SGSQuadrature(FT; quadrature_order = 3)
+                opts = ClimaAtmos.SGSMicrophysicsOptions(
+                    FT(0), FT(0), FT(0), FT(0.5),
+                )
+                constraint = BMT.FixedDensityEnergy()
 
-                # Grid-mean cloudy state. q_rai = q_sno = 0 so that the
-                # 1-point quadrature result matches a direct BMT call exactly
-                # (shifted_excess = λ_lagrange = q_c at the mean point).
                 ρ = FT(1.2)
                 T_mean = FT(280.0)
                 q_lcl_mean = FT(0.0001)
@@ -321,172 +311,57 @@ using ClimaAtmos
                 q_sno = FT(0)
                 q_sat_mean = TD.q_vap_saturation(tps, T_mean, ρ)
                 q_tot_mean = q_sat_mean + q_lcl_mean + q_icl_mean
-
-                # Lagrange-multiplier moments: mu_S centres S′ at the grid mean;
-                # λ_lagrange = q_c enforces mass conservation in the σ_S → 0 limit.
-                λ = TD.liquid_fraction(tps, T_mean, q_lcl_mean, q_icl_mean)
-                mu_S = q_tot_mean - q_sat_mean      # E[S] at grid mean
-                λ_lagrange = q_lcl_mean + q_icl_mean # = q_c (σ_S → 0 limit)
-                α = FT(1)
-
-                # Variances and correlation
-                T′T′ = FT(1.0)
-                q′q′ = FT(1e-6)
-                corr_Tq = FT(0.6)
-
-                # No-op timestepping (no limiting)
+                q0 = SA.SVector{4, FT}(q_lcl_mean, q_icl_mean, q_rai, q_sno)
+                z4 = zero(q0)
                 dt = FT(1.0)
-                nsubs = 1
-                nsubs_quad = 1
 
-                # Test 1: Without SGS sampling (GridMeanSGS) the quadrature form is the
-                # grid-mean evaluation: shifted_excess = λ_lagrange = q_c at the mean
-                # → q_lcl_hat = λ·q_c = q_lcl_mean.
-                @testset "GridMeanSGS = Grid Mean" begin
-                    quad_1pt = ClimaAtmos.SGSQuadrature(
-                        FT;
-                        quadrature_order = 1,
-                        distribution = ClimaAtmos.GridMeanSGS(),
+                @testset "Zero Variance = _cell_step_1m" begin
+                    mom0 = ClimaAtmos._compute_sgs_moments(
+                        tps, ρ, T_mean, q_tot_mean, q_lcl_mean + q_icl_mean,
+                        quad, FT(0), FT(0), FT(0), FT(1),
                     )
-
-                    result_quad = microphysics_tendencies_1m(
-                        BMT.Microphysics1Moment(),
-                        quad_1pt, mp, tps, ρ,
-                        T_mean, FT(0), q_tot_mean, q_lcl_mean, q_icl_mean, q_rai, q_sno,
-                        T′T′, q′q′, corr_Tq, λ_lagrange, α, FT(0), FT(0), dt, nsubs_quad,
+                    result_sgs = ClimaAtmos._sgs_cell_step_1m(
+                        constraint, quad, opts, mp, tps, ρ, T_mean, FT(0),
+                        q_tot_mean, q0, z4, z4, FT(0), FT(0), FT(0), mom0,
+                        FT(1), FT(1), dt,
                     )
-
-                    result_direct = BMT.bulk_microphysics_tendencies(
-                        BMT.LinearizedAverage(),
-                        BMT.Microphysics1Moment(),
-                        mp, tps, ρ, T_mean, FT(0),
-                        q_tot_mean, q_lcl_mean, q_icl_mean, q_rai, q_sno, dt, nsubs_quad,
+                    result_cell = ClimaAtmos._cell_step_1m(
+                        constraint, mp, tps, ρ, T_mean, FT(0), q_tot_mean,
+                        q0, z4, z4, dt,
                     )
-
-                    @test result_quad.dq_lcl_dt ≈ result_direct.dq_lcl_dt rtol = FT(1e-5)
-                    @test result_quad.dq_icl_dt ≈ result_direct.dq_icl_dt rtol = FT(1e-5)
-                    @test result_quad.dq_rai_dt ≈ result_direct.dq_rai_dt rtol = FT(1e-5)
-                    @test result_quad.dq_sno_dt ≈ result_direct.dq_sno_dt rtol = FT(1e-5)
+                    @test result_sgs.q_new ≈ result_cell.q_new rtol = FT(1e-5)
+                    @test result_sgs.q_out ≈ result_cell.q_out atol = eps(FT)
                 end
 
-                # Same exact-mean property, but with nonzero rain and
-                # snow. λ_lagrange enforces E[shifted_excess] = q_c on *cloud*
-                # condensate only, so at the mean point, the reconstruction must
-                # still recover q_lcl_hat = λ·q_c and q_icl_hat = (1−λ)·q_c,
-                # independent of q_rai / q_sno.
-                # Mixed-phase T so both the liquid (vs q_rai) and ice (vs q_sno)
-                # partitions are exercised.
-                @testset "GridMeanSGS = Grid Mean (precipitating)" begin
-                    quad_1pt = ClimaAtmos.SGSQuadrature(
-                        FT;
-                        quadrature_order = 1,
-                        distribution = ClimaAtmos.GridMeanSGS(),
-                    )
-
-                    T_mix = FT(263.15)  # mixed-phase: 0 < λ < 1
-                    q_sat_mix = TD.q_vap_saturation(tps, T_mix, ρ)
-                    q_tot_mix = q_sat_mix + q_lcl_mean + q_icl_mean
-                    q_c = q_lcl_mean + q_icl_mean
-                    λ_mix = TD.liquid_fraction(tps, T_mix, q_lcl_mean, q_icl_mean)
-                    # Precipitation of the same order as (or larger than) q_c, so
-                    # the buggy subtraction would clamp the cloud water to zero.
-                    q_rai_p = FT(1e-3)
-                    q_sno_p = FT(5e-4)
-                    λ_lagrange_mix = q_c  # σ_S → 0 limit at the mean point
-
-                    result_quad = microphysics_tendencies_1m(
-                        BMT.Microphysics1Moment(),
-                        quad_1pt, mp, tps, ρ,
-                        T_mix, FT(0), q_tot_mix, q_lcl_mean, q_icl_mean, q_rai_p,
-                        q_sno_p,
-                        T′T′, q′q′, corr_Tq, λ_lagrange_mix, α, FT(0), FT(0), dt,
-                        nsubs_quad,
-                    )
-
-                    # Reference: BMT called with the condensate the closure must
-                    # reconstruct at the mean point, plus the true precipitation.
-                    result_direct = BMT.bulk_microphysics_tendencies(
-                        BMT.LinearizedAverage(),
-                        BMT.Microphysics1Moment(),
-                        mp, tps, ρ, T_mix, FT(0),
-                        q_tot_mix, λ_mix * q_c, (1 - λ_mix) * q_c,
-                        q_rai_p, q_sno_p, dt, nsubs_quad,
-                    )
-
-                    @test result_quad.dq_lcl_dt ≈ result_direct.dq_lcl_dt rtol = FT(1e-5)
-                    @test result_quad.dq_icl_dt ≈ result_direct.dq_icl_dt rtol = FT(1e-5)
-                    @test result_quad.dq_rai_dt ≈ result_direct.dq_rai_dt rtol = FT(1e-5)
-                    @test result_quad.dq_sno_dt ≈ result_direct.dq_sno_dt rtol = FT(1e-5)
-                end
-
-                # Test 2: Zero variance collapses the nodes onto the mean → same as grid mean.
-                @testset "Zero Variance = Grid Mean" begin
-                    quad = ClimaAtmos.SGSQuadrature(FT; quadrature_order = 3)
-
-                    result_quad = microphysics_tendencies_1m(
-                        BMT.Microphysics1Moment(),
-                        quad, mp, tps, ρ,
-                        T_mean, FT(0), q_tot_mean, q_lcl_mean, q_icl_mean, q_rai, q_sno,
-                        FT(0), FT(0), FT(0), λ_lagrange, α, FT(0), FT(0), dt, nsubs_quad,
-                    )
-
-                    result_direct = BMT.bulk_microphysics_tendencies(
-                        BMT.LinearizedAverage(),
-                        BMT.Microphysics1Moment(),
-                        mp, tps, ρ, T_mean, FT(0),
-                        q_tot_mean, q_lcl_mean, q_icl_mean, q_rai, q_sno, dt, nsubs_quad,
-                    )
-
-                    @test result_quad.dq_lcl_dt ≈ result_direct.dq_lcl_dt rtol = FT(1e-5)
-                    @test result_quad.dq_rai_dt ≈ result_direct.dq_rai_dt rtol = FT(1e-5)
-                end
-
-                # Test 3: Result has correct NamedTuple structure
-                @testset "NamedTuple Structure" begin
-                    quad = ClimaAtmos.SGSQuadrature(FT)
-
-                    result = microphysics_tendencies_1m(
-                        BMT.Microphysics1Moment(),
-                        quad, mp, tps, ρ,
-                        T_mean, FT(0), q_tot_mean, q_lcl_mean, q_icl_mean, q_rai, q_sno,
-                        T′T′, q′q′, corr_Tq, λ_lagrange, α, FT(0), FT(0), dt, nsubs_quad,
-                    )
-
-                    @test haskey(result, :dq_lcl_dt)
-                    @test haskey(result, :dq_icl_dt)
-                    @test haskey(result, :dq_rai_dt)
-                    @test haskey(result, :dq_sno_dt)
-                    @test result.dq_lcl_dt isa FT
-                end
-
-                # Test 4: Non-zero variance produces a finite result
                 @testset "Variance Effect" begin
-                    quad = ClimaAtmos.SGSQuadrature(FT; quadrature_order = 3)
-
-                    result_var = microphysics_tendencies_1m(
-                        BMT.Microphysics1Moment(),
-                        quad, mp, tps, ρ,
-                        T_mean, FT(0), q_tot_mean, q_lcl_mean, q_icl_mean, q_rai, q_sno,
-                        FT(4.0), FT(1e-5), FT(0.8), λ_lagrange, α, FT(0), FT(0), dt,
-                        nsubs_quad,
+                    T′T′ = FT(4.0)
+                    q′q′ = FT(1e-5)
+                    corr_Tq = FT(0.8)
+                    mom_var = ClimaAtmos._compute_sgs_moments(
+                        tps, ρ, T_mean, q_tot_mean, q_lcl_mean + q_icl_mean,
+                        quad, T′T′, q′q′, corr_Tq, FT(1),
                     )
-
-                    result_no_var = microphysics_tendencies_1m(
-                        BMT.Microphysics1Moment(),
-                        quad, mp, tps, ρ,
-                        T_mean, FT(0), q_tot_mean, q_lcl_mean, q_icl_mean, q_rai, q_sno,
-                        FT(0), FT(0), FT(0), λ_lagrange, α, FT(0), FT(0), dt, nsubs_quad,
+                    result_var = ClimaAtmos._sgs_cell_step_1m(
+                        constraint, quad, opts, mp, tps, ρ, T_mean, FT(0),
+                        q_tot_mean, q0, z4, z4, T′T′, q′q′, corr_Tq, mom_var,
+                        FT(1), FT(1), dt,
                     )
-
-                    @test isfinite(result_var.dq_lcl_dt)
-                    @test isfinite(result_no_var.dq_lcl_dt)
+                    mom0 = ClimaAtmos._compute_sgs_moments(
+                        tps, ρ, T_mean, q_tot_mean, q_lcl_mean + q_icl_mean,
+                        quad, FT(0), FT(0), FT(0), FT(1),
+                    )
+                    result_no_var = ClimaAtmos._sgs_cell_step_1m(
+                        constraint, quad, opts, mp, tps, ρ, T_mean, FT(0),
+                        q_tot_mean, q0, z4, z4, FT(0), FT(0), FT(0), mom0,
+                        FT(1), FT(1), dt,
+                    )
+                    @test all(isfinite, result_var.q_new)
+                    @test all(isfinite, result_no_var.q_new)
+                    @test all(>=(zero(FT)), result_var.q_new)
+                    @test result_var.q_new != result_no_var.q_new
                 end
 
-                # Test 4b: Subsaturated tail (μ_S < -√3 σ_S, beyond every node of a
-                # 3-point Gauss–Hermite rule): λ_eq is the mean cloud excess, and the
-                # node rule's supersaturated tail condenses toward q_c_eq > 0 when q_c = 0.
                 @testset "Subsaturated Tail Condensation (μ_S < -√3 σ_S)" begin
-                    quad = ClimaAtmos.SGSQuadrature(FT; quadrature_order = 3)
                     σ_q = FT(1e-3)
                     q_tot_sub = q_sat_mean - FT(2) * σ_q
                     m_sub = ClimaAtmos._compute_sgs_moments(
@@ -495,302 +370,33 @@ using ClimaAtmos
                     )
                     @test q_tot_sub - q_sat_mean < -sqrt(FT(3)) * m_sub.sigma_S
                     @test m_sub.λ_eq == q_tot_sub - q_sat_mean
-                    opts = ClimaAtmos.SGSMicrophysicsOptions(
-                        FT(0), FT(0), FT(0), FT(0.5),
+                    res_sub = ClimaAtmos._sgs_cell_step_1m(
+                        constraint, quad, opts, mp, tps, ρ, T_mean, FT(0),
+                        q_tot_sub, z4, z4, z4, FT(0), σ_q^2, FT(0), m_sub,
+                        FT(1), FT(1), dt,
                     )
-                    res_sub = microphysics_tendencies_1m(
-                        BMT.Microphysics1Moment(),
-                        quad, mp, tps, ρ,
-                        T_mean, FT(0), q_tot_sub, FT(0), FT(0), FT(0), FT(0),
-                        FT(0), σ_q^2, FT(0), m_sub, FT(1), dt, nsubs_quad,
-                        FT(1), q_tot_sub - q_sat_mean, FT(1), opts,
-                    )
-                    @test res_sub.dq_lcl_dt + res_sub.dq_icl_dt > FT(0)
+                    @test res_sub.q_new[1] + res_sub.q_new[2] > FT(0)
                 end
 
-                # Test 5: Non-quadrature (direct) evaluation
-                @testset "Direct (non-quadrature) evaluation" begin
-                    result_direct_wrapper = microphysics_tendencies_1m(
-                        ρ, q_tot_mean, q_lcl_mean, q_icl_mean, q_rai, q_sno,
-                        T_mean, FT(0), mp, tps, dt, nsubs,
+                @testset "Type Stability" begin
+                    T′T′ = FT(1.0)
+                    q′q′ = FT(1e-6)
+                    corr_Tq = FT(0.6)
+                    mom = ClimaAtmos._compute_sgs_moments(
+                        tps, ρ, T_mean, q_tot_mean, q_lcl_mean + q_icl_mean,
+                        quad, T′T′, q′q′, corr_Tq, FT(1),
                     )
-
-                    result_bmt = BMT.bulk_microphysics_tendencies(
-                        BMT.LinearizedAverage(),
-                        BMT.Microphysics1Moment(),
-                        mp, tps, ρ, T_mean, FT(0),
-                        q_tot_mean, q_lcl_mean, q_icl_mean, q_rai, q_sno, dt,
+                    rule = @inferred ClimaAtmos._compact_conditional_rule(
+                        mom.sigma_S, -mom.λ_lagrange, -mom.λ_eq, FT(Inf),
                     )
-
-                    @test result_direct_wrapper.dq_lcl_dt ≈ result_bmt.dq_lcl_dt rtol =
-                        FT(1e-10)
-                    @test result_direct_wrapper.dq_icl_dt ≈ result_bmt.dq_icl_dt rtol =
-                        FT(1e-10)
-                    @test result_direct_wrapper.dq_rai_dt ≈ result_bmt.dq_rai_dt rtol =
-                        FT(1e-10)
-                    @test result_direct_wrapper.dq_sno_dt ≈ result_bmt.dq_sno_dt rtol =
-                        FT(1e-10)
-                end
-            end
-        end
-    end
-
-    @testset "Mass Conservation" begin
-        # Verify that total water is conserved in microphysics quadrature
-        import Thermodynamics as TD
-        import ClimaParams as CP
-        import CloudMicrophysics.Parameters as CMP
-        import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
-        using ClimaAtmos: microphysics_tendencies_1m
-
-        for FT in (Float32, Float64)
-            @testset "FT = $FT" begin
-                toml_dict = CP.create_toml_dict(FT)
-                mp = CMP.Microphysics1MParams(toml_dict)
-                thp = TD.Parameters.ThermodynamicsParameters(toml_dict)
-                quad = ClimaAtmos.SGSQuadrature(FT; quadrature_order = 3)
-
-                # Realistic atmospheric state
-                ρ = FT(1.0)
-                T = FT(280.0)
-                q_tot = FT(0.015)
-                q_liq = FT(0.002)
-                q_ice = FT(0.001)
-                q_rai = FT(0.001)
-                q_sno = FT(0.0005)
-
-                # Non-zero covariances
-                T′T′ = FT(4.0)
-                q′q′ = FT(1e-5)
-                corr_Tq = FT(0.6)
-
-                dt = FT(1.0)
-                nsubs_quad = 1
-
-                # Lagrange-multiplier moments consistent with the grid-mean state.
-                q_sat = TD.q_vap_saturation(thp, T, ρ)
-                mu_S = max(FT(0), q_tot - q_sat)    # E[S] at grid mean
-                λ_lagrange = q_liq + q_ice           # q_c (σ_S → 0 limit)
-                α = FT(1)
-
-                result = microphysics_tendencies_1m(
-                    BMT.Microphysics1Moment(),
-                    quad, mp, thp, ρ, T, FT(0), q_tot, q_liq, q_ice, q_rai, q_sno,
-                    T′T′, q′q′, corr_Tq, λ_lagrange, α, FT(0), FT(0), dt, nsubs_quad,
-                )
-
-                # Total condensed water tendency
-                dq_condensed =
-                    result.dq_lcl_dt + result.dq_icl_dt +
-                    result.dq_rai_dt + result.dq_sno_dt
-
-                # All tendencies should be finite
-                @test isfinite(result.dq_lcl_dt)
-                @test isfinite(result.dq_icl_dt)
-                @test isfinite(result.dq_rai_dt)
-                @test isfinite(result.dq_sno_dt)
-                @test isfinite(dq_condensed)
-
-                # The vapor tendency equals negative condensate change (conservation)
-                # Note: exact conservation may not hold due to numerical precision
-                # and microphysics parameterization, but should be physically reasonable
-                dq_vap_implied = -dq_condensed
-                @test isfinite(dq_vap_implied)
-
-                # Sanity check: total tendency magnitude should be reasonable
-                # (not unrealistically large for these conditions)
-                max_reasonable_tendency = FT(1e-3)  # 1 g/kg/s
-                @test abs(dq_condensed) < max_reasonable_tendency
-            end
-        end
-    end
-
-    @testset "Type Stability" begin
-        # Verify no type instabilities in quadrature integration
-        import Thermodynamics as TD
-        import ClimaParams as CP
-        import CloudMicrophysics.Parameters as CMP
-        import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
-        using ClimaAtmos: microphysics_tendencies_1m
-        using Test: @inferred
-
-        # Test both Float32 and Float64 for type stability
-        for FT in (Float32, Float64)
-            @testset "FT = $FT" begin
-                toml_dict = CP.create_toml_dict(FT)
-                mp = CMP.Microphysics1MParams(toml_dict)
-                thp = TD.Parameters.ThermodynamicsParameters(toml_dict)
-                quad = ClimaAtmos.SGSQuadrature(FT)
-
-                ρ = FT(1.0)
-                T = FT(280.0)
-                q_tot = FT(0.01)
-                q_liq = FT(0.001)
-                q_ice = FT(0.0005)
-                q_rai = FT(0.0002)
-                q_sno = FT(0.0001)
-                T′T′ = FT(1.0)
-                q′q′ = FT(1e-6)
-                corr_Tq = FT(0.6)
-                dt = FT(1.0)
-                nsubs_quad = 1
-
-                # Lagrange-multiplier moments (any consistent value works for type test).
-                q_sat = TD.q_vap_saturation(thp, T, ρ)
-                mu_S = max(FT(0), q_tot - q_sat)
-                λ_lagrange = q_liq + q_ice
-                α = FT(1)
-
-                # Test type stability
-                result = @inferred microphysics_tendencies_1m(
-                    BMT.Microphysics1Moment(),
-                    quad, mp, thp, ρ, T, FT(0), q_tot, q_liq, q_ice, q_rai, q_sno,
-                    T′T′, q′q′, corr_Tq, λ_lagrange, α, FT(0), FT(0), dt, nsubs_quad,
-                )
-
-                # Verify return type
-                @test result isa NamedTuple
-                @test haskey(result, :dq_lcl_dt)
-                @test haskey(result, :dq_icl_dt)
-                @test haskey(result, :dq_rai_dt)
-                @test haskey(result, :dq_sno_dt)
-            end
-        end
-    end
-
-    @testset "GPU Safety - Functor Pattern" begin
-        # Verify GPU-safe design: functors instead of closures
-        import Thermodynamics as TD
-        import ClimaParams as CP
-        import CloudMicrophysics.Parameters as CMP
-        import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
-        using ClimaAtmos: Microphysics1MEvaluator
-
-        for FT in (Float32, Float64)
-            @testset "FT = $FT" begin
-                toml_dict = CP.create_toml_dict(FT)
-                mp = CMP.Microphysics1MParams(toml_dict)
-                thp = TD.Parameters.ThermodynamicsParameters(toml_dict)
-
-                # Grid-mean state
-                ρ = FT(1.0)
-                T_mean = FT(280.0)
-                q_lcl_mean = FT(0.001)
-                q_icl_mean = FT(0.0005)
-                q_rai = FT(0.0002)
-                q_sno = FT(0.0001)
-                dt = FT(60)
-                nsubs_quad = 1
-
-                # Cached SGS moments consistent with grid mean.
-                q_sat_mean = TD.q_vap_saturation(thp, T_mean, ρ)
-                q_tot_mean = q_sat_mean + q_lcl_mean + q_icl_mean
-                λ = TD.liquid_fraction(thp, T_mean, q_lcl_mean, q_icl_mean)
-                mu_S = q_tot_mean - q_sat_mean   # grid-mean saturation excess
-                q_c = q_lcl_mean + q_icl_mean
-                λ_lagrange = q_c                  # σ_S → 0 limit: λ ≈ q_c
-
-                # Create evaluator with Lagrange-multiplier closure
-                evaluator = Microphysics1MEvaluator(
-                    BMT.Microphysics1Moment(),
-                    mp, thp, ρ, FT(0),
-                    q_rai, q_sno,
-                    λ, FT(0), FT(0), FT(0), FT(0),
-                    λ_lagrange, mu_S, FT(1),
-                    FT(0), FT(1),   # β_precip, shaft_frac: no placement
-                    dt, nsubs_quad,
-                    ())
-
-                # Verify it's a proper functor (not a closure)
-                @test evaluator isa Microphysics1MEvaluator
-                @test fieldcount(typeof(evaluator)) > 0  # Has fields (not closure)
-
-                # Verify it's callable
-                T_hat = FT(280.0)
-                q_tot_hat = FT(0.01)
-                @test applicable(evaluator, T_hat, q_tot_hat, FT(0))
-
-                # Call it and verify result
-                result = evaluator(T_hat, q_tot_hat, FT(0))   # node outside the shaft
-                @test result isa NamedTuple
-                @test isfinite(result.dq_lcl_dt)
-                @test isfinite(result.dq_icl_dt)
-                @test isfinite(result.dq_rai_dt)
-                @test isfinite(result.dq_sno_dt)
-            end
-        end
-    end
-
-
-    @testset "GridMeanSGS Quadrature = Direct BMT" begin
-        # Verify that the GridMeanSGS quadrature path produces the same result
-        # as a direct BMT call.
-        import Thermodynamics as TD
-        import ClimaParams as CP
-        import CloudMicrophysics.Parameters as CMP
-        import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
-        using ClimaAtmos: microphysics_tendencies_1m
-
-        for FT in (Float32, Float64)
-            @testset "FT = $FT" begin
-                toml_dict = CP.create_toml_dict(FT)
-                tps = TD.Parameters.ThermodynamicsParameters(toml_dict)
-                mp = CMP.Microphysics1MParams(toml_dict)
-
-                # Grid-mean cloudy state with no precipitation so that
-                # q_lcl_hat = λ·λ_lagrange = q_liq and the quadrature result
-                # matches a direct BMT call exactly.
-                ρ = FT(1.2)
-                T_mean = FT(280.0)
-                q_liq = FT(0.001)
-                q_ice = FT(0.0005)
-                q_rai = FT(0)
-                q_sno = FT(0)
-                q_sat_mean = TD.q_vap_saturation(tps, T_mean, ρ)
-                q_tot = q_sat_mean + q_liq + q_ice
-
-                # GridMeanSGS inside SGSQuadrature
-                quad_gm = ClimaAtmos.SGSQuadrature(
-                    FT;
-                    distribution = ClimaAtmos.GridMeanSGS(),
-                )
-
-                # Non-zero variances — should be ignored by GridMeanSGS
-                T′T′ = FT(4.0)
-                q′q′ = FT(1e-5)
-                corr_Tq = FT(0.6)
-                dt = FT(1.0)
-                nsubs_quad = 1
-
-                # Lagrange-multiplier moments consistent with the grid-mean equilibrium.
-                # q_rai = q_sno = 0 so that shifted_excess = λ_lagrange = q_c at the mean
-                # point, making the quadrature result equal to a direct BMT call.
-                mu_S_gm = max(FT(0), q_tot - q_sat_mean)
-                λ_lagrange_gm = q_liq + q_ice
-                α_gm = FT(1)
-
-                # Quadrature path
-                result_quad = microphysics_tendencies_1m(
-                    BMT.Microphysics1Moment(),
-                    quad_gm, mp, tps, ρ,
-                    T_mean, FT(0), q_tot, q_liq, q_ice, q_rai, q_sno,
-                    T′T′, q′q′, corr_Tq, λ_lagrange_gm, α_gm, FT(0), FT(0), dt,
-                    nsubs_quad,
-                )
-
-                # Direct BMT call
-                result_direct = BMT.bulk_microphysics_tendencies(
-                    BMT.LinearizedAverage(),
-                    BMT.Microphysics1Moment(),
-                    mp, tps, ρ, T_mean, FT(0),
-                    q_tot, q_liq, q_ice, q_rai, q_sno, dt, nsubs_quad,
-                )
-
-                # They must match exactly (both evaluate at grid mean)
-                for field in (:dq_lcl_dt, :dq_icl_dt, :dq_rai_dt, :dq_sno_dt)
-                    val_q = getfield(result_quad, field)
-                    val_d = getfield(result_direct, field)
-                    @test val_q ≈ val_d rtol = FT(1e-5)
+                    @test rule isa ClimaAtmos._CompactConditionalRule{FT}
+                    res = @inferred ClimaAtmos._sgs_cell_step_1m(
+                        constraint, quad, opts, mp, tps, ρ, T_mean, FT(0),
+                        q_tot_mean, q0, z4, z4, T′T′, q′q′, corr_Tq, mom,
+                        FT(1), FT(1), dt,
+                    )
+                    @test res.q_new isa SA.SVector{4, FT}
+                    @test res.q_out isa SA.SVector{4, FT}
                 end
             end
         end
@@ -925,81 +531,6 @@ using ClimaAtmos
                               FT(0)
                     end
                 end
-
-                @testset "1M: sign consistency" begin
-                    quad = ClimaAtmos.SGSQuadrature(FT)
-                    mp_1m = CMP.Microphysics1MParams(toml_dict;
-                        rain_autoconversion = CMP.PrescribedNd(toml_dict),
-                    )
-                    thp = TD.Parameters.ThermodynamicsParameters(toml_dict)
-
-                    ρ = FT(1.0)
-                    T = FT(280.0)
-                    q_liq = FT(0.001)
-                    q_ice = FT(0.0005)
-                    q_rai = FT(0.0001)
-                    q_sno = FT(0.00005)
-                    # Grid mean at saturation equilibrium so the cloudy branch
-                    # (which forces q_v = q_sat) matches direct BMT.
-                    q_sat_eq = TD.q_vap_saturation(thp, T, ρ)
-                    q_tot = q_sat_eq + q_liq + q_ice + q_rai + q_sno
-                    dt = FT(1.0)
-                    nsubs = 1
-                    nsubs_quad = 1
-
-                    # Lagrange-multiplier moments consistent with the grid-mean equilibrium.
-                    mu_S_gm = max(FT(0), q_tot - q_sat_eq)
-                    λ_lagrange_gm = q_liq + q_ice
-                    α_gm = FT(1)
-
-                    # With zero variances, quadrature should match direct BMT
-                    result_quad = ClimaAtmos.microphysics_tendencies_1m(
-                        BMT.Microphysics1Moment(),
-                        quad, mp_1m, thp, ρ, T, FT(0),
-                        q_tot, q_liq, q_ice, q_rai, q_sno,
-                        FT(0), FT(0), FT(0), λ_lagrange_gm, α_gm, FT(0), FT(0), dt,
-                        nsubs_quad,
-                    )
-
-                    result_direct = BMT.bulk_microphysics_tendencies(
-                        BMT.LinearizedAverage(),
-                        BMT.Microphysics1Moment(),
-                        mp_1m, thp, ρ, T, FT(0),
-                        q_tot, q_liq, q_ice, q_rai, q_sno, dt,
-                    )
-
-                    # Signs should match between quadrature and direct
-                    for field in (:dq_lcl_dt, :dq_icl_dt, :dq_rai_dt, :dq_sno_dt)
-                        sq = getfield(result_quad, field)
-                        sd = getfield(result_direct, field)
-                        @test sign(sq) == sign(sd) ||
-                              (abs(sq) < FT(1e-10) && abs(sd) < FT(1e-10))
-                        @test isfinite(sq)
-                    end
-
-                    # With non-zero variances, should still be finite
-                    result_var = ClimaAtmos.microphysics_tendencies_1m(
-                        BMT.Microphysics1Moment(),
-                        quad, mp_1m, thp, ρ, T, FT(0),
-                        q_tot, q_liq, q_ice, q_rai, q_sno,
-                        FT(4.0), FT(1e-5), FT(0.6), λ_lagrange_gm, α_gm, FT(0), FT(0),
-                        dt,
-                        nsubs_quad,
-                    )
-                    for field in (:dq_lcl_dt, :dq_icl_dt, :dq_rai_dt, :dq_sno_dt)
-                        @test isfinite(getfield(result_var, field))
-                    end
-
-                    # Non-quadrature (direct) wrapper should also match
-                    result_direct_wrapper = ClimaAtmos.microphysics_tendencies_1m(
-                        ρ, q_tot, q_liq, q_ice, q_rai, q_sno,
-                        T, FT(0), mp_1m, thp, dt, nsubs,
-                    )
-                    for field in (:dq_lcl_dt, :dq_icl_dt, :dq_rai_dt, :dq_sno_dt)
-                        @test getfield(result_direct_wrapper, field) ≈
-                              getfield(result_direct, field) rtol = FT(1e-10)
-                    end
-                end
             end
         end
     end
@@ -1011,13 +542,12 @@ using ClimaAtmos
         import ClimaParams as CP
         import CloudMicrophysics.Parameters as CMP
         import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
-        using ClimaAtmos: microphysics_tendencies_0m, microphysics_tendencies_1m
+        using ClimaAtmos: microphysics_tendencies_0m
 
         FT = Float64
         toml_dict = CP.create_toml_dict(FT)
         thp = TD.Parameters.ThermodynamicsParameters(toml_dict)
         mp_0m = CMP.Microphysics0MParams(toml_dict)
-        mp_1m = CMP.Microphysics1MParams(toml_dict)
 
         # Shared state
         ρ = FT(1.0)
@@ -1034,14 +564,6 @@ using ClimaAtmos
         q′q′ = FT(1e-6)
         corr_Tq = FT(0.6)
         dt = FT(1.0)
-        nsubs = 1
-        nsubs_quad = 1
-
-        # Lagrange-multiplier moments for the perf test (any consistent value works).
-        q_sat_perf = TD.q_vap_saturation(thp, T, ρ)
-        mu_S_perf = max(FT(0), q_tot - q_sat_perf)
-        λ_lagrange_perf = q_lcl + q_icl
-        α_perf = FT(1)
 
         N_warmup = 100
         N_bench = 10_000
@@ -1103,72 +625,6 @@ using ClimaAtmos
             @test timings_0m[3] < 9 * timings_0m[1]
             # 5-point should not be more expensive than 5*5 * 1-point
             @test timings_0m[5] < 25 * timings_0m[1]
-        end
-
-        # --- 1M Performance ---
-        @testset "1M Performance" begin
-            # Direct BMT 1M
-            for _ in 1:N_warmup
-                BMT.bulk_microphysics_tendencies(
-                    BMT.LinearizedAverage(),
-                    BMT.Microphysics1Moment(), mp_1m, thp, ρ, T, FT(0),
-                    q_tot, q_lcl, q_icl, q_rai, q_sno, dt,
-                )
-            end
-            t_direct_1m = @elapsed for _ in 1:N_bench
-                BMT.bulk_microphysics_tendencies(
-                    BMT.LinearizedAverage(),
-                    BMT.Microphysics1Moment(), mp_1m, thp, ρ, T, FT(0),
-                    q_tot, q_lcl, q_icl, q_rai, q_sno, dt,
-                )
-            end
-
-            # Non-quadrature wrapper 1M
-            for _ in 1:N_warmup
-                microphysics_tendencies_1m(
-                    ρ, q_tot, q_lcl, q_icl, q_rai, q_sno,
-                    T, FT(0), mp_1m, thp, dt, nsubs,
-                )
-            end
-            t_wrapper_1m = @elapsed for _ in 1:N_bench
-                microphysics_tendencies_1m(
-                    ρ, q_tot, q_lcl, q_icl, q_rai, q_sno,
-                    T, FT(0), mp_1m, thp, dt, nsubs,
-                )
-            end
-
-            # 1st-order, 3rd-order, 5th-order quadrature 1M
-            timings_1m = Dict{Int, Float64}()
-            for order in (1, 3, 5)
-                quad = ClimaAtmos.SGSQuadrature(FT; quadrature_order = order)
-                for _ in 1:N_warmup
-                    microphysics_tendencies_1m(
-                        BMT.Microphysics1Moment(), quad, mp_1m, thp, ρ, T, FT(0),
-                        q_tot, q_lcl, q_icl, q_rai, q_sno,
-                        T′T′, q′q′, corr_Tq, λ_lagrange_perf, α_perf, FT(0), FT(0), dt,
-                        nsubs_quad,
-                    )
-                end
-                t = @elapsed for _ in 1:N_bench
-                    microphysics_tendencies_1m(
-                        BMT.Microphysics1Moment(), quad, mp_1m, thp, ρ, T, FT(0),
-                        q_tot, q_lcl, q_icl, q_rai, q_sno,
-                        T′T′, q′q′, corr_Tq, λ_lagrange_perf, α_perf, FT(0), FT(0), dt,
-                        nsubs_quad,
-                    )
-                end
-                timings_1m[order] = t
-            end
-
-            @info "1M Performance ($(N_bench) calls)" t_direct_1m t_wrapper_1m timings_1m
-
-            # Non-quadrature wrapper should be within the cost of direct BMT
-            @test t_wrapper_1m < 1.1 * t_direct_1m
-
-            # 3-point quadrature should not be more expensive than 3*3 * 1-point
-            @test timings_1m[3] < 9 * timings_1m[1]
-            # 5-point quadrature should not be more expensive than 5*5 * 1-point
-            @test timings_1m[5] < 25 * timings_1m[1]
         end
     end
 

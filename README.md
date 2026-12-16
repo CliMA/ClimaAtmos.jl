@@ -27,7 +27,7 @@ Condensed water path from a global simulation initialized with ERA5 on 8-31-25 0
 
   - **Global and single-column configurations**: cubed-sphere grids with topography for global simulations; boxes, planes, and columns for process studies (BOMEX, DYCOMS, RICO, and other standard cases)
   - **Turbulence and convection**: TKE-based eddy diffusion and the PROPHET scheme (an extended, prognostic eddy-diffusivity mass-flux (EDMF) scheme), designed for calibration with data assimilation and machine learning
-  - **Cloud microphysics**: 0-moment to 2-moment bulk schemes, plus the P3 ice scheme, via [CloudMicrophysics.jl](https://github.com/CliMA/CloudMicrophysics.jl)
+  - **Cloud microphysics**: 0-moment to 2-moment bulk schemes via [CloudMicrophysics.jl](https://github.com/CliMA/CloudMicrophysics.jl)
   - **Radiation**: RRTMGP radiative transfer
   - **ERA5 and GCM-driven** initial conditions and forcing
   - **Configurable diagnostics** with NetCDF and HDF5 output

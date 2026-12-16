@@ -98,35 +98,51 @@ function reference_fluxes(Y, p)
     )
 end
 
-function check_split(ᶜρe_totₜ, ᶜflux_dse, ᶜflux_cond, ᶜflux_water, ᶜflux_h_tot)
+function check_split(
+    ᶜρe_totₜ,
+    ᶜflux_dse,
+    ᶜflux_cond,
+    ᶜflux_water,
+    ᶜflux_h_tot;
+    rtol = eltype(ᶜρe_totₜ)(1e-10),
+)
     FT = eltype(ᶜρe_totₜ)
     @test maximum(abs, parent(ᶜflux_dse)) > 0
     @test maximum(abs, parent(ᶜflux_cond)) > 0
     @test maximum(abs, parent(ᶜflux_water)) > 0
     ᶜflux_total = @. ᶜflux_dse + ᶜflux_cond + ᶜflux_water
-    @test parent(ᶜρe_totₜ) ≈ parent(ᶜflux_total) rtol = FT(1e-10)
+    @test parent(ᶜρe_totₜ) ≈ parent(ᶜflux_total) rtol = rtol
     ᶜdiff = @. ᶜflux_h_tot - ᶜflux_total
     @test maximum(abs, parent(ᶜdiff)) > FT(1e-6) * maximum(abs, parent(ᶜflux_total))
 end
 
 function check_water_distribution(
-    Yₜ, Y, ᶜρq_lcl_ref = nothing, ᶜρq_rai_ref = nothing,
+    Yₜ, Y, ᶜρq_lcl_ref = nothing, ᶜρq_rai_ref = nothing;
+    rtol = eltype(Y)(1e-10),
+    exact_mass = true,
 )
-    FT = eltype(Y)
     @test maximum(abs, parent(Yₜ.c.ρq_tot)) > 0
-    @test parent(Yₜ.c.ρ) == parent(Yₜ.c.ρq_tot)
+    if exact_mass
+        @test parent(Yₜ.c.ρ) == parent(Yₜ.c.ρq_tot)
+    else
+        @test parent(Yₜ.c.ρ) ≈ parent(Yₜ.c.ρq_tot) rtol = rtol
+    end
     # Rain diffuses down its own gradient; snow, identically zero, stays so.
     @test maximum(abs, parent(Yₜ.c.ρq_rai)) > 0
     @test all(iszero, parent(Yₜ.c.ρq_sno))
     @test maximum(abs, parent(Yₜ.c.ρq_lcl)) > 0
     if !isnothing(ᶜρq_lcl_ref)
-        @test parent(Yₜ.c.ρq_lcl) ≈ parent(ᶜρq_lcl_ref) rtol = FT(1e-10)
-        @test parent(Yₜ.c.ρq_rai) ≈ parent(ᶜρq_rai_ref) rtol = FT(1e-10)
+        @test parent(Yₜ.c.ρq_lcl) ≈ parent(ᶜρq_lcl_ref) rtol = rtol
+        @test parent(Yₜ.c.ρq_rai) ≈ parent(ᶜρq_rai_ref) rtol = rtol
     end
 end
 
 @testset "Smagorinsky-Lilly energy flux is split" begin
-    config = les_box_config("les_energy_split_smag"; smagorinsky_lilly = "UVW")
+    config = les_box_config(
+        "les_energy_split_smag";
+        smagorinsky_lilly = "UVW",
+        disable_surface_flux_tendency = true,
+    )
     (; Y, p, simulation) = generate_test_simulation(config)
     t = simulation.integrator.t
     perturb!(Y, p, t)
@@ -151,8 +167,11 @@ end
     check_split(Yₜ.c.ρe_tot, ᶜflux_dse, ᶜflux_cond, ᶜflux_water, ᶜflux_h_tot)
     check_water_distribution(Yₜ, Y, ᶜρq_lcl_ref, ᶜρq_rai_ref)
 
-    Yₜ .= zero(eltype(Yₜ))
-    CA.vertical_smagorinsky_lilly_tendency!(Yₜ, Y, p, t, model)
+    FT = eltype(Y)
+    Δt_s = FT(1e-5)
+    Y_impl = copy(Y)
+    CA.step_vertical_diffusion_and_surface!(Y_impl, p, t, Δt_s)
+    @. Yₜ = (Y_impl - Y) / Δt_s
     Pr_t = CA.CAP.Prandtl_number_0(CA.CAP.turbconv_params(p.params))
     ᶠρD = @. CA.ᶠinterp(Y.c.ρ) * CA.ᶠinterp(p.precomputed.ᶜνₜ_v) / Pr_t
     ᶜflux_dse = @. -CA.ᶜdiffdivᵥ(-(ᶠρD * CA.ᶠinterp(ᶜcp) * CA.ᶠgradᵥ(ᶜT))) -
@@ -164,8 +183,17 @@ end
     ᶜflux_h_tot = @. -CA.ᶜdiffdivᵥ(-(ᶠρD * CA.ᶠgradᵥ(ᶜh_tot)))
     ᶜρq_lcl_ref = @. -CA.ᶜdiffdivᵥ(-(ᶠρD * CA.ᶠgradᵥ(ᶜq_lcl)))
     ᶜρq_rai_ref = @. -CA.ᶜdiffdivᵥ(-(ᶠρD * CA.ᶠgradᵥ(ᶜq_rai)))
-    check_split(Yₜ.c.ρe_tot, ᶜflux_dse, ᶜflux_cond, ᶜflux_water, ᶜflux_h_tot)
-    check_water_distribution(Yₜ, Y, ᶜρq_lcl_ref, ᶜρq_rai_ref)
+    check_split(
+        Yₜ.c.ρe_tot,
+        ᶜflux_dse,
+        ᶜflux_cond,
+        ᶜflux_water,
+        ᶜflux_h_tot;
+        rtol = FT(1e-3),
+    )
+    check_water_distribution(
+        Yₜ, Y, ᶜρq_lcl_ref, ᶜρq_rai_ref; rtol = FT(1e-3), exact_mass = false,
+    )
 end
 
 @testset "Constant horizontal diffusion energy flux is split" begin
