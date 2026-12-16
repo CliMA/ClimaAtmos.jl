@@ -333,7 +333,7 @@ end
             @test abs(tr_spec[end] - one(FT)) <= tol
 
             if FT === Float64
-                for tr_upw in (:third_order, :first_order, :none)
+                for tr_upw in (:third_order, :first_order)
                     Y_try = deepcopy(Y_pre[])
                     p_upw = _with_cache_atmos(
                         p,
@@ -1079,7 +1079,7 @@ end
         CA.NonEquilibriumMicrophysics2M(),
     )
         params = CA.ClimaAtmosParameters(FT; microphysics_model = mp)
-        for upw in (:third_order, :none)
+        for upw in (:third_order,)
             model = CA.AtmosModel(
                 grid;
                 params,
@@ -1103,7 +1103,7 @@ end
     end
 
     dry_params = CA.ClimaAtmosParameters(FT)
-    for upw in (:third_order, :none, :vanleer_limiter, :first_order)
+    for upw in (:third_order, :vanleer_limiter, :first_order)
         dry_model = CA.AtmosModel(
             grid;
             params = dry_params,

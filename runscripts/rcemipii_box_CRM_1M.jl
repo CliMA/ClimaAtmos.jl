@@ -100,9 +100,7 @@ model = CA.AtmosModel(
 
 ## Discretization
 import ClimaTimeSteppers as CTS
-newtons_method =
-    CTS.NewtonsMethod(; max_iters = 1, update_j = CTS.UpdateEvery(CTS.NewNewtonIteration))
-ode_config = CTS.IMEXAlgorithm(CTS.ARS343(), newtons_method)
+ode_config = CTS.IMEXAlgorithm(CTS.ARS343(), CA.wave_core_newtons_method())
 
 ## Output diagnostics
 diagnostics = [
@@ -139,8 +137,6 @@ simulation = CA.AtmosSimulation(model;
     callback_kwargs = (; dt_rad = "1hours"),
     # Diagnostics
     diagnostics = CA.DiagnosticsConfig(; default = false, additional = diagnostics),
-    # Numerics
-    jacobian = CA.ManualSparseJacobian(),
     # Misc
     checkpoint_frequency = "1days",
     log_to_file = true,

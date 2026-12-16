@@ -374,52 +374,6 @@ function get_steady_state_velocity(params, Y, topo, initial_condition, mesh_warp
 end
 
 """
-    jacobian_from_parsed_args(parsed_args)
-
-Build the `JacobianAlgorithm` selected by the config keys `use_dense_jacobian`
-(`AutoDenseJacobian`) and `use_auto_jacobian` (`AutoSparseJacobian`, with
-`padding_bands_per_block` from `auto_jacobian_padding_bands`), falling back to
-`ManualSparseJacobian`.
-"""
-function jacobian_from_parsed_args(parsed_args)
-    if parsed_args["use_dense_jacobian"]
-        return AutoDenseJacobian()
-    elseif parsed_args["use_auto_jacobian"]
-        return AutoSparseJacobian(;
-            padding_bands_per_block = parsed_args["auto_jacobian_padding_bands"],
-        )
-    else
-        return ManualSparseJacobian()
-    end
-end
-
-"""
-    ode_configuration(::Type{FT}, args) where {FT}
-
-Build the ODE algorithm from the config keys in `args`, forwarding `ode_algo`,
-`update_jacobian_every`, `max_newton_iters_ode`, the Krylov settings
-(`use_krylov_method`, `use_dynamic_krylov_rtol`, `eisenstat_walker_forcing_alpha`,
-`krylov_rtol`, `jvp_step_adjustment`), and the Newton tolerance settings
-(`use_newton_rtol`, `newton_rtol`) to the typed `ode_configuration` method in
-`simulation/integrator.jl`.
-"""
-function ode_configuration(::Type{FT}, args) where {FT}
-    return ode_configuration(
-        FT,
-        args["ode_algo"],
-        args["update_jacobian_every"],
-        args["max_newton_iters_ode"],
-        args["use_krylov_method"],
-        args["use_dynamic_krylov_rtol"],
-        args["eisenstat_walker_forcing_alpha"],
-        args["krylov_rtol"],
-        args["use_newton_rtol"],
-        args["newton_rtol"],
-        args["jvp_step_adjustment"],
-    )
-end
-
-"""
     get_comms_context(parsed_args)
 
 Create and initialize the `ClimaComms` context for the device named by the `device`
@@ -724,11 +678,7 @@ function get_simulation(config::AtmosConfig)
         start_date = parse_date(pa["start_date"]),
         t_start = pa["t_start"],
         t_end = pa["t_end"],
-        ode_config = ode_configuration(FT, pa),
-        jacobian = jacobian_from_parsed_args(pa),
-        debug_jacobian = pa["debug_jacobian"],
-        update_cache_every = pa["update_cache_every"],
-        update_constrain_state_every = pa["update_constrain_state_every"],
+        ode_config = ode_configuration(pa["ode_algo"]),
         job_id,
         output_dir = pa["output_dir"],
         output_dir_style = pa["output_dir_style"],

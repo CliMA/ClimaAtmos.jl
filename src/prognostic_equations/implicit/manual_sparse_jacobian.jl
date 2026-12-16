@@ -51,7 +51,7 @@ A [`JacobianAlgorithm`](@ref) that computes the analytical wave-core Jacobian
 and inverts it with an exact `BlockArrowheadSolve` Schur complement onto `f.u₃`.
 See the implicit Jacobian section of [Implicit Solver](@ref).
 """
-struct ManualSparseJacobian <: SparseJacobian end
+struct ManualSparseJacobian <: JacobianAlgorithm end
 
 """
     _derivative_flags(Y)

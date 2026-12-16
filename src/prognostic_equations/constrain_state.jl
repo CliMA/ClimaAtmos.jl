@@ -25,9 +25,10 @@ physically admissible range:
   - `enforce_physical_constraints!(Y, p, t, p.atmos)`: grid-mean microphysics and
     EDMF updraft corrections.
 
-Registered with `ClimaTimeSteppers` as the `update_constrain_state` hook and fired
-at the cadence set by the `update_constrain_state_every` configuration option
-(`"stage"`, `"step"`, or `"dss"`; see `update_constrain_state_signal_handler`).
+Registered with `ClimaTimeSteppers` as the `update_constrain_state` hook, which
+the `OperatorSplitFunction` fires once per step after the post-ARK physics, and
+which also fires at every ARK stage under `prescribed_flow` (see
+`args_integrator`).
 The `dss!` and `set_precomputed_quantities!` calls are not part of this — the
 timestepper runs them through its own `dss!` and `cache!` hooks. Returns `nothing`.
 """

@@ -492,9 +492,8 @@ end
     end
 
     # 2b. `2M` + `P3` individual scalars (`ρn_lcl, ρn_rai, ρn_ice, ρq_rim, ρb_rim`)
-    # under both `:vanleer_limiter` and `:none` (both use FCT for number/rime
-    # species, since the wave core does not transport them).
-    for eh_mode in (:vanleer_limiter, :none)
+    # under `:vanleer_limiter` (FCT for number/rime species).
+    for eh_mode in (:vanleer_limiter,)
         model_mp = CA.AtmosModel(
             grid;
             params,
@@ -571,19 +570,16 @@ end
             ),
             tableau = dyn_base.tableau,
         )
-        # Stage-entry energies are recorded only when `grid_mean_upwinding`
-        # is not `:none`, as in `record_implicit_stage_entry_energy!`.
+        # Record the stage-entry energies, as `record_implicit_stage_entry_energy!`.
         pp.precomputed.stage_entry_χ_e_mask[] = UInt16(0)
         CA.foreach_b_imp_stage(cache_mp) do i, _w_i, T_imp_i
             T_imp_i .= Yₜ_p3
-            if eh_mode !== :none
-                CA._write_stage_entry_χ_e!(
-                    pp.precomputed.ᶠstage_entry_χ_e[i],
-                    Yp,
-                    pp.core.ᶜΦ,
-                )
-                pp.precomputed.stage_entry_χ_e_mask[] |= UInt16(1) << (i - 1)
-            end
+            CA._write_stage_entry_χ_e!(
+                pp.precomputed.ᶠstage_entry_χ_e[i],
+                Yp,
+                pp.core.ᶜΦ,
+            )
+            pp.precomputed.stage_entry_χ_e_mask[] |= UInt16(1) << (i - 1)
         end
 
         nl_init = _column_integral(Yp.c.ρn_lcl)

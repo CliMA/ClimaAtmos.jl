@@ -384,10 +384,6 @@ See the [Implicit Solver](implicit_solver.md) page for the algorithms.
 ClimaAtmos.Jacobian
 ClimaAtmos.JacobianAlgorithm
 ClimaAtmos.ManualSparseJacobian
-ClimaAtmos.AutoDenseJacobian
-ClimaAtmos.AutoSparseJacobian
-ClimaAtmos.AutoSparseJacobian()
-ClimaAtmos.AutoSparseJacobian(::Any)
 ```
 
 ## Diagnostics
@@ -491,11 +487,4 @@ ClimaAtmos.ColumnDatasets
 ClimaAtmos.ColumnDatasets.ClimaColumnFiles
 ClimaAtmos.ColumnDatasets.VaranalFiles
 ClimaAtmos.ColumnDatasets.GCMColumnData
-```
-
-## Internals
-
-```@docs
-ClimaAtmos.parallel_lu_factorize!
-ClimaAtmos.parallel_lu_solve!
 ```

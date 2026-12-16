@@ -549,13 +549,11 @@ import .NumericsMetrics as NM
             suite_gates,
             Dict(
                 "rico/c.ρq_icl.err_production" => 1.7e-26,
-                "rico/c.ρq_icl.newton_err" => 1.0e-18,
                 "rico/c.ρq_icl.float32_err" => 1.0e-24,
                 "rest_state/dry_3h.adjustment_max_abs_w" => 1.0e-14,
             ),
             Dict(
                 "rico/c.ρq_icl.err_production" => 5.4e-110,
-                "rico/c.ρq_icl.newton_err" => 1.0e-30,
                 "rico/c.ρq_icl.float32_err" => 1.0e-30,
                 "rest_state/dry_3h.adjustment_max_abs_w" => 1.0e-16,
             ),

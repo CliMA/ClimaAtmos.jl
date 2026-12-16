@@ -4,32 +4,6 @@ using ClimaCore.MatrixFields
 using ClimaCore
 
 """
-    implicit_temporary_quantities(Y, atmos)
-
-Allocate the subset of scratch fields that the implicit tendency needs.
-
-Called by `jacobian_cache` for the autodiff Jacobian algorithms, which convert
-the result to a `ForwardDiff.Dual` element type; the plain-`FT` scratch in
-`p.scratch` from `temporary_quantities` cannot be written to under automatic
-differentiation. Like all scratch, the returned fields hold no persistent state
-and may be overwritten by any function, so they must never be assumed unchanged
-between calls.
-
-# Returns
-
-A `NamedTuple` containing the scratch fields written during implicit
-precomputation, forcing, and column-physics evaluation (`ᶠtemp_CT3` for face
-contravariant vertical velocities).
-"""
-function implicit_temporary_quantities(Y, atmos)
-    face_space = axes(Y.f)
-    FT = Spaces.undertype(face_space)
-    return (;
-        ᶠtemp_CT3 = Fields.Field(CT3{FT}, face_space), # ᶠuₕ³
-    )
-end
-
-"""
     temporary_quantities(Y, atmos)
 
 Allocate the scratch fields stored in `p.scratch`.

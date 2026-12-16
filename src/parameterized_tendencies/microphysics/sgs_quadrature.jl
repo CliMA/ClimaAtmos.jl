@@ -560,9 +560,7 @@ Integrate `f(T, q)` over the bivariate SGS distribution.
 Converts the variances to standard deviations, builds the transform functor for
 `quad.dist` (see [`create_physical_transform`](@ref)), and evaluates the
 Gauss-Hermite rule. Temperature is always Gaussian; `quad.dist` determines only how
-specific humidity is sampled. `μ_T` and `μ_q` are promoted to a common type so that
-either may independently be a `Dual` under autodiff, when `ρe_tot` or `ρq_tot` is
-perturbed.
+specific humidity is sampled.
 
 # Arguments
 
@@ -594,18 +592,15 @@ Factored out of [`integrate_over_sgs`](@ref).
 @inline function build_physical_transform(quad, μ_q, μ_T, q′q′, T′T′, corr_Tq)
     σ_q, σ_T, corr = sgs_stddevs_and_correlation(q′q′, T′T′, corr_Tq)
 
-    # Promote μ_T and μ_q to the widest type: with autodiff, either may
-    # independently be a Dual (when ρe_tot or ρq_tot is perturbed).
-    μ_T_p, μ_q_p = promote(μ_T, μ_q)
     return create_physical_transform(
         quad.dist,
-        μ_q_p,
-        μ_T_p,
-        oftype(μ_T_p, σ_q),
-        oftype(μ_T_p, σ_T),
-        oftype(μ_T_p, corr),
-        oftype(μ_T_p, quad.T_min),
-        oftype(μ_T_p, quad.q_max),
+        μ_q,
+        μ_T,
+        oftype(μ_T, σ_q),
+        oftype(μ_T, σ_T),
+        oftype(μ_T, corr),
+        oftype(μ_T, quad.T_min),
+        oftype(μ_T, quad.q_max),
     )
 end
 

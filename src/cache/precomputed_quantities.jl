@@ -371,8 +371,6 @@ function precomputed_quantities(
 
     smagorinsky_lilly_quantities =
         smagorinsky_lilly_fields(Y, atmos.smagorinsky_lilly)
-    n_stage_bufs =
-        atmos.numerics.grid_mean_upwinding isa Val{:none} ? 0 : n_tableau_stages
     rosenbrock = if is_rosenbrock
         water_names = (
             (MatrixFields.has_field(Y.c, @name(ρq_tot)) ? (@name(ρq_tot),) : ())...,
@@ -397,7 +395,7 @@ function precomputed_quantities(
             state_type = typeof(Y),
         ),
         rosenbrock,
-        ᶠstage_entry_χ_e = ntuple(_ -> zeros(axes(Y.f)), Val(n_stage_bufs)),
+        ᶠstage_entry_χ_e = ntuple(_ -> zeros(axes(Y.f)), Val(n_tableau_stages)),
         stage_entry_χ_e_mask = Base.RefValue(UInt16(0)),
     )
     return (;

@@ -22,14 +22,6 @@ import ClimaUtilities.TimeManager: ITime
     @test !CTS.needs_update!(stage_only, CTS.NewNewtonSolve())
     @test !CTS.needs_update!(stage_only, CTS.NewNewtonIteration())
 
-    with_dss_only = CA.WithDSSOnlyUpdateHandler()
-    @test CTS.needs_update!(with_dss_only, CTS.EndOfStageSignal())
-    @test !CTS.needs_update!(with_dss_only, CTS.EndOfStepSignal())
-    @test CTS.needs_update!(with_dss_only, CTS.WithDSSSignal())
-    @test !CTS.needs_update!(with_dss_only, CTS.NewTimeStep(0.0))
-    @test !CTS.needs_update!(with_dss_only, CTS.NewNewtonSolve())
-    @test !CTS.needs_update!(with_dss_only, CTS.NewNewtonIteration())
-
     never = CA.NeverUpdateHandler()
     @test !CTS.needs_update!(never, CTS.EndOfStageSignal())
     @test !CTS.needs_update!(never, CTS.EndOfStepSignal())
@@ -37,17 +29,6 @@ import ClimaUtilities.TimeManager: ITime
     @test !CTS.needs_update!(never, CTS.NewTimeStep(0.0))
     @test !CTS.needs_update!(never, CTS.NewNewtonSolve())
     @test !CTS.needs_update!(never, CTS.NewNewtonIteration())
-
-    @test CA.update_cache_signal_handler("stage") ===
-          CA.StageOnlyUpdateHandler()
-    @test CA.update_cache_signal_handler("step") === CA.NeverUpdateHandler()
-
-    @test CA.update_constrain_state_signal_handler("stage") ===
-          CA.StageOnlyUpdateHandler()
-    @test CA.update_constrain_state_signal_handler("step") ===
-          CA.NeverUpdateHandler()
-    @test CA.update_constrain_state_signal_handler("dss") ===
-          CA.WithDSSOnlyUpdateHandler()
 end
 
 @testset "End-of-step suppression in CTS on ARS343 and SSP333" begin
@@ -55,10 +36,7 @@ end
         (CTS.ARS343(), 3),
         (CTS.SSP333(), 2),
     )
-        nm = CTS.NewtonsMethod(;
-            max_iters = 1,
-            update_j = CTS.UpdateEvery(CTS.NewNewtonIteration),
-        )
+        nm = CA.wave_core_newtons_method()
         alg = CTS.IMEXAlgorithm(alg_name, nm)
 
         for (handler, expected_step_u_calls) in (
@@ -136,7 +114,8 @@ end
         # Default simulation wraps dynamics + post-ARK physics in
         # `CTS.LieTrotterGodunov` / `CTS.OperatorSplitFunction` (no privileged
         # post-step callback); Rosenbrock (`SSPKnoth`) is configured via
-        # `ode_configuration` and requires a `SparseJacobian`.
+        # `ode_configuration`, and IMEX-ARK algorithms must use
+        # `wave_core_newtons_method()`.
         sim_default = CA.AtmosSimulation(
             model;
             dt = 50,
@@ -164,29 +143,18 @@ end
                 sim_default.integrator.p.precomputed.post_step.cache_box.rc = saved_rc
             end
         end
-        ros_alg_cfg = @test_logs (:warn, r"always updates the Jacobian") match_mode =
-            :any CA.ode_configuration(
-            FT,
-            "SSPKnoth",
-            "stage",
-            1,
-            false,
-            false,
-            1.5,
-            0.1,
-            false,
-            1e-5,
-            1.0,
-        )
+        ros_alg_cfg = CA.ode_configuration("SSPKnoth")
         @test ros_alg_cfg isa CTS.RosenbrockAlgorithm
         @test CA.imex_gamma(ros_alg_cfg) == ros_alg_cfg.tableau.Γ[1, 1]
         @test_throws ArgumentError CA.AtmosSimulation(
             model;
             dt = 50,
             t_end = 100,
-            ode_config = ros_alg_cfg,
-            jacobian = CA.AutoDenseJacobian(),
-            output_dir = joinpath(tmpdir, "rejected_rosenbrock_dense"),
+            ode_config = CTS.IMEXAlgorithm(
+                CTS.ARS343(),
+                CTS.NewtonsMethod(; max_iters = 2),
+            ),
+            output_dir = joinpath(tmpdir, "rejected_two_newton_iterations"),
             default_callbacks = false,
         )
 
@@ -196,10 +164,7 @@ end
         )
             ode_config = CTS.IMEXAlgorithm(
                 alg_name,
-                CTS.NewtonsMethod(;
-                    max_iters = 1,
-                    update_j = CTS.UpdateEvery(CTS.NewNewtonIteration),
-                ),
+                CA.wave_core_newtons_method(),
                 constraint,
             )
             alg_tag = string(nameof(typeof(alg_name)))
@@ -388,10 +353,7 @@ end
         # `foreach_b_imp_stage` on `IMEXSSPRKCache` as well.
         ssp_alg = CTS.IMEXAlgorithm(
             CTS.SSP333(),
-            CTS.NewtonsMethod(;
-                max_iters = 1,
-                update_j = CTS.UpdateEvery(CTS.NewNewtonIteration),
-            ),
+            CA.wave_core_newtons_method(),
         )
         Y_ssp = CA.initial_state(model)
         z_f_ssp = Fields.coordinate_field(Y_ssp.f).z
@@ -432,12 +394,8 @@ end
             (FT(0), FT(200)),
             ssp_alg,
             nothing,
-            CA.ManualSparseJacobian(),
-            false,
             model.prescribed_flow,
             FT(100),
-            "stage",
-            "step",
         )
         int_ssp = CA.bind_post_step_integrator!(CTS.init(int_args...; int_kwargs...))
         CTS.add_tstop!(int_ssp, FT(135))

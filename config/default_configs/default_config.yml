@@ -62,54 +62,9 @@ topography_damping_factor:
   help: "Factor by which smallest resolved length-scale is to be damped"
   value: 5.0
 # ODE
-use_newton_rtol:
-  help: "Whether to check if the current iteration of Newton's method has an error within a relative tolerance, instead of always taking the maximum number of iterations (only for ClimaTimeSteppers.jl)"
-  value: false
-newton_rtol:
-  help: "Relative tolerance of Newton's method (only for ClimaTimeSteppers.jl; only used when `use_newton_rtol` is `true`)"
-  value: 1.0e-5
-use_krylov_method:
-  help: "Whether to use a Krylov method to solve the linear system in Newton's method (only for ClimaTimeSteppers.jl)"
-  value: false
-use_dynamic_krylov_rtol:
-  help: "Whether to use Eisenstat-Walker forcing instead of a constant relative tolerance in the Krylov method (only for ClimaTimeSteppers.jl)"
-  value: false
-max_newton_iters_ode:
-  help: "Maximum number of Newton's method iterations (only for ODE algorithms that use Newton's method)."
-  value: 1
 ode_algo:
   help: "ODE algorithm [`ARS343` (default), `ARS222`, `SSP333`, `IMKG343a`, etc.]. The explicit tableau of `ARS222` amplifies undamped oscillatory modes (`|R(iy)| > 1`), so it suits 1D column setups (which have no horizontal modes) and 3D configurations whose horizontal damping per step is strong."
   value: "ARS343"
-krylov_rtol:
-  help: "Relative tolerance of the Krylov method (only for ClimaTimeSteppers.jl; only used if `use_krylov_method` is `true`)"
-  value: 0.1
-eisenstat_walker_forcing_alpha:
-  help: "Value of alpha to use for Eisenstat-Walker forcing (only for ClimaTimeSteppers.jl; only used if `use_krylov_method` and `use_dynamic_krylov_rtol` are `true`)"
-  value: 2.0
-jvp_step_adjustment:
-  help: "Amount by which the step size of the forward difference approximation of the Jacobian-vector product in the Krylov method should be scaled (only used if `use_krylov_method` is `true`)"
-  value: 1.0
-use_dense_jacobian:
-  help: "Whether to use a dense Jacobian matrix that is computed using forward-mode automatic differentiation and inverted using LU factorization [`true`, `false` (default)]"
-  value: false
-use_auto_jacobian:
-  help: "Whether to populate the entries of the sparse Jacobian matrix using forward-mode automatic differentiation with sparse matrix coloring (only used when `use_dense_jacobian` is `false`) [`true`, `false` (default)]"
-  value: false
-auto_jacobian_padding_bands:
-  help: "Target number of bands to add in every block of the sparse Jacobian matrix, eliminating errors from Jacobian entries that lie outside of the default sparsity pattern; when unspecified, adds no padding bands (only used when `use_auto_jacobian` is `true`)"
-  value: ~
-update_jacobian_every:
-  help: "Frequency at which the Jacobian matrix should be updated (once per timestep, once per timestepper stage, or once per linear solve) [`dt`, `stage`, `solve` (default)]"
-  value: "solve"
-update_cache_every:
-  help: "Frequency at which `set_precomputed_quantities!` is called by ClimaTimeSteppers [`stage` (default), `step`]"
-  value: "stage"
-update_constrain_state_every:
-  help: "Frequency at which `constrain_state!` is called by ClimaTimeSteppers [`step` (default), `stage`, `dss`]. Non-`step` cadences are incompatible with post-ARK non-equilibrium/constrained water transport or `edmfx_filter`."
-  value: "step"
-debug_jacobian:
-  help: "Whether to print summary information about the Jacobian matrix, including comparisons of different algorithms evaluated on the first column of the final state against the exact Jacobian [`true`, `false` (default)]"
-  value: false
 # Radiation
 rad:
   help: "Radiation model [`nothing` (default), `gray`, `clearsky`, `allsky`, `allskywithclear`, `held_suarez`, `DYCOMS`, `TRMM_LBA`, `ISDAC`]"
@@ -226,7 +181,7 @@ tracer_nonnegativity_method:
     - `vapor_tendency`: Weakly enforce nonnegativity by applying a tendency to each tracer to redistribute tracer mass between vapor (q_tot) and each tracer
     - `vertical_water_borrowing`: Enforce nonnegativity using VerticalMassBorrowingLimiter, which redistributes tracer mass vertically. Uses a single threshold (0.0) for all tracers to which the limiter is applied.
     - `~` (default): Do not enforce nonnegativity
-    Note: append `_qtot` to `elementwise_constraint` to include q_tot among the constrained tracers (requires `update_constrain_state_every: "step"`, the default, so stage-cadence clipping does not unbalance the post-ARK vertical-transport rewind). `vapor_constraint_qtot` is accepted but leaves q_tot unchanged; `vapor_tendency` and `vertical_water_borrowing` ignore the suffix with a warning.
+    Note: append `_qtot` to `elementwise_constraint` to include q_tot among the constrained tracers. `vapor_constraint_qtot` is accepted but leaves q_tot unchanged; `vapor_tendency` and `vertical_water_borrowing` ignore the suffix with a warning.
   value: ~
 column_water_repair:
   help: "Enable conservative downward column-local water and EDMF FCT nonnegativity repair during post-ARK column physics (`repair_column_water_conservatively!` and EDMF FCT borrowing) [`true` (default), `false`]. Borrows strictly downward from the nearest donor cells below (`donor < receiver`), conserving dry-air density `ρ_d`, `∫ ρq_tot dz`, and `∫ ρe_tot dz` while leaving levels above any deficit untouched; deficits at the bottom cell (`k = 1`) or with no positive donor below remain unrepaired and are tracked in `uwdef`."
@@ -362,7 +317,7 @@ viscous_sponge:
   help: "Viscous sponge [`true`, `false` (default)]"
   value: false
 grid_mean_upwinding:
-  help: "Upwinding mode for the post-ARK vertical scalar transport of grid-mean scalars (energy, total water, sedimenting microphysics species, and passive tracers) [`none`, `first_order`, `third_order`, `vanleer_limiter` (default)]. `first_order` gives positive backward-Euler upwind transport of `e_tot - Φ`, `q_tot`, and the tracers; `third_order` is unlimited 3rd-order finite-volume transport (not positive or monotone on sharp fronts); `vanleer_limiter` applies Zalesak FCT with an independent face limiter per scalar; `none` keeps central wave-core transport from the ARK stage (amplifying unless `max_newton_iters_ode >= 2`; explicit central for passive tracers, which is unstable for any time step). Prognostic `ρtke` uses first-order upwind transport when `grid_mean_upwinding` is `first_order` and flux-corrected transport otherwise."
+  help: "Upwinding mode for the post-ARK vertical scalar transport of grid-mean scalars (energy, total water, sedimenting microphysics species, and passive tracers) [`first_order`, `third_order`, `vanleer_limiter` (default)]. `first_order` gives positive backward-Euler upwind transport of `e_tot - Φ`, `q_tot`, and the tracers; `third_order` is unlimited 3rd-order finite-volume transport (not positive or monotone on sharp fronts); `vanleer_limiter` applies Zalesak FCT with an independent face limiter per scalar; Prognostic `ρtke` uses first-order upwind transport when `grid_mean_upwinding` is `first_order` and flux-corrected transport otherwise."
   value: vanleer_limiter
 orographic_gravity_wave:
   help: "Orographic drag on horizontal mean flow [`nothing` (default), `gfdl_restart`, `raw_topo` (load preprocessed artifact), `raw_topo_online` (run preprocessing at initialization)]"
@@ -434,12 +389,6 @@ prognostic_surface:
 albedo_model:
   help: "Variable surface albedo [`ConstantAlbedo` (default), `RegressionFunctionAlbedo`, `CouplerAlbedo`]"
   value: "ConstantAlbedo"
-implicit_diffusion:
-  help: "Only `true` (default) is accepted: vertical diffusion, surface fluxes, and EDMF transport are integrated implicitly in the post-ARK column physics step. Other values raise an `ArgumentError`."
-  value: true
-approximate_linear_solve_iters:
-  help: "Only `2` (default) is accepted: the wave-core Newton solve uses the selected Jacobian algorithm directly. Other values raise an `ArgumentError`."
-  value: 2
 output_default_diagnostics:
   help: "Output the default diagnostics associated to the selected atmospheric model"
   value: true

@@ -19,7 +19,8 @@ subdomain whose density-area product `ρa` may vanish. It blends the SGS quotien
     χ = w (ρaχ / ρa) + (1 - w) (ρχ / ρ),   w = sgs_weight_function(ρa / ρ, a_half),
 
 and falls back to the grid-mean value outright when `ρa < eps(typeof(ρ))`, where
-even a zero weight would leave a `0 / 0` (and autodiff would produce `NaN`s).
+even a zero weight would leave `0 × (ρaχ / ρa)`, which is `NaN` when `ρa` is
+zero or so small that the quotient overflows.
 The blend keeps the result finite as the subdomain area fraction goes to zero,
 at the price of breaking the domain decomposition (the SGS subdomains no longer
 sum exactly to the grid mean) where the area fraction is small.
@@ -51,9 +52,8 @@ function specific(ρaχ, ρa, ρχ, ρ, turbconv_model)
            specific(ρaχ, ρa, ρχ, ρ, sgs_weight_function(ρa / ρ, turbconv_model.a_half))
 end
 function specific(ρaχ, ρa, ρχ, ρ, weight::Number)
-    # If ρa is exactly zero, the weight is zero, making the first term NaN (0 * … / 0).
-    # For negligible ρa the weight is also zero, and autodiff can still produce NaNs.
-    # The ifelse handles both cases explicitly by returning the grid-mean value when ρa < eps.
+    # For ρa below eps the first term is NaN (0 * ρaχ / ρa, with ρa zero or the
+    # quotient overflowing), so the grid-mean value is returned instead.
     return ρa < eps(typeof(ρ)) ? ρχ / ρ : weight * ρaχ / ρa + (1 - weight) * ρχ / ρ
 end
 
@@ -256,8 +256,8 @@ Properties:
 
   - `w(a) = 0` for `a ≤ 0`.
   - `w(a) = 1` for `a ≥ min(1, 42 a_half)`; the `42 a_half` cutoff short-circuits
-    the sigmoid where it is indistinguishable from 1 and where autodiff of the
-    closed form generates `NaN`s.
+    the sigmoid, which evaluates to exactly 1 there in `Float32` and `Float64`,
+    skipping its transcendental functions.
   - `w(a_half) = 1/2`.
   - `w` is continuously differentiable with vanishing derivatives at `a = 0` and
     `a = 1`, so the blend introduces no kinks.
@@ -283,7 +283,7 @@ The weight `w(a)` [-].
 function sgs_weight_function(a, a_half)
     if a <= 0
         zero(a)
-    elseif a > min(1, 42 * a_half) # autodiff generates NaNs when a is large
+    elseif a > min(1, 42 * a_half) # the closed form is exactly 1 here
         one(a)
     else
         # (`a_half` in the type of `a`, so that the weight has the type of `a`)

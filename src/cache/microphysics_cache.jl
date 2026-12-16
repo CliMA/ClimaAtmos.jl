@@ -730,9 +730,7 @@ computed, calls it with `equilibrium_condensate`, the equilibrium condensate
 from which `λ_eq` is fitted.
 """
 @inline function env_detrained_condensate_fraction(q_c, q_c_eq)
-    # The floor on the denominator gives `f_neq = 0` at `q_c = 0` without a
-    # comparison of `q_c` to zero, which `ForwardDiff` decides on the partials
-    # where the values tie.
+    # The floor on the denominator gives `f_neq = 0` at `q_c = 0`.
     q_c_floor = floatmin(typeof(q_c))
     return clamp((q_c - q_c_eq) / max(q_c, q_c_floor), zero(q_c), one(q_c))
 end
