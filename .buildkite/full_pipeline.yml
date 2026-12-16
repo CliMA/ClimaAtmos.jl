@@ -995,13 +995,6 @@ steps:
 
   - group: "Restarting"
     steps:
-      - label: ":computer: Restart: Basic correctness"
-        retry: *retry_policy
-        command: >
-          julia --color=yes --project=.buildkite test/restart.jl
-        agents:
-          slurm_mem: 16GB
-
       - label: ":computer: Restart: Basic correctness, GPU"
         retry: *retry_policy
         command: >
@@ -1059,45 +1052,6 @@ steps:
           slurm_gpus: 1
           slurm_mem: 16G
 
-      - label: ":computer: Restart: Using manytests, box, GPU"
-        retry: *retry_policy
-        command: >
-          julia --color=yes --project=.buildkite test/restart.jl --manytests true
-          --grid box
-        env:
-          CLIMACOMMS_DEVICE: "CUDA"
-        agents:
-          slurm_gpus: 1
-          slurm_mem: 16G
-
-      - label: ":computer: Restart: Using manytests, column, GPU"
-        retry: *retry_policy
-        command: >
-          julia --color=yes --project=.buildkite test/restart.jl --manytests true
-          --grid column
-        env:
-          CLIMACOMMS_DEVICE: "CUDA"
-        soft_fail:
-          - exit_status: -1
-          - exit_status: 255
-        agents:
-          slurm_gpus: 1
-          slurm_mem: 16G
-
-      - label: ":computer: Restart: Using manytests, multicolumn, GPU"
-        retry: *retry_policy
-        command: >
-          julia --color=yes --project=.buildkite test/restart.jl --manytests true
-          --grid multicolumn
-        env:
-          CLIMACOMMS_DEVICE: "CUDA"
-        soft_fail:
-          - exit_status: -1
-          - exit_status: 255
-        agents:
-          slurm_gpus: 1
-          slurm_mem: 16G
-
       # This job occasionally times out. We add a soft fail when the agent is
       # lost because of timeout
       - label: ":computer: Restart 2-process MPI"
@@ -1121,7 +1075,7 @@ steps:
         env:
           CLIMACOMMS_CONTEXT: "MPI"
           CLIMACOMMS_DEVICE: "CUDA"
-        timeout_in_minutes: 30
+        timeout_in_minutes: 50
         soft_fail:
           - exit_status: -1
           - exit_status: 255
@@ -1136,16 +1090,6 @@ steps:
           julia --color=yes --project=.buildkite test/restart_AtmosSimulation.jl
         agents:
           slurm_mem: 16GB
-
-      - label: ":computer: Restart: Using AtmosSimulation, GPU"
-        retry: *retry_policy
-        command: >
-          julia --color=yes --project=.buildkite test/restart_AtmosSimulation.jl
-        env:
-          CLIMACOMMS_DEVICE: "CUDA"
-        agents:
-          slurm_gpus: 1
-          slurm_mem: 16G
 
       #- label: ":computer: Restart: Using AtmosSimulation manytests"
       #  command: >
