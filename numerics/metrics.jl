@@ -56,6 +56,21 @@ Short label of a time step used in run names and metric names: `"7.5"`, `"120"`.
 dt_tag(dt::Real) = isinteger(dt) ? string(Int(dt)) : string(Float64(dt))
 
 """
+    refined_dt_value(key, dt, base_value)
+
+Duration string to assign to configuration key `key` when refining to step `dt`.
+`"dt"` always receives `dt`. Substep keys (`key != "dt"`) are refined down with
+`dt` but capped at their configured or default maximum `base_value`
+(`min(dt, parse_seconds(base_value))`), or left as `nothing` when `base_value`
+is `nothing`.
+"""
+function refined_dt_value(key, dt, base_value)
+    key == "dt" && return seconds_string(dt)
+    isnothing(base_value) && return nothing
+    return seconds_string(min(Float64(dt), parse_seconds(base_value)))
+end
+
+"""
     load_suite(file = EXPERIMENTS_FILE)
 
 The parsed experiment definitions.
@@ -266,6 +281,104 @@ function floor_water_scales(scales; fraction = 1e-4)
         total = get(scales, replace(name, r"q_[^.]+" => "q_tot"), 0.0)
         out[name] = max(s, fraction * total)
     end
+    return out
+end
+
+"""
+    floor_vertical_velocity_scale(scales; floor = 1e-2)
+
+`scales` with the scale of grid-mean vertical velocity (`f.u₃` / `f.u₃.1`) at least
+`floor` (default `1e-2` m/s). In a 1D column with rigid boundaries, grid-mean vertical
+velocity is small thermal or moisture expansion, so without a floor, small absolute
+differences produce huge relative errors.
+"""
+function floor_vertical_velocity_scale(scales; floor = 1e-2)
+    out = copy(scales)
+    for (name, s) in scales
+        occursin(r"^f\.u₃(?:\.\d+)?$", name) || continue
+        out[name] = max(s, Float64(floor))
+    end
+    return out
+end
+
+"""
+    water_minima(groups, states...)
+
+Minimum grid-mean water specific humidities (`kg/kg`) across the non-`nothing` flattened
+states in `states`, given the variable index map `groups`:
+
+  - `min_q_tot`: minimum of `c.ρq_tot / c.ρ`;
+  - `min_q_vap`: minimum of `(c.ρq_tot − Σ c.ρq_c) / c.ρ` over prognostic condensate and
+    precipitation species `c.ρq_c` (equals `min_q_tot` when none are prognostic);
+  - `min_condensate`: minimum over all prognostic condensate and precipitation species
+    `c.ρq_c / c.ρ` (omitted when no prognostic condensate species exist).
+
+Returns an empty dictionary for dry states (without `c.ρq_tot`), and `NaN` entries when
+`c.ρq_tot` exists but no non-`nothing` state is provided or any entry is non-finite.
+"""
+function water_minima(groups, states...)
+    ρ_idx = get(groups, "c.ρ", nothing)
+    qt_idx = get(groups, "c.ρq_tot", nothing)
+    (isnothing(ρ_idx) || isnothing(qt_idx)) && return Dict{String, Float64}()
+    cond_idxs = [
+        idx for (name, idx) in groups if occursin(r"^c\.ρq_(?!tot$)", name)
+    ]
+    min_qt = Inf
+    min_qv = Inf
+    min_cond = Inf
+    any_valid = false
+    min_or_nan(a, b) = (isnan(a) || isnan(b)) ? NaN : min(a, b)
+    for y in states
+        isnothing(y) && continue
+        any_valid = true
+        ρ = view(y, ρ_idx)
+        ρqt = view(y, qt_idx)
+        if isempty(cond_idxs)
+            for k in eachindex(ρ, ρqt)
+                ρk = ρ[k]
+                if !(isfinite(ρk) && ρk > 0 && isfinite(ρqt[k]))
+                    min_qt = NaN
+                    min_qv = NaN
+                    continue
+                end
+                q = ρqt[k] / ρk
+                min_qt = min_or_nan(min_qt, q)
+                min_qv = min_or_nan(min_qv, q)
+            end
+        else
+            for k in eachindex(ρ, ρqt)
+                ρk = ρ[k]
+                if !(isfinite(ρk) && ρk > 0 && isfinite(ρqt[k]))
+                    min_qt = NaN
+                    min_qv = NaN
+                    min_cond = NaN
+                    continue
+                end
+                inv_ρ = 1.0 / ρk
+                qt = ρqt[k] * inv_ρ
+                min_qt = min_or_nan(min_qt, qt)
+                q_cond_sum = 0.0
+                all_fin = true
+                for cidx in cond_idxs
+                    ρqc = y[cidx[k]]
+                    if !isfinite(ρqc)
+                        min_cond = NaN
+                        all_fin = false
+                        continue
+                    end
+                    qc = ρqc * inv_ρ
+                    min_cond = min_or_nan(min_cond, qc)
+                    q_cond_sum += qc
+                end
+                min_qv = all_fin ? min_or_nan(min_qv, qt - q_cond_sum) : NaN
+            end
+        end
+    end
+    out = Dict{String, Float64}(
+        "min_q_tot" => any_valid ? min_qt : NaN,
+        "min_q_vap" => any_valid ? min_qv : NaN,
+    )
+    isempty(cond_idxs) || (out["min_condensate"] = any_valid ? min_cond : NaN)
     return out
 end
 
