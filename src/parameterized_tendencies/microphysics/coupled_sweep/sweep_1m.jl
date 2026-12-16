@@ -86,7 +86,7 @@ const Coupled1MGridMeanSweep{HasSGS, HasPrecipFrac} =
 Subgrid placements for the fall speeds of the grid-mean or environment cell at
 level `k`, as `(; a_p_cand, cloud_place, precip_place)`.
 """
-@inline function _subgrid_placements_1m(
+@approx_ops @inline function _subgrid_placements_1m(
     sw::Coupled1MColumnSweep{<:Any, HasSGS, HasPrecipFrac},
     pre_col,
     k,
@@ -321,7 +321,12 @@ Base.@propagate_inbounds @inline function _check_inert_cell_1m_edmfx(
     return (is_inert, w1_empty, w0_empty)
 end
 
-Base.@propagate_inbounds @inline function _draft_uvw_at_cell(uₕ_k, u31_fv, k::Int, lg_k)
+@approx_ops Base.@propagate_inbounds @inline function _draft_uvw_at_cell(
+    uₕ_k,
+    u31_fv,
+    k::Int,
+    lg_k,
+)
     return Geometry.UVWVector(uₕ_k, lg_k) +
            Geometry.UVWVector((u31_fv[k] + u31_fv[k + 1]) / 2, lg_k)
 end
@@ -385,7 +390,7 @@ Base.@propagate_inbounds @inline function _is_updraft_fast_dry(
 end
 
 # Project updraft and environment water pools at cell `k` of a 1M EDMFX sweep.
-Base.@propagate_inbounds @inline function _edmfx_entry_pools(
+@approx_ops Base.@propagate_inbounds @inline function _edmfx_entry_pools(
     up,
     ρ_old::FT,
     ρqt_old::FT,
@@ -444,7 +449,7 @@ Base.@propagate_inbounds @inline function _edmfx_entry_pools(
 end
 
 # Environment vertical velocity passed to microphysics autoconversion.
-Base.@propagate_inbounds @inline function _edmfx_env_acnv_velocity(
+@approx_ops Base.@propagate_inbounds @inline function _edmfx_env_acnv_velocity(
     sw::Coupled1MColumnSweep{true, HasSGS, HasPrecipFrac, HasEnvAcnvVel},
     pre_col,
     edmf_fvs,
@@ -478,7 +483,7 @@ end
 
 # Advance the updraft subdomain in cell `k` of a 1M EDMFX sweep, updating the
 # updraft prognostics and caches in place.
-Base.@propagate_inbounds @inline function _step_updraft_1m!(
+@approx_ops Base.@propagate_inbounds @inline function _step_updraft_1m!(
     sw::Coupled1MColumnSweep{true},
     up_fvs,
     edmf_fvs,
@@ -598,7 +603,7 @@ end
     sfc_col,
 ) = _coupled_1m_sweep!(sw, Yc_col, geom_col, pre_col, edmf_col, sfc_col)
 
-@inline function _coupled_1m_sweep!(
+@approx_ops @inline function _coupled_1m_sweep!(
     sw::Coupled1MColumnSweep{HasUpdraft, HasSGS, HasPrecipFrac, HasEnvAcnvVel},
     Yc_col,
     geom_col,

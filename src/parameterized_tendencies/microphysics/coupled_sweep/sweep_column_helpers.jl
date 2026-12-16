@@ -5,7 +5,7 @@ Return the specific kinetic energy `|uvw - w ẑ|² / 2` [J/kg] of a species tha
 falls at terminal velocity `w` [m/s] through air moving with the `UVWVector`
 `uvw` [m/s].
 """
-@inline sedimentation_kinetic_energy(w, uvw) =
+@approx_ops @inline sedimentation_kinetic_energy(w, uvw) =
     norm_sqr(Geometry.UVWVector(0, 0, -w) + uvw) / 2
 
 """
@@ -46,7 +46,7 @@ end
 # or strictly below saturation (`strict = true`, guarding `q_vap / q_sat < 1`
 # so `TD.supersaturation < 0`). With `IncludeIce`, saturation is over ice below
 # freezing and over liquid at or above freezing; otherwise over liquid.
-@inline function _is_subsaturated_clear_air(
+@approx_ops @inline function _is_subsaturated_clear_air(
     tps,
     ρ::FT,
     T,
@@ -72,7 +72,7 @@ sum is at most the non-negative part of `q_tot`: negative contents are set to
 zero, and the four are scaled by a common factor where their sum exceeds the
 total water.
 """
-@inline function _partition_nonnegative_condensates(
+@approx_ops @inline function _partition_nonnegative_condensates(
     q_tot_raw,
     q_lcl_raw,
     q_icl_raw,
@@ -101,7 +101,8 @@ end
 
 # Specific internal energy [J/kg] of air with the specific total energy `e_tot`,
 # the velocity `uvw`, and the geopotential `Φ`.
-@inline _internal_energy_from_total(e_tot, uvw, Φ) = e_tot - norm_sqr(uvw) / 2 - Φ
+@approx_ops @inline _internal_energy_from_total(e_tot, uvw, Φ) =
+    e_tot - norm_sqr(uvw) / 2 - Φ
 
 """
     _grid_mean_cell_thermo(
@@ -157,7 +158,7 @@ end
 # Reference-temperature specific air energy for
 # `_post_microphysics_temperature_and_fluxes`: internal energy plus air kinetic energy
 # under `FixedDensityEnergy`, enthalpy under `FixedPressureEnthalpy`.
-@inline _post_microphysics_air_reference_energy(
+@approx_ops @inline _post_microphysics_air_reference_energy(
     ::BMT.FixedDensityEnergy,
     tps,
     T_0,
@@ -185,7 +186,7 @@ end
 # outgoing static-energy (`F_hΦ_out`) and kinetic-energy (`F_K_out`) fluxes
 # under `FixedDensityEnergy` (grid mean / environment `ρe_tot` balance) or
 # `FixedPressureEnthalpy` (updraft `ρa mse` balance).
-@inline function _post_microphysics_temperature_and_fluxes(
+@approx_ops @inline function _post_microphysics_temperature_and_fluxes(
     constraint,
     tps,
     E_avail,
@@ -263,7 +264,7 @@ matches `TD.internal_energy(tps, T_k, ...)` of the remaining moist air.
 the cell's own pool. Returns `(T_k, F_e_out, F_K_out)`, where `F_K_out` is the
 kinetic-energy part `Σ_s m_out,s K_s` of `F_e_out`.
 """
-@inline function _donor_post_microphysics_temperature_and_energy_out(
+@approx_ops @inline function _donor_post_microphysics_temperature_and_energy_out(
     tps,
     ρ_old,
     ρe_tot_old,
@@ -310,7 +311,7 @@ Cap the condensate vector `(q_lcl, q_icl, q_rai, q_sno)` so that its sum is at
 most `max(0, budget)`. The budget goes to rain first, then to snow, then to
 cloud liquid and ice in proportion. Returns `(q_capped, keep_fractions)`.
 """
-@inline function _cap_condensate_to_budget(
+@approx_ops @inline function _cap_condensate_to_budget(
     q::SA.SVector{4, FT},
     budget::FT,
 ) where {FT}
@@ -349,7 +350,7 @@ end
 # fluxes `F_mass` of the four species and the energy flux `F_e` that leave the
 # bottom face of area element `A_bot`. Cloud liquid falls out as rain and cloud
 # ice as snow; fluxes into the surface are negative.
-@inline function _surface_fluxes(F_mass, F_e, A_bot)
+@approx_ops @inline function _surface_fluxes(F_mass, F_e, A_bot)
     FT = typeof(A_bot)
     inv_A_sfc = one(FT) / max(A_bot, floatmin(FT))
     return SA.SVector{3, FT}(

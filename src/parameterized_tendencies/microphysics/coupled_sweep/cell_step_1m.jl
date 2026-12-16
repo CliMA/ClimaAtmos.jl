@@ -103,7 +103,10 @@ end
 # where `_normal_abs_tail_and_pdf` returns `(0, 0)`. The product `(-λ_eq) *
 # (one(FT) / σ_S)` must remain bitwise identical to `b₁ * inv_σ` in
 # `_compact_conditional_rule`.
-@inline function _sgs_equilibrium_cloud_absent(sgs_moments, ::Type{FT}) where {FT}
+@approx_ops @inline function _sgs_equilibrium_cloud_absent(
+    sgs_moments,
+    ::Type{FT},
+) where {FT}
     λ_eq = FT(sgs_moments.λ_eq)
     λ_eq == FT(-Inf) && return true
     λ_eq < zero(FT) || return false
@@ -119,7 +122,7 @@ condensate tail vanishes (`_sgs_equilibrium_cloud_absent`) is subsaturated, as
 `(is_dry, q_sat)`. `q_sat` is the saturation specific humidity at `T` where it
 was evaluated and `-1` otherwise.
 """
-@inline function _clear_sgs_mixed_phase_dry(thp_u, ρ, T0, q_v0, T′T′, λ_eq)
+@approx_ops @inline function _clear_sgs_mixed_phase_dry(thp_u, ρ, T0, q_v0, T′T′, λ_eq)
     FT = typeof(ρ)
     T_freeze = FT(TD.Parameters.T_freeze(thp_u))
     T_icenuc = FT(TD.Parameters.T_icenuc(thp_u))
@@ -184,7 +187,7 @@ end
 
 # Prepare the conditional quadrature rule and cell-level scaling factors for an
 # SGS 1M cell step.
-@inline function _sgs_prepare_cell_rule(
+@approx_ops @inline function _sgs_prepare_cell_rule(
     sgs_opts::SGSMicrophysicsOptions{FT},
     tps,
     ρ::FT,
@@ -385,7 +388,7 @@ end
 # bounded by the cell water budget `q_budget`, giving priority to the
 # sedimentation outflow and then to the species in the order of
 # `_cap_condensate_to_budget`.
-@inline function _sgs_cap_accumulated_budget(
+@approx_ops @inline function _sgs_cap_accumulated_budget(
     q_new_acc::SA.SVector{4, FT},
     q_out_acc::SA.SVector{4, FT},
     q_budget::FT,

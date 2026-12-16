@@ -267,7 +267,7 @@ constant. For a power law `w ∝ q^b` with `b > 0`, `w_eff` exceeds `w(ρ, q)`.
 
 Terminal velocity [m/s], positive downward.
 """
-@inline function shaft_weighted_terminal_velocity(
+@approx_ops @inline function shaft_weighted_terminal_velocity(
     terminal_velocity_fn::F,
     var_name,
     ρ,
@@ -371,7 +371,7 @@ Mass-weighted fall speed `max(ρwχ / ρχ, 0)` [m/s] of a quantity with the
 grid-mean content `ρχ` and the summed subdomain flux `ρwχ`, or `w_empty` where
 `ρχ ≤ ϵ_numerics`.
 """
-@inline grid_mean_fall_speed(ρwχ, ρχ::FT, w_empty) where {FT} = ifelse(
+@approx_ops @inline grid_mean_fall_speed(ρwχ, ρχ::FT, w_empty) where {FT} = ifelse(
     ρχ > ϵ_numerics(FT),
     max(ρwχ / max(ρχ, ϵ_numerics(FT)), zero(FT)),
     w_empty,

@@ -29,7 +29,7 @@ realizable state (`0 ≤ ρa¹ χ¹ ≤ ρχ`, `ρa¹` below its clamp, and envi
 area above `42 a_half`), the bound is inactive and `χ⁰` equals
 `max(0, specific_env_value(...))` exactly.
 """
-@inline function _sweep_environment_value(
+@approx_ops @inline function _sweep_environment_value(
     χ_name,
     ρχ,
     ρ,
@@ -73,7 +73,7 @@ end
 
 # Updraft specific value `χ¹`, capped so that the updraft pool `ρa¹ χ¹` holds
 # at most the non-negative grid-mean pool `ρχ_pos`.
-@inline _cap_updraft_pool(χ1, ρχ_pos, ρa1) =
+@approx_ops @inline _cap_updraft_pool(χ1, ρχ_pos, ρa1) =
     ifelse(ρa1 * χ1 > ρχ_pos, ρχ_pos / max(ρa1, floatmin(ρa1)), χ1)
 
 """
@@ -106,7 +106,7 @@ see. `turbconv_model` is the `PrognosticEDMFX` model or the precomputed weight
 grid-mean densities, `ρq_gs_pos` and `qt_gs_pos` their non-negative parts, and
 `q1_0`, `qt1_0` the projected updraft values.
 """
-@inline function _sweep_environment_water_pools(
+@approx_ops @inline function _sweep_environment_water_pools(
     sgsʲs_k,
     turbconv_model,
     ρ,
@@ -154,7 +154,7 @@ end
 
 # Environment specific humidity and air density of a condensate-free cell for
 # the inert-cell fast exit shared by the 1M and 2M EDMFX sweeps.
-@inline function _sweep_dry_environment_state(
+@approx_ops @inline function _sweep_dry_environment_state(
     tps,
     turbconv_model,
     ρ_old,
@@ -207,7 +207,7 @@ fractions `a1_above` of the cell above and `a1_eff` of the cell:
 
 Otherwise `keep = 1` and `detr = entr = 0`.
 """
-@inline function _shaft_transfer_fractions(a1_above, a1_eff)
+@approx_ops @inline function _shaft_transfer_fractions(a1_above, a1_eff)
     FT = typeof(a1_eff)
     keep = ifelse(
         a1_above > a1_eff,
@@ -251,7 +251,7 @@ Returns `T1_post`, the liquid and ice contents `q1_liq_p`, `q1_ice_p`, the new
 and `F_K_out_1` (with the fall speeds `w1_k` and the updraft velocity `uvw1`),
 and the updraft total energy `ρe1_post`.
 """
-@inline function _sweep_updraft_post_state(
+@approx_ops @inline function _sweep_updraft_post_state(
     tps,
     ρa1_old,
     ρa1_new,
@@ -310,7 +310,7 @@ Commit the updraft mass, `mse`, total water, condensate species, passive
 tracers, temperature, and density of cell `k` after an EDMFX microphysics step.
 Returns `(; scale_1, mass_ratio_1, F_mass_out_1, F_hΦ_out_1, F_K_out_1, ρa1_new_eff, qt1_new_eff, ρe1_post)`.
 """
-Base.@propagate_inbounds @inline function _commit_updraft_step!(
+@approx_ops Base.@propagate_inbounds @inline function _commit_updraft_step!(
     tps,
     up_fvs,
     edmf_fvs,
@@ -412,7 +412,7 @@ kinetic part `F_K_out_0`.
 condensate mass fluxes `mass_1`, `mass_0` and the static-energy and
 kinetic-energy fluxes `hΦ_1`, `K_1` (and `hΦ_0`, `K_0` in `F_in`).
 """
-@inline function _sweep_grid_mean_update(
+@approx_ops @inline function _sweep_grid_mean_update(
     tps,
     ρ_old,
     ρqt_old,

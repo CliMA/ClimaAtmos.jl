@@ -146,7 +146,7 @@ The pair comes from 2 fixed-point updates that start from the fall speed
 `w_above` of the cell above, so precipitation that enters an empty cell falls
 through it within the step.
 """
-@inline function _two_step_sedimentation_velocity(
+@approx_ops @inline function _two_step_sedimentation_velocity(
     tv_fn::F,
     vc::VelocityConfig1M,
     ρ::FT,
@@ -218,7 +218,7 @@ The rate is at most `(q + S_in dt) / dt`, the mass available over the step.
 end
 
 # Out-of-line active-cell path of `_fall_speeds_1m`.
-@noinline function _fall_speeds_1m_active(
+@approx_ops @noinline function _fall_speeds_1m_active(
     constraint,
     mp,
     tps,
@@ -343,7 +343,7 @@ end
 # Rates [kg/kg/s] at which the autoconversion of cloud liquid forms rain
 # (`P_rai`) and that of cloud ice forms snow (`P_sno`) over the step, and the
 # decay rate `D_acnv_lcl` [1/s] of the cloud liquid by its autoconversion.
-@inline function _autoconversion_production_1m(
+@approx_ops @inline function _autoconversion_production_1m(
     mp,
     tps,
     thermo,
@@ -403,7 +403,7 @@ end
 # and `D_sed_sno` are the inflow and the sedimentation decay rate of the snow,
 # and `D_lcl` the decay rate of the cloud liquid by sedimentation and
 # autoconversion.
-@inline function _melt_production_1m(
+@approx_ops @inline function _melt_production_1m(
     constraint,
     mp,
     tps,

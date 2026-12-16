@@ -130,7 +130,7 @@ struct _CellActive1MGridMeanOp{HasSGS, SW}
     sw::SW
 end
 
-@inline function _cell_active_1m_gridmean_core(
+@approx_ops @inline function _cell_active_1m_gridmean_core(
     sw::Coupled1MGridMeanSweep{HasSGS},
     ρ_old,
     ρe,

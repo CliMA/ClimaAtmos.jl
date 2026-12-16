@@ -38,7 +38,7 @@ Inner convergents `(d, e)` of Laplace's continued fraction
 `e = 3 / (x + 4 / (x + ⋯))` for the inverse Mills ratio of the standard
 normal tail at `x > 0`, evaluated to 20 levels in `Float32` and 32 levels in `Float64`.
 """
-@inline function _mills_continued_fraction(x)
+@approx_ops @inline function _mills_continued_fraction(x)
     FT = typeof(x)
     e = zero(FT)
     n_levels = FT === Float32 ? 20 : 32
@@ -60,7 +60,7 @@ end
 # `(Q(|z|), φ(z))`: the upper tail probability of `|z|` and the density of the
 # standard normal; `(0, 0)` for `|z| ≥ _normal_tail_cutoff(FT)` and for
 # non-finite `z`.
-@inline function _normal_abs_tail_and_pdf(z)
+@approx_ops @inline function _normal_abs_tail_and_pdf(z)
     FT = typeof(z)
     z_abs = abs(z)
     z_max = _normal_tail_cutoff(FT)
@@ -110,7 +110,7 @@ correlation of `T′` and `S′`. The correlation is clamped to `[−1, 1]`, so 
 regressed temperature spread `|β_T| σ_S` stays within `σ_T` (Cauchy–Schwarz)
 where rounding or the floor on `σ_S` puts the quotient outside that range.
 """
-@inline function sgs_temperature_regression(thp, T, ρ, σ_S, T′T′, q′q′, corr_Tq)
+@approx_ops @inline function sgs_temperature_regression(thp, T, ρ, σ_S, T′T′, q′q′, corr_Tq)
     FT = typeof(σ_S)
     T′T′ <= zero(FT) && return zero(FT)
     (σ_q, σ_T, corr) = sgs_stddevs_and_correlation(q′q′, T′T′, corr_Tq)
@@ -150,7 +150,7 @@ node at the conditional mean; cloudy intervals use the two-point Gauss rule
 matched to the conditional mean, variance, and third moment, collapsing to the
 conditional mean when `v` is tiny or either Gauss node falls outside `[a, b]`.
 """
-@inline function _compact_conditional_interval_nodes(
+@approx_ops @inline function _compact_conditional_interval_nodes(
     σ_S::FT,
     a::FT,
     b::FT,
@@ -214,7 +214,7 @@ the sorted thresholds of `(t_a, t_e, t_p)`. Nearly coincident cloud edges
 (`|t_e − t_a| < 10⁻³ σ_S`) collapse to `t_a` to avoid amplifying tail sliver
 noise into spurious quadrature weights.
 """
-@inline function _compact_conditional_rule(
+@approx_ops @inline function _compact_conditional_rule(
     σ_S::FT,
     t_a::FT,
     t_e::FT,
@@ -361,7 +361,7 @@ Standard deviation `σ⊥ = √(Var(T′) − β_T² σ_S²)` [K] of the tempera
 fixed centred saturation excess: the part of the temperature spread the
 regression on `S′` (`sgs_temperature_regression`) does not carry.
 """
-@inline function sgs_temperature_spread_at_fixed_excess(T′T′, β_T, σ_S)
+@approx_ops @inline function sgs_temperature_spread_at_fixed_excess(T′T′, β_T, σ_S)
     FT = typeof(σ_S)
     return sqrt(max(FT(T′T′) - (β_T * σ_S)^2, zero(FT)))
 end
@@ -377,7 +377,7 @@ conditional means `t₁ = −φ(t★)/p₁`, `t₂ = φ(t★)/p₂` of the half-
 units of `σ⊥`; otherwise a single point, `(1, 0, 0, 0)`. Both forms keep the
 mean temperature.
 """
-@inline function _freezing_split(T_node, σ⊥, T_freeze)
+@approx_ops @inline function _freezing_split(T_node, σ⊥, T_freeze)
     FT = typeof(T_node)
     z = zero(FT)
     if !(σ⊥ > ϵ_numerics(FT)) || !(abs(T_freeze - T_node) < FT(2.06) * σ⊥)
@@ -416,7 +416,7 @@ Lagrange multiplier `λ` of the continuous truncated-Gaussian constraint
 `E[max(0, λ + S′)] = q_c`, `S′ ~ N(0, σ²)`: the seed of `_compute_z` refined
 by two further Newton steps (which bring residuals to `≲ 3 × 10⁻⁷ σ`).
 """
-@inline function _continuous_lagrange(q_c, σ)
+@approx_ops @inline function _continuous_lagrange(q_c, σ)
     FT = typeof(q_c)
     C = q_c / σ
     z = _compute_z(C)

@@ -335,7 +335,7 @@ the rest stays uniform,
 so that the node mean of `φ` is 1 and the cell mean is conserved. `β = 0`
 returns exactly 1; `shaft_frac = 0` falls back to uniform.
 """
-@inline function sgs_placement_factor(β, flag, shaft_frac)
+@approx_ops @inline function sgs_placement_factor(β, flag, shaft_frac)
     FT = typeof(β)
     φ_in = ifelse(
         shaft_frac > zero(FT), flag / max(shaft_frac, eps(FT)), one(FT),
