@@ -460,7 +460,7 @@ end
 #   - `temp_data`: `ᶜK1` (Init -> Energy).
 #   - `temp_field_level`: `has_cap` (local to RhoaFlux).
 #   - `ᶠtemp_field_level`: `has_draft` (Init -> Picard rounds).
-@noinline function _run_edmf_updraft_picard!(
+@approx_ops @noinline function _run_edmf_updraft_picard!(
     ::Val{HasQ},
     ::Val{HasNonEquil},
     ::GMSource,

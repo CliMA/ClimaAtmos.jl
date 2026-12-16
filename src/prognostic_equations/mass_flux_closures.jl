@@ -26,7 +26,7 @@ Compute the buoyancy acceleration vector `(ρ_ref - ρ) / ρ * gradᵥ_Φ`.
 The buoyancy acceleration as a `Covariant3Vector` [m/s²]; directed upward
 (along `gradᵥ_Φ`) when `ρ < ρ_ref`.
 """
-function buoyancy(ρ_ref, ρ, gradᵥ_Φ)
+@approx_ops function buoyancy(ρ_ref, ρ, gradᵥ_Φ)
     result = (ρ_ref - ρ) / ρ * gradᵥ_Φ
     return result
 end
@@ -80,7 +80,7 @@ Return the draft area fraction `a = ρa / ρ` [-].
   - `ρa`: Area-weighted density of the subdomain, `ρ a` [kg/m³].
   - `ρ`: Density of the same subdomain [kg/m³].
 """
-function draft_area(ρa, ρ)
+@approx_ops function draft_area(ρa, ρ)
     return ρa / ρ
 end
 
@@ -112,7 +112,7 @@ and the TKE return-to-isotropy source (the pressure-drag term of
 so the kinetic energy the drag removes from the updraft is the energy the TKE
 budget receives.
 """
-@inline function pressure_drag_coefficient(
+@approx_ops @inline function pressure_drag_coefficient(
     α_d,
     scale_height,
     aʲ,
@@ -135,7 +135,7 @@ end
 The constants of the updraft pressure closure and area limits,
 `(; α_b, α_d, a_min, a_max, c_R, R_max, scale_height)`.
 """
-@inline function updraft_closure_consts(params)
+@approx_ops @inline function updraft_closure_consts(params)
     turbconv_params = CAP.turbconv_params(params)
     return (;
         α_b = CAP.pressure_normalmode_buoy_coeff1(turbconv_params),
@@ -162,7 +162,16 @@ with `H = scale_height`: the radius grows at least linearly with height above
 the surface at slope `c_R` up to `R_max` (`pressure_drag_plume_radius_slope`,
 `pressure_drag_plume_radius_max`), and `a_lb = a_min` when either is `0`.
 """
-@inline function plume_radius(scale_height, aʲ, a_min, a_max, z, z_sfc, c_R, R_max)
+@approx_ops @inline function plume_radius(
+    scale_height,
+    aʲ,
+    a_min,
+    a_max,
+    z,
+    z_sfc,
+    c_R,
+    R_max,
+)
     R_min = min(c_R * max(zero(z), z - z_sfc), R_max)
     a_lb = min(max(a_min, (R_min / scale_height)^2), a_max)
     return scale_height * sqrt(clamp(aʲ, a_lb, a_max))
@@ -188,7 +197,7 @@ surface mass flux magnitude (via `surface_mass_flux`) and to
 specify the percentile range from which the high-tail buoyant scalar
 values are sampled at the surface.
 """
-@inline function surface_mass_flux_coefficient(
+@approx_ops @inline function surface_mass_flux_coefficient(
     buoyancy_flux,
     z_i,
     ustar,
@@ -226,7 +235,7 @@ Return the factor `min(1, q_tot / q_cond)` by which condensates that sum to
 zero where `q_cond` or `q_tot` is not above `ϵ`. Applies alike to specific
 humidities and to densities.
 """
-@inline condensate_rescale_ratio(q_cond, q_tot, ϵ) =
+@approx_ops @inline condensate_rescale_ratio(q_cond, q_tot, ϵ) =
     ifelse((q_cond > ϵ) & (q_tot > ϵ), min(one(ϵ), q_tot / q_cond), zero(ϵ))
 
 """
@@ -291,7 +300,7 @@ No-op when `n_prognostic_mass_flux_subdomains(turbconv_model) == 0` (e.g.
 `EDOnlyEDMFX`). Mutates `Y.c.sgsʲs` and `Y.f.sgsʲs`; returns `nothing`. Called
 from `enforce_physical_constraints!`.
 """
-function enforce_edmf_updraft_constraints!(Y, p, t, turbconv_model)
+@approx_ops function enforce_edmf_updraft_constraints!(Y, p, t, turbconv_model)
     n = n_prognostic_mass_flux_subdomains(turbconv_model)
     n == 0 && return nothing
     (; ᶜh_tot, ᶜK, ᶜρʲs) = p.precomputed

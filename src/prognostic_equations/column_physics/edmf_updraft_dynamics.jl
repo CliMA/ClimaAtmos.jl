@@ -7,7 +7,7 @@
 # Extensive face conductance `c = ⟨J ρ¹⟩_f u³¹ / ρ¹_donor` of the draft mass
 # flux `c ρa¹_donor` through face `f`, with the `J`-weighted face density
 # `⟨J ρ¹⟩_f = (J ρ¹)_{f-1/2} / 2 + (J ρ¹)_{f+1/2} / 2`.
-@inline function _draft_face_conductance(
+@approx_ops @inline function _draft_face_conductance(
     u3_cont_f,
     ρ1_lo,
     ρ1_hi,
@@ -32,7 +32,7 @@ end
 #     grid-mean scalars already ran in `step_vertical_scalar_transport!`), the
 #     grid-mean solve carries only the relative
 #     mass flux `F1_gm = F1_full - JF_gm * a1_gm_don` and `F0_gm = -F1_gm`.
-@inline function _draft_two_stream_face_fluxes(
+@approx_ops @inline function _draft_two_stream_face_fluxes(
     c1_f,
     u3_cont_1,
     JF_gm,
@@ -76,7 +76,7 @@ end
 # `w = √g³³ u₃¹` is capped at `_edmf_max_updraft_vertical_velocity(FT)` (`50 m/s`,
 # `u₃¹ ≤ 50 / √g³³`, coordinate-invariant) before computing `Kᵥ`. Boundary faces
 # have sentinel `g33 < 0` and reset `(u₃¹, Kᵥ) = (0, 0)`.
-@inline function _updraft_u3_quadratic_step(
+@approx_ops @inline function _updraft_u3_quadratic_step(
     prev::SA.SVector{2, FT},
     coeffs::SA.SVector{4, FT},
 ) where {FT}
@@ -199,7 +199,7 @@ Base.@propagate_inbounds Operators.stencil_value(
     op::_EDMFUpdraftU3QuadraticCoeffsC2F, space, idx, ᶜcell, ᶜρ_diff1, ᶠu31, ᶠdz, ᶠlg,
     ᶠgradΦ,
 ) = Operators.stencil_interior(op, space, idx, ᶜcell, ᶜρ_diff1, ᶠu31, ᶠdz, ᶠlg, ᶠgradΦ)
-Base.@propagate_inbounds function Operators.stencil_interior(
+@approx_ops Base.@propagate_inbounds function Operators.stencil_interior(
     op::_EDMFUpdraftU3QuadraticCoeffsC2F{<:Any, FT},
     space,
     idx,
@@ -346,7 +346,7 @@ Base.@propagate_inbounds Operators.stencil_value(
 ) = Operators.stencil_interior(
     op, space, idx, ᶠc1, ᶜρa_eff, ᶜJ, ᶜρ1, ᶜentr_dyn, ᶜbuoy_c, ᶜdiag_scale,
 )
-Base.@propagate_inbounds function Operators.stencil_interior(
+@approx_ops Base.@propagate_inbounds function Operators.stencil_interior(
     op::_EDMFRhoaMatrixF2C{<:Any, FT},
     space,
     idx,

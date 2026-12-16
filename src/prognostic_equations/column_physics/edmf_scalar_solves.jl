@@ -38,7 +38,7 @@ struct _GridMeanFluxFromVelocity <: _GridMeanFluxSource end
 # Stretched-grid third-order upwind face increment over the donor value `y_c`,
 # falling back to thickness-weighted linear interpolation adjacent to a
 # boundary (`!has_far`).
-@inline function _third_order_upwind_face_increment(
+@approx_ops @inline function _third_order_upwind_face_increment(
     y_c,
     y_d,
     y_u,
@@ -56,7 +56,7 @@ end
 
 # Clamp a nonnegative updraft scalar `χ1` so `ρa1 χ1 ≤ ρχ` when `ρχ ≥ 0` and
 # `ρa1 > ϵ_numerics(FT)`.
-@inline function _entry_updraft_clamp(χ1::FT, ρχ::FT, ρa1::FT) where {FT}
+@approx_ops @inline function _entry_updraft_clamp(χ1::FT, ρχ::FT, ρa1::FT) where {FT}
     χ1_raw = max(zero(FT), χ1)
     return ifelse(
         (ρχ >= zero(FT)) & (ρa1 > ϵ_numerics(FT)),
@@ -67,7 +67,7 @@ end
 
 # Clamped entry updraft scalar `χ1_p` and diagnostic environment residual
 # `χ0 = (ρχ - ρa1 χ1_p) / max(ρa0, eps(FT))`.
-@inline function _entry_updraft_env(
+@approx_ops @inline function _entry_updraft_env(
     χ1::FT,
     ρχ::FT,
     ρa1::FT,
@@ -80,7 +80,7 @@ end
 
 # Updraft diffusive conductance at an interior face, using the harmonic mean of
 # adjacent updraft mass fractions so diffusion shuts off across draft edges.
-@inline function _updraft_face_conductance(
+@approx_ops @inline function _updraft_face_conductance(
     ᶠlg_f,
     ρa1_lo::FT,
     ρa1_hi::FT,
@@ -227,7 +227,7 @@ end
 # saturation with the timescale `τ` and the latent-heat factor `Γ_cm`. It is
 # zero for an infinite timescale and where the scheme gives no source `S` for
 # an excess `δ` beyond the round-off tolerance `tol`.
-@inline function _cloud_relaxation_coefficient(S, τ, Γ_cm, δ, tol)
+@approx_ops @inline function _cloud_relaxation_coefficient(S, τ, Γ_cm, δ, tol)
     FT = typeof(S)
     τ_c = clamp(τ, eps(FT), floatmax(FT))
     c = ifelse(τ < floatmax(FT), one(FT) / (τ_c * Γ_cm), zero(FT))
@@ -246,7 +246,7 @@ end
 # `q_eq` is clamped to `[0, q_avail_max]` in this function before returning.
 # When `is_qte = true`, `q_tot_arg_k` holds `q_tot_eff = q_tot - q_rai - q_sno`;
 # otherwise it holds full `q_tot`.
-@inline function _updraft_1m_cloud_relaxation_cell(
+@approx_ops @inline function _updraft_1m_cloud_relaxation_cell(
     ::Val{IsLiq},
     mp,
     tps,
@@ -479,7 +479,7 @@ Operators.reads_neighbors(
 Base.@propagate_inbounds Operators.stencil_value(
     op::_EDMFUpdraftMatrixF2C, space, idx, args...,
 ) = Operators.stencil_interior(op, space, idx, args...)
-Base.@propagate_inbounds function Operators.stencil_interior(
+@approx_ops Base.@propagate_inbounds function Operators.stencil_interior(
     op::_EDMFUpdraftMatrixF2C{HasRelax, UpwMode, FT},
     space,
     idx,
@@ -636,7 +636,7 @@ Operators.reads_neighbors(
 Base.@propagate_inbounds Operators.stencil_value(
     op::_EDMFUpdraftRHSF2C, space, idx, args...,
 ) = Operators.stencil_interior(op, space, idx, args...)
-Base.@propagate_inbounds function Operators.stencil_interior(
+@approx_ops Base.@propagate_inbounds function Operators.stencil_interior(
     op::_EDMFUpdraftRHSF2C{ApplySfc, HasExtra, HasRelax, FT},
     space,
     idx,
@@ -950,7 +950,7 @@ Operators.reads_neighbors(::_DonorCourantC2F, ᶠJF, ᶜmass) = (Val(false), Val
 Base.@propagate_inbounds Operators.stencil_value(
     op::_DonorCourantC2F, space, idx, ᶠJF, ᶜmass,
 ) = Operators.stencil_interior(op, space, idx, ᶠJF, ᶜmass)
-Base.@propagate_inbounds function Operators.stencil_interior(
+@approx_ops Base.@propagate_inbounds function Operators.stencil_interior(
     op::_DonorCourantC2F{FT}, space, idx, ᶠJF, ᶜmass,
 ) where {FT}
     z = zero(FT)
@@ -1126,7 +1126,7 @@ Operators.reads_neighbors(
 Base.@propagate_inbounds Operators.stencil_value(
     op::_EDMFShiftedFCTRatios, space, idx, args...,
 ) = Operators.stencil_interior(op, space, idx, args...)
-Base.@propagate_inbounds function Operators.stencil_interior(
+@approx_ops Base.@propagate_inbounds function Operators.stencil_interior(
     op::_EDMFShiftedFCTRatios{FT},
     space,
     idx,
@@ -1286,7 +1286,7 @@ Operators.reads_neighbors(
 Base.@propagate_inbounds Operators.stencil_value(
     op::_EDMFEnthalpyCrossFluxC2F, space, idx, args...,
 ) = Operators.stencil_interior(op, space, idx, args...)
-Base.@propagate_inbounds function Operators.stencil_interior(
+@approx_ops Base.@propagate_inbounds function Operators.stencil_interior(
     op::_EDMFEnthalpyCrossFluxC2F{HasQ, HasQP},
     space,
     idx,
@@ -1498,7 +1498,7 @@ end
 # bottom and top boundary faces must be zero (`ᶠset_bot` sets the bottom
 # boundary flux to `jf_sfc` and the top to `0`). Works for both scalar `FT` and
 # `SA.SVector{N, FT}` fields.
-@inline function _solve_edmf_environment_and_grid_mean(
+@approx_ops @inline function _solve_edmf_environment_and_grid_mean(
     ::UpwMode,
     ᶜA_e0,
     ᶜρχ_in,
@@ -1580,7 +1580,7 @@ end
 # into global `Field` buffers `ᶜtake` and `ᶜfill` (disjoint from `ᶜρχ`) for CPU
 # (0 B) and GPU `column_accumulate!` compatibility. Returns whether any borrow
 # delta has been accumulated into `ᶜqt_borrow`.
-@inline function _commit_fct_and_repair_nonnegativity!(
+@approx_ops @inline function _commit_fct_and_repair_nonnegativity!(
     ::Val{false},
     ᶜρχ,
     ᶜχ1,
@@ -1599,7 +1599,7 @@ end
     return has_borrow
 end
 
-@inline function _commit_fct_and_repair_nonnegativity!(
+@approx_ops @inline function _commit_fct_and_repair_nonnegativity!(
     ::Val{true},
     ᶜρχ,
     ᶜχ1,

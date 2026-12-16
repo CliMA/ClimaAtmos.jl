@@ -43,7 +43,7 @@ The tuple `(Π₁, Π₂, Π₃, Π₄, Π₅)`, all dimensionless:
 `Π₁` and `Π₂` are divided by the empirical factors 100 and 2 to make them
 `O(1)` and are then clipped to `[-1, 1]`; `Δw²` carries an `eps` floor.
 """
-function calculate_pi_groups(
+@approx_ops function calculate_pi_groups(
     elev_above_sfc,
     ref_H,
     ᶜaʲ,
@@ -86,7 +86,7 @@ This is the entrainment counterpart of `lower_area_limiter_factor`,
 which damps detrainment near the lower bound `a_min`. Together they keep
 `a ∈ [a_min, a_max]` without requiring a comparison between `entr` and `detr`.
 """
-@inline function upper_area_limiter_factor(a::FT, turbconv_params) where {FT}
+@approx_ops @inline function upper_area_limiter_factor(a::FT, turbconv_params) where {FT}
     a_max = CAP.max_area(turbconv_params)
     max_area_limiter_power = CAP.max_area_limiter_power(turbconv_params)
     a_safe = max(eps(FT), a)
@@ -111,7 +111,7 @@ This is the detrainment counterpart of `upper_area_limiter_factor`,
 which damps entrainment near the upper bound `a_max`. Together they keep
 `a ∈ [a_min, a_max]` without requiring a comparison between `entr` and `detr`.
 """
-@inline function lower_area_limiter_factor(a::FT, turbconv_params) where {FT}
+@approx_ops @inline function lower_area_limiter_factor(a::FT, turbconv_params) where {FT}
     a_min = CAP.min_area(turbconv_params)
     min_area_limiter_power = CAP.min_area_limiter_power(turbconv_params)
     a_safe = max(eps(FT), a)
@@ -131,7 +131,11 @@ Only positive buoyancy contributes (a negatively buoyant plume detrains rather
 than entrains), and the rate is capped at `entr_detr_buoy_inv_tau_max` so a
 vanishing `Δwʲ` doesn't produce an unbounded rate.
 """
-@inline function entr_buoy_inv_time_scale(Δwʲ, Δbuoyʲ, entr_detr_buoy_inv_tau_max)
+@approx_ops @inline function entr_buoy_inv_time_scale(
+    Δwʲ,
+    Δbuoyʲ,
+    entr_detr_buoy_inv_tau_max,
+)
     FT = typeof(Δwʲ)
     return min(
         entr_detr_buoy_inv_tau_max,
@@ -156,7 +160,11 @@ Shared by `detrainment_rate`, the updraft and TKE sweeps of the column
 physics (`column_physics/edmf_updraft_sweep.jl`, `column_physics/tke.jl`),
 and the detrainment diagnostics.
 """
-@inline function detr_buoy_inv_time_scale(Δwʲ, Δbuoyʲ, entr_detr_buoy_inv_tau_max)
+@approx_ops @inline function detr_buoy_inv_time_scale(
+    Δwʲ,
+    Δbuoyʲ,
+    entr_detr_buoy_inv_tau_max,
+)
     FT = typeof(Δwʲ)
     return min(
         entr_detr_buoy_inv_tau_max,
@@ -240,7 +248,7 @@ All state arguments are cell-centered.
 
 The non-negative velocity-scaling prefactor [1/m].
 """
-function entrainment_velocity_scale(
+@approx_ops function entrainment_velocity_scale(
     thermo_params,
     turbconv_params,
     ᶜz,
@@ -296,7 +304,7 @@ function entrainment_velocity_scale(
     return max(0, entr_vel_scale)
 end
 
-function entrainment_velocity_scale(
+@approx_ops function entrainment_velocity_scale(
     thermo_params,
     turbconv_params,
     ᶜz,
@@ -360,7 +368,7 @@ vanishes where the updraft is no moister than its environment and inside
 overcast layers, and it is small below cloud base, where the updraft is only
 slightly moister than its environment.
 """
-function subsaturation_entrainment_inv_length(
+@approx_ops function subsaturation_entrainment_inv_length(
     thermo_params,
     turbconv_params,
     ᶜp,
@@ -396,7 +404,7 @@ against liquid. Their difference understates the deficit that evaporates the
 updraft liquid, by a factor of about 3 at 258 K and 80% relative humidity over
 liquid.
 """
-@inline function environment_relative_humidity_draft_phase(
+@approx_ops @inline function environment_relative_humidity_draft_phase(
     thermo_params,
     ᶜT⁰,
     ᶜp,
@@ -538,7 +546,7 @@ function detrainment_rate(
     return zero(eltype(ᶜρaʲ))
 end
 
-function detrainment_rate(
+@approx_ops function detrainment_rate(
     turbconv_params,
     ᶜaʲ,
     ᶜρaʲ,
@@ -584,7 +592,7 @@ of `compute_entrainment` does. The EDMF column step
 and adds it to the dynamical rate; `p.precomputed.ᶜturb_entrʲs` holds the value
 at the start of the step for the diagnostics.
 """
-function turbulent_entrainment(
+@approx_ops function turbulent_entrainment(
     turbconv_params,
     ᶜaʲ,
     ᶜz = zero(ᶜaʲ),
@@ -618,7 +626,7 @@ a jointly Gaussian variable over a half-space beyond a quantile of `s′`).
 vanishes, so the environment mean is recovered as the variance goes to zero
 (fine grids).
 """
-@inline function environment_tail_shift(T′T′, q′q′, corr_Tq, α_T, α_q, f)
+@approx_ops @inline function environment_tail_shift(T′T′, q′q′, corr_Tq, α_T, α_q, f)
     FT = typeof(T′T′)
     σ_T = sqrt(max(T′T′, zero(FT)))
     σ_q = sqrt(max(q′q′, zero(FT)))
@@ -658,7 +666,7 @@ mean once `M ≥ ρa⁰`. Because the environment is diagnosed as grid mean minu
 updrafts, the environment gives up exactly what the updraft entrains, and total
 water and energy are unchanged.
 """
-@inline function tail_entrainment_increments(
+@approx_ops @inline function tail_entrainment_increments(
     thermo_params, f, T⁰, q_tot⁰, q_liq⁰, q_ice⁰,
     T′T′, q′q′, corr_Tq, ρa⁰, ρaʲ, entr, dt,
 )

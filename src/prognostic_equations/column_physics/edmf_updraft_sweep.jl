@@ -527,7 +527,7 @@ end
 
 # One 1M updraft phase-relaxation pass (`IsLiq = true` for `q_lcl`, `false`
 # for `q_icl`) inside `_EDMFUpdraftPredictorMicrophysicsKernel`.
-@inline function _relax_edmf_predictor_cloud!(
+@approx_ops @inline function _relax_edmf_predictor_cloud!(
     ::Val{IsLiq},
     ᶜout_c,
     ᶜχ1_sgs,
@@ -806,7 +806,7 @@ end
 
 # Conservative entry `q_tot_eff` projection for `NonEquilibriumMicrophysics`:
 # returns `SA.SVector(ρqte, qte1_p, qte0_p)` at each cell.
-@inline function _entry_effective_total_water_nonequilibrium(
+@approx_ops @inline function _entry_effective_total_water_nonequilibrium(
     ρqt::FT,
     ρql::FT,
     ρqi::FT,
@@ -846,7 +846,11 @@ end
     TD.enthalpy_vapor(op.tps, T) - TD.enthalpy_dry(op.tps, T)
 
 # Pointwise condensate sum rescaling when `couple_cond` is active.
-@inline function _rescale_pair_to_budget(q_a::FT, q_b::FT, budget::FT) where {FT}
+@approx_ops @inline function _rescale_pair_to_budget(
+    q_a::FT,
+    q_b::FT,
+    budget::FT,
+) where {FT}
     z = zero(FT)
     pa = max(z, q_a)
     pb = max(z, q_b)
@@ -922,7 +926,7 @@ end
 # `true`, applies the accumulated downward condensate borrow shift `ᶜqt_borrow`
 # to both `ᶜρqt` and `ᶜρ` so `q_vap` and cell-wise dry-air density remain
 # invariant.
-@inline function _commit_total_water_and_update_density!(
+@approx_ops @inline function _commit_total_water_and_update_density!(
     ::Val{AdvanceGM},
     gm_order::_EnvOrder,
     ᶜρ,
