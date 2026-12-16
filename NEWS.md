@@ -3,6 +3,8 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-💥breaking] Remove the `vapor_relaxation` configuration key;
+  1-moment microphysics always uses joint vapor relaxation.
 - ![][badge-💥breaking] Remove the unused `AtmosWater.microphysics_tendency_timestepping`
   field (along with the `MTTS` type parameter of `AtmosWater`) and the
   `AbstractTimesteppingMode`, `Explicit`, and `Implicit` types. Remove the
