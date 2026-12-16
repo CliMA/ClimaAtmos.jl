@@ -166,6 +166,15 @@ NVTX.@annotate function zhang_shu_limiter!(Y, p, lim::ZhangShuLimiterCache)
 end
 
 """
+    zhang_shu_predictor_limiter!(Y, p, t)
+
+Apply `zhang_shu_limiter!` to the implicit-stage predictor `Y` in place. `t` is
+unused. Returns `nothing`.
+"""
+zhang_shu_predictor_limiter!(Y, p, t) =
+    zhang_shu_limiter!(Y, p, p.numerics.zhang_shu_limiter)
+
+"""
     zhang_shu_tracers(Y)
 
 `NamedTuple` of the grid-mean tracer fields of `Y.c`.

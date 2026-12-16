@@ -33,7 +33,6 @@ function amip_target(context, output_dir)
     viscous_sponge =
         CA.ViscousSponge{FT}(; zd = params.zd_viscous, κ₂ = params.kappa_2_sponge)
 
-    diff_mode = CA.Implicit()
     hyperdiff = CA.cam_se_hyperdiffusion(FT)
 
     aerosol_names = (
@@ -97,13 +96,12 @@ function amip_target(context, output_dir)
         rayleigh_sponge,
         viscous_sponge,
         hyperdiff,
-        diff_mode,
         aerosol_names,
         reproducible_restart = true,
         test_dycore_consistency = true,
     )
 
-    jacobian = CA.ManualSparseJacobian(; approximate_solve_iters = 2)
+    jacobian = CA.ManualSparseJacobian()
     max_newton_iters_ode = 1
 
     newtons_method = CTS.NewtonsMethod(;
@@ -212,18 +210,41 @@ function test_restart(simulation, args; comms_ctx, more_ignore = Symbol[])
             :ghost_buffer,
             # Computed in tendencies (which are not computed in this case)
             :hyperdiff,
-            # Implicit-solver scratch, written by update_jacobian! and at the
-            # start of each implicit stage (no step is taken in this case)
-            :ᶠwʲ_maxs,
-            :ᶜsgsʲs_stage_snapshot,
-            # Precomputed scratch fields for microphysics (uninitialized until tendencies run)
-            :ᶜmp_tendency,
             # rc is some CUDA/CuArray internal object that we don't care about
             :rc,
             # DataHandlers contains caches, so they are stateful
             :data_handler,
             # Covariance fields are recomputed in set_precomputed_quantities!
-            :ᶜT′T′, :ᶜq′q′, :ᶜcorr_Tq, :ᶜT′q′,
+            :ᶜT′T′, :ᶜq′q′, :ᶜcorr_Tq,
+            # Realized end-of-step fluxes, velocities, and water-repair deficit
+            # preserved across end-of-step cache refresh are recomputed or zeroed
+            # on a read-only restart load (`reading and simulating` checks them
+            # after stepping). The other surface conditions are those of the
+            # checkpointed state in both simulations.
+            :ρ_flux_uₕ,
+            :ρ_flux_h_tot,
+            :ρ_flux_q_tot,
+            :sfc_q_tot_buoyantʲs,
+            :sfc_mse_buoyantʲs,
+            :col_unrepaired_water_deficit,
+            :surface_rain_flux,
+            :surface_snow_flux,
+            :ᶜwₗ,
+            :ᶜwᵢ,
+            :ᶜwᵣ,
+            :ᶜwₛ,
+            :ᶜwₗʲs,
+            :ᶜwᵢʲs,
+            :ᶜwᵣʲs,
+            :ᶜwₛʲs,
+            # Runtime integrator-cache bindings (`PostStepPhysicsContext`)
+            :post_step,
+            # Stage-entry buffers and Rosenbrock stage accumulators hold the
+            # last step's stage state on the stepped run vs. zeros on a fresh
+            # restart load (`reading and simulating` checks them after stepping).
+            :ᶠstage_entry_χ_e,
+            :stage_entry_χ_e_mask,
+            :rosenbrock,
             # The raw RRTMGP solver contains internal workspaces that are
             # uninitialized or only partially written by design; its
             # domain-masked outputs are compared through the public getters
@@ -274,9 +295,10 @@ function test_restart(simulation, args; comms_ctx, more_ignore = Symbol[])
             :ghost_buffer,
             :hyperdiffusion_ghost_buffer,
             :data_handler,
-            :ᶜmp_tendency,
-            :ᶜT′T′, :ᶜq′q′, :ᶜcorr_Tq, :ᶜT′q′,
+            :ᶜT′T′, :ᶜq′q′, :ᶜcorr_Tq,
             :rc,
+            # Runtime integrator-cache bindings (`PostStepPhysicsContext`)
+            :post_step,
             # The raw RRTMGP solver contains internal workspaces that are
             # uninitialized or only partially written by design; its
             # domain-masked outputs are compared through the public getters
@@ -317,7 +339,7 @@ if MANYTESTS
             reset_rng_seed = false,
             deep_atmosphere = true,
         )
-    prognostic_edmfx = CA.PrognosticEDMFX(; area_fraction = 1e-5)
+    prognostic_edmfx = CA.PrognosticEDMFX{1, false}(1e-5)
     topography = CA.EarthTopography()
     if comms_ctx isa ClimaComms.SingletonCommsContext
         grids = (

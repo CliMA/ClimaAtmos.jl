@@ -39,14 +39,16 @@ sum exactly to the grid mean) where the area fraction is small.
 
 The specific quantity `χ` [units of `χ` per kg].
 
-See also `sgs_weight_function` and `env_relaxation_feedback`.
+See also `sgs_weight_function`.
 """
 specific(ρχ, ρ) = ρχ / ρ
 
 function specific(ρaχ, ρa, ρχ, ρ, turbconv_model)
     # TODO: Replace turbconv_model struct by parameters, and include a_half in
     # parameters, not in config
-    return specific(ρaχ, ρa, ρχ, ρ, sgs_weight_function(ρa / ρ, turbconv_model.a_half))
+    # The weight is evaluated only where it is used
+    return ρa < eps(typeof(ρ)) ? ρχ / ρ :
+           specific(ρaχ, ρa, ρχ, ρ, sgs_weight_function(ρa / ρ, turbconv_model.a_half))
 end
 function specific(ρaχ, ρa, ρχ, ρ, weight::Number)
     # If ρa is exactly zero, the weight is zero, making the first term NaN (0 * … / 0).
@@ -54,35 +56,6 @@ function specific(ρaχ, ρa, ρχ, ρ, weight::Number)
     # The ifelse handles both cases explicitly by returning the grid-mean value when ρa < eps.
     return ρa < eps(typeof(ρ)) ? ρχ / ρ : weight * ρaχ / ρa + (1 - weight) * ρχ / ρ
 end
-
-"""
-    specific_nonneg(ρχ, ρ)
-
-Return the non-negative specific quantity `max(specific(ρχ, ρ), 0)`.
-"""
-@inline specific_nonneg(ρχ, ρ) = max(specific(ρχ, ρ), zero(ρ))
-
-"""
-    env_relaxation_feedback(ρaʲ, ρa⁰, ρ, turbconv_model)
-
-Return the magnitude of `-∂χ⁰/∂χʲ` for an environment value diagnosed by
-`specific` from the domain decomposition,
-
-    χ⁰ = w · (ρχ - Σⱼ ρaʲ χʲ) / ρa⁰ + (1 - w) · ρχ / ρ,
-
-differentiated at fixed grid-mean `ρχ` and fixed `ρaʲ`:
-
-    ∂χ⁰/∂χʲ = -w · ρaʲ / ρa⁰,
-
-with `w = sgs_weight_function(ρa⁰/ρ, a_half)` and the same `ρa⁰ < eps` fallback
-branch as `specific` (where the derivative is zero). This is the exact
-derivative of `specific`'s regularized quotient, so the gating keeps the
-result finite as `ρa⁰ → 0`. Used by the entrainment-relaxation diagonals of
-the implicit Jacobian in `manual_sparse_jacobian.jl`.
-"""
-@inline env_relaxation_feedback(ρaʲ, ρa⁰, ρ, turbconv_model) =
-    ρa⁰ < eps(typeof(ρ)) ? zero(ρ) :
-    sgs_weight_function(ρa⁰ / ρ, turbconv_model.a_half) * ρaʲ / ρa⁰
 
 """
     is_ρ_weighted_name(name)
@@ -308,7 +281,7 @@ derivatives.
 The weight `w(a)` [-].
 """
 function sgs_weight_function(a, a_half)
-    if a < 0
+    if a <= 0
         zero(a)
     elseif a > min(1, 42 * a_half) # autodiff generates NaNs when a is large
         one(a)
@@ -398,7 +371,7 @@ A lazy center `Field` with the environment value `χ⁰`.
 function ᶜspecific_env_value(χ_name, Y, p)
     turbconv_model = p.atmos.turbconv_model
     if turbconv_model isa PrognosticEDMFX
-        ᶜρa⁰ = @inline @. lazy(ρa⁰(Y.c.ρ, Y.c.sgsʲs, turbconv_model))
+        ᶜρa⁰ = @. lazy(ρa⁰(Y.c.ρ, Y.c.sgsʲs, turbconv_model))
         return ᶜspecific_env_value(χ_name, Y.c, ᶜρa⁰, turbconv_model)
     elseif turbconv_model isa EDOnlyEDMFX
         error("Not implemented. You should use grid mean values.")
@@ -414,7 +387,7 @@ end
 # of a fused loop, with the environment mass `ᶜρa⁰`.
 @inline function ᶜspecific_env_value(χ_name, ᶜY, ᶜρa⁰, turbconv_model)
     ᶜρχ = MatrixFields.get_field(ᶜY, get_ρχ_name(χ_name))
-    return @inline @. lazy(
+    return @. lazy(
         specific_env_value(χ_name, ᶜρχ, ᶜY.ρ, ᶜY.sgsʲs, ᶜρa⁰, turbconv_model),
     )
 end

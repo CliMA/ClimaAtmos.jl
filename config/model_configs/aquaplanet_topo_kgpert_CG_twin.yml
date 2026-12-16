@@ -21,7 +21,6 @@ insolation: "timevarying"
 surface_setup: "DefaultMoninObukhov"
 turbconv: "edonly_edmfx"
 edmfx_sgs_diffusive_flux: true
-implicit_diffusion: true
 microphysics_model: "0M"
 use_sgs_quadrature: true
 initial_condition: "WeatherModel"
@@ -32,7 +31,6 @@ output_dir: "/scratch/asridhar/weathertest_cg_twin"
 ic_hydrostatic_rebalance: false
 dt: "30secs"
 t_end: "14days"
-approximate_linear_solve_iters: 2
 max_newton_iters_ode: 1
 diagnostics:
   # Instantaneous snapshots (no reduction_time => not time-averaged)

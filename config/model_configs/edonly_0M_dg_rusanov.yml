@@ -11,7 +11,6 @@ dg_equation_form: "vi"
 dg_vi_interface_flux: "rusanov"
 hyperdiff: ~
 apply_zhang_shu_limiter: true
-update_constrain_state_every: "stage"
 output_dir: "/scratch/asridhar/disc_0M_edonly_dg_rusanov"
 
 # ---- Shared settings (identical across the edonly_0M_* family) ----
@@ -29,7 +28,6 @@ insolation: "timevarying"
 surface_setup: "DefaultMoninObukhov"
 turbconv: "edonly_edmfx"
 edmfx_sgs_diffusive_flux: true
-implicit_diffusion: true
 microphysics_model: "0M"
 use_sgs_quadrature: true
 initial_condition: "WeatherModel"
@@ -41,7 +39,6 @@ ic_hydrostatic_rebalance: true
 era5_ic_full_pressure: true # false = hydrostatic p from surface pressure; true = read 3D p from file
 dt: "30secs"
 t_end: "7days"
-approximate_linear_solve_iters: 2
 max_newton_iters_ode: 1
 diagnostics:
   # Instantaneous snapshots (no reduction_time => not time-averaged)

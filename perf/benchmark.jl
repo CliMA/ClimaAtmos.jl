@@ -19,8 +19,9 @@ simulation = CA.get_simulation(config);
 (; integrator) = simulation;
 
 device = ClimaComms.device(config.comms_ctx)
+dyn_integrator = _dynamics_integrator(integrator)
 (; summaries, trials) =
-    CTS.benchmark_step(integrator, device; crop = false, hcrop = 168)
+    CTS.benchmark_step(dyn_integrator, device; crop = false, hcrop = 168)
 
 CTS.step!(integrator) # compile first
 
@@ -43,20 +44,17 @@ CTS.step!(integrator) # compile first
         @test compare_mem(trials, "Wfact!", 0)
         @test compare_mem(trials, "ldiv!", 0)
         @test compare_mem(trials, "T_imp!", 0)
-        @test compare_mem(trials, "T_exp!", 27_168)
+        @test compare_mem(trials, "T_exp!", 0)
         @test compare_mem(trials, "lim!", 0)
         @test compare_mem(trials, "dss!", 0)
         @test compare_mem(trials, "constrain_state!", 0)
         # `initialize_imp!` is registered only when it acts on the stage
         # (`initialize_implicit_stage_hook`).
-        isnothing(integrator.sol.prob.f.initialize_imp!) ||
+        isnothing(dyn_integrator.sol.prob.f.initialize_imp!) ||
             @test compare_mem(trials, "initialize_imp!", 0)
-        @test compare_mem(trials, "cache!", 912)
+        @test compare_mem(trials, "cache!", 32)
         @test compare_mem(trials, "cache_imp!", 0)
-
-        # It's difficult to guarantee zero allocations,
-        # so let's just leave this as broken for now.
-        @test_broken compare_mem(trials, "step!", 0)
+        @test compare_mem(trials, "step!", 0)
     end
 end
 

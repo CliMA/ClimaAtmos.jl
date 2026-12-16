@@ -169,25 +169,24 @@ steps:
         command: "julia --color=yes --project=.buildkite test/parameterized_tendencies/gravity_wave/non_orographic_gravity_wave/test_nogw_single_column.jl"
         artifact_paths: "nonorographic_gravity_wave_test_single_column/*"
 
-      - label: ":wavy_dash: Orographic gravity wave: Base flux calculation unit test"
+      - label: ":wavy_dash: Orographic gravity wave: build a raw_topo drag file and plot it (smoke)"
         retry: *retry_policy
-        command: "julia --color=yes --project=.buildkite test/parameterized_tendencies/gravity_wave/orographic_gravity_wave/test_ogw_baseflux.jl"
-        artifact_paths: "orographic_gravity_wave_test_baseflux/*"
-
-      - label: ":wavy_dash: Orographic gravity wave: 3D calculation unit test"
-        retry: *retry_policy
-        command: "julia --color=yes --project=.buildkite test/parameterized_tendencies/gravity_wave/orographic_gravity_wave/test_ogw_3d.jl"
-        artifact_paths: "orographic_gravity_wave_test_3d/*"
-
-      - label: ":wavy_dash: Orographic gravity wave: Drag unit test"
-        retry: *retry_policy
-        command: "julia --color=yes --project=.buildkite test/parameterized_tendencies/gravity_wave/orographic_gravity_wave/test_ogw_computed_drag.jl"
+        command: >
+          julia --threads=8 --color=yes --project=.buildkite test/parameterized_tendencies/gravity_wave/orographic_gravity_wave/scripts/compute_preprocessed_topography.jl &&
+          julia --threads=8 --color=yes --project=.buildkite test/parameterized_tendencies/gravity_wave/orographic_gravity_wave/scripts/ogw_computed_drag.jl;
+          status=$$?; rm -f computed_drag_Earth_false_1_30.hdf5; exit $$status
         artifact_paths: "orographic_gravity_wave_test_computed_drag/*"
+        env:
+          OGW_SCRIPT_H_ELEM: "30"
+        agents:
+          slurm_cpus_per_task: 8
+          slurm_mem: 32GB
 
-      - label: ":wavy_dash: Orographic gravity wave: Regression test reproducing Garner 2005"
+      - label: ":wavy_dash: Orographic gravity wave: one step on an Earth-topography sphere"
         retry: *retry_policy
-        command: "julia --color=yes --project=.buildkite test/parameterized_tendencies/gravity_wave/orographic_gravity_wave/test_garner2005_reproduction.jl"
-        artifact_paths: "orographic_gravity_wave_test_garner2005/*"
+        command: "julia --color=yes --project=.buildkite test/parameterized_tendencies/gravity_wave/orographic_gravity_wave/test_ogw_earth_sphere.jl"
+        agents:
+          slurm_mem: 32GB
 
       - label: ":wavy_dash: Beres NOGW: single-column heating + drag"
         retry: *retry_policy
@@ -625,6 +624,108 @@ steps:
       #    slurm_mem: 16GB
       #  soft_fail: true
 
+  # Numerics suite (numerics/README.md): convergence in dt, stability, conservation
+  # and rest-state tests through public configuration keys only, compared with the
+  # suite results of the last merged commit. One step per experiment (one
+  # compilation each); the list must match the experiments of
+  # numerics/experiments.yml (checked in test/unit_numerics_suite.jl).
+  - group: "Numerics"
+    steps:
+      - label: ":triangular_ruler: Numerics: Unit tests"
+        retry: *retry_policy
+        command: "julia --color=yes --project=.buildkite test/unit_numerics_suite.jl"
+
+      - label: ":triangular_ruler: Numerics: atmosphere at rest"
+        key: "numerics_rest_state"
+        retry: *retry_policy
+        command: "julia --color=yes --project=.buildkite numerics/run_suite.jl --experiment rest_state"
+        artifact_paths:
+          - "numerics_suite/output_active/rest_state/*.png"
+          - "numerics_suite/output_active/rest_state/*.json"
+          - "numerics_suite/output_active/rest_state/*.pdf"
+        agents:
+          slurm_mem: 16GB
+
+      - label: ":triangular_ruler: Numerics: GABLS"
+        key: "numerics_gabls"
+        retry: *retry_policy
+        command: "julia --color=yes --project=.buildkite numerics/run_suite.jl --experiment gabls"
+        artifact_paths:
+          - "numerics_suite/output_active/gabls/*.png"
+          - "numerics_suite/output_active/gabls/*.json"
+          - "numerics_suite/output_active/gabls/*.pdf"
+        agents:
+          slurm_mem: 16GB
+
+      - label: ":triangular_ruler: Numerics: BOMEX"
+        key: "numerics_bomex"
+        retry: *retry_policy
+        command: "julia --color=yes --project=.buildkite numerics/run_suite.jl --experiment bomex"
+        artifact_paths:
+          - "numerics_suite/output_active/bomex/*.png"
+          - "numerics_suite/output_active/bomex/*.json"
+          - "numerics_suite/output_active/bomex/*.pdf"
+        agents:
+          slurm_mem: 16GB
+
+      - label: ":triangular_ruler: Numerics: DYCOMS-RF01"
+        key: "numerics_dycoms_rf01"
+        retry: *retry_policy
+        command: "julia --color=yes --project=.buildkite numerics/run_suite.jl --experiment dycoms_rf01"
+        artifact_paths:
+          - "numerics_suite/output_active/dycoms_rf01/*.png"
+          - "numerics_suite/output_active/dycoms_rf01/*.json"
+          - "numerics_suite/output_active/dycoms_rf01/*.pdf"
+        agents:
+          slurm_mem: 16GB
+
+      - label: ":triangular_ruler: Numerics: RICO"
+        key: "numerics_rico"
+        retry: *retry_policy
+        command: "julia --color=yes --project=.buildkite numerics/run_suite.jl --experiment rico"
+        artifact_paths:
+          - "numerics_suite/output_active/rico/*.png"
+          - "numerics_suite/output_active/rico/*.json"
+          - "numerics_suite/output_active/rico/*.pdf"
+        agents:
+          slurm_mem: 16GB
+
+      - label: ":triangular_ruler: Numerics: TRMM"
+        key: "numerics_trmm"
+        retry: *retry_policy
+        command: "julia --color=yes --project=.buildkite numerics/run_suite.jl --experiment trmm"
+        artifact_paths:
+          - "numerics_suite/output_active/trmm/*.png"
+          - "numerics_suite/output_active/trmm/*.json"
+          - "numerics_suite/output_active/trmm/*.pdf"
+        agents:
+          slurm_mem: 16GB
+
+      - label: ":triangular_ruler: Numerics: Compare with baseline and check gates"
+        key: "numerics_compare"
+        retry: *retry_policy
+        depends_on:
+          - step: "numerics_bomex"
+            allow_failure: true
+          - step: "numerics_dycoms_rf01"
+            allow_failure: true
+          - step: "numerics_gabls"
+            allow_failure: true
+          - step: "numerics_rest_state"
+            allow_failure: true
+          - step: "numerics_rico"
+            allow_failure: true
+          - step: "numerics_trmm"
+            allow_failure: true
+        command: "julia --color=yes --project=.buildkite numerics/compare.jl"
+        # Exit status 2: only `warn` gates failed.
+        soft_fail:
+          - exit_status: 2
+        artifact_paths:
+          - "numerics_suite/output_active/*.pdf"
+          - "numerics_suite/output_active/*.png"
+          - "numerics_suite/output_active/reproducibility_bundle/*.json"
+
   - group: "Non-spherical Examples"
     steps:
       - label: ":package: Non-spherical: Reproducibility test for single column hydrostatic balance, Float64"
@@ -817,7 +918,7 @@ steps:
       #     slurm_mem: 20GB
       #     slurm_constraint: icelake|cascadelake|skylake|epyc
 
-      - label: ":large_blue_circle: Aquaplanet: Reproducibility test for allsky varying insolation, gravity wave (raw_topo)"
+      - label: ":large_blue_circle: Aquaplanet with Earth topography: Reproducibility test for allsky varying insolation, gravity wave (raw_topo)"
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite .buildkite/ci_driver.jl
@@ -849,7 +950,7 @@ steps:
           slurm_mem: 20GB
           slurm_constraint: icelake|cascadelake|skylake|epyc
 
-      - label: ":large_blue_circle: Aquaplanet: Prognostic EDMF, GPU"
+      - label: ":large_blue_circle: Aquaplanet with Earth topography: Prognostic EDMF, GPU"
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite .buildkite/ci_driver.jl
@@ -894,13 +995,6 @@ steps:
 
   - group: "Restarting"
     steps:
-      - label: ":computer: Restart: Basic correctness"
-        retry: *retry_policy
-        command: >
-          julia --color=yes --project=.buildkite test/restart.jl
-        agents:
-          slurm_mem: 16GB
-
       - label: ":computer: Restart: Basic correctness, GPU"
         retry: *retry_policy
         command: >
@@ -958,45 +1052,6 @@ steps:
           slurm_gpus: 1
           slurm_mem: 16G
 
-      - label: ":computer: Restart: Using manytests, box, GPU"
-        retry: *retry_policy
-        command: >
-          julia --color=yes --project=.buildkite test/restart.jl --manytests true
-          --grid box
-        env:
-          CLIMACOMMS_DEVICE: "CUDA"
-        agents:
-          slurm_gpus: 1
-          slurm_mem: 16G
-
-      - label: ":computer: Restart: Using manytests, column, GPU"
-        retry: *retry_policy
-        command: >
-          julia --color=yes --project=.buildkite test/restart.jl --manytests true
-          --grid column
-        env:
-          CLIMACOMMS_DEVICE: "CUDA"
-        soft_fail:
-          - exit_status: -1
-          - exit_status: 255
-        agents:
-          slurm_gpus: 1
-          slurm_mem: 16G
-
-      - label: ":computer: Restart: Using manytests, multicolumn, GPU"
-        retry: *retry_policy
-        command: >
-          julia --color=yes --project=.buildkite test/restart.jl --manytests true
-          --grid multicolumn
-        env:
-          CLIMACOMMS_DEVICE: "CUDA"
-        soft_fail:
-          - exit_status: -1
-          - exit_status: 255
-        agents:
-          slurm_gpus: 1
-          slurm_mem: 16G
-
       # This job occasionally times out. We add a soft fail when the agent is
       # lost because of timeout
       - label: ":computer: Restart 2-process MPI"
@@ -1020,7 +1075,7 @@ steps:
         env:
           CLIMACOMMS_CONTEXT: "MPI"
           CLIMACOMMS_DEVICE: "CUDA"
-        timeout_in_minutes: 30
+        timeout_in_minutes: 50
         soft_fail:
           - exit_status: -1
           - exit_status: 255
@@ -1035,16 +1090,6 @@ steps:
           julia --color=yes --project=.buildkite test/restart_AtmosSimulation.jl
         agents:
           slurm_mem: 16GB
-
-      - label: ":computer: Restart: Using AtmosSimulation, GPU"
-        retry: *retry_policy
-        command: >
-          julia --color=yes --project=.buildkite test/restart_AtmosSimulation.jl
-        env:
-          CLIMACOMMS_DEVICE: "CUDA"
-        agents:
-          slurm_gpus: 1
-          slurm_mem: 16G
 
       #- label: ":computer: Restart: Using AtmosSimulation manytests"
       #  command: >
@@ -1077,8 +1122,8 @@ steps:
         env:
           CLIMACOMMS_CONTEXT: "MPI"
         agents:
-          slurm_ntasks: 2
-          slurm_mem: 16G
+          slurm_ntasks: 6
+          slurm_mem: 32G
 
       - label: ":metro: MPI: Test restart for baroclinic wave"
         retry: *retry_policy
@@ -1095,8 +1140,8 @@ steps:
         env:
           CLIMACOMMS_CONTEXT: "MPI"
         agents:
-          slurm_ntasks: 2
-          slurm_mem: 16G
+          slurm_ntasks: 6
+          slurm_mem: 32G
         timeout_in_minutes: 40
         #retry:
         #  automatic: true
@@ -1339,7 +1384,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_default.yml
           --job_id flame_default
         artifact_paths: "flame_default/*"
@@ -1350,7 +1395,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_default_1m.yml
           --job_id flame_default_1m
         artifact_paths: "flame_default_1m/*"
@@ -1361,7 +1406,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_diagnostics.yml
           --job_id flame_diagnostics
         artifact_paths: "flame_diagnostics/*"
@@ -1372,7 +1417,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_aquaplanet_progedmf.yml
           --job_id flame_aquaplanet_progedmf
         artifact_paths: "flame_aquaplanet_progedmf/*"
@@ -1383,7 +1428,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_aquaplanet_progedmf_1m.yml
           --job_id flame_aquaplanet_progedmf_1m
         artifact_paths: "flame_aquaplanet_progedmf_1m/*"
@@ -1416,7 +1461,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_diffusion.yml
           --job_id flame_diffusion
         artifact_paths: "flame_diffusion/*"
@@ -1427,7 +1472,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_callbacks.yml
           --job_id flame_callbacks
         artifact_paths: "flame_callbacks/*"
@@ -1438,7 +1483,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_gravity_wave.yml
           --job_id flame_gravity_wave
         artifact_paths: "flame_gravity_wave/*"

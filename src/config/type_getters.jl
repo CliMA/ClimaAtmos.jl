@@ -17,7 +17,6 @@ function ClimaAtmosParameters(config::AtmosConfig)
     return ClimaAtmosParameters(
         config.toml_dict;
         microphysics_model = get_microphysics_model(pa),
-        implicit_microphysics = get(pa, "implicit_microphysics", true),
         precipitation_evaporation_0m = get_precipitation_evaporation_0m(pa),
         has_non_orographic_gw = get(pa, "non_orographic_gravity_wave", false) != false,
         has_orographic_gw =
@@ -93,14 +92,13 @@ end
 
 Build the `AtmosNumerics` group from the numerics config keys.
 
-Reads the upwinding schemes (`energy_humidity_upwinding`, `tracer_upwinding`,
-`edmfx_mse_humidity_upwinding`, `edmfx_sgsflux_upwinding`, `edmfx_tracer_upwinding`, each
-converted to a `Symbol`), the limiter (`apply_zhang_shu_limiter` or
-`apply_sem_quasimonotone_limiter`), the `test_dycore_consistency` and
-`reproducible_restart` switches, `implicit_diffusion`
-(which selects `Implicit` or `Explicit` diffusion), and the hyperdiffusion model from
-`get_hyperdiffusion_model`. `vanleer_limiter` upwinding falls back to `:none` with a
-warning on ClimaCore versions older than 0.14.22.
+Reads the upwinding schemes (`grid_mean_upwinding` and `edmfx_upwinding`, each
+converted to a `Symbol`), the column-physics substep `dt_physics_substep` and
+optional microphysics substep `dt_microphysics_substep` (converted to seconds
+by `time_to_seconds`), the limiter (`apply_zhang_shu_limiter` or
+`apply_sem_quasimonotone_limiter`), the `test_dycore_consistency`,
+`reproducible_restart`, and `column_water_repair` switches, the hyperdiffusion
+model from `get_hyperdiffusion_model`, and the horizontal DG options (`dg_*`).
 `vertical_water_borrowing_species` is parsed separately, by
 `vertical_water_borrowing_species_from_config`.
 """
@@ -108,12 +106,20 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
     test_dycore_consistency = parsed_args["test_dycore_consistency"]::Bool
     reproducible_restart = parsed_args["reproducible_restart"]::Bool
 
-    energy_humidity_upwinding = Symbol(parsed_args["energy_humidity_upwinding"])
-    tracer_upwinding = Symbol(parsed_args["tracer_upwinding"])
-
-    edmfx_mse_humidity_upwinding = Symbol(parsed_args["edmfx_mse_humidity_upwinding"])
-    edmfx_sgsflux_upwinding = Symbol(parsed_args["edmfx_sgsflux_upwinding"])
-    edmfx_tracer_upwinding = Symbol(parsed_args["edmfx_tracer_upwinding"])
+    grid_mean_upwinding = Symbol(parsed_args["grid_mean_upwinding"])
+    edmfx_upwinding = Symbol(parsed_args["edmfx_upwinding"])
+    raw_dt_phys = parsed_args["dt_physics_substep"]
+    !isnothing(raw_dt_phys) || error(
+        "`dt_physics_substep` must be a positive duration or number of " *
+        "seconds (got `nothing`); use `Inf` for one substep per time step",
+    )
+    dt_physics_substep =
+        raw_dt_phys isa Real ? FT(raw_dt_phys) : FT(time_to_seconds(raw_dt_phys))
+    raw_dt_micro = parsed_args["dt_microphysics_substep"]
+    dt_microphysics_substep =
+        isnothing(raw_dt_micro) ? nothing :
+        raw_dt_micro isa Real ? FT(raw_dt_micro) :
+        FT(time_to_seconds(raw_dt_micro))
 
     limiter = if parsed_args["apply_zhang_shu_limiter"]
         parsed_args["apply_sem_quasimonotone_limiter"] && error(
@@ -130,8 +136,6 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
     else
         nothing
     end
-
-    diff_mode = parsed_args["implicit_diffusion"] ? Implicit() : Explicit()
 
     hyperdiff = get_hyperdiffusion_model(parsed_args, FT)
     # CG hyperdiffusion is DSS-based; on a DG space it degenerates to an
@@ -189,17 +193,16 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
     dg_fddg_vertical in (:vi, :full_flux) || error(
         "dg_fddg_vertical must be vi or full_flux, got $dg_fddg_vertical",
     )
+    column_water_repair = parsed_args["column_water_repair"]::Bool
 
     numerics = AtmosNumerics(;
-        energy_humidity_upwinding,
-        tracer_upwinding,
-        edmfx_mse_humidity_upwinding,
-        edmfx_sgsflux_upwinding,
-        edmfx_tracer_upwinding,
+        grid_mean_upwinding,
+        edmfx_upwinding,
+        dt_physics_substep,
+        dt_microphysics_substep,
         limiter,
         test_dycore_consistency,
         reproducible_restart,
-        diff_mode,
         hyperdiff,
         dg_equation_form,
         dg_volume_flux,
@@ -211,6 +214,7 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
         dg_tracer_penalty,
         dg_fddg_vertical,
         vertical_water_borrowing_species,
+        column_water_repair,
     )
     @info "numerics $(summary(numerics))"
 
@@ -229,7 +233,7 @@ values map to same-named types in `Setups`:
   - Idealized profiles: `"DecayingProfile"`, `"IsothermalProfile"`,
     `"ConstantBuoyancyFrequencyProfile"`, `"DryDensityCurrentProfile"`,
     `"RisingThermalBubbleProfile"`, `"MoistAdiabaticProfileEDMFX"`, `"SimplePlume"`,
-    `"PrecipitatingColumn"`, `"ShipwayHill2012"`.
+    `"UpdraftTracerAdvection"`, `"PrecipitatingColumn"`, `"ShipwayHill2012"`.
   - Baroclinic waves: `"DryBaroclinicWave"`, `"MoistBaroclinicWave"`,
     `"MoistBaroclinicWaveWithEDMF"`, which read `perturb_initstate` and `deep_atmosphere`.
   - LES/SCM cases: `"Bomex"`, `"Rico"`, `"Soares"`, `"GATE_III"`, `"DYCOMS_RF01"`,
@@ -387,6 +391,8 @@ function get_setup_type(parsed_args, thermo_params)
         return Setups.SimplePlume(;
             prognostic_tke = parsed_args["prognostic_tke"],
         )
+    elseif ic_name == "UpdraftTracerAdvection"
+        return Setups.UpdraftTracerAdvection()
     elseif ic_name in ("RCEMIPIProfile_295", "RCEMIPIProfile_300", "RCEMIPIProfile_305",
         "RCEMIPIIProfile_295", "RCEMIPIIProfile_300", "RCEMIPIIProfile_305")
         return getproperty(Setups, Symbol(ic_name))()
@@ -459,20 +465,17 @@ end
 Build the `JacobianAlgorithm` selected by the config keys `use_dense_jacobian`
 (`AutoDenseJacobian`) and `use_auto_jacobian` (`AutoSparseJacobian`, with
 `padding_bands_per_block` from `auto_jacobian_padding_bands`), falling back to
-`ManualSparseJacobian`. The sparse algorithms take `approximate_solve_iters` from
-`approximate_linear_solve_iters`.
+`ManualSparseJacobian`.
 """
 function jacobian_from_parsed_args(parsed_args)
-    approximate_solve_iters = parsed_args["approximate_linear_solve_iters"]
     if parsed_args["use_dense_jacobian"]
         return AutoDenseJacobian()
     elseif parsed_args["use_auto_jacobian"]
         return AutoSparseJacobian(;
-            approximate_solve_iters,
             padding_bands_per_block = parsed_args["auto_jacobian_padding_bands"],
         )
     else
-        return ManualSparseJacobian(; approximate_solve_iters)
+        return ManualSparseJacobian()
     end
 end
 

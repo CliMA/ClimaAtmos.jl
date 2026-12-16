@@ -125,7 +125,10 @@ it.
 
  4. **(Optional) Wire in prognostic state** if `T_sfc` should evolve, mirroring
     `SlabOceanTemperature`: add a `surface_prognostic_variables(local_geometry, ::MyTemperature)` initializer and a `surface_kwargs(surface_space, ::MyTemperature)` method (so `Y.sfc` is allocated), a `surface_temp_tendency!`
-    method for the time evolution, and any conservation-diagnostic dispatch in
+    method for the explicit ARK tendency (under `SlabOceanTemperature`,
+    `surface_temp_tendency!` applies radiative and ocean Q-fluxes while
+    turbulent and precipitation exchange runs post-ARK in
+    `column_physics/slab_ocean.jl`), and any conservation-diagnostic dispatch in
     `diagnostics/conservation_diagnostics.jl`.
 
  5. **(Optional) Expose it to configs** by extending

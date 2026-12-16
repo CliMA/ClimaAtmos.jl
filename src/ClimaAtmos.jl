@@ -33,7 +33,6 @@ using NVTX
 import Adapt
 import LinearAlgebra
 import ForwardDiff
-import NullBroadcasts: NullBroadcasted
 import LazyBroadcast
 import LazyBroadcast: lazy
 import Thermodynamics as TD
@@ -42,7 +41,7 @@ import ClimaCore
 import ClimaCore.MatrixFields: @name
 
 import ClimaUtilities
-import ClimaCore: Domains, Grids, Spaces, Topologies
+import ClimaCore: ColumnSolvers, Domains, Grids, Spaces, Topologies
 import ClimaDiagnostics
 import RRTMGP
 
@@ -95,29 +94,17 @@ include(joinpath("surface_conditions", "SurfaceConditions.jl"))
 include(joinpath("utils", "refstate_thermodynamics.jl"))
 include(joinpath("setups", "Setups.jl"))
 
-include(joinpath("prognostic_equations", "pressure_work.jl"))
 include(joinpath("prognostic_equations", "zero_velocity.jl"))
 
 include(joinpath("prognostic_equations", "implicit", "implicit_tendency.jl"))
-include(joinpath("prognostic_equations", "updraft_tendency.jl"))
 include(joinpath("prognostic_equations", "implicit", "jacobian.jl"))
 include(
     joinpath("prognostic_equations", "implicit", "manual_sparse_jacobian.jl"),
 )
-include(joinpath("prognostic_equations", "implicit", "water_coupled_solve.jl"))
-include(
-    joinpath(
-        "prognostic_equations",
-        "implicit",
-        "implicit_microphysics_jacobian.jl",
-    ),
-)
-include(joinpath("prognostic_equations", "implicit", "initialize_implicit_problem.jl"))
 include(joinpath("prognostic_equations", "implicit", "auto_dense_jacobian.jl"))
 include(joinpath("prognostic_equations", "implicit", "auto_sparse_jacobian.jl"))
 include(joinpath("prognostic_equations", "implicit", "autodiff_utils.jl"))
 
-include(joinpath("prognostic_equations", "water_advection.jl"))
 include(joinpath("prognostic_equations", "remaining_tendency.jl"))
 include(joinpath("prognostic_equations", "forcing", "large_scale_advection.jl")) # TODO: should this be in tendencies/?
 include(joinpath("prognostic_equations", "forcing", "subsidence.jl"))
@@ -154,13 +141,8 @@ include(joinpath("prognostic_equations", "scm_coriolis.jl"))
 include(joinpath("prognostic_equations", "eddy_diffusion_closures.jl"))
 include(joinpath("prognostic_equations", "mass_flux_closures.jl"))
 include(joinpath("prognostic_equations", "edmfx_entr_detr.jl"))
-include(joinpath("prognostic_equations", "edmfx_tke.jl"))
 include(joinpath("prognostic_equations", "edmfx_sgs_flux.jl"))
 include(joinpath("prognostic_equations", "edmfx_boundary_condition.jl"))
-include(
-    joinpath("prognostic_equations", "vertical_diffusion_boundary_layer.jl"),
-)
-include(joinpath("prognostic_equations", "surface_flux.jl"))
 include(joinpath("parameterized_tendencies", "sponge", "rayleigh_sponge.jl"))
 include(joinpath("parameterized_tendencies", "sponge", "viscous_sponge.jl"))
 include(
@@ -187,6 +169,10 @@ include(
 include(joinpath("prognostic_equations", "dg_cartesian_fluxes.jl"))
 include(joinpath("prognostic_equations", "dg_horizontal.jl"))
 include(joinpath("prognostic_equations", "advection.jl"))
+include(joinpath("prognostic_equations", "realized_increments.jl"))
+include(joinpath("prognostic_equations", "column_physics_step.jl"))
+include(joinpath("prognostic_equations", "post_step_physics.jl"))
+include(joinpath("prognostic_equations", "vertical_transport_step.jl"))
 
 include(joinpath("cache", "temporary_quantities.jl"))
 include(joinpath("cache", "tracer_cache.jl"))

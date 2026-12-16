@@ -208,24 +208,19 @@ end
         @test CA.is_smagorinsky_UVW_coupled(model) == uvw_coupled
     end
 
-    # `check_case_consistency` pairs implicit vertical diffusion only with a
-    # vertically-acting closure. The horizontal-only `UV` closure has no
-    # vertical Jacobian block, so it must be rejected, while `UVW`, `W`, and
-    # `UV_W` are accepted.
+    # Every closure axes option passes `check_case_consistency` on its own.
     consistency(smag) = CA.check_case_consistency(
         CA.AtmosConfig(
             Dict(
                 "config" => "box",
                 "smagorinsky_lilly" => smag,
-                "implicit_diffusion" => true,
                 "turbconv" => nothing,
                 "vert_diff" => nothing,
             );
-            job_id = "smag_$(smag)_imp_diff",
+            job_id = "smag_$(smag)_consistency",
         ).parsed_args,
     )
-    @test_throws AssertionError consistency("UV")
-    for smag in ("UVW", "W", "UV_W")
+    for smag in ("UV", "UVW", "W", "UV_W")
         @test consistency(smag) === nothing
     end
 end
@@ -249,6 +244,93 @@ end
     @test_throws "cannot be combined" consistency(; amd_les = true)
     # A horizontal-only Smagorinsky closure leaves the vertical to `vert_diff`.
     @test consistency(; smagorinsky_lilly = "UV") === nothing
+
+    # `PrognosticEDMFX` cannot be combined with a vertically acting Smagorinsky closure.
+    edmf_smag(smag) = CA.check_case_consistency(
+        CA.AtmosConfig(
+            Dict{String, Any}(
+                "config" => "box",
+                "turbconv" => "prognostic_edmfx",
+                "smagorinsky_lilly" => smag,
+            );
+            job_id = "edmf_smag_$(smag)",
+        ).parsed_args,
+    )
+    @test_throws "cannot be combined" edmf_smag("UVW")
+    @test_throws "cannot be combined" edmf_smag("UV_W")
+    @test_throws "cannot be combined" edmf_smag("W")
+    @test edmf_smag("UV") === nothing
+    @test_throws "cannot be combined" CA.AtmosModel(
+        CA.ColumnGrid(Float64; z_elem = 4);
+        turbconv_model = CA.PrognosticEDMFX{1, true}(0.05),
+        smagorinsky_lilly = CA.SmagorinskyLilly(; axes = :UVW),
+    )
+    @test CA.AtmosModel(
+        CA.ColumnGrid(Float64; z_elem = 4);
+        turbconv_model = CA.PrognosticEDMFX{1, true}(0.05),
+        smagorinsky_lilly = CA.SmagorinskyLilly(; axes = :UV),
+    ) isa CA.AtmosModel
+
+    # Non-`step` `update_constrain_state_every` is rejected with post-ARK
+    # non-equilibrium/constrained water transport or `edmfx_filter`, while
+    # `step` (the default) and `PrescribedFlow` (`ShipwayHill2012`) are allowed.
+    check_constrain(extra) = CA.check_case_consistency(
+        CA.AtmosConfig(
+            merge(Dict{String, Any}("config" => "column"), extra);
+            job_id = "constrain_check",
+        ).parsed_args,
+    )
+    for freq in ("stage", "dss")
+        @test_throws "update_constrain_state_every" check_constrain(
+            Dict(
+                "tracer_nonnegativity_method" => "elementwise_constraint_qtot",
+                "update_constrain_state_every" => freq,
+            ),
+        )
+        @test_throws "update_constrain_state_every" check_constrain(
+            Dict(
+                "microphysics_model" => "1M",
+                "update_constrain_state_every" => freq,
+            ),
+        )
+        @test_throws "update_constrain_state_every" check_constrain(
+            Dict(
+                "turbconv" => "prognostic_edmfx",
+                "edmfx_filter" => true,
+                "update_constrain_state_every" => freq,
+            ),
+        )
+    end
+    @test check_constrain(
+        Dict("tracer_nonnegativity_method" => "elementwise_constraint_qtot"),
+    ) === nothing
+    @test check_constrain(
+        Dict(
+            "microphysics_model" => "1M",
+            "turbconv" => "prognostic_edmfx",
+            "edmfx_filter" => true,
+        ),
+    ) === nothing
+    @test check_constrain(
+        Dict(
+            "initial_condition" => "ShipwayHill2012",
+            "microphysics_model" => "1M",
+            "update_constrain_state_every" => "stage",
+        ),
+    ) === nothing
+
+    # Explicit Runge-Kutta (`ERKAlgorithmName`) is only supported with
+    # `prescribed_flow`.
+    @test_throws "explicit Runge-Kutta" check_constrain(
+        Dict("ode_algo" => "SSP33ShuOsher"),
+    )
+    @test check_constrain(
+        Dict(
+            "initial_condition" => "ShipwayHill2012",
+            "microphysics_model" => "1M",
+            "ode_algo" => "SSP33ShuOsher",
+        ),
+    ) === nothing
 end
 
 @testset "Orographic gravity wave config" begin
@@ -281,39 +363,58 @@ end
         params,
         FT,
     )
+
+    # A flat surface has no mountain drag
+    for name in ("raw_topo", "raw_topo_online", "gfdl_restart")
+        @test_throws "needs a surface with topography" CA.get_orographic_gravity_wave_model(
+            Dict("orographic_gravity_wave" => name, "topography" => "NoWarp"),
+            params,
+            FT,
+        )
+    end
+
+    # gfdl_restart needs Earth topography to read the drag file
+    @test_throws "reads Earth's drag file" CA.get_orographic_gravity_wave_model(
+        Dict("orographic_gravity_wave" => "gfdl_restart", "topography" => "DCMIP200"),
+        params,
+        FT,
+    )
 end
 
 @testset "raw_topo stale-artifact warning" begin
-    FT = Float64
-    mk(; γ, h_frac, α, topography = Val(:Earth)) =
-        CA.FullOrographicGravityWave{FT, Val{:raw_topo}, typeof(topography)}(;
-            γ,
-            ϵ = 0.0,
-            β = 0.5,
-            h_frac,
-            ρscale = 1.2,
-            L0 = 8.0e4,
-            a0 = 0.9,
-            a1 = 3.0,
-            Fr_crit = 0.7,
-            α_smoothing = α,
-            a_tofd = 0.0,
-            topo_info = Val(:raw_topo),
-            topography,
-        )
+    # The shipped artifacts were built with γ, h_frac and α equal to RAW_TOPO_ARTIFACT_*.
+    # A run with the ClimaParams defaults must use those same values, or every default
+    # raw_topo run would warn that the artifact does not match. So if a ClimaParams default
+    # changes, this fails until the artifacts are rebuilt and the constants updated.
+    ogw_params = CA.OrographicGravityWaveParameters(Float64)
+    @test ogw_params.γ ≈ CA.RAW_TOPO_ARTIFACT_γ
+    @test ogw_params.h_frac ≈ CA.RAW_TOPO_ARTIFACT_H_FRAC
+    @test ogw_params.α_smoothing ≈ CA.RAW_TOPO_ARTIFACT_α_SMOOTHING
 
-    # Defaults match the shipped artifact: no warning.
-    @test_logs min_level = Logging.Warn CA.warn_if_stale_raw_topo_artifact(
-        mk(; γ = 0.4, h_frac = 0.1, α = 0.15),
+    # The build record of a drag file built at the artifact values; loading compares the
+    # run's values with it.
+    stamp = Dict{String, Any}(
+        "ogw_preprocessing_version" => CA.OGW_PREPROCESSING_VERSION,
+        "h_elem" => 16,
+        "gamma" => CA.RAW_TOPO_ARTIFACT_γ,
+        "h_frac" => CA.RAW_TOPO_ARTIFACT_H_FRAC,
+        "alpha_smoothing" => CA.RAW_TOPO_ARTIFACT_α_SMOOTHING,
+        "field_float_type" => "Float32",
+        "compute_float_type" => "Float64",
+        "elevation_source" => "ETOPO_2022_v1_60s_N90W180_surface.nc",
     )
-    # Analytical topography loads no artifact: no warning even when overridden.
-    @test_logs min_level = Logging.Warn CA.warn_if_stale_raw_topo_artifact(
-        mk(; γ = 0.5, h_frac = 0.2, α = 0.3, topography = Val(:Schar)),
+    check(; γ, h_frac, α) = CA.check_ogw_drag_stamp(
+        stamp, "drag.hdf5"; h_elem = 16, γ, h_frac, α_smoothing = α,
     )
-    # Overridden shape parameter on Earth: warn.
-    @test_logs (:warn,) CA.warn_if_stale_raw_topo_artifact(
-        mk(; γ = 0.5, h_frac = 0.1, α = 0.15),
+    @test_logs min_level = Logging.Warn check(;
+        γ = ogw_params.γ, h_frac = ogw_params.h_frac, α = ogw_params.α_smoothing,
     )
+    # Float32 run parameters against the Float64 build record: no warning.
+    @test_logs min_level = Logging.Warn check(; γ = 0.4f0, h_frac = 0.1f0, α = 1.0f0)
+    # Overridden shape parameter: warn.
+    @test_logs (:warn,) check(; γ = 0.5, h_frac = 0.1, α = 1.0)
+    # The smoothing fraction the artifacts were built with before (0.15): warn.
+    @test_logs (:warn,) check(; γ = 0.4, h_frac = 0.1, α = 0.15)
 end
 
 @testset "n_columns" begin

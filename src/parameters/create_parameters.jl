@@ -36,7 +36,6 @@ end
     ClimaAtmosParameters(
         toml_dict;
         microphysics_model = nothing,
-        implicit_microphysics = true,
         precipitation_evaporation_0m = false,
         has_non_orographic_gw = false,
         has_orographic_gw = false,
@@ -67,12 +66,6 @@ set is loaded only when its flag is `true`. Passing `microphysics_model = nothin
 
   - `microphysics_model = nothing`: Microphysics model; selects which
     microphysics parameter sets to keep. `nothing` keeps all of them.
-  - `implicit_microphysics = true`: Whether 1M `cloud_liquid_formation` and
-    `cloud_ice_formation` go to the implicit 1M parameter set (cond/subl only)
-    instead of the bulk 1M parameter set. Default matches
-    `default_config.yml`'s `implicit_microphysics: true`, so direct
-    constructor calls (e.g. in `test/parameter_tests.jl`) agree with the
-    config-driven path.
   - `precipitation_evaporation_0m = false`: Build the parameters of the
     below-cloud evaporation of the 0-moment precipitation flux (config key
     `precipitation_evaporation_0m`); see `microphysics_0m_parameters`.
@@ -98,7 +91,6 @@ ClimaAtmosParameters(::Type{FT}; kwargs...) where {FT <: AbstractFloat} =
 function ClimaAtmosParameters(
     toml_dict::TD;
     microphysics_model = nothing,
-    implicit_microphysics::Bool = true,
     precipitation_evaporation_0m::Bool = false,
     has_non_orographic_gw::Bool = false,
     has_orographic_gw::Bool = false,
@@ -139,66 +131,9 @@ function ClimaAtmosParameters(
         microphysics_model,
         precipitation_evaporation_0m,
     )
-    # Two 1M parameter sets: `bulk` carries the user's process choices for CM
-    # BMT; `implicit` carries only `cloud_liquid_formation`, `cloud_ice_formation`,
-    # `rain_condensation_evaporation`, and `snow_deposition_sublimation` (all
-    # other processes nulled) so a second CM BMT call isolates the implicit
-    # condensation / sublimation tendency. `implicit_microphysics` moves those
-    # four options from `bulk` to `implicit`.
-    _mp1m_opts = microphysics_1m_options(microphysics_model)
-    _clf =
-        microphysics_model isa NonEquilibriumMicrophysics1M ?
-        microphysics_model.processes.cloud_liquid_formation :
-        CM.Parameters.CloudLiquidFormation()
-    _cif =
-        microphysics_model isa NonEquilibriumMicrophysics1M ?
-        microphysics_model.processes.cloud_ice_formation :
-        CM.Parameters.ConstantTimescale()
-    _rce =
-        microphysics_model isa NonEquilibriumMicrophysics1M ?
-        microphysics_model.processes.rain_condensation_evaporation :
-        CM.Parameters.RainEvaporation()
-    _sds =
-        microphysics_model isa NonEquilibriumMicrophysics1M ?
-        microphysics_model.processes.snow_deposition_sublimation :
-        CM.Parameters.DepositionAndSublimation()
-    _vr =
-        microphysics_model isa NonEquilibriumMicrophysics1M ?
-        microphysics_model.processes.vapor_relaxation :
-        CM.Parameters.JointVaporRelaxation()
-    _bulk_clf, _implicit_clf = _split_formation(_clf, implicit_microphysics)
-    _bulk_cif, _implicit_cif = _split_formation(_cif, implicit_microphysics)
-    _bulk_rce, _implicit_rce = _split_formation(_rce, implicit_microphysics)
-    _bulk_sds, _implicit_sds = _split_formation(_sds, implicit_microphysics)
     microphysics_1m_params = microphys_1m_parameters(
         toml_dict;
-        _mp1m_opts...,
-        cloud_liquid_formation = _bulk_clf,
-        cloud_ice_formation = _bulk_cif,
-        rain_condensation_evaporation = _bulk_rce,
-        snow_deposition_sublimation = _bulk_sds,
-    )
-    # Null out every other process on the implicit set so CM BMT with this
-    # set returns only the cond/evap/subl contribution. Explicitly list the
-    # other processes rather than merging options to keep the implicit kernel's
-    # output narrow regardless of `_mp1m_opts`.
-    microphysics_1m_implicit_params = microphys_1m_parameters(
-        toml_dict;
-        cloud_liquid_formation = _implicit_clf,
-        cloud_ice_formation = _implicit_cif,
-        cloud_ice_melt = nothing,
-        cloud_liquid_freezing = nothing,
-        rain_autoconversion = nothing,
-        snow_autoconversion = nothing,
-        rain_condensation_evaporation = _implicit_rce,
-        snow_deposition_sublimation = _implicit_sds,
-        snow_melt = nothing,
-        cloud_liquid_rain_accretion = nothing,
-        cloud_liquid_snow_accretion = nothing,
-        cloud_ice_rain_accretion = nothing,
-        cloud_ice_snow_accretion = nothing,
-        rain_snow_accretion = nothing,
-        vapor_relaxation = _vr,
+        microphysics_1m_options(microphysics_model)...,
     )
     microphysics_2m_params = microphys_2m_parameters(toml_dict)
     microphysics_2mp3_params = get_microphysics_2m_p3_parameters(toml_dict)
@@ -213,7 +148,6 @@ function ClimaAtmosParameters(
             Union{NonEquilibriumMicrophysics1M, NonEquilibriumMicrophysics2M}
         )
             microphysics_1m_params = nothing
-            microphysics_1m_implicit_params = nothing
         end
         microphysics_model isa
         Union{NonEquilibriumMicrophysics2M, NonEquilibriumMicrophysics2MP3} ||
@@ -223,7 +157,6 @@ function ClimaAtmosParameters(
     end
     MP0M = typeof(microphysics_0m_params)
     MP1M = typeof(microphysics_1m_params)
-    MP1MI = typeof(microphysics_1m_implicit_params)
     MP2M = typeof(microphysics_2m_params)
     MP2MP3 = typeof(microphysics_2mp3_params)
 
@@ -258,7 +191,6 @@ function ClimaAtmosParameters(
         MPC,
         MP0M,
         MP1M,
-        MP1MI,
         MP2M,
         MP2MP3,
         SFP,
@@ -280,7 +212,6 @@ function ClimaAtmosParameters(
         microphysics_cloud_params,
         microphysics_0m_params,
         microphysics_1m_params,
-        microphysics_1m_implicit_params,
         microphysics_2m_params,
         microphysics_2mp3_params,
         surface_fluxes_params,
@@ -342,22 +273,10 @@ atmos_name_map = (;
     cloud_parameters(FT)
     cloud_parameters(toml_dict)
 
-Assemble the cloud-microphysics parameters shared by all microphysics models.
-
-# Returns
-
-A `NamedTuple` with:
-
-  - `liquid`, `ice`: `CloudMicrophysics` cloud liquid and ice properties.
-  - `stokes`, `Ch2022`: Stokes-regime and Chen (2022) terminal-velocity
-    parameters.
-  - `N_cloud_liquid_droplets`: Prescribed cloud droplet number concentration
-    [1/m³].
-  - `aerosol_nd_reference_number`: Reference droplet number `N_0` [1/m³]
-    for `aerosol_N_cloud_liquid_droplets` (default `9.0e7`).
-  - `aerosol_nd_mass_exponent`: Power-law exponent `β_N` [-] on ambient
-    submicron CCN mass in `aerosol_N_cloud_liquid_droplets` (default `0.41`).
-  - `activation`: `CloudMicrophysics` aerosol-activation parameters.
+Assemble the cloud-microphysics parameters shared by all microphysics models, a
+`Parameters.CloudParameters`. The reference droplet number and the CCN mass
+exponent of `aerosol_N_cloud_liquid_droplets` default to `9.0e7` [1/m³] and
+`0.41` [-] when the TOML dictionary does not set them.
 """
 cloud_parameters(::Type{FT}) where {FT <: AbstractFloat} =
     cloud_parameters(create_toml_dict(FT))
@@ -375,7 +294,7 @@ function cloud_parameters(toml_dict::CP.ParamDict)
         isempty(nd_present) ? (;) :
         CP.get_parameter_values(toml_dict, String.(nd_present), "ClimaAtmos")
     nd_params = merge(nd_defaults, nd_overrides)
-    return (;
+    return CAP.CloudParameters(;
         liquid = CM.Parameters.CloudLiquid(toml_dict),
         ice = CM.Parameters.CloudIce(toml_dict),
         stokes = CM.Parameters.StokesRegimeVelType(toml_dict),
@@ -454,18 +373,6 @@ function microphysics_1m_options(
         (pn => getproperty(processes, pn) for pn in propertynames(processes))...
     )
 end
-
-"""
-    _split_formation(opt, is_implicit)
-
-Translate a user-selected `cloud_liquid_formation` or `cloud_ice_formation`
-option into the pair `(bulk, implicit)` of CM-recognised values threaded into
-`microphysics_1m_params` and `microphysics_1m_implicit_params`. `is_implicit`
-is the `implicit_microphysics` config toggle.
-"""
-_split_formation(::Nothing, ::Bool) = (nothing, nothing)
-_split_formation(opt, is_implicit::Bool) =
-    is_implicit ? (nothing, opt) : (opt, nothing)
 
 """
     microphys_1m_parameters(FT; options_kwargs...)
@@ -611,17 +518,20 @@ function trace_gas_parameters(toml_dict)
 end
 
 """
-    to_svec(x)
+    to_tuple(x)
 
-Convert arrays to `SVector`s, recursively through `NamedTuple`s, and leave
+Convert arrays to `Tuple`s, recursively through `NamedTuple`s, and leave
 everything else unchanged.
 
 Parameter vectors arrive from ClimaParams as `Vector`s, which are not `isbits`
-and so cannot be captured by GPU kernels.
+and so cannot be captured by GPU kernels. The "type" mode of
+`ClimaParams.@params` stores the values in a type parameter, which GPUCompiler
+prints to name kernels. It cannot print an `SVector` there if CUDA.jl is loaded
+before StaticArrays, so parameter vectors are `Tuple`s.
 """
-to_svec(x::AbstractArray) = SA.SVector{length(x)}(x)
-to_svec(x) = x
-to_svec(x::NamedTuple) = map(x -> to_svec(x), x)
+to_tuple(x::AbstractArray) = Tuple(x)
+to_tuple(x) = x
+to_tuple(x::NamedTuple) = map(x -> to_tuple(x), x)
 
 """
     TurbulenceConvectionParameters(FT, overrides = NamedTuple())
@@ -691,7 +601,7 @@ function TurbulenceConvectionParameters(
         # environment; fraction 1 = environment-mean air.
         edmf_tail_entr_fraction = FT(0.5),
         # Weight of the clear part of the environment in the updraft buoyancy
-        # reference density (`set_updraft_reference_density_excess!`): 0 = the
+        # reference density (`updraft_reference_density_excess`): 0 = the
         # grid-mean density, 1 = the clear-fraction blend.
         edmf_buoyancy_clear_env_weight = FT(1),
         # Subsaturation term of the `InvZEntrainment` dynamical entrainment
@@ -734,11 +644,11 @@ function TurbulenceConvectionParameters(
     entr_subsat_power >= 1 || throw(
         ArgumentError("entr_subsat_power must be at least 1; got $entr_subsat_power"),
     )
-    parameters = to_svec(parameters)
+    parameters = to_tuple(parameters)
     # Held in the type, which keeps it out of GPU kernel arguments.
     parameters = merge(
         parameters,
-        (; cloud_fraction_param_vec = Val(Tuple(parameters.cloud_fraction_param_vec))),
+        (; cloud_fraction_param_vec = Val(parameters.cloud_fraction_param_vec)),
     )
     VFT1 = typeof(parameters.entr_param_vec)
     VFT2 = typeof(parameters.turb_entr_param_vec)
@@ -820,7 +730,7 @@ function SGSQuadratureParameters(
         # [s] in quiescent neutral air. Calibrated against the within-cell
         # moments of 3.75 km global MPAS (DYAMOND) aggregated onto the model's
         # own cubed-sphere nodes (ne16/30/60), with the closure inputs computed
-        # by the model's operators (`hgrad_invariant!`, Van Leer `∂z`, `N²_disp`)
+        # by the model's operators (lumped GLL{2} `|∇ₕ|²`, Van Leer `∂z`, `N²_disp`)
         # on the MPAS native levels; `c_Δx` is specific to that horizontal
         # gradient operator. One set fits ne16–ne60 and both the 130- and
         # 63-level vertical grids; `τ_0` is bounded only from below (≳ 100 s).

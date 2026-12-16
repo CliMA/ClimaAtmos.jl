@@ -1452,12 +1452,11 @@ plot_parsed_attribute_title!(grid_loc, var) = viz.plot!(
 )
 
 """
-    pair_edmf_names(vars)
+    pair_edmf_names(short_names)
 
-Groups updraft and gridmean EDMF short names into tuples.
-Matches on the same variable short name with the suffix "up".
-This assumes that the updraft variable name is the same as the corresponding
-gridmean variable with the suffix "up".
+Group the grid-mean, updraft, and environment EDMF short names of the same
+variable into tuples, in that order. The updraft and environment names are the
+grid-mean name with the suffix "up" and "en" (e.g. `("hus", "husup", "husen")`); a variable with only one of them available forms a 1-tuple.
 """
 function pair_edmf_names(short_names)
     grouped_vars = Any[]
@@ -1467,21 +1466,15 @@ function pair_edmf_names(short_names)
         # If we have already visited this name, go to the next one
         name in short_names_to_be_processed || continue
 
-        # First, check if we have the pair of variables
-        # We normalize the name to the gridmean version (base_name)
-        # So, if we are visiting "va" or "vaup", we end up with
-        # base_name = "va" and up_name = "vaup"
-        base_name = replace(name, "up" => "")
-        up_name = base_name * "up"
-
-        if base_name in short_names_to_be_processed &&
-           up_name in short_names_to_be_processed
-            # Gridmean and updraft are available
-            tuple_to_be_added = (base_name, up_name)
-        else
-            # Only single var (updraft OR gridmean) is available
-            tuple_to_be_added = (name,)
-        end
+        # Normalize the name to the grid-mean version, so that visiting "va",
+        # "vaup", or "vaen" gives base_name = "va".
+        base_name = replace(name, r"(up|en)$" => "")
+        tuple_to_be_added = Tuple(
+            filter(
+                in(short_names_to_be_processed),
+                [base_name, base_name * "up", base_name * "en"],
+            ),
+        )
 
         foreach(n -> delete!(short_names_to_be_processed, n), tuple_to_be_added)
         push!(grouped_vars, tuple_to_be_added)
@@ -1513,7 +1506,7 @@ function make_plots(
     end
 
     short_names = [
-        "wa", "waup", "ta", "taup", "hus", "husup", "arup", "tke", "ua",
+        "wa", "waup", "ta", "taup", "hus", "husup", "husen", "arup", "tke", "ua",
         "thetaa", "thetaaup", "hur", "hurup", "lmix",
         "cl", "clw", "clwup", "cli", "cliup",
         "q_gas_A", "q_gas_Aup",

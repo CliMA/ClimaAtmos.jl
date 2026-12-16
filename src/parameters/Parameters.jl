@@ -6,9 +6,11 @@ Parameter structs for ClimaAtmos and accessors for their values.
 The top-level container is `ClimaAtmosParameters`, which holds the
 parameters that ClimaAtmos owns directly, together with the parameter sets of
 the packages it calls (Thermodynamics, CloudMicrophysics, SurfaceFluxes, RRTMGP,
-and Insolation). The structs here are plain, immutable, `isbits` value types, so
-they can be captured by GPU kernels; they are built from a ClimaParams TOML
-dictionary by the constructors in `create_parameters.jl`.
+and Insolation). The structs here are defined with `ClimaParams.@params`. In the
+default "type" mode of ClimaParams, they are singletons that hold their values
+in a type parameter, so GPU kernels do not allocate any registers or parameter
+memory for them. They are built from a ClimaParams TOML dictionary by the
+constructors in `create_parameters.jl`.
 
 Every parameter is read through an accessor function of one argument, e.g.
 `CAP.planet_radius(params)`, rather than by field access. The accessors are
@@ -27,6 +29,7 @@ without knowing which package defines it, and lets parameter sets be swapped
 """
 module Parameters
 
+import ClimaParams: @params
 import ClimaCore as CC
 import Insolation.Parameters as IP
 import Thermodynamics as TD
@@ -116,7 +119,7 @@ All values come from ClimaParams; see the `TurbulenceConvectionParameters`
 constructor in `create_parameters.jl` for the mapping from ClimaParams names to
 the fields below. The SGS covariance, quadrature and cloud-fraction closure
 parameters are in `SGSQuadratureParameters`. `FT` is the float type; `VFT1` and `VFT2` are the
-`SVector` types of the entrainment parameter vectors, and `VTF3` is the `Val`
+`Tuple` types of the entrainment parameter vectors, and `VTF3` is the `Val`
 type that holds the cloud-fraction parameter vector as a `Tuple`.
 
 # Fields
@@ -204,7 +207,7 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     `1/2` (default) is the upper half, and `1` entrains the environment mean [-].
   - `edmf_buoyancy_clear_env_weight`: Weight `f_ev ∈ [0, 1]` of the clear part
     of the environment in the density the updraft buoyancy is referenced to,
-    under 1M microphysics (`set_updraft_reference_density_excess!`): the
+    under 1M microphysics (`updraft_reference_density_excess`): the
     reference removes the fraction `f_ev (1 − cf⁰)` of the environment cloud
     condensate and its latent heat, with `cf⁰` the environment cloud fraction
     of the SGS closure. `1` (default) gives the clear-fraction blend; `0`
@@ -225,7 +228,7 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     `c_R` [-] and cap `R_max` [m] of the minimum updraft radius
     `min(c_R (z − z_sfc), R_max)` in `plume_radius`; `0` (default) is off.
 """
-Base.@kwdef struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
+@params struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     max_surface_area::FT
     max_area::FT
     min_area::FT
@@ -426,7 +429,7 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     default `0.25` is set from overcast stratocumulus and is likely low for ice
     and convective clouds at coarse resolution [-].
 """
-Base.@kwdef struct SGSQuadratureParameters{FT} <: ASQP
+@params struct SGSQuadratureParameters{FT} <: ASQP
     diagnostic_covariance_coeff::FT
     sgs_variance_geometric_coeff::FT
     sgs_variance_horizontal_scale_factor::FT
@@ -475,7 +478,7 @@ RCEMIP protocol.
   - `SST_wavelength_latitude`: Wavelength of the SST sinusoid on the sphere
     [degrees latitude].
 """
-Base.@kwdef struct SurfaceTemperatureParameters{FT} <: ASTP
+@params struct SurfaceTemperatureParameters{FT} <: ASTP
     SST_mean::FT
     SST_delta::FT
     SST_wavelength::FT
@@ -522,7 +525,7 @@ The phase-speed grid is `c[n] = (n - 1) dc - cmax`, so an exact `c = 0` bin
 exists only when `cmax / dc` is an integer. The Beres steady source deposits in
 that bin and silently does nothing without it.
 """
-Base.@kwdef struct NonOrographicGravityWaveParameters{FT} <: AGWP
+@params struct NonOrographicGravityWaveParameters{FT} <: AGWP
     source_pressure::FT
     damp_pressure::FT
     source_height::FT
@@ -575,7 +578,7 @@ nonlinear drag. Loaded only when the scheme is enabled.
   - `a_tofd`: Amplitude of the Beljaars (2004) turbulent orographic form drag
     (TOFD) relative to the IFS; `1` reproduces the IFS and `0` disables TOFD [-].
 """
-Base.@kwdef struct OrographicGravityWaveParameters{FT} <: AGWP
+@params struct OrographicGravityWaveParameters{FT} <: AGWP
     γ::FT                    # mountain_height_width_exponent: L ∝ h^γ (equation 14, paper suggests γ ≈ 0.4)
     ϵ::FT                    # number_density_exponent: number density of orography in a grid cell, n(h) ∝ h^(-ε)
     β::FT                    # mountain_shape_parameter: L(z) = L_b(1 - z/h)^β (equation 12), β=1 for triangular mountains and β<1 for blunt mountains, β>1 for pointy mountains
@@ -624,7 +627,7 @@ enabled.
   - `L_system`: Largest convective-system scale, setting `k_min = 2π / L_system`
     for the steady source [m].
 """
-Base.@kwdef struct BeresSourceParameters{FT} <: AGWP
+@params struct BeresSourceParameters{FT} <: AGWP
     Q0_threshold::FT         # K/s, minimum heating rate to activate Beres
     scale_factor::FT         # dimensionless amplitude scaling (folds ρ₀/(Lτ), |Q_t|² weight, tuning)
     σ_x::FT                  # m, convective cell horizontal half-width
@@ -637,6 +640,36 @@ Base.@kwdef struct BeresSourceParameters{FT} <: AGWP
     z_bot_floor::FT          # m, minimum allowed z_bot (excludes PBL turbulence in Q_conv)
     steady_dc_frac::FT       # steady DC heating weight: Q_t(0)² = steady_dc_frac·ν_min
     L_system::FT             # m, largest convective-system scale; sets k_min=2π/L for the steady source
+end
+
+"""
+    CloudParameters{L, I, S, C, FT, AP}
+
+Cloud-microphysics parameters shared by all microphysics models, assembled by
+`cloud_parameters`.
+
+# Fields
+
+  - `liquid`, `ice`: `CloudMicrophysics` cloud liquid and ice properties.
+  - `stokes`, `Ch2022`: Stokes-regime and Chen (2022) terminal-velocity
+    parameters.
+  - `N_cloud_liquid_droplets`: Prescribed cloud droplet number concentration
+    [1/m³].
+  - `aerosol_nd_reference_number`: Reference droplet number `N_0` [1/m³] of
+    `aerosol_N_cloud_liquid_droplets`.
+  - `aerosol_nd_mass_exponent`: Power-law exponent `β_N` [-] on the ambient
+    submicron CCN mass in `aerosol_N_cloud_liquid_droplets`.
+  - `activation`: `CloudMicrophysics` aerosol-activation parameters.
+"""
+@params struct CloudParameters{L, I, S, C, FT, AP}
+    liquid::L
+    ice::I
+    stokes::S
+    Ch2022::C
+    N_cloud_liquid_droplets::FT
+    aerosol_nd_reference_number::FT
+    aerosol_nd_mass_exponent::FT
+    activation::AP
 end
 
 """
@@ -663,15 +696,9 @@ accessors generated at the bottom of this module, e.g.
     activation, and the aerosol-ML coefficients.
   - `microphysics_0m_params`: `CloudMicrophysics` 0-moment parameters, or
     `nothing`.
-  - `microphysics_1m_params`: Full 1-moment process set used by CM BMT bulk;
-    `cloud_liquid_formation` and `cloud_ice_formation` are nulled when
-    `implicit_microphysics: true`. `nothing` outside 1M configurations.
-  - `microphysics_1m_implicit_params`: 1-moment parameters with only
-    `cloud_liquid_formation`, `cloud_ice_formation`,
-    `rain_condensation_evaporation`, and `snow_deposition_sublimation`
-    enabled (everything else `nothing`), consumed by a second CM BMT call
-    to isolate the implicit condensation / sublimation tendency. `nothing`
-    outside 1M configurations.
+  - `microphysics_1m_params`: `CloudMicrophysics` 1-moment parameters with the
+    process options of the microphysics model, or `nothing` outside 1M and 2M
+    configurations.
   - `microphysics_2m_params`: `CloudMicrophysics` 2-moment warm-rain parameters,
     or `nothing`.
   - `microphysics_2mp3_params`: `CloudMicrophysics` 2-moment plus P3-ice
@@ -738,7 +765,7 @@ accessors generated at the bottom of this module, e.g.
 Built from a ClimaParams TOML dictionary by `ClimaAtmosParameters(toml_dict; ...)` in `create_parameters.jl`, which also decides which sub-parameter sets to
 load.
 """
-Base.@kwdef struct ClimaAtmosParameters{
+@params struct ClimaAtmosParameters{
     FT,
     TP,
     RP,
@@ -747,7 +774,6 @@ Base.@kwdef struct ClimaAtmosParameters{
     MPC,
     MP0M,
     MP1M,
-    MP1MI,
     MP2M,
     MP2MP3,
     SFP,
@@ -768,7 +794,6 @@ Base.@kwdef struct ClimaAtmosParameters{
     microphysics_cloud_params::MPC
     microphysics_0m_params::MP0M
     microphysics_1m_params::MP1M
-    microphysics_1m_implicit_params::MP1MI
     microphysics_2m_params::MP2M
     microphysics_2mp3_params::MP2MP3
     surface_fluxes_params::SFP
@@ -909,28 +934,6 @@ end
 # the sub-parameter sets, which the loops above delegate through.
 for var in fieldnames(ClimaAtmosParameters)
     @eval $var(ps::ACAP) = ps.$var
-end
-
-"""
-    cloud_formation_1m_params(ps)
-
-Return whichever of the two 1M parameter sets carries CM's
-`CloudLiquidFormation` or `CloudIceFormation` (the two cond/subl process
-variants), so consumers that need either `τ_vap_to_q_lcl` or
-`τ_vap_to_q_icl` can dispatch uniformly regardless of which stage integrates
-the process. Prefers `microphysics_1m_implicit_params` when it carries at
-least one of the formations (`implicit_microphysics: true`), otherwise falls
-back to `microphysics_1m_params`.
-"""
-function cloud_formation_1m_params(ps::ACAP)
-    imp = microphysics_1m_implicit_params(ps)
-    if !isnothing(imp) && (
-        !isnothing(imp.processes.cloud_liquid_formation) ||
-        !isnothing(imp.processes.cloud_ice_formation)
-    )
-        return imp
-    end
-    return microphysics_1m_params(ps)
 end
 
 end

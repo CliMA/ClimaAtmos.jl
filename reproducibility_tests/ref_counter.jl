@@ -1,4 +1,4 @@
-491
+498
 
 # **README**
 #
@@ -32,6 +32,46 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+498
+- Post-ARK Lie-split column physics (`step_column_physics!`), wave-core-only ARK Jacobian,
+  Zalesak vertical FCT transport, relative two-stream EDMFX, and top-down coupled
+  microphysics/sedimentation sweep.
+
+497
+- With 1M/2M microphysics, the final cloud-fraction update dispatches on the
+  cloud model, so the quadrature closure no longer overwrites the
+  `GridScaleCloud` and `MLCloud` cloud fractions. Changes the output of jobs
+  with those cloud models and 1M/2M microphysics.
+
+496
+- Update RRTMGP to v1.3.0
+
+495
+- The SGS quadrature evaluates each normal density and exponential once, and
+  unit `C3` vectors read `g³³` from the stored metric. These changes alter the
+  output at roundoff.
+
+494
+- Fusing the implicit tendency, Jacobian, and microphysics loops of the AMIP
+  configuration, and solving the coupled water blocks in one loop over columns,
+  change the order of floating-point operations.
+- More fused loops (the implicit-stage precomputed quantities, water advection,
+  hyperdiffusion, explicit vertical advection, the microphysics Jacobian, surface
+  and boundary statements) change the order of floating-point operations.
+
+493
+- Orographic gravity-wave drag matched to GFDL `topo_drag` with AM4 production
+  settings and new `raw_topo` drag files (smoothing fraction 1.0, 7.5 km sampling,
+  cell-averaged tensor and hpos, Float64 preprocessing, and build record). Changes
+  the output of every run with orographic gravity-wave drag.
+
+492
+- Rewrite the PROPHET SGS mass flux as the transport by the subdomains minus
+  the resolved transport of the grid-mean advection, with upwinded draft and
+  environment reconstructions (and matching Jacobian blocks), and advect the
+  draft scalars vertically by the draft mass flux. Changes the output of every
+  `PrognosticEDMFX` job.
+
 491
 - Upgrades to CloudMicrophysics v0.51.1, which bounds the 1M cloud ice terminal
   velocity (Buildkite Manifest update for the v0.43.2 release).

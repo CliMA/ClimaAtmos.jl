@@ -10,8 +10,9 @@ simulation, cloud-resolving radiative-convective equilibrium, density-current
 tests — and they act on the grid-mean variables only.
 
 The horizontal tendencies are explicit. The vertical Smagorinsky–Lilly tendency
-follows `implicit_diffusion`, like the prescribed vertical diffusion; the
-vertical AMD tendency currently is explicit.
+is integrated implicitly in the post-ARK column physics step, like the
+prescribed vertical diffusion; the vertical AMD tendency currently is
+explicit.
 
 ## The eddy-viscosity form
 
@@ -65,12 +66,14 @@ outright. Anisotropic minimum dissipation forms a diffusivity per scalar, using
 three water-enthalpy terms
 and the microphysics species so that each species flux and its enthalpy share
 the same diffusivity. Because total water is part of the working fluid, the
-``q_t`` diffusive tendency is also added to the density tendency. In the
-non-equilibrium schemes, the cloud species (`ρq_lcl`, `ρq_icl`, `ρn_lcl`,
-`ρn_ice`, `ρq_rim`, `ρb_rim`) and the precipitation species (`ρq_rai`, `ρq_sno`,
-`ρn_rai`) diffuse down their own gradients with ``\rho D``
-(`add_moisture_diffusionᵥ!` and `add_moisture_diffusionₕ!` with
-`precipitation = true`).
+``q_t`` diffusive tendency is also added to the density tendency. In the active
+non-equilibrium schemes (`1M` and `2M`), the cloud species (`ρq_lcl`, `ρq_icl`,
+`ρn_lcl`) and the precipitation species (`ρq_rai`, `ρq_sno`, `ρn_rai`) diffuse
+down their own gradients with ``\rho D`` (`step_vertical_diffusion_and_surface!`
+for vertical Smagorinsky–Lilly, `amd_tendency!` for AMD, and
+`add_scalar_diffusionₕ!` with `precipitation = true` for horizontal
+Smagorinsky–Lilly and constant horizontal diffusion; the P3 ice scheme `2MP3` is
+not supported by the split column step).
 
 ## Smagorinsky–Lilly
 
@@ -187,10 +190,11 @@ but the horizontal gradients still contribute to the boundary stress, and the
 horizontal-momentum divergence applies that stress as computed; the
 vertical-momentum operator imposes zero divergence at the boundaries rather than
 zero flux. Either way the closure supplies no wall-layer stress of its own.
-Surface fluxes do not enter through these boundary conditions. They are added as
-a separate explicit tendency confined to the surface-adjacent cell, so surface
-drag and the surface enthalpy and moisture fluxes are applied whether or not an
-LES closure is active; see [Surface Conditions](surface_conditions.md).
+Surface fluxes do not enter through these boundary conditions. They are the
+bottom boundary fluxes of the implicit column solve in
+`step_vertical_diffusion_and_surface!`, so surface drag and the surface enthalpy
+and moisture fluxes are applied whether or not an LES closure is active; see
+[Surface Conditions](surface_conditions.md).
 
 ## Relation to the other diffusion schemes
 
@@ -212,17 +216,16 @@ left to the configuration. The Smagorinsky and AMD configurations set
 `hyperdiff: ~`, since the closure already damps the grid scale. See
 [Hyperdiffusion](hyperdiffusion.md).
 
-**Implicit vertical diffusion.** With `implicit_diffusion: true`, the vertical
-Smagorinsky–Lilly tendency moves into the implicit tendency, and the eddy
-viscosity is refreshed on every Newton iterate so that it follows the current
-state. The Jacobian linearizes the enthalpy, total-water, microphysics-species,
-passive-tracer, and horizontal-momentum flux divergences with the
-eddy viscosity frozen; the ``u_3`` term and the horizontal-gradient part of
-``\boldsymbol{\mathcal{T}}`` have no Jacobian contribution, which slows Newton
-convergence while leaving the tendency exact. A vertically acting Smagorinsky
-closure satisfies the configuration check for implicit diffusion on its own;
-the AMD closure has no Jacobian block and stays explicit. See
-[Implicit Solver](implicit_solver.md).
+**Implicit vertical diffusion.** The vertical Smagorinsky–Lilly fluxes of
+enthalpy, total water, microphysics species, passive tracers, and horizontal
+momentum, and the vertical stress ``-2 \nu_t \partial_z w`` of ``u_3``, are
+solved implicitly, column by column, in the post-ARK column physics step
+(`step_vertical_diffusion_and_surface!`), with the eddy viscosity of the state
+at the start of the step. The remaining strain terms of the vertical stress,
+including ``\partial_z (\rho \nu_t \nabla_h w)``, are explicit
+(`vertical_smagorinsky_lilly_explicit_tendency!`). The AMD closure stays
+explicit. See
+[Implicit Solver](implicit_solver.md#Post-ARK-Lie-split-column-physics).
 
 ## Configuration and diagnostics
 
@@ -266,14 +269,14 @@ exposes none.
 
 ## Where this is implemented
 
-| Concept                                                            | Source                                                                                                                                                                               |
-|:------------------------------------------------------------------ |:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Smagorinsky–Lilly viscosity, stratification correction, tendencies | [smagorinsky_lilly.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/les_sgs_models/smagorinsky_lilly.jl)                                            |
-| Anisotropic minimum dissipation                                    | [anisotropic_minimum_dissipation.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/les_sgs_models/anisotropic_minimum_dissipation.jl)                |
-| Constant horizontal diffusion                                      | [constant_horizontal_diffusion.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/les_sgs_models/constant_horizontal_diffusion.jl)                    |
-| Strain rate and its norm                                           | [src/utils/utilities.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/utils/utilities.jl)                                                                                    |
-| Prescribed vertical diffusion, for contrast                        | [Diffusion](diffusion.md)                                                                                                                                                            |
-| Surface-flux tendency                                              | [src/prognostic_equations/surface_flux.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/surface_flux.jl)                                                |
-| Model types                                                        | [`ClimaAtmos.EddyViscosityModel`](@ref), [`ClimaAtmos.SmagorinskyLilly`](@ref), [`ClimaAtmos.AnisotropicMinimumDissipation`](@ref), [`ClimaAtmos.ConstantHorizontalDiffusion`](@ref) |
+| Concept                                                            | Source                                                                                                                                                                                          |
+|:------------------------------------------------------------------ |:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Smagorinsky–Lilly viscosity, stratification correction, tendencies | [smagorinsky_lilly.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/les_sgs_models/smagorinsky_lilly.jl)                                                       |
+| Anisotropic minimum dissipation                                    | [anisotropic_minimum_dissipation.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/les_sgs_models/anisotropic_minimum_dissipation.jl)                           |
+| Constant horizontal diffusion                                      | [constant_horizontal_diffusion.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/les_sgs_models/constant_horizontal_diffusion.jl)                               |
+| Strain rate and its norm                                           | [src/utils/utilities.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/utils/utilities.jl)                                                                                               |
+| Prescribed vertical diffusion, for contrast                        | [Diffusion](diffusion.md)                                                                                                                                                                       |
+| Surface fluxes                                                     | [column_physics/vertical_diffusion.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/column_physics/vertical_diffusion.jl) (`step_vertical_diffusion_and_surface!`) |
+| Model types                                                        | [`ClimaAtmos.EddyViscosityModel`](@ref), [`ClimaAtmos.SmagorinskyLilly`](@ref), [`ClimaAtmos.AnisotropicMinimumDissipation`](@ref), [`ClimaAtmos.ConstantHorizontalDiffusion`](@ref)            |
 
 See [Configuration Options](configuration_options.md) for the keys named here.

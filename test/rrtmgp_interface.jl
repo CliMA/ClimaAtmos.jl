@@ -164,11 +164,7 @@ end
         params = CA.ClimaAtmosParameters(FT),
         atmos = (;
             microphysics_model = CA.EquilibriumMicrophysics0M(),
-            turbconv_model = CA.PrognosticEDMFX(;
-                n_updrafts = 1,
-                prognostic_tke = false,
-                area_fraction = FT(1e-3),
-            ),
+            turbconv_model = CA.PrognosticEDMFX{1, false}(FT(1e-3)),
             radiation_mode,
         ),
         radiation = rad_cache,

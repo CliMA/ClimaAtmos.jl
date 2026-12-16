@@ -35,7 +35,7 @@ while the YAML configuration path constructs it from the ClimaParams parameter
 
   - `α`: Surface albedo for both direct and diffuse shortwave radiation [-].
 """
-@kwdef struct ConstantAlbedo{FT} <: SurfaceAlbedoModel
+@params struct ConstantAlbedo{FT} <: SurfaceAlbedoModel
     α::FT
 end
 
@@ -58,7 +58,8 @@ surface, `α = α_s + (1 - α_s) R_sub`. Whitecap foam reflectance is omitted.
     as the fraction of the light transmitted into the ocean that returns to the
     atmosphere; broadband values for the open ocean are about 0.005–0.01 [-].
   - `wave_slope`: Function of wind speed returning the mean wave-slope distribution
-    width of the Cox-Munk model (J11 eq. 2) [-].
+    width of the Cox-Munk model (J11 eq. 2) [-]. It must be a bits type (e.g., a
+    function without captured variables), unless `CLIMA_PARAMS_MODE` is `"bits"`.
 
 # Constructor
 
@@ -66,19 +67,21 @@ The keyword constructor supplies the J11 regression coefficients and
 `R_sub = 0` as defaults, so `RegressionFunctionAlbedo{FT}()` is the
 standard usage.
 """
-struct RegressionFunctionAlbedo{FT, F <: Function} <: SurfaceAlbedoModel
+@params struct RegressionFunctionAlbedo{FT, F <: Function} <: SurfaceAlbedoModel
     n::FT                           # relative refractive index of water and air (n = n_w/n_a) TODO: f(wavelength) for a spectrally dependent scheme
     n0::FT                          # refractive index of water for visible light
-    p::SA.SVector{11, FT}           # regression coefficients of J11 for eq. 4
-    q_clear::SA.SVector{4, FT}      # regression coefficients of J11 for eq. 5a
-    q_cloud::SA.SVector{3, FT}      # regression coefficients of J11 for eq. 5b
+    # GPUCompiler can print `Tuple`s in the type parameter of a `@params` struct,
+    # but not `SVector`s (see `to_tuple`).
+    p::NTuple{11, FT}               # regression coefficients of J11 for eq. 4
+    q_clear::NTuple{4, FT}          # regression coefficients of J11 for eq. 5a
+    q_cloud::NTuple{3, FT}          # regression coefficients of J11 for eq. 5b
     R_sub::FT                       # subsurface volume reflectance
     wave_slope::F                   # mean wave slope distribution width (Cox-Munk model, J11 Eq. 2)
 end
 function RegressionFunctionAlbedo{FT}(;
     n = FT(1.34),
     n0 = FT(1.34),
-    p = SA.SVector{11, FT}(
+    p = FT.((
         0.0152,
         -1.7873,
         6.8972,
@@ -90,9 +93,9 @@ function RegressionFunctionAlbedo{FT}(;
         -3.5639,
         -2.3588,
         10.0538,
-    ),
-    q_clear = SA.SVector{4, FT}(-0.1482, -0.012, 0.1608, -0.0244),
-    q_cloud = SA.SVector{3, FT}(-0.1479, 0.1502, -0.016),
+    )),
+    q_clear = FT.((-0.1482, -0.012, 0.1608, -0.0244)),
+    q_cloud = FT.((-0.1479, 0.1502, -0.016)),
     R_sub = FT(0),
     wave_slope = u -> sqrt(FT(0.003) + FT(0.00512) * u),
 ) where {FT <: AbstractFloat}

@@ -7,7 +7,6 @@ dg_fddg_vertical: "full_flux"
 dg_tracer_penalty: "advective" # unused with lmars: tracers are upwinded by the LMARS mass flux
 hyperdiff: ~
 apply_zhang_shu_limiter: false
-update_constrain_state_every: "stage"
 config: "sphere"
 h_elem: 16
 z_elem: 63
@@ -24,7 +23,6 @@ rad: "allskywithclear"
 insolation: "timevarying"
 surface_setup: "DefaultMoninObukhov"
 turbconv: "edonly_edmfx"
-implicit_diffusion: true
 edmfx_sgs_diffusive_flux: true
 edmfx_sgs_horizontal_diffusive_flux: true
 edmfx_horizontal_diffusion: true
@@ -40,7 +38,6 @@ ic_hydrostatic_rebalance: true
 # So far, only tried with era5_ic_full_pressure = false
 era5_ic_full_pressure: true # false = hydrostatic p from surface pressure; true = read 3D p from file
 t_end: "10days"
-approximate_linear_solve_iters: 2
 diagnostics:
   # Instantaneous snapshots (no reduction_time => not time-averaged)
   - short_name: [ua, va, wa, rv, ta, hus, pfull, rhoa, hur, ts, ke, pr, clw, cli, lwp, clivi]

@@ -1,33 +1,29 @@
-initial_condition: "MoistAdiabaticProfileEDMFX"
-advection_test: true
+# Updraft advection of subsaturated total water through a dry, slowly subsiding
+# grid mean (ρ = 1, T = 350 K, w = -0.2 sin(π z / 4200 m) m/s, wʲ = 1 m/s, all
+# velocities fixed by `advection_test`). Only the grid-mean and updraft
+# advection and the grid-mean SGS mass flux act and surface fluxes are zero, so
+# the grid-mean total water should stay equal to the updraft content
+# ρaʲ q_totʲ and the environment should stay dry. `z_max` must match
+# `UPDRAFT_TRACER_ADVECTION_Z_TOP`.
+# Updraft CFL = wʲ dt / dz = 2.
+initial_condition: "UpdraftTracerAdvection"
 turbconv: "prognostic_edmfx"
+advection_test: true
+edmfx_sgs_mass_flux: true
+microphysics_model: 0M
 config: "column"
-microphysics_model: "1M"
-z_max: 5.5e4
-z_elem: 77
-dz_bottom: 28.0
-dz_top: 2830.0
-x_elem: 2
-y_elem: 2
-dt: "10secs"
-t_end: "3600secs"
-dt_save_state_to_disk: "100secs"
-FLOAT_TYPE: "Float64"
-toml: [toml/prognostic_edmfx_advection.toml]
-netcdf_interpolation_num_points: [2, 2, 77]
+z_max: 4200.0
+z_elem: 70
+z_stretch: false
+dt: "120secs"
+t_end: "1200secs"
+dt_save_state_to_disk: "120secs"
 ode_algo: "ARS222"
+toml: [toml/prognostic_edmfx_advection.toml]
+output_default_diagnostics: false
 diagnostics:
-  - short_name: [ta, thetaa, ha, pfull, rhoa, ua, va, wa, hur, hus, cl, clw, cli]
-    period: 10mins
-  - short_name: [ta, thetaa, ha, pfull, rhoa, ua, va, wa, hur, hus, cl, clw, cli]
-    period: 10mins
+  - short_name: [wa, waup, waen, hus, husup, husen, arup, rhoa]
+    period: 120secs
+  - short_name: [wa, waup, waen, hus, husup, husen, arup, rhoa]
+    period: 120secs
     reduction_time: average
-  - short_name: [ts, hfss, hfls, pr, lwp, iwp, rwp, swp]
-    period: 10mins
-  - short_name: [arup, waup, taup, thetaaup, haup, husup, hurup, clwup, cliup, waen, taen, thetaaen, haen, husen, huren, clwen, clien, tke, lmix]
-    period: 10mins
-  - short_name: [arup, waup, taup, thetaaup, haup, husup, hurup, clwup, cliup, waen, taen, thetaaen, haen, husen, huren, clwen, clien, tke, lmix]
-    period: 10mins
-    reduction_time: average
-  - short_name: [entr, detr, bgrad, strain, edt, evu]
-    period: 10mins

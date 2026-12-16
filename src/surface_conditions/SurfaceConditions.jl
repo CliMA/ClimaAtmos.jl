@@ -9,6 +9,8 @@ import ..ColumnDatasets
 import ..parse_date
 import ..iscolumn
 
+import ClimaParams: @params
+import LazyBroadcast: lazy
 import ClimaCore: Geometry, Fields
 import ClimaCore.Geometry: ⊗
 import ClimaCore.Utilities: half

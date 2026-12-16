@@ -14,7 +14,7 @@ import Thermodynamics as TD
         @test params.thermodynamics_params isa CAP.TD.Parameters.ThermodynamicsParameters
         @test params.turbconv_params isa CAP.TurbulenceConvectionParameters
         @test params.sgs_quadrature_params isa CAP.SGSQuadratureParameters
-        @test params.microphysics_cloud_params isa NamedTuple
+        @test params.microphysics_cloud_params isa CAP.CloudParameters
         @test params.microphysics_cloud_params.liquid isa CAP.CM.Parameters.CloudLiquid
 
         # Verify physical constants (sanity check for Earth, would need to be changed for other planets)
@@ -24,6 +24,36 @@ import Thermodynamics as TD
         @test CAP.planet_radius(params) ≈ FT(6.371e6) rtol = 0.01
         # Gravity ~ 9.81 m/s^2
         @test CAP.grav(params) ≈ FT(9.81) rtol = 0.01
+    end
+end
+
+@testset "Parameter structs defined with ClimaParams.@params" begin
+    # The printed form of a struct, evaluated where ClimaAtmos is loaded
+    reconstructed(x) = Base.eval(
+        Module(),
+        Expr(:toplevel, :(import ClimaAtmos), Meta.parse(sprint(CA.show_value, x))),
+    )
+    for FT in (Float32, Float64)
+        params = CA.ClimaAtmosParameters(FT)
+        turbconv_model = CA.PrognosticEDMFX{1, false}(FT(1e-5))
+        vertical_diffusion = CA.DecayWithHeightDiffusion{FT}(;
+            disable_momentum_vertical_diffusion = false,
+            H = FT(8000),
+            D₀ = FT(5),
+        )
+        structs = (
+            params,
+            CAP.microphysics_cloud_params(params),
+            CA.sgs_microphysics_options(params),
+            CA.cloud_fraction_floor(params),
+            turbconv_model,
+            vertical_diffusion,
+        )
+        @test all(x -> Base.issingletontype(typeof(x)), structs) ==
+              (CP.CLIMA_PARAMS_MODE == "type")
+        @test turbconv_model.a_half == FT(1e-5)
+        @test reconstructed(turbconv_model) == turbconv_model
+        @test reconstructed(vertical_diffusion) == vertical_diffusion
     end
 end
 
@@ -50,21 +80,14 @@ end
 
     # Options set on the model select the parameters loaded for it
     model = CA.NonEquilibriumMicrophysics1M(;
-        n_substeps = 3,
         rain_autoconversion = CMP.PrescribedNd(),
         cloud_ice_formation = CMP.TemperatureDependent(),
         rain_snow_accretion = nothing,
     )
-    @test model.n_substeps == 3
     params = CA.ClimaAtmosParameters(Float64; microphysics_model = model)
     processes = params.microphysics_1m_params.processes
     @test processes.rain_autoconversion isa CMP.PrescribedNd
-    # `cloud_ice_formation` lives on `microphysics_1m_implicit_params` when
-    # `implicit_microphysics: true` (the default) and on `microphysics_1m_params`
-    # otherwise; `cloud_formation_1m_params` returns whichever set carries it.
-    @test CAP.cloud_formation_1m_params(
-        params,
-    ).processes.cloud_ice_formation isa CMP.TemperatureDependent
+    @test processes.cloud_ice_formation isa CMP.TemperatureDependent
     @test isnothing(processes.rain_snow_accretion)
     @test isnothing(
         params.microphysics_1m_params.process_params.rain_snow_accretion,
@@ -536,6 +559,16 @@ end
         @test e0 ≈ CA.turbulent_entrainment(tc, FT(0.002)) + 2 * FT(0.5) * sqrt(tke) / R
         @test CA.turbulent_entrainment(tc, FT(0.002), FT(5000), FT(0), tke, R) ≈
               e0 * exp(-(FT(5000) / FT(3500))^2)
+        # Negative area clamps to zero so large decay coefficients stay finite.
+        tc_steep = CA.TurbulenceConvectionParameters(
+            FT,
+            (; turb_entr_param_vec = FT[0.001, 1e5]),
+        )
+        e_neg = CA.turbulent_entrainment(tc_steep, FT(-1.213e-3))
+        @test isfinite(e_neg)
+        @test e_neg === CA.turbulent_entrainment(tc_steep, zero(FT))
+        @test CA.turbulent_entrainment(tc_def, FT(-1.213e-3)) ===
+              CA.turbulent_entrainment(tc_def, zero(FT))
     end
 end
 
@@ -565,6 +598,13 @@ end
     # `ClimaAtmosParameters(FT)`, used without a config, applies it as well
     @test CAP.max_area(CA.ClimaAtmosParameters(Float64)) ==
           defaults.data["EDMF_max_area"]["value"]
+    for FT_d in (Float32, Float64)
+        @test isinf(
+            CAP.microphysics_1m_params(
+                CA.ClimaAtmosParameters(FT_d),
+            ).max_latent_heating_rate,
+        )
+    end
 
     # A `toml` file overrides it, and only `toml` files are overrides
     override_file = joinpath(mktempdir(), "override.toml")

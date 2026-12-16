@@ -37,6 +37,154 @@ main
   their separate penalties. New option `dg_lmars_floor` (default `0`, pure
   LMARS) floors the contact speed and upwind rate at a fraction of the sound
   speed.
+- ![][badge-🔥behavioralΔ] `apply_zhang_shu_limiter: true` requires
+  `update_constrain_state_every: "step"`. The limiter acts on each
+  implicit-stage predictor, outside the implicit stage tendencies that the
+  post-ARK vertical transport rewinds, and on the end-of-step state in
+  `constrain_state!`.
+- ![][badge-💥breaking] Remove the unused `AtmosWater.microphysics_tendency_timestepping`
+  field (along with the `MTTS` type parameter of `AtmosWater`) and the
+  `AbstractTimesteppingMode`, `Explicit`, and `Implicit` types. Remove the
+  unused `AbstractEnvBuoyGradClosure`, `BuoyGradMean`, and `EnvBuoyGradVars`
+  types.
+- ![][badge-💥breaking] Remove the write-only `sfc_wₕhₜ` field from
+  `p.precomputed` and add `col_unrepaired_water_deficit` (exposed via the
+  `uwdef` diagnostic) for moist models, which changes the `p.precomputed`
+  checkpoint layout.
+- ![][badge-🔥behavioralΔ] Replace stage-wise implicit scalar transport,
+  vertical diffusion, EDMFX updraft stage predictors, and implicit microphysics
+  and sedimentation Jacobians with post-ARK Lie-split column operators
+  (`step_post_ark_physics!`), invoked through
+  `ClimaTimeSteppers.LieTrotterGodunov` (`post_ark_step!` /
+  `finish_post_ark_step!`). Each ARK implicit stage solves only the vertical
+  acoustic-gravity wave core via exact `BlockArrowheadSolve`
+  (`max_newton_iters_ode` restored to `1`, `update_constrain_state_every`
+  default changed to `"step"` and non-`"step"` cadences rejected with post-ARK
+  non-equilibrium/constrained water transport or `edmfx_filter` so intermediate
+  ARK stages never clip un-rewound water overshoots or read stale draft caches),
+  followed once per realized step
+  `Δt` by DSS-consistent vertical mass-flux reconstruction and independent
+  per-species Zalesak FCT grid-mean scalar transport
+  (`step_vertical_scalar_transport!`). Removes
+  `ApproximateBlockArrowheadIterativeSolve`, `updraft_tendency.jl`,
+  `update_*_jacobian!` for diffusion/SGS/microphysics/sedimentation,
+  `microphysics/tendency.jl`, and non-split unit tests
+  (`consistent_transport_tests.jl`, `edmfx_implicit_stage_tests.jl`,
+  `surface_precipitation_budget_tests.jl`, `implicit_microphysics_split.jl`).
+- ![][badge-🔥behavioralΔ] Move column vertical diffusion (with implicit Robin
+  downward momentum drag linearization in both standalone and coupled runs,
+  writing back and substep-averaging the realized surface stress in
+  `sfc_conditions.ρ_flux_uₕ`), tridiagonal two-stream EDMFX transport, prognostic TKE (with implicit
+  `l_mix(e^{n+1})` dissipation solved by pre-bracketed damped Newton iterations;
+  `prognostic_tke: false` keeps `ρtke` fixed across split transport and TKE
+  steps), conservative strictly-downward column water repair (controlled by the
+  type-parameterized `AtmosNumerics.column_water_repair` / YAML
+  `column_water_repair` option, adding `AbstractColumnWaterRepair` and
+  `DownwardColumnWaterRepair`),
+  and flux-exact `SlabOceanTemperature` exchange into `step_column_physics!`
+  (subcycled at `Δt_sub ≤ dt_physics_substep` for `PrognosticEDMFX`, default
+  `90secs`, with `dt_microphysics_substep` defaulting to `180secs` to run
+  coupled microphysics on a coarser stride within those substeps, and
+  `edmfx_updraft_picard_rounds`
+  restored to `2`; `amip_target.yml` and the prognostic-EDMF aquaplanet
+  longruns now inherit `ARS343` with `dt = 360secs` on `he16ze79`,
+  `dt = 180secs` on `he30`, and `dt_nogw = 1hours`). Inside
+  `step_column_physics!`, mid-step cloud-fraction and closure refreshes reuse
+  the start-of-step DSSed horizontal-gradient invariants of the geometric SGS
+  variance (`p.scratch.ᶜhgrad_inv_{q,θ,θq}`), keeping the column-physics step
+  column-local with no mid-step horizontal gradients or MPI halo exchanges.
+  Under `PrognosticEDMFX`, `step_edmf_and_env_turbulence!` advances draft
+  scalars in
+  mass-flux form consistent with `ρaʲ` continuity and unifies the resolved
+  vertical mass flux `ᶠF̃` with `F¹` plus environment Zalesak FCT so draft-only
+  scalars stay out of the environment. Column operators use level-parallel
+  `DataLayouts.foreach_column` kernels and `ClimaCore.ColumnSolvers`
+  (`implicit_vertical_diffusion!`, `implicit_vertical_transport!`, PCR
+  tridiagonal solvers, and column reductions).
+- ![][badge-🔥behavioralΔ] Integrate cloud microphysics and unbounded-Courant
+  sedimentation jointly in a top-down column sweep
+  (`step_coupled_microphysics_sedimentation!`), using `coupled_step_1m` and
+  `coupled_step_2m` of `CloudMicrophysics.BulkMicrophysicsTendencies`. Adds
+  compact conditional-moment quadrature for 1-moment schemes, GPU active-column
+  compaction via `DataLayouts.IJHMask` for grid-mean and EDMFX 1-moment sweeps,
+  and re-enables 2-moment microphysics configurations (subcycled at
+  `dt_sub_2m = 30 s` with prescribed-aerosol activation).
+- ![][badge-💥breaking] Remove `implicit_microphysics`,
+  `microphysics_n_substeps`, and `microphysics_n_substeps_quadrature` from
+  `default_config.yml`. The remaining compatibility keys that select nothing in
+  the split step accept only their default and raise an `ArgumentError`
+  otherwise: `implicit_diffusion: true` (now the default) and
+  `approximate_linear_solve_iters: 2`. The configurations in `config/` no
+  longer set them. `AtmosNumerics` loses `diff_mode`, and
+  `NonEquilibriumMicrophysics1M` loses `n_substeps` and `n_substeps_quad`.
+  Rosenbrock algorithms (e.g. `SSPKnoth`) are supported under
+  `LieTrotterGodunov` via exact step-integrated mass-flux reconstruction on 1D
+  columns and unlimited 2D/3D grids (`ClimaTimeSteppers`'s Rosenbrock solver
+  does not apply horizontal tracer limiters).
+  `ManualSparseJacobian` and `AutoSparseJacobian` lose the
+  `approximate_solve_iters` keyword. IMEX tableaus with a non-uniform implicit
+  diagonal (e.g. `HOMMEM1`) are accepted; `p.dtγ` is zero for them.
+- ![][badge-🔥behavioralΔ] The `tn_<field>_<process>` tendency diagnostics
+  report realized per-operator tendencies `(Y_after - Y_before) / Δt` of the
+  most recent step for the operators `ark`, `vtrans`, `turb`, `wrepair`,
+  `micro`, and `fixer`, which sum to the change of the state over the step;
+  `RealizedIncrements` records them only after such a diagnostic is
+  requested. The instantaneous ARK tendencies `iva`, `hordyn`,
+  `hortraceradv`, `expvadv`, `hdiff`, and `additional` remain. Removes the
+  `sgsvadv`, `vdiff`, `edmfdiff`, `entrdetr`, `edmfmflux`, `edmfbc`, and
+  `tn_sgsrhoa_aggregate` diagnostics and the tendency functions only they
+  called:
+  `edmfx_sgs_vertical_advection_tendency!`,
+  `vertical_diffusion_boundary_layer_tendency!`,
+  `edmfx_sgs_diffusive_flux_tendency!`, `edmfx_sgs_mass_flux_tendency!`,
+  `edmfx_entr_detr_tendency!`, `edmfx_boundary_condition_tendency!`,
+  `edmfx_tke_tendency!`, `surface_flux_tendency!`, and
+  `pressure_work_tendency!` (with `vertical_diffusion_boundary_layer.jl`,
+  `surface_flux.jl`, `edmfx_tke.jl`, `pressure_work.jl`, and their unit tests).
+- ![][badge-🔥behavioralΔ] 1M rain–ice collisions follow the
+  `temperature_rain_collision_snow` ramp of `CloudMicrophysics`
+  (`coupled_step_1m`), ramping accretion of cloud ice by rain to snow and
+  rain freezing as temperature rises past `T_freeze`.
+- ![][badge-🔥behavioralΔ] `toml/default_parameters.toml` sets
+  `microphysics_max_latent_heating_rate = inf` by default (disabling the 1M
+  latent-heating rate cap unless overridden). When a finite
+  `max_latent_heating_rate` is set, the limiter bounds the temperature change of
+  the cell step, `ΔT = (L_vl Δq_liq + L_vi Δq_ice) / c`, with internal-energy
+  latent heats and the post-step `c_v` (`FixedDensityEnergy`) for the isochoric
+  grid-mean and EDMF environment steps and enthalpy latent heats and `c_p`
+  (`FixedPressureEnthalpy`) for EDMF updrafts, so freezing and riming heat enter
+  through `L_vi - L_vl`.
+- ![][badge-🔥behavioralΔ] 0M `PrognosticEDMFX`: each subdomain splits its
+  precipitation removal into rain and snow by its own temperature, and passive
+  updraft tracers are diluted by the removed water, `S_χ = -χ S_qt`.
+- ![][badge-🔥behavioralΔ] The environment sedimentation energy flux carries
+  the condensate kinetic energy at the environment terminal velocity, so the
+  grid-mean flux is the sum of the subdomain fluxes.
+- ![][badge-💥breaking] P3 (`microphysics_model: "2MP3"`) is not supported by
+  the split column physics and raises an `ArgumentError`.
+- ![][badge-🐛bugfix] With 1-moment or 2-moment microphysics, the final
+  cloud-fraction update of `set_covariance_cache_and_cloud_fraction!`
+  dispatches on the cloud model. It always applied the quadrature closure
+  (`set_sgs_moments_and_cloud_fraction!`), which overwrote the `MLCloud` and
+  `GridScaleCloud` cloud fractions. Under `PrognosticEDMFX`, `MLCloud` now
+  predicts the environment cloud fraction (kept in `ᶜcloud_fraction⁰`) and
+  combines it with the updraft cloudy area fractions, as the quadrature closure
+  does, and `GridScaleCloud` sets `ᶜcloud_fraction⁰` to the binary cover of the
+  environment cloud condensate. Results with `MLCloud` or `GridScaleCloud` and
+  1M/2M microphysics change.
+
+0.43.3
+------
+- ![][badge-🚀performance] Optimize non-orographic gravity wave (AD99/Beres) GPU
+  kernels by inverting column sweeps to register-resident `(n, k)` loops
+  (`NOGWAD99WaveforcingSweep`, `NOGWBeresWaveforcingSweep`), replacing the
+  materialized phase-speed `NTuple` with `UniformPhaseSpeeds` on uniform grids,
+  fusing column preparation into `NOGWColumnPrepSweep`, and early-exiting
+  inactive Beres columns. `BeresSourceParams` enforces `n_ν >= 5` and
+  `0 <= ν_min < ν_max` at construction. Beres columns with no launch level
+  (`ρ_source == 0`) get zero Beres drag and keep their AD99 drag (before, `a_cover / 0`
+  gave `NaN`, and the limiter then zeroed the AD99 drag as well); other columns are
+  unchanged.
 - ![][badge-🔥behavioralΔ] The `mslp` diagnostic reduces the surface pressure to
   mean sea level with the ECMWF IFS method that gives ERA5's `msl` (Trenberth et
   al. 1993): the lowest-level temperature is extrapolated to the surface, and the
@@ -49,6 +197,76 @@ main
   up to the hydrostatic half cell below the lowest level. `mslp` is now also
   available for dry models, and its standard name is
   `air_pressure_at_mean_sea_level`.
+- ![][badge-🚀performance] ![][badge-💥breaking] The parameter structs, and the
+  model structs with float parameters (e.g., hyperdiffusion, sponges, and
+  topography), are defined with `ClimaParams.@params`. In the default "type"
+  mode of ClimaParams, they are singletons that hold their values in a type
+  parameter, so GPU kernels do not allocate any registers or parameter memory
+  for them. Read parameter values with `getproperty`, since `getfield` returns
+  `nothing` in "type" mode. Workflows that construct many parameter sets should
+  set the `CLIMA_PARAMS_MODE` preference of ClimaParams to `"bits"`, which keeps
+  parameter values in struct fields and avoids recompilation for every new set
+  of values. The keyword constructor
+  `PrognosticEDMFX(; n_updrafts, prognostic_tke, area_fraction)`, which conflicts
+  with the keyword constructor that `@params` defines, is removed; use
+  `PrognosticEDMFX{n_updrafts, prognostic_tke}(area_fraction)` instead.
+
+- ![][badge-💥breaking] The vertical upwinding options are reduced to two:
+  `grid_mean_upwinding` (default `vanleer_limiter`) replaces
+  `energy_humidity_upwinding` and `tracer_upwinding`, and `edmfx_upwinding`
+  (default `first_order`) replaces `edmfx_mse_humidity_upwinding`,
+  `edmfx_tracer_upwinding`, and `edmfx_sgsflux_upwinding`. The draft values in
+  the SGS mass flux onto the grid mean now take the reconstruction of the draft
+  advection, so the draft content changes by the flux the grid mean receives,
+  and `third_order` is no longer accepted for them. Results change only for
+  configurations that set the merged options differently:
+  `prognostic_edmfx_rico_column_2M` now advects its passive tracers with
+  `vanleer_limiter` instead of `first_order`.
+- ![][badge-🐛bugfix] The PROPHET SGS mass flux onto the grid mean is the
+  transport by the subdomains minus the resolved transport of the grid-mean
+  advection, `Σⱼ ρ̂aʲ u³ʲ (χ̂ʲ - χ̂⁰) + ρ̂ u³ (χ̂⁰ - χ̂)`, with `ρ̂aʲ u³ʲ` the mass
+  flux of the draft continuity equation, so that the grid-mean advection plus the SGS flux is
+  exactly the sum of the draft and environment fluxes and a scalar carried by
+  the drafts alone stays out of the environment. The draft values are
+  reconstructed with `edmfx_upwinding` and the draft velocity, and the
+  environment and grid-mean values with `grid_mean_upwinding` and the
+  environment and grid-mean velocities. It replaced per-subdomain transport of `aᵏ (χᵏ - χ)` by
+  `u³ᵏ - u³`, which with `first_order` upwinding made the grid-mean tracer
+  overshoot and the environment tracer negative in
+  `prognostic_edmfx_adv_test_column`. The Jacobian blocks of the flux are
+  linearized with the draft taken as upward and the environment and grid-mean
+  values upwinded with their own velocities (first-order unless the scheme is
+  `none`), so that, as in the residual, the resolved-flux terms cancel where
+  the drafts vanish. The draft values use `first_order` by default, instead
+  of the central reconstruction of the former SGS-flux default. Results
+  change for every configuration with `edmfx_sgs_mass_flux: true`.
+- ![][badge-🐛bugfix] The PROPHET draft scalars are advected vertically by the
+  draft mass flux, `(-∂(F χ̂) + χ ∂F) / ρaʲ` with `F` the upwind `ρaʲ` flux,
+  blended into the velocity form where the draft is thin with the weight of
+  `specific`, instead of in the velocity form alone. The draft content then
+  changes by the flux the grid mean receives from the SGS mass flux, so draft
+  scalar content is no longer lost to the environment at draft fronts. The
+  mass flux upwinds the upward part of the draft velocity and the non-negative
+  part of `ρaʲ`, so that a Newton iterate with a negative draft velocity or mass
+  does not carry draft scalar into a nearly empty cell with its weight
+  `1 / ρaʲ`. The draft continuity equation and the SGS mass flux onto the grid
+  mean use the same flux, with the draft and horizontal-wind parts upwinded and
+  reconstructed separately, so the draft mass, the draft scalars, and the grid
+  mean stay consistent at every Newton iterate, also over topography. With `ManualSparseJacobian`, the derivative of the draft scalar
+  advection with respect to `u₃ʲ` is that of the velocity form and vanishes
+  where `u₃ʲ ≤ 0`, so that a Newton update does not carry draft scalars far
+  past their upwind values into a nearly empty cell. In
+  advection tests (`advection_test: true`), the Newton warm start keeps the
+  fixed draft velocity instead of predicting it from buoyancy. Results change
+  for every `PrognosticEDMFX` configuration.
+- ![][badge-🔥behavioralΔ] The `prognostic_edmfx_adv_test_column` job tests the
+  consistency of the grid mean with the updraft (setup
+  `UpdraftTracerAdvection`, replacing `MoistAdiabaticProfileEDMFX` there):
+  subsaturated total water (350 K, no condensation) in a sine-mode updraft with
+  fixed velocity through a dry, slowly subsiding grid mean, with no surface
+  fluxes and only advection and the SGS mass flux active. In the exact solution
+  the grid-mean total water stays equal to the updraft content and the
+  environment stays dry.
 
 0.43.2
 ------
@@ -261,6 +479,55 @@ main
   precipitation (and the slab ocean's share of it) is sampled by the first
   `cache!` call of each implicit stage, so the column-plus-slab water budget
   closes.
+- ![][badge-💥breaking] Orographic gravity-wave drag (`raw_topo`, `raw_topo_online`,
+  `gfdl_restart`) raises an error with `topography: "NoWarp"`, since a flat surface has no
+  subgrid mountains; with `NoWarp` it used Earth's drag tensor. `gfdl_restart` also raises
+  an error with any `topography` other than `Earth`, since it always reads Earth's drag
+  file. Downstream configs (e.g. ClimaCoupler) that set `orographic_gravity_wave` with the
+  default `topography` (`NoWarp`) now get this error. `aquaplanet_equil_allsky_gw_raw`,
+  `bm_gravity_wave` and `prognostic_edmfx_aquaplanet_gpu` now use `topography: "Earth"`
+  with `topo_smoothing`, and `aquaplanet_nonequil_allsky_gw_res_2M` no longer turns on
+  orographic drag.
+- ![][badge-🔥behavioralΔ] The orographic gravity-wave drag follows GFDL `topo_drag` in six
+  more details, which changes every run with it: the base flux reads the low-level wind,
+  density and buoyancy frequency one cell higher, in the first cell above the PBL-top cell;
+  the wind curvature keeps its sign, so it can widen the effective obstacle width (up to
+  2·L₀) as well as narrow it; the face wind along the drag direction is floored after
+  interpolation; the blocked-drag weight is the center pressure minus the pressure at
+  `z_ref` instead of interpolation across the faces; the PBL top is searched only where the
+  pressure is at least half the surface (bottom-face) pressure, not half the lowest
+  cell-center pressure; and the propagating flux is built on cell faces, so a wave breaking
+  at its source no longer puts up to half of its drag into the PBL-top cell.
+- ![][badge-🐛bugfix] The orographic gravity-wave preprocessing (`compute_OGW_info`, run by
+  `raw_topo_online` and used to build the `raw_topo` artifacts) uses the true east-west grid
+  spacing at every latitude: `cos(lat)` was floored at `cos 60°`, so east-west slopes were
+  too small poleward of 60°. The drag tensor is now zero poleward of 88°. Longitude now
+  wraps around: at the ±180° edge of the elevation grid, the windows and slopes use the
+  terrain on the other side instead of stopping at the edge. This changes only terrain
+  within about one smoothing window (about 200 km at `h_elem = 16`) of the 180° meridian.
+- ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ] The preprocessing averages the drag tensor and
+  `max(0, h₀)^(2−γ)` over blocks about one model grid spacing wide before regridding, as
+  GFDL remaps them conservatively, and only then converts the latter to `hmax`. The tensor
+  at a single point acts against only some wind directions; the block means act against
+  every wind direction on about 99.9% of the land area at `h_elem = 16`, up from about 64%
+  with the artifacts on `main`. The elevation is sampled about every 7.5 km
+  (`ogw_topography_stride`), a tuning choice, instead of at a quarter of the smoothing
+  scale. The smoothing window grows with the model grid spacing while the sampling
+  stays at 7.5 km, so the preprocessing (and `raw_topo_online` start-up) runs slower on
+  coarser grids.
+- ![][badge-🔥behavioralΔ] The `raw_topo` artifacts (`ogw_computed_drag_h*`) are rebuilt with
+  the fixes above and the default smoothing fraction `ogw_smoothing_scale_fraction = 1.0`
+  (they used 0.15), so `raw_topo` output changes. `hmax` is about 3 times larger, so more
+  drag goes to blocked flow (low-level air that goes around a mountain, not over it). In one
+  10-day run at `h_elem = 16`, the area-integrated stress relative to `main` was 1.25 times
+  globally, 1.42 for blocked drag, 1.15 for propagating drag, and unchanged for turbulent
+  orographic form drag (TOFD); Antarctica 2.80, partly from a known leftover (poleward
+  overestimation of east-west drag); and Himalaya/Tibet 0.73. The runtime changes above,
+  with `main`'s drag files, give 0.82 times the global total; the rest of the change comes
+  from the new drag files. How this changes the winds and climate is not yet known; that
+  needs longer runs. Each drag file stores a build record (preprocessing version, `h_elem`,
+  `γ`, `h_frac`, `α_smoothing`, float types, elevation file); `raw_topo` now refuses a file
+  whose build record is missing or whose version or `h_elem` differ.
 
 0.43.0
 ------
@@ -342,8 +609,10 @@ main
   environment and leaves broad updrafts undiluted.
 - ![][badge-✨feature/enhancement] 0M: optional below-cloud evaporation and
   sublimation of the precipitation flux (`precipitation_evaporation_0m:
-  "Kessler"`, default off). Evaporated precipitation returns the energy it was
-  removed with, so no energy reaches the surface without water. With
+  "Kessler"`, default off) in the top-down 0M column sweep of
+  `step_coupled_microphysics_sedimentation!`. Evaporated precipitation returns
+  the energy it was removed with, so no energy reaches the surface without
+  water. With
   `PrognosticEDMFX`, the updraft precipitation timescale is
   `precipitation_timescale_updraft_ratio * precipitation_timescale` (default
   ratio 1, unchanged). New diagnostics `prevap`, `tnhusevp` and `prup`. The

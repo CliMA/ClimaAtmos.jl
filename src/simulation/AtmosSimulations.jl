@@ -257,7 +257,7 @@ entry point for simulations written as scripts; configuration-driven runs go thr
 ### Callbacks
 
   - `default_callbacks = true`: Add the default model and common callbacks. When `false`,
-    only `callbacks` is used.
+    only `callbacks` runs.
   - `callbacks = ()`: User-provided callbacks, used only when `default_callbacks` is
     `false`.
   - `callback_kwargs = ()`: Extra keyword arguments forwarded to the default callbacks.
@@ -271,15 +271,22 @@ entry point for simulations written as scripts; configuration-driven runs go thr
 
 ### Numerics
 
-  - `ode_config`: Time-stepping algorithm. Defaults to `IMEXAlgorithm(ARS343(), NewtonsMethod(; max_iters = 2, update_j = UpdateEvery(NewNewtonIteration)))`.
-  - `jacobian = ManualSparseJacobian(; approximate_solve_iters = 2)`: Jacobian algorithm
+  - `ode_config`: Time-stepping algorithm. Defaults to
+    `IMEXAlgorithm(ARS343(), NewtonsMethod(...))` with `max_iters = 1` and
+    `update_j = UpdateEvery(NewNewtonIteration)`.
+  - `jacobian = ManualSparseJacobian()`: Jacobian algorithm
     for the implicit solve. Use [`ManualSparseJacobian`](@ref),
     [`AutoSparseJacobian`](@ref), or [`AutoDenseJacobian`](@ref).
   - `debug_jacobian = false`: Print Jacobian diagnostics while solving.
   - `update_cache_every = "stage"`: When the cache is refreshed, `"stage"` or `"step"`.
-  - `update_constrain_state_every = "stage"`: When state constraints are applied,
-    `"stage"`, `"step"`, or `"dss"`. A model with a `ZhangShuLimiter` needs
-    `"stage"` or `"dss"`.
+  - `update_constrain_state_every = "step"`: When state constraints are applied,
+    `"step"`, `"stage"`, or `"dss"`. Non-`"step"` cadences are rejected with
+    post-ARK non-equilibrium/constrained water transport (including a
+    `ZhangShuLimiter`) or `edmfx_filter`.
+  - `post_step_hook! = Returns(nothing)`: Optional override callable with
+    signature `hook!(Y, p, t, Δt, integrator_cache)`. Any callable other than
+    `Returns(nothing)` replaces both vertical scalar transport and column
+    physics in `step_post_ark_physics!`.
 
 ### Diagnostics helpers
 
@@ -318,7 +325,7 @@ function AtmosSimulation(
     ode_config = CTS.IMEXAlgorithm(
         CTS.ARS343(),
         CTS.NewtonsMethod(;
-            max_iters = 2,
+            max_iters = 1,
             update_j = CTS.UpdateEvery(CTS.NewNewtonIteration),
         ),
     ),
@@ -335,10 +342,11 @@ function AtmosSimulation(
     # Diagnostics
     diagnostics = CAD.DiagnosticsConfig(),
     # Numerics
-    jacobian::JacobianAlgorithm = ManualSparseJacobian(approximate_solve_iters = 2),
+    jacobian::JacobianAlgorithm = ManualSparseJacobian(),
     debug_jacobian = false,
     update_cache_every = "stage",
-    update_constrain_state_every = "stage",
+    update_constrain_state_every = "step",
+    post_step_hook! = Returns(nothing),
     # Misc
     checkpoint_frequency = Inf,
     log_to_file = false,
@@ -349,17 +357,6 @@ function AtmosSimulation(
 
     # Log only on root process
     verbose = ClimaComms.iamroot(context) && verbose
-
-    # The Zhang–Shu limiter runs in `constrain_state!`; at the "step" cadence
-    # the intermediate stage values, on which the tendencies are evaluated,
-    # would go unlimited.
-    model.numerics.limiter isa ZhangShuLimiter &&
-        update_constrain_state_every == "step" &&
-        error(
-            "apply_zhang_shu_limiter requires update_constrain_state_every = \
-             \"stage\" or \"dss\", so that every stage value is limited; \
-             got \"step\"",
-        )
 
     # Set up output directory and restart file detection
     output_dir, restart_file = setup_output_dir(
@@ -409,11 +406,11 @@ function AtmosSimulation(
     p = @timed_log verbose "Built cache" build_cache(
         Y, model, params, dt, start_date, resolved_steady_state_velocity;
         ode_algo = ode_config,
-        jacobian,
-        update_cache_every,
+        post_step_hook!,
     )
 
-    # Combine all callbacks
+    # Combine all callbacks; post-ARK split physics runs inside the
+    # `LieTrotterGodunov` step before any callback fires.
     discrete_callbacks = @timed_log verbose "Assembled callbacks" if default_callbacks
         checkpoint_frequency = parse_checkpoint_frequency(checkpoint_frequency)
         (
@@ -428,7 +425,9 @@ function AtmosSimulation(
                 callback_kwargs...,
             )...)
     else
-        callbacks
+        callbacks isa CTS.DiscreteCallback ? (callbacks,) :
+        callbacks isa CTS.CallbackSet ? callbacks.discrete_callbacks :
+        Tuple(callbacks)
     end
     callback_set = CTS.CallbackSet(discrete_callbacks...)
 
@@ -443,9 +442,8 @@ function AtmosSimulation(
         verbose,
     )
 
-    integrator = @timed_log verbose "Initialized integrator" CTS.init(
-        integrator_args...;
-        integrator_kwargs...,
+    integrator = @timed_log verbose "Initialized integrator" bind_post_step_integrator!(
+        CTS.init(integrator_args...; integrator_kwargs...),
     )
 
     all_diagnostics, writers, periods_reductions =

@@ -4,6 +4,7 @@ import Thermodynamics as TD
 import Dates
 
 import ClimaParams as CP
+import ClimaParams: @params
 import ClimaUtilities.ClimaArtifacts: @clima_artifact
 import LazyArtifacts
 import CloudMicrophysics.Parameters as CMP
@@ -24,7 +25,8 @@ Subtypes:
   - `NonEquilibriumMicrophysics1M`: 1-moment non-equilibrium cloud and
     precipitation (`"1M"`).
   - `NonEquilibriumMicrophysics2M`: 2-moment warm-rain microphysics (`"2M"`).
-  - `NonEquilibriumMicrophysics2MP3`: 2-moment warm rain with P3 ice (`"2MP3"`).
+  - `NonEquilibriumMicrophysics2MP3`: 2-moment warm rain with P3 ice (internal
+    type; not yet selectable via YAML `microphysics_model`).
 """
 abstract type AbstractMicrophysicsModel end
 
@@ -60,20 +62,12 @@ defaults unless set in the parameter TOML), and
 struct EquilibriumMicrophysics0M <: AbstractMicrophysicsModel end
 
 """
-    NonEquilibriumMicrophysics1M(;
-        n_substeps = 3,
-        n_substeps_quad = 2,
-        process_options...,
-    )
+    NonEquilibriumMicrophysics1M(; process_options...)
 
 Non-equilibrium 1-moment microphysics with prognostic cloud and precipitation mass.
 
 Carries `ρq_tot`, `ρq_lcl`, `ρq_icl`, `ρq_rai`, and `ρq_sno`, with conversion
 rates from CloudMicrophysics.jl. Selected by `microphysics_model: "1M"`.
-
-The substep counts are handed to CloudMicrophysics' averaged tendency
-evaluation, which subdivides the dynamics step into substeps and returns the
-time-averaged rates; this keeps the explicit sources stable at large `dt`.
 
 `process_options` selects the variant used for each individual process; they are
 collected into a `CMP.Microphysics1MOptions`, which documents the full list of
@@ -107,16 +101,7 @@ and one built from an unmodified configuration file agree (see
 
 # Fields
 
-  - `n_substeps`: Number of substeps used when the tendencies are evaluated at
-    grid-mean conditions (no SGS quadrature) [-].
-  - `n_substeps_quad`: Number of substeps used when the tendencies are integrated
-    over the SGS quadrature [-].
   - `processes`: Per-process variant selection, a `CMP.Microphysics1MOptions`.
-    `cloud_liquid_formation`, `cloud_ice_formation`, `rain_condensation_evaporation`,
-    and `snow_deposition_sublimation` are routed to either `microphysics_1m_params`
-    (bulk CM BMT) or `microphysics_1m_implicit_params` (SGS-integrated implicit
-    source) by `create_parameters.jl`, driven by the `implicit_microphysics` config
-    toggle.
 
 # Examples
 
@@ -125,7 +110,6 @@ import ClimaAtmos as CA
 import CloudMicrophysics.Parameters as CMP
 
 model = CA.NonEquilibriumMicrophysics1M(;
-    n_substeps = 1,
     rain_autoconversion = CMP.PrescribedNd(),
     cloud_ice_formation = CMP.ConstantTimescale(),
     rain_snow_accretion = nothing,  # process off
@@ -133,26 +117,15 @@ model = CA.NonEquilibriumMicrophysics1M(;
 ```
 """
 struct NonEquilibriumMicrophysics1M{OPT} <: AbstractMicrophysicsModel
-    n_substeps::Int  # number of microphysics substeps
-    n_substeps_quad::Int  # number of microphysics substeps with sgs quadrature
     processes::OPT  # per-process variant selection (CMP.Microphysics1MOptions)
-    function NonEquilibriumMicrophysics1M(;
-        n_substeps = 3,
-        n_substeps_quad = 2,
-        process_options...,
-    )
+    function NonEquilibriumMicrophysics1M(; process_options...)
         # Override CM's `ConstantTimescale` ice formation default to match
-        # `default_config.yml`. `create_parameters.jl` splits
-        # `cloud_liquid_formation`, `cloud_ice_formation`,
-        # `rain_condensation_evaporation`, and `snow_deposition_sublimation`
-        # between `microphysics_1m_params` (bulk) and
-        # `microphysics_1m_implicit_params` (implicit) based on
-        # `implicit_microphysics`.
+        # `default_config.yml`.
         processes = CMP.Microphysics1MOptions(;
             cloud_ice_formation = CMP.TemperatureDependentIceNumber(),
             process_options...,
         )
-        return new{typeof(processes)}(n_substeps, n_substeps_quad, processes)
+        return new{typeof(processes)}(processes)
     end
 end
 
@@ -163,7 +136,8 @@ Two-moment warm-rain microphysics: prognostic mass and number concentrations.
 
 Cloud liquid and rain carry both mass and number, so the droplet size
 distribution responds to aerosol and dynamical forcing. There are no ice
-processes. Selected by `microphysics_model: "2M"`.
+processes. Selected by `microphysics_model: "2M"`. Does not support
+`use_sgs_quadrature: true`.
 """
 struct NonEquilibriumMicrophysics2M <: AbstractMicrophysicsModel end
 
@@ -173,7 +147,8 @@ struct NonEquilibriumMicrophysics2M <: AbstractMicrophysicsModel end
 Two-moment warm rain combined with the P3 predicted-particle-properties ice scheme.
 
 Extends `NonEquilibriumMicrophysics2M` with prognostic ice mass, ice
-number, rime mass, and rime volume. Selected by `microphysics_model: "2MP3"`.
+number, rime mass, and rime volume. Not yet selectable via the YAML config
+key `microphysics_model` (which throws an `ArgumentError` for `"2MP3"`).
 """
 struct NonEquilibriumMicrophysics2MP3 <: AbstractMicrophysicsModel end
 
@@ -575,7 +550,7 @@ Selected by `hyperdiff: "Hyperdiffusion"`, whose coefficients come from the
 `hyperdiffusion_prandtl_number` config keys. See also
 `cam_se_hyperdiffusion`.
 """
-@kwdef struct Hyperdiffusion{FT}
+@params struct Hyperdiffusion{FT}
     ν₄_vorticity_coeff::FT
     divergence_damping_factor::FT
     prandtl_number::FT
@@ -640,7 +615,7 @@ only and leaves momentum untouched.
 
   - `C_E`: Dimensionless coefficient scaling the surface-driven diffusivity [-].
 """
-@kwdef struct VerticalDiffusion{DM, FT} <: AbstractVerticalDiffusion
+@params struct VerticalDiffusion{DM, FT} <: AbstractVerticalDiffusion
     C_E::FT
 end
 VerticalDiffusion{FT}(; disable_momentum_vertical_diffusion, C_E) where {FT} =
@@ -671,7 +646,7 @@ only and leaves momentum untouched.
   - `H`: Decay scale height of the diffusivity [m].
   - `D₀`: Diffusivity at the surface [m²/s].
 """
-@kwdef struct DecayWithHeightDiffusion{DM, FT} <: AbstractVerticalDiffusion
+@params struct DecayWithHeightDiffusion{DM, FT} <: AbstractVerticalDiffusion
     H::FT
     D₀::FT
 end
@@ -780,7 +755,7 @@ is purely dissipative. Enabled by `amd_les: true`.
 les = ClimaAtmos.AnisotropicMinimumDissipation{Float32}(; c_amd = 0.3)
 ```
 """
-@kwdef struct AnisotropicMinimumDissipation{FT} <: EddyViscosityModel
+@params struct AnisotropicMinimumDissipation{FT} <: EddyViscosityModel
     c_amd::FT
 end
 
@@ -796,7 +771,7 @@ uniform diffusivity. Momentum is not diffused. Enabled by
 
   - `D`: Horizontal diffusivity applied to energy and tracers [m²/s].
 """
-@kwdef struct ConstantHorizontalDiffusion{FT} <: EddyViscosityModel
+@params struct ConstantHorizontalDiffusion{FT} <: EddyViscosityModel
     D::FT
 end
 
@@ -858,7 +833,7 @@ with `zmax` the domain top height, so that damping ramps up smoothly from `zd`.
 sponge = ClimaAtmos.ViscousSponge{Float32}(; zd = 20_000, κ₂ = 1e6)
 ```
 """
-@kwdef struct ViscousSponge{FT} <: SpongeModel
+@params struct ViscousSponge{FT} <: SpongeModel
     # Lower damping height, in meters
     zd::FT
     # Damping coefficient, in m²/s
@@ -920,7 +895,7 @@ By default only the vertical velocity is damped (`α_uₕ = 0`, `α_w = 1`,
 sponge = ClimaAtmos.RayleighSponge{Float32}(; zd = 20_000)
 ```
 """
-@kwdef struct RayleighSponge{FT} <: SpongeModel
+@params struct RayleighSponge{FT} <: SpongeModel
     # Lower damping height, in meters
     zd::FT
     # Damping coefficient for horizontal velocity, by default 0 (no damping)
@@ -986,7 +961,7 @@ convective heating.
   - `ν_max`: Highest wave frequency in the quadrature (period ≈ 10 min) [1/s].
   - `n_ν`: Number of frequency quadrature points. Must satisfy
     `(n_ν - 1) % 4 == 0`, i.e. `n_ν ∈ {5, 9, 13, ...}`, for the composite Boole
-    rule; the inner constructor errors otherwise [-].
+    rule; the constructor errors otherwise [-].
   - `h_heat_min`: Minimum heating depth that activates the source, which filters
     out shallow convection [m].
   - `z_bot_floor`: Lowest allowed heating-layer base, which excludes the
@@ -1006,7 +981,7 @@ convective heating.
     in the source spectrum; `1` disables averaging [-].
   - `Δh_frac`: Fractional half-range of that averaging, `h ± Δh_frac · h` [-].
 """
-Base.@kwdef struct BeresSourceParams{FT}
+@params struct BeresSourceParams{FT}
     # --- Main parameters ---
     Q0_threshold::FT             # K/s, min heating rate to activate Beres
     beres_scale_factor::FT       # dimensionless efficiency ℰ; knobs for ρ₀/(Lτ) normalization, the |Q_t(ν)|² weight, and tuning
@@ -1025,18 +1000,26 @@ Base.@kwdef struct BeresSourceParams{FT}
     # --- h-averaging (resonance smoothing; default off) ---
     n_h_avg::Int = 1      # number of h values to average over (1 = no averaging)
     Δh_frac::FT = FT(0.1) # fractional half-range for averaging: h ± Δh_frac·h
+end
 
-    function BeresSourceParams{FT}(args...) where {FT}
-        obj = new{FT}(args...)
-        if (obj.n_ν - 1) % 4 != 0
-            error(
-                "BeresSourceParams: n_ν must satisfy (n_ν - 1) % 4 == 0 " *
-                "(i.e. n_ν ∈ {5, 9, 13, ...}) for composite Boole's rule, " *
-                "got n_ν = $(obj.n_ν)",
-            )
-        end
-        return obj
-    end
+# The keyword constructor calls this positional constructor, which checks n_ν, ν_min and
+# ν_max before calling the generic one of `@params`
+function BeresSourceParams{FT}(
+    Q0_threshold, beres_scale_factor, σ_x, ν_min, ν_max, n_ν::Integer, args::Vararg{Any, 9},
+) where {FT}
+    n_ν >= 5 && (n_ν - 1) % 4 == 0 || error(
+        "BeresSourceParams: n_ν must satisfy n_ν >= 5 and (n_ν - 1) % 4 == 0 " *
+        "(i.e. n_ν ∈ {5, 9, 13, ...}) for composite Boole's rule, got n_ν = $n_ν",
+    )
+    zero(FT) <= FT(ν_min) < FT(ν_max) || error(
+        "BeresSourceParams: frequencies must satisfy 0 <= ν_min < ν_max, " *
+        "got ν_min = $ν_min, ν_max = $ν_max",
+    )
+    return invoke(
+        BeresSourceParams{FT},
+        NTuple{15, Any},
+        Q0_threshold, beres_scale_factor, σ_x, ν_min, ν_max, n_ν, args...,
+    )
 end
 
 """
@@ -1080,7 +1063,7 @@ source on top of it wherever the EDMF scheme convects.
   - `beres_source`: `nothing`, or a `BeresSourceParams` adding the convective
     source of [beres2004](@cite).
 """
-Base.@kwdef struct NonOrographicGravityWave{FT, BS} <: AbstractGravityWave
+@params struct NonOrographicGravityWave{FT, BS} <: AbstractGravityWave
     source_pressure::FT
     damp_pressure::FT
     source_height::FT
@@ -1150,7 +1133,7 @@ with the shape parameters taken from `params.orographic_gravity_wave_params`.
   - `topography`: `Val` of the configured `topography` key, used when the drag
     tensor is computed on the fly.
 """
-Base.@kwdef struct FullOrographicGravityWave{FT, S, T} <: OrographicGravityWave
+@params struct FullOrographicGravityWave{FT, S, T} <: OrographicGravityWave
     γ::FT
     ϵ::FT
     β::FT
@@ -1319,85 +1302,12 @@ Analytic horizontal-wind nudging for the M-PACE mixed-phase Arctic cloud case
 `Setups.MPACE`, which `initial_condition: "MPACE"` selects; the
 `external_forcing` key does not accept it.
 """
-Base.@kwdef struct MPACEForcing{FT}
-    u_nudge::FT = FT(-13)
-    v_nudge::FT = FT(-3)
-    τ_wind::FT = FT(3600)
+@params struct MPACEForcing{FT}
+    u_nudge::FT = -13
+    v_nudge::FT = -3
+    τ_wind::FT = 3600
 end
 MPACEForcing(::Type{FT}) where {FT} = MPACEForcing{FT}()
-
-"""
-    AbstractEnvBuoyGradClosure
-
-Closure used to convert environmental thermodynamic gradients into a buoyancy
-gradient for the EDMF mixing-length and TKE budgets.
-
-`BuoyGradMean` is currently the only subtype: it evaluates the buoyancy
-gradient from the mean environmental state, weighting the dry and cloudy
-branches by the cloud fraction.
-"""
-abstract type AbstractEnvBuoyGradClosure end
-
-"""
-    BuoyGradMean
-
-Compute the environmental buoyancy gradient from the mean environmental state.
-See `AbstractEnvBuoyGradClosure` and `buoyancy_gradients`.
-"""
-struct BuoyGradMean <: AbstractEnvBuoyGradClosure end
-
-Base.broadcastable(x::BuoyGradMean) = tuple(x)
-
-"""
-    EnvBuoyGradVars{FT}
-
-Environmental state bundled for the buoyancy-gradient computation in
-`buoyancy_gradients`.
-
-# Fields
-
-  - `T`: Environmental temperature [K].
-  - `ρ`: Environmental air density [kg/m³].
-  - `q_tot`: Total specific humidity [kg/kg].
-  - `q_liq`: Liquid water specific humidity [kg/kg].
-  - `q_ice`: Ice water specific humidity [kg/kg].
-  - `cf`: Environmental cloud fraction [-].
-  - `∂qt∂z`: Vertical gradient of total specific humidity [1/m].
-  - `∂θli∂z`: Vertical gradient of liquid-ice potential temperature [K/m].
-
-# Constructor
-
-    EnvBuoyGradVars(T, ρ, q_tot, q_liq, q_ice, cf, ∂qt∂z_∂θli∂z)
-
-Convenience method taking the two gradients as a single `NamedTuple`
-`(; ∂qt∂z, ∂θli∂z)`, which is how they are carried through the EDMF cache.
-"""
-@kwdef struct EnvBuoyGradVars{FT}
-    T::FT
-    ρ::FT
-    q_tot::FT
-    q_liq::FT
-    q_ice::FT
-    cf::FT
-    ∂qt∂z::FT
-    ∂θli∂z::FT
-end
-
-function EnvBuoyGradVars(
-    T,
-    ρ,
-    q_tot,
-    q_liq,
-    q_ice,
-    cf,
-    ∂qt∂z_∂θli∂z,
-)
-    (; ∂qt∂z, ∂θli∂z) = ∂qt∂z_∂θli∂z
-    return EnvBuoyGradVars(T, ρ, q_tot, q_liq, q_ice, cf, ∂qt∂z, ∂θli∂z)
-end
-
-Base.eltype(::EnvBuoyGradVars{FT}) where {FT} = FT
-Base.broadcastable(x::EnvBuoyGradVars) = tuple(x)
 
 """
     MixingLength{FT}(master, wall, tke, buoy, l_grid)
@@ -1474,47 +1384,19 @@ prognostic (`true`) or diagnostic (`false`) turbulent kinetic energy.
 
   - `a_half`: Area fraction at which the SGS weight function equals 0.5, i.e. the
     threshold below which subdomain values are smoothly blended toward the
-    grid mean [-]. Only meant to be used through `specific`.
-
-See the constructor `PrognosticEDMFX(; n_updrafts, prognostic_tke, area_fraction)`.
-"""
-struct PrognosticEDMFX{N, TKE, FT} <: AbstractEDMF
-    a_half::FT # WARNING: this should never be used outside of `specific`
-end
-PrognosticEDMFX{N, TKE}(a_half::FT) where {N, TKE, FT} =
-    PrognosticEDMFX{N, TKE, FT}(a_half)
-
-"""
-    PrognosticEDMFX(; n_updrafts = 1, prognostic_tke = false, area_fraction)
-
-Create a `PrognosticEDMFX` scheme with the given number of updrafts, TKE
-treatment, and small-area threshold.
-
-# Keyword Arguments
-
-  - `n_updrafts = 1`: Number of updraft subdomains, which becomes the type
-    parameter `N` [-].
-  - `prognostic_tke = false`: Whether TKE is prognostic (`true`) or diagnostic
-    (`false`); becomes the type parameter `TKE`.
-  - `area_fraction`: "Small" area-fraction threshold, passed as `a_half` to
-    `sgs_weight_function`. Required; the float type of the scheme is inferred
-    from it [-].
+    grid mean [-].
 
 # Examples
 
 ```julia
-turbconv = ClimaAtmos.PrognosticEDMFX(;
-    n_updrafts = 1, prognostic_tke = true, area_fraction = 1.0f-5,
-)
+turbconv = ClimaAtmos.PrognosticEDMFX{1, true}(1.0f-5)
 ```
 """
-function PrognosticEDMFX(;
-    n_updrafts = 1,
-    prognostic_tke = false,
-    area_fraction::FT,
-) where {FT}
-    return PrognosticEDMFX{n_updrafts, prognostic_tke, FT}(area_fraction)
+@params struct PrognosticEDMFX{N, TKE, FT} <: AbstractEDMF
+    a_half::FT
 end
+PrognosticEDMFX{N, TKE}(a_half::FT) where {N, TKE, FT} =
+    PrognosticEDMFX{N, TKE, FT}(a_half)
 
 """
     n_mass_flux_subdomains(turbconv_model)
@@ -1667,7 +1549,7 @@ Selected by `rad: "DYCOMS"`.
   - `F0`: Cloud-top longwave cooling amplitude [W/m²].
   - `F1`: Cloud-base longwave warming amplitude [W/m²].
 """
-@kwdef struct RadiationDYCOMS{FT}
+@params struct RadiationDYCOMS{FT}
     # Large-scale divergence
     divergence::FT = 3.75e-6
     alpha_z::FT = 1.0
@@ -1691,7 +1573,7 @@ by `rad: "ISDAC"`.
   - `F₁`: Cloud-base longwave warming amplitude [W/m²].
   - `κ`: Mass absorption coefficient of cloud liquid water [m²/kg].
 """
-@kwdef struct RadiationISDAC{FT}
+@params struct RadiationISDAC{FT}
     F₀::FT = 72  # W/m²
     F₁::FT = 15  # W/m²
     κ::FT = 170  # m²/kg
@@ -1742,7 +1624,8 @@ is ignored.
 function (::ShipwayHill2012VelocityProfile{FT})(z, t) where {FT}
     w1 = FT(1.5)
     t1 = FT(600)
-    return t < t1 ? w1 * sinpi(FT(t) / t1) : FT(0)
+    t_ft = FT(t)
+    return t_ft < t1 ? w1 * sinpi(t_ft / t1) : FT(0)
 end
 
 """
@@ -1787,34 +1670,6 @@ function get_ρu₃qₜ_surface(flow::ShipwayHill2012VelocityProfile, thermo_par
 end
 
 """
-    AbstractTimesteppingMode
-
-Whether a process is integrated explicitly or implicitly.
-
-Subtypes: `Explicit` and `Implicit`. Used for the `diff_mode` numerics option
-(config key `implicit_diffusion`) and for `microphysics_tendency_timestepping`
-(hard-coded to `Implicit()` when microphysics is active; `implicit_microphysics`
-instead controls whether 1M cond/subl flow through the implicit cache).
-"""
-abstract type AbstractTimesteppingMode end
-
-"""
-    Explicit
-
-Integrate the process explicitly, as part of the remaining tendency.
-"""
-struct Explicit <: AbstractTimesteppingMode end
-
-"""
-    Implicit
-
-Integrate the process implicitly, as part of the Newton solve, which requires a
-corresponding Jacobian block.
-"""
-struct Implicit <: AbstractTimesteppingMode end
-Base.broadcastable(x::AbstractTimesteppingMode) = tuple(x)
-
-"""
     QuasiMonotoneLimiter
 
 Marker selecting ClimaCore's `QuasiMonotoneLimiter` for horizontal tracer
@@ -1834,6 +1689,14 @@ struct ZhangShuLimiter{FT}
     ρ_min::FT
     p_min::FT
 end
+
+"""
+    ValTF
+
+`Union{Val{true}, Val{false}}`, the type of a boolean flag lifted to the type
+domain so that it can be dispatched on at compile time.
+"""
+const ValTF = Union{Val{true}, Val{false}}
 
 """
     AbstractScaleBlendingMethod
@@ -1868,10 +1731,10 @@ struct HardMinimumBlending <: AbstractScaleBlendingMethod end
 Base.broadcastable(x::AbstractScaleBlendingMethod) = tuple(x)
 
 """
-    AtmosNumerics{EN_UP, TR_UP, ED_UP, SG_UP, ED_TR_UP, LIM, DM, HD, DGEF, DGVF, DGIF, VWB}
+    AtmosNumerics{GM_UP, ED_UP, DT, DTM, LIM, HD, DGEF, DGVF, DGIF, DGVP, DGSF, DGLF, DGVIF, DGTP, DGFV, VWB, CWR}
 
-Numerical options of an `AtmosModel`: upwinding schemes, limiter, diffusion
-timestepping mode, hyperdiffusion, and debugging switches.
+Numerical options of an `AtmosModel`: upwinding schemes, the column-physics
+substep, limiter, hyperdiffusion, and debugging switches.
 
 The upwinding fields hold `Val` symbols so that the scheme is a compile-time
 dispatch: `Val(:none)`, `Val(:first_order)`, `Val(:third_order)`, or
@@ -1880,18 +1743,17 @@ symbols or strings.
 
 # Fields
 
-  - `energy_humidity_upwinding`: Upwinding for the vertical advection of
-    `ρe_tot` (`e_tot - Φ`, with central geopotential and pressure work),
-    `ρq_tot`, and the sedimenting microphysics species
-    (`sedimenting_tracer_names`).
-  - `tracer_upwinding`: Upwinding for the explicit vertical advection of passive
-    non-water grid-scale tracers (`passive_gs_tracer_names`; `ρtke` uses
-    implicit first-order upwind advection in the Newton residual).
-  - `edmfx_mse_humidity_upwinding`: Upwinding for the EDMF subdomain `mse`,
-    `q_tot`, and sedimenting microphysics species (`sedimenting_sgs_tracer_names`).
-  - `edmfx_sgsflux_upwinding`: Upwinding for the EDMF subgrid-scale mass flux.
-  - `edmfx_tracer_upwinding`: Upwinding for the passive EDMF subdomain tracers
-    (`passive_sgs_tracer_names`).
+  - `grid_mean_upwinding`: Upwinding for the post-ARK vertical transport of
+    grid-mean scalars (`ρe_tot` as `e_tot - Φ` with central geopotential and
+    pressure work, `ρq_tot`, sedimenting microphysics species, and passive
+    non-water grid-scale tracers).
+  - `edmfx_upwinding`: Upwinding for the vertical advection of the EDMF draft
+    scalars and for the draft values in the EDMF subgrid-scale mass flux.
+  - `dt_physics_substep`: Maximum duration [s] of a column-physics substep,
+    which `PrognosticEDMFX` takes (`column_physics_substeps`).
+  - `dt_microphysics_substep`: `nothing` (run microphysics on every
+    column-physics substep) or the maximum duration [s] of a coupled
+    microphysics-sedimentation substep (`microphysics_substep_stride`).
   - `test_dycore_consistency`: Whether to fill the cache with `NaN`s before each
     tendency evaluation, so that any quantity the dycore reads without first
     setting it shows up as a `NaN`.
@@ -1899,12 +1761,12 @@ symbols or strings.
     restarted from a restart file, at the cost of deterministically
     reconstructing cache state that would otherwise depend on the previous step
     (the cloud fraction is first recomputed with `GridScaleCloud` before the
-    Picard iteration). Should be disabled for production runs.
-  - `limiter`: `nothing`, `ZhangShuLimiter` for per-stage positivity of the
-    conserved vector, or `QuasiMonotoneLimiter` for horizontal tracer
+    Picard iteration). The end-of-step realized surface fluxes are set by the
+    column physics during a step and by the surface-conditions update at
+    restart load. Should be disabled for production runs.
+  - `limiter`: `nothing`, `ZhangShuLimiter` for positivity of the conserved
+    vector, or `QuasiMonotoneLimiter` for horizontal tracer
     transport.
-  - `diff_mode`: `Explicit()` or `Implicit()`, the timestepping mode for
-    vertical diffusion.
   - `hyperdiff`: `nothing`, or a `Hyperdiffusion` model.
   - `dg_vi_velocity_penalty`: vector-invariant DG velocity jump penalty.
   - `dg_vi_shear_floor`: floor ε of the shear speed `max(|u_n|, ε c)`.
@@ -1915,15 +1777,16 @@ symbols or strings.
   - `vertical_water_borrowing_species`: `nothing` (all tracers), `()` (none), or
     a `Tuple` of `Symbol`s naming the tracers that the vertical water borrowing
     limiter applies to.
+  - `column_water_repair`: `Val{true}` (default) or `Val{false}` controlling
+    `repair_column_water_conservatively!` and post-FCT downward nonnegativity
+    borrowing in EDMF two-stream scalar commits.
 """
 struct AtmosNumerics{
-    EN_UP,
-    TR_UP,
+    GM_UP,
     ED_UP,
-    SG_UP,
-    ED_TR_UP,
+    DT,
+    DTM,
     LIM,
-    DM,
     HD,
     DGEF,
     DGVF,
@@ -1935,20 +1798,21 @@ struct AtmosNumerics{
     DGTP,
     DGFV,
     VWB,
+    CWR <: ValTF,
 }
-    # Enable specific upwinding schemes for specific equations
-    energy_humidity_upwinding::EN_UP
-    tracer_upwinding::TR_UP
-    edmfx_mse_humidity_upwinding::ED_UP
-    edmfx_sgsflux_upwinding::SG_UP
-    edmfx_tracer_upwinding::ED_TR_UP
+    # Upwinding schemes of the grid mean and of the EDMF drafts
+    grid_mean_upwinding::GM_UP
+    edmfx_upwinding::ED_UP
+    # Maximum duration [s] of a column-physics substep (`PrognosticEDMFX`)
+    dt_physics_substep::DT
+    # Optional maximum duration [s] of a microphysics-sedimentation substep
+    # (`nothing` matches `dt_physics_substep`)
+    dt_microphysics_substep::DTM
     # Add NaNs to certain equations to track down problems
     test_dycore_consistency::Bool
     # Whether the simulation is reproducible when restarting from a restart file
     reproducible_restart::Bool
     limiter::LIM
-    # Timestepping mode for diffusion: Explicit() or Implicit()
-    diff_mode::DM
     # Hyperdiffusion model: nothing or Hyperdiffusion()
     hyperdiff::HD
     # Horizontal DG equation form: Val(:vi) (vector-invariant, default) or
@@ -1994,55 +1858,69 @@ struct AtmosNumerics{
     # Tracers the vertical water borrowing limiter applies to:
     # `nothing` (all tracers), `()` (none), or a Tuple of Symbols
     vertical_water_borrowing_species::VWB
+    # Enable conservative downward column water and EDMF FCT nonnegativity
+    # repair (`Val{true}` or `Val{false}`)
+    column_water_repair::CWR
 end
 Base.broadcastable(x::AtmosNumerics) = tuple(x)
 
 """
     AtmosNumerics(;
-        energy_humidity_upwinding = :vanleer_limiter,
-        tracer_upwinding = :vanleer_limiter,
-        edmfx_mse_humidity_upwinding = :first_order,
-        edmfx_sgsflux_upwinding = :none,
-        edmfx_tracer_upwinding = :first_order,
+        grid_mean_upwinding = :vanleer_limiter,
+        edmfx_upwinding = :first_order,
+        dt_physics_substep = 90,
+        dt_microphysics_substep = 180,
         test_dycore_consistency = false,
         reproducible_restart = false,
         limiter = nothing,
-        diff_mode = Explicit(),
         hyperdiff = Hyperdiffusion{Float32}(...),
         vertical_water_borrowing_species = nothing,
+        column_water_repair = true,
     )
 
-Create an `AtmosNumerics`, converting the upwinding options to `Val`
-types for compile-time dispatch.
+Create an `AtmosNumerics`, converting the upwinding options and
+`column_water_repair` to `Val` types for compile-time dispatch.
 
 # Keyword Arguments
 
-  - `energy_humidity_upwinding = :vanleer_limiter`: Upwinding for `ρe_tot`,
-    `ρq_tot`, and the sedimenting microphysics species in vertical advection.
-    Valid values are `:none`, `:first_order`, `:third_order`, and
-    `:vanleer_limiter`, given as a `Symbol`, a `String`, or an already-wrapped
-    `Val`. `:first_order` gives positive first-order transport of `e_tot - Φ`,
-    `q_tot`, and the sedimenting species with the leading diffusivity of
-    backward-Euler upwind; `:third_order` is linear and unlimited (not positive
-    or monotone on discontinuities); `:none` leaves their vertical advection
-    central. The reconstruction is applied in the Newton residual of the
-    implicit stage.
-  - `tracer_upwinding = :vanleer_limiter`: Upwinding for the passive non-water
-    grid-scale tracers (`ρtke` uses implicit first-order upwinding directly in
-    the Newton residual), same valid values.
-  - `edmfx_mse_humidity_upwinding = :first_order`: Upwinding for the EDMF
-    subdomain `mse`, `q_tot`, and sedimenting microphysics species; `:none` or
-    `:first_order`.
-  - `edmfx_sgsflux_upwinding = :none`: Upwinding for the EDMF subgrid-scale mass
-    flux.
-  - `edmfx_tracer_upwinding = :first_order`: Upwinding for the passive EDMF
-    subdomain tracers; `:none` or `:first_order`.
+  - `grid_mean_upwinding = :vanleer_limiter`: Upwinding for `ρe_tot`, `ρq_tot`,
+    the sedimenting microphysics species, and passive non-water grid-scale
+    tracers in post-ARK vertical transport (`step_vertical_scalar_transport!`),
+    given as a `Symbol`, a `String`, or a `Val`. `:first_order` solves the
+    implicit upwind M-matrix alone; `:third_order` adds unlimited high-order
+    antidiffusion; `:vanleer_limiter` applies an independent Zalesak FCT
+    limiter per scalar (decomposing `ρq_vap = ρq_tot - Σ ρq_c` and
+    reconstructing `ρq_tot = ρq_vap + Σ ρq_c` when prognostic condensates are
+    present); `:none` keeps central wave-core transport from the ARK stage in
+    `implicit_tendency!` (which is amplifying unless
+    `max_newton_iters_ode >= 2` and explicit central for passive tracers,
+    which is unstable for any time step; for the number and rime species, which
+    the wave core does not transport, `:none` selects the limited scheme).
+    `ρtke` uses the implicit upwind solve for `:first_order` and the limited
+    scheme otherwise.
+  - `edmfx_upwinding = :first_order`: Upwinding for the vertical advection of
+    the EDMF draft scalars and for the draft values in the EDMF subgrid-scale
+    mass flux; `:none` or `:first_order`.
+  - `dt_physics_substep = 90`: Maximum duration [s] of a column-physics
+    substep, a positive number. With `PrognosticEDMFX`, `step_column_physics!`
+    divides the time step `Δt` into `ceil(Δt / dt_physics_substep)` equal
+    substeps of turbulence and convection (and microphysics when
+    `dt_microphysics_substep` is `nothing`), so the substep bounds the
+    splitting error between updraft transport and microphysics; `Inf` gives one
+    substep per time step. All other turbulence-convection models take one step.
+  - `dt_microphysics_substep = 180`: Maximum duration [s] of a coupled
+    microphysics-sedimentation substep, a positive number or `nothing`. When
+    positive, microphysics runs every `stride = microphysics_substep_stride`
+    column-physics substeps (and on the last substep) over the accumulated
+    interval, so each interval has duration at most
+    `max(Δt / n_sub, dt_microphysics_substep)` (values below `Δt / n_sub` clamp
+    to `stride = 1`). When `nothing`, microphysics runs on every column-physics
+    substep.
   - `test_dycore_consistency = false`: Pass `true` to fill the cache with `NaN`s.
   - `reproducible_restart = false`: Pass `true` for reproducible restarts.
   - `limiter = nothing`: Pass `QuasiMonotoneLimiter()` to limit horizontal tracer
-    transport, or `ZhangShuLimiter{FT}(ρ_min, p_min)` for per-stage positivity of the
+    transport, or `ZhangShuLimiter{FT}(ρ_min, p_min)` for positivity of the
     conserved vector.
-  - `diff_mode = Explicit()`: Timestepping mode for vertical diffusion.
   - `hyperdiff`: Hyperdiffusion model; defaults to a `Float32` `Hyperdiffusion`
     with the CAM-SE vorticity coefficient, `divergence_damping_factor = 5`, and
     `prandtl_number = 1.0`. Pass `nothing` to disable hyperdiffusion.
@@ -2052,25 +1930,26 @@ types for compile-time dispatch.
   - `dg_vi_interface_flux = :rusanov`: `:rusanov`, `:rusanov_moist`, or `:es`.
   - `dg_tracer_penalty = :acoustic`: `:acoustic` or `:advective`.
   - `dg_fddg_vertical = :vi`: `:vi` or `:full_flux`.
+  - `column_water_repair = true`: Enable conservative downward column water and
+    EDMF FCT nonnegativity repair (`Bool` or `Val{true}`/`Val{false}`).
 
 An unrecognized keyword, such as a misspelled option, raises a `MethodError`.
 
 # Examples
 
 ```julia
-numerics = ClimaAtmos.AtmosNumerics(; tracer_upwinding = :third_order, hyperdiff = nothing)
+numerics =
+    ClimaAtmos.AtmosNumerics(; grid_mean_upwinding = :third_order, hyperdiff = nothing)
 ```
 """
 function AtmosNumerics(;
-    energy_humidity_upwinding = :vanleer_limiter,
-    tracer_upwinding = :vanleer_limiter,
-    edmfx_mse_humidity_upwinding = :first_order,
-    edmfx_sgsflux_upwinding = :none,
-    edmfx_tracer_upwinding = :first_order,
+    grid_mean_upwinding = :vanleer_limiter,
+    edmfx_upwinding = :first_order,
+    dt_physics_substep = 90,
+    dt_microphysics_substep = 180,
     test_dycore_consistency = false,
     reproducible_restart = false,
     limiter = nothing,
-    diff_mode = Explicit(),
     hyperdiff = Hyperdiffusion{Float32}(;
         ν₄_vorticity_coeff = 0.150 * 1.238,
         divergence_damping_factor = 5,
@@ -2086,30 +1965,35 @@ function AtmosNumerics(;
     dg_tracer_penalty = :acoustic,
     dg_fddg_vertical = :vi,
     vertical_water_borrowing_species = nothing,
-    kwargs...,
+    column_water_repair::Union{Bool, ValTF} = true,
 )
     # Helper to convert symbols/strings to Val types, or keep Val types as-is
     parse_upwinding(x::Union{Symbol, String}) = Val(Symbol(x))
     parse_upwinding(x::Val) = x
-    # The updraft advection and its Jacobian are first-order upwind or central.
-    for (name, value) in (
-        ("edmfx_mse_humidity_upwinding", edmfx_mse_humidity_upwinding),
-        ("edmfx_tracer_upwinding", edmfx_tracer_upwinding),
+    parse_val_tf(x::Bool) = Val(x)
+    parse_val_tf(x::ValTF) = x
+    # The updraft advection is first-order upwind or central.
+    parse_upwinding(edmfx_upwinding) in (Val(:none), Val(:first_order)) ||
+        error("`edmfx_upwinding` must be `none` or `first_order`; got \
+               `$edmfx_upwinding`.")
+    dt_physics_substep > 0 || error(
+        "`dt_physics_substep` must be positive; got `$dt_physics_substep`.",
     )
-        parse_upwinding(value) in (Val(:none), Val(:first_order)) ||
-            error("`$name` must be `none` or `first_order`; got `$value`.")
-    end
+    isnothing(dt_microphysics_substep) ||
+        dt_microphysics_substep > 0 ||
+        error(
+            "`dt_microphysics_substep` must be `nothing` or positive; got \
+             `$dt_microphysics_substep`.",
+        )
 
     return AtmosNumerics(
-        parse_upwinding(energy_humidity_upwinding),
-        parse_upwinding(tracer_upwinding),
-        parse_upwinding(edmfx_mse_humidity_upwinding),
-        parse_upwinding(edmfx_sgsflux_upwinding),
-        parse_upwinding(edmfx_tracer_upwinding),
+        parse_upwinding(grid_mean_upwinding),
+        parse_upwinding(edmfx_upwinding),
+        dt_physics_substep,
+        dt_microphysics_substep,
         test_dycore_consistency,
         reproducible_restart,
         limiter,
-        diff_mode,
         hyperdiff,
         Val(Symbol(dg_equation_form)),
         Val(Symbol(dg_volume_flux)),
@@ -2121,16 +2005,9 @@ function AtmosNumerics(;
         Val(Symbol(dg_tracer_penalty)),
         Val(Symbol(dg_fddg_vertical)),
         vertical_water_borrowing_species,
+        parse_val_tf(column_water_repair),
     )
 end
-
-"""
-    ValTF
-
-`Union{Val{true}, Val{false}}`, the type of a boolean flag lifted to the type
-domain so that it can be dispatched on at compile time.
-"""
-const ValTF = Union{Val{true}, Val{false}}
 
 """
     EDMFXModel{EEM, EDM, ESDFH, EHD, SBM}
@@ -2162,6 +2039,9 @@ value. The keyword constructor accepts plain `Bool`s for all of them.
     (`edmfx_filter`).
   - `scale_blending_method`: `AbstractScaleBlendingMethod` used to blend the
     mixing-length scales (`edmfx_scale_blending`).
+  - `updraft_picard_rounds`: Number of velocity ↔ buoyancy-affecting-tracers
+    Picard rounds inside `step_edmf_and_env_turbulence!` before the final `u₃`
+    and `ρa` solves. `0` runs a single pass (`edmfx_updraft_picard_rounds`).
 """
 struct EDMFXModel{
     EEM, EDM, ESDFH <: ValTF, EHD <: ValTF,
@@ -2177,6 +2057,7 @@ struct EDMFXModel{
     horizontal_diffusion::EHD
     filter::Bool
     scale_blending_method::SBM
+    updraft_picard_rounds::Int
 end
 
 
@@ -2185,7 +2066,8 @@ end
     EDMFXModel(; entr_model = nothing, detr_model = nothing, sgs_mass_flux = false,
                sgs_diffusive_flux = false, sgs_diffusive_flux_horizontal = false,
                nh_pressure = false, vertical_diffusion = false,
-               horizontal_diffusion = false, filter = false, scale_blending_method)
+               horizontal_diffusion = false, filter = false, scale_blending_method,
+               updraft_picard_rounds = 2)
 
 Create an `EDMFXModel`, lifting the two cache-shaping switches to `Val` types
 and storing the rest as plain `Bool`s.
@@ -2203,6 +2085,8 @@ and storing the rest as plain `Bool`s.
   - `horizontal_diffusion = false`: Enable horizontal diffusion of the updrafts.
   - `filter = false`: Enable relaxation of negative updraft velocities.
   - `scale_blending_method`: Required; an `AbstractScaleBlendingMethod`.
+  - `updraft_picard_rounds = 2`: Picard rounds for the velocity ↔ tracer
+    sub-solve in `step_edmf_and_env_turbulence!`; `0` runs a single pass.
 
 Each switch may also be given as an already-wrapped `Val{true}`/`Val{false}`.
 An unrecognized keyword, such as a misspelled switch, raises a `MethodError`.
@@ -2230,11 +2114,15 @@ function EDMFXModel(;
     horizontal_diffusion::Union{Bool, ValTF} = false,
     filter::Union{Bool, ValTF} = false,
     scale_blending_method,
+    updraft_picard_rounds::Integer = 2,
 )
     parse_val_tf(x::Bool) = Val(x)
     parse_val_tf(x::ValTF) = x
     parse_bool(x::Bool) = x
     parse_bool(::Val{B}) where {B} = B
+    updraft_picard_rounds ≥ 0 || error(
+        "`updraft_picard_rounds` must be non-negative, got $updraft_picard_rounds",
+    )
     return EDMFXModel(
         entr_model,
         detr_model,
@@ -2246,6 +2134,7 @@ function EDMFXModel(;
         parse_val_tf(horizontal_diffusion),
         parse_bool(filter),
         scale_blending_method,
+        Int(updraft_picard_rounds),
     )
 end
 
@@ -2354,7 +2243,10 @@ struct EquilibriumVarianceFidelity <: AbstractVarianceFidelityModel end
 struct UpdraftVarianceFidelity <: AbstractVarianceFidelityModel end
 
 """
-    AtmosWater{MM, CM, MTTS, TNM, SQ, TQC, SVF, TVL, TVI, TVR, TVS}(; microphysics_model = DryModel(), kwargs...)
+    AtmosWater{MM, CM, TNM, SQ, TQC, SVF, TVL, TVI, TVR, TVS}(;
+        microphysics_model = DryModel(),
+        kwargs...,
+    )
 
 Group of moisture, cloud, and microphysics choices inside an
 `AtmosModel`.
@@ -2363,9 +2255,6 @@ Group of moisture, cloud, and microphysics choices inside an
 
   - `microphysics_model`: An `AbstractMicrophysicsModel`; `DryModel()` by default.
   - `cloud_model`: An `AbstractCloudModel`; `QuadratureCloud()` by default.
-  - `microphysics_tendency_timestepping`: always `Implicit()` when microphysics
-    is active, `nothing` otherwise. Retained as a field so the 2M tendency
-    limiter (`apply_2m_tendency_limits!`) can still dispatch on it.
   - `tracer_nonnegativity_method`: `nothing`, or a `TracerNonnegativityMethod`.
   - `sgs_quadrature`: `nothing`, or an `SGSQuadrature` used to integrate cloud
     and microphysics quantities over the subgrid-scale distribution.
@@ -2394,10 +2283,9 @@ water = ClimaAtmos.AtmosWater(;
 )
 ```
 """
-@kwdef struct AtmosWater{MM, CM, MTTS, TNM, SQ, TQC, SVF, TVL, TVI, TVR, TVS}
+@kwdef struct AtmosWater{MM, CM, TNM, SQ, TQC, SVF, TVL, TVI, TVR, TVS}
     microphysics_model::MM = DryModel()
     cloud_model::CM = QuadratureCloud()
-    microphysics_tendency_timestepping::MTTS = nothing
     tracer_nonnegativity_method::TNM = nothing
     sgs_quadrature::SQ = nothing
     tq_correlation_model::TQC = DiagnosedTqCorrelation()
@@ -2779,6 +2667,15 @@ function _atmos_model(; kwargs...)
     params = get(atmos_model_kwargs, :params, nothing)
     setup = get(atmos_model_kwargs, :setup, nothing)
 
+    if turbconv.turbconv_model isa PrognosticEDMFX &&
+       is_smagorinsky_vertical(turbconv.smagorinsky_lilly)
+        error(
+            "`PrognosticEDMFX` cannot be combined with a vertically acting " *
+            "`SmagorinskyLilly` closure (`axes = :W`, `:UV_W`, or `:UVW`); " *
+            "use `axes = :UV` for horizontal Smagorinsky-Lilly alongside PROPHET.",
+        )
+    end
+
     # The default constructor infers the type parameters from the arguments.
     return AtmosModel(
         water, scm_setup, radiation, turbconv, prescribed_flow, gravity_wave,
@@ -2844,15 +2741,15 @@ With no keyword arguments the model is a minimal dry atmosphere:
   - `IdealizedInsolation()`, and no radiation, turbulence-convection, gravity
     wave, sponge, or forcing model.
   - Numerics: Van Leer limited upwinding for `ρe_tot`, `ρq_tot`, and the
-    tracers, `Explicit()` diffusion, and CAM-SE-like `Float32` hyperdiffusion.
+    tracers, and CAM-SE-like `Float32` hyperdiffusion.
 
 The admissible names, grouped into the sub-struct that owns each one; see that
 struct's docstring for the full list of admissible values.
 
   - [`AtmosWater`](@ref): `microphysics_model`, `cloud_model`,
-    `microphysics_tendency_timestepping`, `tracer_nonnegativity_method`,
-    `sgs_quadrature`, `tq_correlation_model`, `sgs_variance_curvature`,
-    `sgs_variance_fidelity_model`, `terminal_velocity_liquid`, `terminal_velocity_ice`, `terminal_velocity_rain`,
+    `tracer_nonnegativity_method`, `sgs_quadrature`, `tq_correlation_model`,
+    `sgs_variance_curvature`, `sgs_variance_fidelity_model`,
+    `terminal_velocity_liquid`, `terminal_velocity_ice`, `terminal_velocity_rain`,
     `terminal_velocity_snow`.
   - `SCMSetup`: `subsidence`, `external_forcing`, `ls_adv`,
     `advection_test`, `scm_coriolis`. Normally supplied by a `Setups` case.
@@ -2865,9 +2762,10 @@ struct's docstring for the full list of admissible values.
   - [`AtmosSponge`](@ref): `viscous_sponge`, `rayleigh_sponge`.
   - [`AtmosSurface`](@ref): `flux_scheme`, `temperature`, `boundary_overrides`,
     `surface_albedo`.
-  - `AtmosNumerics`: the five `*_upwinding` options,
-    `test_dycore_consistency`, `reproducible_restart`, `limiter`, `diff_mode`,
-    `hyperdiff`, `vertical_water_borrowing_species`.
+  - `AtmosNumerics`: the two `*_upwinding` options, `dt_physics_substep`,
+    `dt_microphysics_substep`, `test_dycore_consistency`,
+    `reproducible_restart`, `limiter`, `hyperdiff`,
+    `vertical_water_borrowing_species`, `column_water_repair`.
   - [`AtmosChem`](@ref): `chemistry_model`.
   - Ungrouped `AtmosModel` fields: `vertical_diffusion`, `prescribed_flow`,
     `cosp`, and `disable_surface_flux_tendency`.
@@ -3048,7 +2946,16 @@ function AtmosModel(model::AtmosModel; changes...)
     fields = map(fieldnames(AtmosModel)) do name
         haskey(changes, name) ? changes[name] : getfield(model, name)
     end
-    return AtmosModel(fields...)
+    res = AtmosModel(fields...)
+    if res.turbconv_model isa PrognosticEDMFX &&
+       is_smagorinsky_vertical(res.smagorinsky_lilly)
+        error(
+            "`PrognosticEDMFX` cannot be combined with a vertically acting " *
+            "`SmagorinskyLilly` closure (`axes = :W`, `:UV_W`, or `:UVW`); " *
+            "use `axes = :UV` for horizontal Smagorinsky-Lilly alongside PROPHET.",
+        )
+    end
+    return res
 end
 
 # NamedTuple of every physics field. Used by checkpoint hashing, `show`, and

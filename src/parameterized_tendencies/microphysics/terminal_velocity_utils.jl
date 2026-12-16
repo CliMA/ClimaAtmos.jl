@@ -86,7 +86,8 @@ Dispatches on the `MatrixFields.FieldName` `var_name`, one of `@name(q_lcl)`,
 ignores the state, while the other modes call the matching CloudMicrophysics closure:
 `StokesTerminalVelocity` for cloud liquid, `Chen2022TerminalVelocity` for cloud ice
 (small ice), rain and snow (large ice), `Blk1MTerminalVelocity` for rain and snow
-(power law). Only these combinations have methods.
+(power law), and return zero for `q ≤ ϵ_numerics`. Only these combinations have
+methods. The column sweeps evaluate the same methods (`_tv_1m_*`).
 
 # Arguments
 
@@ -94,7 +95,8 @@ ignores the state, while the other modes call the matching CloudMicrophysics clo
     is implemented.
   - `tv_mode`: Terminal velocity mode, dispatched on.
   - `var_name`: `MatrixFields.FieldName` naming the species.
-  - `cmc`, `cmp`: Cloud condensate and precipitation parameter sets.
+  - `cmc`, `cmp`: Cloud condensate and precipitation parameter sets; `cmc`
+    needs the members `liquid`, `ice`, `stokes`, and `Ch2022`.
   - `ρ`: Air density [kg/m³].
   - `q`: Specific humidity of the species [kg/kg].
 
@@ -120,9 +122,8 @@ terminal_velocity(
     ρ,
     q,
 ) =
-    let cmc = _unwrapped(cmc)
-        CMNe.terminal_velocity(cmc.liquid, cmc.stokes, ρ, q)
-    end
+    q > ϵ_numerics(typeof(q)) ? CMNe.terminal_velocity(cmc.liquid, cmc.stokes, ρ, q) :
+    zero(q)
 
 # Ice, 1M
 terminal_velocity(
@@ -143,9 +144,8 @@ terminal_velocity(
     ρ,
     q,
 ) =
-    let cmc = _unwrapped(cmc)
-        CMNe.terminal_velocity(cmc.ice, cmc.Ch2022.small_ice, ρ, q)
-    end
+    q > ϵ_numerics(typeof(q)) ?
+    CMNe.terminal_velocity(cmc.ice, cmc.Ch2022.small_ice, ρ, q) : zero(q)
 
 # Rain, 1M
 terminal_velocity(
@@ -156,9 +156,9 @@ terminal_velocity(
     args...,
 ) = CAP.fixed_rain_terminal_velocity(params)
 
-# The rain terminal velocity varies as a fractional power of q, so ∂w/∂q diverges as
-# q goes to 0. Evaluating w at max(q, 1e-8) makes ∂w/∂q zero below the floor
-# (a minimum power-law fall speed of ~0.8 m/s).
+# The rain terminal velocity varies as a fractional power of `q` whose slope
+# steepens as `q -> 0`. Evaluating `w` at `max(q, 1e-8)` floors tiny rain
+# amounts to a minimum power-law fall speed (~0.8 m/s).
 terminal_velocity(
     ::NonEquilibriumMicrophysics1M,
     ::Blk1MTerminalVelocity,
@@ -168,12 +168,14 @@ terminal_velocity(
     cmp,
     ρ,
     q::FT,
-) where {FT} = CM1.terminal_velocity(
-    _unwrapped(cmp).precip.rain,
-    _unwrapped(cmp).terminal_velocity.rain,
-    ρ,
-    max(q, FT(1e-8)),
-)
+) where {FT} =
+    q > ϵ_numerics(FT) ?
+    CM1.terminal_velocity(
+        cmp.precip.rain,
+        cmp.terminal_velocity.rain,
+        ρ,
+        max(q, FT(1e-8)),
+    ) : zero(FT)
 
 terminal_velocity(
     ::NonEquilibriumMicrophysics1M,
@@ -185,12 +187,9 @@ terminal_velocity(
     ρ,
     q::FT,
 ) where {FT} =
-    CM1.terminal_velocity(
-        _unwrapped(cmp).precip.rain,
-        _unwrapped(cmc).Ch2022.rain,
-        ρ,
-        max(q, FT(1e-8)),
-    )
+    q > ϵ_numerics(FT) ?
+    CM1.terminal_velocity(cmp.precip.rain, cmc.Ch2022.rain, ρ, max(q, FT(1e-8))) :
+    zero(FT)
 
 # Snow, 1M
 terminal_velocity(
@@ -211,9 +210,8 @@ terminal_velocity(
     ρ,
     q,
 ) =
-    let cmp = _unwrapped(cmp)
-        CM1.terminal_velocity(cmp.precip.snow, cmp.terminal_velocity.snow, ρ, q)
-    end
+    q > ϵ_numerics(typeof(q)) ?
+    CM1.terminal_velocity(cmp.precip.snow, cmp.terminal_velocity.snow, ρ, q) : zero(q)
 
 terminal_velocity(
     ::NonEquilibriumMicrophysics1M,
@@ -224,12 +222,9 @@ terminal_velocity(
     cmp,
     ρ,
     q,
-) = CM1.terminal_velocity(
-    _unwrapped(cmp).precip.snow,
-    _unwrapped(cmc).Ch2022.large_ice,
-    ρ,
-    q,
-)
+) =
+    q > ϵ_numerics(typeof(q)) ?
+    CM1.terminal_velocity(cmp.precip.snow, cmc.Ch2022.large_ice, ρ, q) : zero(q)
 
 """
     shaft_weighted_terminal_velocity(
@@ -242,7 +237,7 @@ microphysics (`sgs_placement_factor`).
 
 A fraction `β_p` of the mean specific humidity `q` of the species is confined
 to the shaft, of area fraction `a_s = max(a_p, a_floor)`, the same shaft width
-`microphysics_tendencies_1m` uses. The shaft holds `φ_in q` and the rest of the
+`_sgs_cell_step_1m` uses. The shaft holds `φ_in q` and the rest of the
 cell holds `φ_out q`, with
 
     φ_in = (1 − β_p) + β_p / a_s,    φ_out = 1 − β_p,
@@ -284,6 +279,9 @@ Terminal velocity [m/s], positive downward.
     FT = typeof(ρ)
     q_pos = max(zero(q), q)
     a_s = clamp(max(a_p, a_floor), eps(FT), one(FT))
+    if (β_p <= zero(FT)) | (a_s >= one(FT))
+        return terminal_velocity_fn(var_name, ρ, q_pos)
+    end
     φ_out = one(FT) - β_p
     φ_in = φ_out + β_p / a_s
     w_in = terminal_velocity_fn(var_name, ρ, φ_in * q_pos)
@@ -307,7 +305,7 @@ on_precip_shaft(
 
 Return the precipitation shaft placement for the 1-moment sedimentation
 velocities as `(; β_p, a_floor, shaft_placement)`. `shaft_placement` is `true`
-where `microphysics_tendencies_1m` places rain and snow on the shaft, that is,
+where `_sgs_cell_step_1m` places rain and snow on the shaft, that is,
 under SGS quadrature with `sgs_precip_incloud_fraction > 0`; `β_p` and
 `a_floor` are then `sgs_precip_incloud_fraction` and
 `sgs_precip_fraction_floor`, validated by `sgs_microphysics_options`.
@@ -363,5 +361,18 @@ gs_terminal_velocity(
     var_name,
     params,
     ρwχ,
-    ρχ::FT,
-) where {FT} = ifelse(ρχ > ϵ_numerics(FT), max(ρwχ / ρχ, zero(ρχ)), zero(ρχ))
+    ρχ,
+) = grid_mean_fall_speed(ρwχ, ρχ, zero(ρχ))
+
+"""
+    grid_mean_fall_speed(ρwχ, ρχ, w_empty)
+
+Mass-weighted fall speed `max(ρwχ / ρχ, 0)` [m/s] of a quantity with the
+grid-mean content `ρχ` and the summed subdomain flux `ρwχ`, or `w_empty` where
+`ρχ ≤ ϵ_numerics`.
+"""
+@inline grid_mean_fall_speed(ρwχ, ρχ::FT, w_empty) where {FT} = ifelse(
+    ρχ > ϵ_numerics(FT),
+    max(ρwχ / max(ρχ, ϵ_numerics(FT)), zero(FT)),
+    w_empty,
+)

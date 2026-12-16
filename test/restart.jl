@@ -102,26 +102,48 @@ function test_restart(test_dict; job_id, comms_ctx, more_ignore = Symbol[])
             :ghost_buffer,
             # Computed in tendencies (which are not computed in this case)
             :hyperdiff,
-            # Implicit-solver scratch, written by update_jacobian! and at the
-            # start of each implicit stage (no step is taken in this case)
-            :ᶠwʲ_maxs,
-            :ᶜsgsʲs_stage_snapshot,
             # rc is some CUDA/CuArray internal object that we don't care about
             :rc,
             # DataHandlers contains caches, so they are stateful
             :data_handler,
-            # Scratch field for microphysics (uninitialized until tendencies run)
-            :ᶜmp_tendency,
             # Covariance fields depend on scratch state
             :ᶜT′T′,
             :ᶜq′q′,
             :ᶜcorr_Tq,
-            :ᶜT′q′,
             # The raw RRTMGP solver contains internal workspaces that are
             # uninitialized or only partially written by design; its
             # domain-masked outputs are compared through the public getters
             # below (see compare_rrtmgp_solver)
             :rrtmgp_solver,
+            # Realized end-of-step fluxes, velocities, and water-repair deficit
+            # preserved across end-of-step cache refresh are recomputed or zeroed
+            # on a read-only restart load (`reading and simulating` checks them
+            # after stepping). The other surface conditions are those of the
+            # checkpointed state in both simulations.
+            :ρ_flux_uₕ,
+            :ρ_flux_h_tot,
+            :ρ_flux_q_tot,
+            :sfc_q_tot_buoyantʲs,
+            :sfc_mse_buoyantʲs,
+            :col_unrepaired_water_deficit,
+            :surface_rain_flux,
+            :surface_snow_flux,
+            :ᶜwₗ,
+            :ᶜwᵢ,
+            :ᶜwᵣ,
+            :ᶜwₛ,
+            :ᶜwₗʲs,
+            :ᶜwᵢʲs,
+            :ᶜwᵣʲs,
+            :ᶜwₛʲs,
+            # Runtime integrator-cache bindings (`PostStepPhysicsContext`)
+            :post_step,
+            # Stage-entry buffers and Rosenbrock stage accumulators hold the
+            # last step's stage state on the stepped run vs. zeros on a fresh
+            # restart load (`reading and simulating` checks them after stepping).
+            :ᶠstage_entry_χ_e,
+            :stage_entry_χ_e_mask,
+            :rosenbrock,
             # Config-specific
             more_ignore...,
         ]),
@@ -171,13 +193,12 @@ function test_restart(test_dict; job_id, comms_ctx, more_ignore = Symbol[])
             :hyperdiffusion_ghost_buffer,
             :data_handler,
             :rc,
-            # Scratch field for microphysics (uninitialized until tendencies run)
-            :ᶜmp_tendency,
+            # Runtime integrator-cache bindings (`PostStepPhysicsContext`)
+            :post_step,
             # Covariance fields depend on scratch state
             :ᶜT′T′,
             :ᶜq′q′,
             :ᶜcorr_Tq,
-            :ᶜT′q′,
             # The raw RRTMGP solver contains internal workspaces that are
             # uninitialized or only partially written by design; its
             # domain-masked outputs are compared through the public getters

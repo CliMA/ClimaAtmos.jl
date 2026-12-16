@@ -3,8 +3,6 @@ dt: "360secs"
 t_end: "12hours"
 dt_save_state_to_disk: "24hours"
 vert_diff: "DecayWithHeightDiffusion"
-# 2M implicit microphysics Jacobian not yet fully implemented
-implicit_microphysics: false
 microphysics_model: "2M"
 use_sgs_quadrature: false
 rad: "allskywithclear"
@@ -13,7 +11,6 @@ prescribe_clouds_in_radiation: true
 radiation_reset_rng_seed: true
 insolation: "timevarying"
 non_orographic_gravity_wave: true
-orographic_gravity_wave: "gfdl_restart"
 surface_setup: "DefaultMoninObukhov"
 time_varying_trace_gases: ["CO2", "O3"]
 reproducibility_test: true

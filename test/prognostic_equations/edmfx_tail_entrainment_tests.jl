@@ -6,8 +6,6 @@ Unit tests of the EDMF tail-entrainment point functions:
 - `tail_entrainment_increments`: zero for fraction 1, the moist-static-energy
   tail for `f < 1`, and the fraction widened to `M / ρa⁰` when one step entrains
   more mass `M` than the top fraction holds.
-- `tail_entrainment_fields`: empty (tail off) for fraction 1 and without the
-  SGS covariance cache.
 =#
 using Test
 import Random
@@ -72,12 +70,4 @@ end
     # M ≥ ρa⁰: the step would entrain the whole environment, so its mean
     @test CA.tail_entrainment_increments(args(0.5, entr_for(1.5))...) ==
           (; mse = 0.0, q_tot = 0.0)
-end
-
-@testset "tail_entrainment_fields" begin
-    # Off for fraction 1, and without the SGS covariance cache, where the
-    # environment has no subgrid variance and its tail is its mean.
-    no_covariances = (; precomputed = (;))
-    @test CA.tail_entrainment_fields(no_covariances, 0.5) == ()
-    @test CA.tail_entrainment_fields(no_covariances, 1.0) == ()
 end

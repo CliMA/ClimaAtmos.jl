@@ -35,8 +35,6 @@ edmfx_vertical_diffusion: true
 edmfx_filter: true
 edmfx_sgs_mass_flux: true
 edmfx_sgs_diffusive_flux: true
-implicit_diffusion: true
-approximate_linear_solve_iters: 2
 diagnostics:
   - short_name: [pfull, ua, wa, va, rv, ta, pr, hus, cli, clw, ke, arup, waup, tke]
     period: 1days

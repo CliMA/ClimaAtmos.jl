@@ -154,6 +154,7 @@ ClimaAtmos.Setups.MoistBaroclinicWaveWithEDMF
 ClimaAtmos.Setups.DryDensityCurrentProfile
 ClimaAtmos.Setups.RisingThermalBubbleProfile
 ClimaAtmos.Setups.MoistAdiabaticProfileEDMFX
+ClimaAtmos.Setups.UpdraftTracerAdvection
 ```
 
 ### Data-driven cases
