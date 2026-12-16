@@ -178,10 +178,8 @@ mean, and switches off entrainment, detrainment, and surface fluxes, so only
 the grid-mean and draft advection and the grid-mean SGS mass flux act on the
 draft total water, which stays far from saturation. In the
 exact solution the grid-mean total water equals the draft content and the
-environment stays dry. The
-`*_sparse_autodiff` and
-`*_dense_autodiff` variants exercise the automatic-differentiation Jacobians
-against the hand-written one, and `prognostic_edmfx_bomex_fixtke_column.yml`
+environment stays dry.
+`prognostic_edmfx_bomex_fixtke_column.yml`
 runs BOMEX with `prognostic_tke: false`.
 
 A vertical-resolution sweep on DYCOMS and BOMEX is the discriminating test for

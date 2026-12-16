@@ -13,7 +13,7 @@ _edmfx_upwind_mode(::Val{S}) where {S} =
 
 # Environment scalar reconstruction order of the two-stream EDMF solver
 # (mapped from `AtmosNumerics.grid_mean_upwinding`):
-#   - `_EnvFirstOrder`: first-order upwind (`:none`, `:first_order`)
+#   - `_EnvFirstOrder`: first-order upwind (`:first_order`)
 #   - `_EnvThirdOrderFCT`: third-order upwind with Zalesak FCT (`:vanleer_limiter`)
 #   - `_EnvThirdOrder`: unlimited third-order upwind (`:third_order`)
 abstract type _EnvOrder end
@@ -21,7 +21,6 @@ struct _EnvFirstOrder <: _EnvOrder end
 struct _EnvThirdOrderFCT <: _EnvOrder end
 struct _EnvThirdOrder <: _EnvOrder end
 
-@inline _grid_mean_environment_order(::Val{:none}) = _EnvFirstOrder()
 @inline _grid_mean_environment_order(::Val{:first_order}) = _EnvFirstOrder()
 @inline _grid_mean_environment_order(::Val{:vanleer_limiter}) = _EnvThirdOrderFCT()
 @inline _grid_mean_environment_order(::Val{:third_order}) = _EnvThirdOrder()

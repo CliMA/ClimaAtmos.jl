@@ -449,8 +449,6 @@ stability over the whole case.
     short window, perturbations have no time to grow chaotically, so the difference is
     the time-stepping error. The observed order is fitted over the ladder steps up to
     `order_max_dt` (all of them without it); the larger steps are still run and plotted.
-  - With `newton_iterations`, the ladder and production windows are repeated with that
-    many Newton iterations, to separate the error of the inexact implicit solve.
   - With `float32_check`, the production window is repeated in Float32 (`float32_err`).
   - The case runs to its `t_end` at the production step and at every larger ladder
     step (`stable_max_dt`).
@@ -469,8 +467,6 @@ function convergence_analysis(spec, analysis, out_dir)
     refine_keys = analysis["refine_with_dt"]
     order_max_dt = Float64(get(analysis, "order_max_dt", Inf))
     float32 = get(analysis, "float32_check", false)
-    newton = get(analysis, "newton_iterations", nothing)
-    haskey(default_config(), "max_newton_iters_ode") || (newton = nothing)
     runs_dir = joinpath(out_dir, "runs")
     tag(dt) = "dt" * NM.dt_tag(dt)
     metrics = Dict{String, Any}()
@@ -553,11 +549,6 @@ function convergence_analysis(spec, analysis, out_dir)
         variants = [("", Dict{String, Any}())]
         float32 && dt == dt_prod &&
             push!(variants, ("_float32", Dict{String, Any}("FLOAT_TYPE" => "Float32")))
-        !isnothing(newton) && dt != dt_ref &&
-            push!(
-                variants,
-                ("_newton$newton", Dict{String, Any}("max_newton_iters_ode" => newton)),
-            )
         for (suffix, changes) in variants
             cfg, _ = with_dt(base, dt, refine_keys)
             merge!(cfg, changes)
@@ -603,7 +594,6 @@ function convergence_analysis(spec, analysis, out_dir)
             NM.variable_scales(groups, first.(scaled)...; weights = last.(scaled)),
         ),
     )
-    nsuffix = isnothing(newton) ? nothing : "_newton$newton"
     by_start = map(eachindex(start_times)) do i
         ref = final(i, dt_ref)
         err(y, r = ref) =
@@ -614,13 +604,6 @@ function convergence_analysis(spec, analysis, out_dir)
             precision = float32 ?
                         err(final(i, dt_prod, "_float32"), final(i, dt_prod)) :
                         nothing,
-            ladder_newton = isnothing(newton) ? nothing :
-                            [err(final(i, dt, nsuffix)) for dt in ladder],
-            production_newton = isnothing(newton) ? nothing :
-                                err(final(i, dt_prod, nsuffix)),
-            # the error of the default implicit solve against a nearly exact one
-            newton = isnothing(newton) ? nothing :
-                     err(final(i, dt_prod), final(i, dt_prod, nsuffix)),
         )
     end
     worst(f) = maximum(f(b) for b in by_start)
@@ -629,7 +612,7 @@ function convergence_analysis(spec, analysis, out_dir)
         "production_dt" => dt_prod,
         "window" => window, "start_times" => start_times,
         "refined_keys" => refined_keys, "runs" => runs, "stats" => Dict{String, Any}(),
-        "newton_iterations" => newton, "reference_run" => reference.stats,
+        "reference_run" => reference.stats,
         "order_max_dt" => get(analysis, "order_max_dt", nothing),
         "reference_features" => reference.features,
         "averaging_window" => NM.parse_seconds.(spec["averaging_window"]),
@@ -650,22 +633,6 @@ function convergence_analysis(spec, analysis, out_dir)
             "errors_by_start" =>
                 [[b.ladder[k][var] for k in eachindex(ladder)] for b in by_start],
         )
-        if !isnothing(newton)
-            errors_newton = [worst(b -> b.ladder_newton[k][var]) for k in eachindex(ladder)]
-            metrics["$var.err_production_newton$newton"] =
-                worst(b -> b.production_newton[var])
-            metrics["$var.order_newton$newton"] =
-                first(
-                    NM.observed_order(
-                        ladder[fit],
-                        errors_newton[fit];
-                        dt_ref,
-                        noise = order_noise,
-                    ),
-                )
-            metrics["$var.newton_err"] = worst(b -> b.newton[var])
-            stat["errors_newton"] = errors_newton
-        end
         data["stats"][var] = stat
     end
     return metrics, data

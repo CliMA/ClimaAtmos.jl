@@ -101,18 +101,7 @@ function amip_target(context, output_dir)
         test_dycore_consistency = true,
     )
 
-    jacobian = CA.ManualSparseJacobian()
-    max_newton_iters_ode = 1
-
-    newtons_method = CTS.NewtonsMethod(;
-        max_iters = max_newton_iters_ode,
-        update_j = CTS.UpdateEvery(CTS.NewNewtonIteration),
-    )
-
-    ode_config = CTS.IMEXAlgorithm(
-        CTS.ARS343(),
-        newtons_method,
-    )
+    ode_config = CTS.IMEXAlgorithm(CTS.ARS343(), CA.wave_core_newtons_method())
 
     callback_kwargs = (;
         dt_rad = "1secs",
@@ -122,7 +111,6 @@ function amip_target(context, output_dir)
         dt = 1secs,
         t_end = 3secs,
         checkpoint_frequency = 1secs,
-        jacobian,
         callback_kwargs,
         ode_config,
         job_id = "amip_target",

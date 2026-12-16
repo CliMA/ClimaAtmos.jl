@@ -1814,12 +1814,8 @@ Create an `AtmosNumerics`, converting the upwinding options and
     antidiffusion; `:vanleer_limiter` applies an independent Zalesak FCT
     limiter per scalar (decomposing `ρq_vap = ρq_tot - Σ ρq_c` and
     reconstructing `ρq_tot = ρq_vap + Σ ρq_c` when prognostic condensates are
-    present); `:none` keeps central wave-core transport from the ARK stage in
-    `implicit_tendency!` (which is amplifying unless
-    `max_newton_iters_ode >= 2` and explicit central for passive tracers,
-    which is unstable for any time step; for the number and rime species, which
-    the wave core does not transport, `:none` selects the limited scheme).
-    `ρtke` uses the implicit upwind solve for `:first_order` and the limited
+    present). Under `PrescribedFlow` the same reconstructions apply to the
+    explicit transport by the prescribed velocity. `ρtke` uses the implicit upwind solve for `:first_order` and the limited
     scheme otherwise.
   - `edmfx_upwinding = :first_order`: Upwinding for the vertical advection of
     the EDMF draft scalars and for the draft values in the EDMF subgrid-scale
@@ -1879,6 +1875,10 @@ function AtmosNumerics(;
     parse_upwinding(x::Val) = x
     parse_val_tf(x::Bool) = Val(x)
     parse_val_tf(x::ValTF) = x
+    parse_upwinding(grid_mean_upwinding) in
+    (Val(:first_order), Val(:third_order), Val(:vanleer_limiter)) ||
+        error("`grid_mean_upwinding` must be `first_order`, `third_order`, or \
+               `vanleer_limiter`; got `$grid_mean_upwinding`.")
     # The updraft advection is first-order upwind or central.
     parse_upwinding(edmfx_upwinding) in (Val(:none), Val(:first_order)) ||
         error("`edmfx_upwinding` must be `none` or `first_order`; got \

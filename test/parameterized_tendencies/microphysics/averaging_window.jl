@@ -9,7 +9,7 @@ import ClimaTimeSteppers as CTS
 @testset "Microphysics averaging window" begin
 
     @testset "imex_gamma extracts the DIRK diagonal" begin
-        newton = CTS.NewtonsMethod(; max_iters = 1)
+        newton = CA.wave_core_newtons_method()
         γ_ars222_expected = 1 - 1 / sqrt(2.0)
         γ_ars343_expected = 0.4358665215084590
         γ_ars233_expected = (3 + sqrt(3.0)) / 6

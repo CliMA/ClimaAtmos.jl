@@ -280,7 +280,6 @@ end
             "cloud_model" => "grid_scale",
             "use_sgs_quadrature" => true,
             "sgs_distribution" => "mean",
-            "implicit_diffusion" => true,
             "vert_diff" => "DecayWithHeightDiffusion",
             "output_default_diagnostics" => false,
         );
@@ -391,7 +390,6 @@ end
             "prognostic_tke" => true,
             "edmfx_sgs_mass_flux" => true,
             "edmfx_sgs_diffusive_flux" => true,
-            "implicit_diffusion" => true,
             "output_default_diagnostics" => false,
         );
         job_id = "wave_core_fd_1m_edmf",
@@ -648,7 +646,7 @@ end
     sh_grid = CA.ColumnGrid(FT; context = ctx, z_elem = 32, z_max = 8e3, z_stretch = false)
     sh_setup =
         CA.Setups.ShipwayHill2012(; thermo_params = CAP.thermodynamics_params(params))
-    for upw in (:none, :first_order, :third_order, :vanleer_limiter)
+    for upw in (:first_order, :third_order, :vanleer_limiter)
         sh_model = CA.AtmosModel(
             sh_grid;
             params,
@@ -678,8 +676,8 @@ end
         @test maximum(abs, Array(parent(Yₜ_sh.c.ρq_gas_A))) > 0
 
         # Compare against `remaining_tendency!` + wave-core `implicit_tendency!`
-        # (for `ρ` and `f.u₃`, and full `Yₜ` at `upw === :none`), and explicit
-        # `vertical_transport` at `Val(upw)` on tracers and `e_tot - Φ`.
+        # (for `ρ` and `f.u₃`), and explicit `vertical_transport` at `Val(upw)`
+        # on tracers and `e_tot - Φ`.
         Yₜ_ref = similar(Y_sh)
         Yₜ_lim_ref = similar(Y_sh)
         Yₜ_imp_ref = similar(Y_sh)
@@ -690,41 +688,29 @@ end
         ᶠu³ = p_sh.precomputed.ᶠu³
         ᶠρ = @. CA.ᶠinterp(Y_sh.c.ρ * ᶜJ) / ᶠJ
         ᶜq_gas_A = @. Y_sh.c.ρq_gas_A / Y_sh.c.ρ
-        if upw === :none
-            Yₜ_ref .+= Yₜ_imp_ref
-            CA.add_vertical_transport!(
-                Yₜ_ref.c.ρq_gas_A,
-                ᶠρ,
-                ᶠu³,
-                ᶜq_gas_A,
-                zero(FT),
-                Val(upw),
+        ᶜΦ = p_sh.core.ᶜΦ
+        @. Yₜ_ref.c.ρ += Yₜ_imp_ref.c.ρ
+        @. Yₜ_ref.f += Yₜ_imp_ref.f
+        @. Yₜ_ref.c.ρe_tot -=
+            CA.ᶜadvdivᵥ(
+                ᶠρ * ᶠu³ * CA.ᶠinterp(ᶜΦ) + ᶠu³ * CA.ᶠinterp(p_sh.precomputed.ᶜp),
             )
-        else
-            ᶜΦ = p_sh.core.ᶜΦ
-            @. Yₜ_ref.c.ρ += Yₜ_imp_ref.c.ρ
-            @. Yₜ_ref.f += Yₜ_imp_ref.f
-            @. Yₜ_ref.c.ρe_tot -=
-                CA.ᶜadvdivᵥ(
-                    ᶠρ * ᶠu³ * CA.ᶠinterp(ᶜΦ) + ᶠu³ * CA.ᶠinterp(p_sh.precomputed.ᶜp),
-                )
-            ᶜe_rel = @. Y_sh.c.ρe_tot / Y_sh.c.ρ - ᶜΦ
-            ᶜq_tot = @. Y_sh.c.ρq_tot / Y_sh.c.ρ
-            ᶜq_lcl = @. Y_sh.c.ρq_lcl / Y_sh.c.ρ
-            ᶜq_rai = @. Y_sh.c.ρq_rai / Y_sh.c.ρ
-            CA.add_vertical_transport!(Yₜ_ref.c.ρe_tot, ᶠρ, ᶠu³, ᶜe_rel, zero(FT), Val(upw))
-            CA.add_vertical_transport!(Yₜ_ref.c.ρq_tot, ᶠρ, ᶠu³, ᶜq_tot, zero(FT), Val(upw))
-            CA.add_vertical_transport!(Yₜ_ref.c.ρq_lcl, ᶠρ, ᶠu³, ᶜq_lcl, zero(FT), Val(upw))
-            CA.add_vertical_transport!(Yₜ_ref.c.ρq_rai, ᶠρ, ᶠu³, ᶜq_rai, zero(FT), Val(upw))
-            CA.add_vertical_transport!(
-                Yₜ_ref.c.ρq_gas_A,
-                ᶠρ,
-                ᶠu³,
-                ᶜq_gas_A,
-                zero(FT),
-                Val(upw),
-            )
-        end
+        ᶜe_rel = @. Y_sh.c.ρe_tot / Y_sh.c.ρ - ᶜΦ
+        ᶜq_tot = @. Y_sh.c.ρq_tot / Y_sh.c.ρ
+        ᶜq_lcl = @. Y_sh.c.ρq_lcl / Y_sh.c.ρ
+        ᶜq_rai = @. Y_sh.c.ρq_rai / Y_sh.c.ρ
+        CA.add_vertical_transport!(Yₜ_ref.c.ρe_tot, ᶠρ, ᶠu³, ᶜe_rel, zero(FT), Val(upw))
+        CA.add_vertical_transport!(Yₜ_ref.c.ρq_tot, ᶠρ, ᶠu³, ᶜq_tot, zero(FT), Val(upw))
+        CA.add_vertical_transport!(Yₜ_ref.c.ρq_lcl, ᶠρ, ᶠu³, ᶜq_lcl, zero(FT), Val(upw))
+        CA.add_vertical_transport!(Yₜ_ref.c.ρq_rai, ᶠρ, ᶠu³, ᶜq_rai, zero(FT), Val(upw))
+        CA.add_vertical_transport!(
+            Yₜ_ref.c.ρq_gas_A,
+            ᶠρ,
+            ᶠu³,
+            ᶜq_gas_A,
+            zero(FT),
+            Val(upw),
+        )
         @test isapprox(
             Array(parent(Yₜ_sh.c)),
             Array(parent(Yₜ_ref.c));

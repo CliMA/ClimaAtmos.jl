@@ -65,9 +65,7 @@ constructor).
 The two entry points do not share all defaults: script defaults are the keyword
 defaults of `AtmosModel` and
 [`AtmosSimulation`](@ref ClimaAtmos.AtmosSimulation), YAML defaults
-come from `default_config.yml`, and they can disagree (for example,
-`update_cache_every` defaults to `"stage"` in the script API and `"step"` in
-YAML).
+come from `default_config.yml`, and they can disagree.
 
 `CA.AtmosSimulation(config)` and `CA.get_simulation(config)` are the same
 operation, the former an alias for the latter; the documentation uses

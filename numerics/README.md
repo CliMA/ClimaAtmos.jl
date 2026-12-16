@@ -37,8 +37,8 @@ warning gate fails), NOTE (a metric is outside a reported bound), PASS.
   commits, when there is one. It has no figures of the experiments.
 - **The report of an experiment** (`<experiment>/numerics_report.pdf`) starts the same
   way and then has a section per analysis, with its figures: whole-case stability;
-  the convergence of every variable (error at the production step, order, with 10
-  Newton iterations, and Float32 against Float64); the reference run's means and
+  the convergence of every variable (error at the production step, order, and
+  Float32 against Float64); the reference run's means and
   timing-insensitive features; oscillation and robustness of steps from a spun-up
   state; the atmosphere at rest, with the error of a
   run that failed; and the largest changes against the baseline. Every metric is in
@@ -137,11 +137,7 @@ between two step sizes is the time-stepping error itself.
   relative errors. Each metric is the largest over the start states.
 - Minimum grid-mean water specific humidities (`convergence.min_q_tot`,
   `convergence.min_q_vap`, and for non-equilibrium microphysics `convergence.min_condensate`,
-  in kg/kg) are recorded across all completed default-Newton convergence window runs.
-- With `newton_iterations` (10), the ladder and production windows are repeated with
-  that many Newton iterations instead of the default, from the same states. The
-  convergence figure shows both; `v.newton_err`, the difference between the two at the
-  production step, is the error of the inexact implicit solve.
+  in kg/kg) are recorded across all completed convergence window runs.
 - With `float32_check`, the production window is repeated in Float32.
 
 Keys listed in `refine_with_dt` are refined with the step when they exist in the branch's
@@ -157,8 +153,6 @@ For a variable `v`:
 | `v.order` | the order `p` of a least-squares fit of `log(error)` to `log(C (dtᵖ − dt_refᵖ))` over the ladder steps up to `order_max_dt` (60 s; the larger steps are plotted but not fitted), ignoring errors below twice the round-off noise floor (`1e-11`); undefined (shown as —) with fewer than three usable errors. The errors are measured against the reference step `dt_ref`, so they are smaller than the true errors `C dtᵖ` by the factor `1 − (dt_ref/dt)ᵖ` (one half at 1 s for `p = 1`); a plain slope of `log(error)` against `log(dt)` would overestimate the order. Where the errors do not decrease with the step, or decrease too little for the fit to have a best `p` in (0, 6], the order is that slope |
 | `v.order_points` | number of steps used for `v.order` |
 | `v.float32_err` | Float32 against Float64 at the production step |
-| `v.err_production_newton<n>`, `v.order_newton<n>` | the same with `newton_iterations` Newton iterations |
-| `v.newton_err` | default against `newton_iterations` Newton iterations at the production step |
 
 Run-level metrics: `reference.completed` and `window.dt<dt>.completed` (the window runs
 of every start state), and, from runs of the whole case at the production step and at
