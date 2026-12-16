@@ -994,23 +994,36 @@ function update_advection_jacobian!(
     # environment, and grid-mean values ᶜχʲ, ᶜχ⁰, and ᶜχ, and returns the
     # mass-flux term of its u₃ block. ρaʲ enters D through the upwinded face
     # values of its two parts, linearized without the clipping at ρaʲ = 0. It
-    # also enters χ⁰ = (ρχ - ρaʲχʲ)/ρ⁰, with ∂χ⁰/∂ρaʲ = -(χʲ - χ⁰)/ρ⁰.
+    # also enters χ⁰ = (ρχ - ρaʲχʲ)/ρ⁰, with ∂χ⁰/∂ρaʲ = -(χʲ - χ⁰)/ρ⁰. Values
+    # that several statements read at neighboring levels are materialized once,
+    # since a lazy one is evaluated again at every level that reads it.
     @inline function sgs_mass_flux_column_terms(Yc, ᶠgⁱʲ, ᶠρ, mass_flux_inputs)
         (ᶜρʲ, ᶜh_tot, ᶜK, ᶜK⁰, ᶜΦ, ᶠu₃ʲ, ᶠu³, ᶠu³⁰) = mass_flux_inputs
         ᶜsgsʲ = Yc.sgsʲs.:(1)
-        ᶠuₕ³ = compute_ᶠuₕ³(Yc.uₕ, Yc.ρ)
-        (; ᶠρaʲ, ᶠu³ʲ_up, ᶠflux_env, ᶜa⁰) = sgs_massflux_jacobian_fluxes(
+        ᶠuₕ³ = Base.materialize(compute_ᶠuₕ³(Yc.uₕ, Yc.ρ))
+        fluxes = sgs_massflux_jacobian_fluxes(
             Yc, ᶜρʲ, ᶠu₃ʲ, ᶠuₕ³, ᶠu³, ᶠu³⁰, a_max, draft_upwinding, env_upwinding,
             ᶠset_upwind_matrix_bcs,
         )
-        ᶜinv_ρ⁰ = @. lazy(1 / (Yc.ρ * ᶜa⁰))
-        ᶜtridiag_env = @. lazy(dtγ * ᶜadvdivᵥ_matrix() * ᶠflux_env)
+        (; ᶠu³ʲ_up, ᶠflux_env, ᶜa⁰) = fluxes
+        ᶠρaʲ = Base.materialize(fluxes.ᶠρaʲ)
+        ᶜinv_ρ⁰ = @. 1 / (Yc.ρ * ᶜa⁰)
+        ᶜtridiag_env = @. dtγ * ᶜadvdivᵥ_matrix() * ᶠflux_env
         ᶠupward_g³³ = @. lazy(upward_g³³(ᶠu₃ʲ, ᶠgⁱʲ))
-        ᶜρa⁰ = @. lazy(ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model))
-        @inline function set_mass_flux_cols!((u₃ʲ_cols, ρaʲ_cols), ᶜχʲ, ᶜχ⁰, ᶜχ)
-            ᶠχʲ = sgs_face_value(ᶠu³ʲ_up, ᶜχʲ, draft_jacobian_upwinding)
+        ᶜρa⁰ = @. ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model)
+        @inline function set_mass_flux_cols!(
+            (u₃ʲ_cols, ρaʲ_cols),
+            ᶜχʲ_value,
+            ᶜχ⁰_value,
+            ᶜχ,
+        )
+            ᶜχʲ = Base.materialize(ᶜχʲ_value)
+            ᶜχ⁰ = Base.materialize(ᶜχ⁰_value)
+            ᶠχʲ = Base.materialize(
+                sgs_face_value(ᶠu³ʲ_up, ᶜχʲ, draft_jacobian_upwinding),
+            )
             ᶠχʲ_wind = sgs_face_value(ᶠuₕ³, ᶜχʲ, draft_jacobian_upwinding)
-            ᶠχ⁰ = sgs_face_value(ᶠu³⁰, ᶜχ⁰, env_upwinding)
+            ᶠχ⁰ = Base.materialize(sgs_face_value(ᶠu³⁰, ᶜχ⁰, env_upwinding))
             ᶠχ = sgs_face_value(ᶠu³, ᶜχ, env_upwinding)
             MatrixFields.unrolled_foreach(u₃ʲ_cols) do ∂ᶜχ_err_∂ᶠu₃ʲ
                 @inline
