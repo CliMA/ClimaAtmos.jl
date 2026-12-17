@@ -412,6 +412,66 @@ end
     return (; q_new, q_out)
 end
 
+# Entry of an SGS cell step: the inputs floored at zero, the precipitation
+# fraction `a_p` floored at `precip_frac_floor`, the water budget `q_budget` of
+# the cell, and the exact cell-level clear-air test. Where `is_dry`, no process
+# acts at any quadrature node and the step returns `q0_p` with no outflow.
+# `q_sat0_in` is the saturation specific humidity at `T0` where the test
+# computed it, and negative elsewhere. `UseFastExit = false` skips the test.
+@inline function sgs_cell_step_setup(
+    sgs_opts::SGSMicrophysicsOptions{FT},
+    tps,
+    ρ::FT,
+    T0::FT,
+    q_tot0::FT,
+    q0::SA.SVector{4, FT},
+    S_in::SA.SVector{4, FT},
+    D_sed::SA.SVector{4, FT},
+    T′T′::FT,
+    sgs_moments,
+    precip_frac::FT,
+    dt::FT,
+    ::Val{UseFastExit} = Val(true),
+) where {FT <: AbstractFloat, UseFastExit}
+    z = zero(FT)
+    ϵ_cm = ϵ_numerics(FT)
+    q0_p = max.(q0, z)
+    S_in_p = max.(S_in, z)
+    D_sed_p = max.(D_sed, z)
+    a_p = max(precip_frac, sgs_opts.precip_frac_floor)
+    q_v0 = max(z, q_tot0 - sum(q0_p))
+    q_budget = q_v0 + sum(q0_p) + sum(S_in_p .* dt)
+    eq_cloud_absent = _sgs_equilibrium_cloud_absent(sgs_moments, FT)
+
+    is_dry = false
+    q_sat0_in = FT(-1)
+    if UseFastExit &&
+       ((q0_p[1] + q0_p[2]) <= z) &
+       ((q0_p[3] + q0_p[4]) <= ϵ_cm * a_p) &
+       (sum(S_in_p) <= z) &
+       (D_sed_p[3] <= z) &
+       (D_sed_p[4] <= z) &
+       eq_cloud_absent
+        is_dry, q_sat0_in = _clear_sgs_mixed_phase_dry(
+            tps, ρ, T0, q_v0, T′T′, FT(sgs_moments.λ_eq),
+        )
+    end
+    return (;
+        is_dry, q0_p, S_in_p, D_sed_p, a_p, q_budget, q_sat0_in, eq_cloud_absent,
+    )
+end
+
+# Weight, saturation-excess perturbation, and precipitation-shaft indicator
+# (one inside the shaft, zero outside) of node `idx` of a conditional rule.
+@inline function sgs_rule_node(rule, idx::Int32)
+    w_nd = _select_tuple8(idx, rule.w)
+    Sp_nd = _select_tuple8(idx, rule.S′)
+    sh_bit =
+        ((rule.shaft_mask >> UInt32(idx - Int32(1))) & UInt8(1)) != UInt8(0)
+    sh_nd = ifelse(sh_bit, one(w_nd), zero(w_nd))
+    return (w_nd, Sp_nd, sh_nd)
+end
+
 """
     _sgs_cell_step_1m(
         constraint, sgs_quad, sgs_opts, mp, tps, ρ, T, w_air, q_tot, q, S_in,
@@ -459,27 +519,12 @@ of the cell (`set_covariance_cache!`).
     ::Val{UseFastExit} = Val(true),
 ) where {FT <: AbstractFloat, UseFastExit}
     z = zero(FT)
-    ϵ_cm = ϵ_numerics(FT)
-    q0_p = max.(q0, z)
-    S_in_p = max.(S_in, z)
-    D_sed_p = max.(D_sed, z)
-    a_p = max(precip_frac, sgs_opts.precip_frac_floor)
-    q_v0 = max(z, q_tot0 - sum(q0_p))
-    eq_cloud_absent = _sgs_equilibrium_cloud_absent(sgs_moments, FT)
-
-    q_sat0_in = FT(-1)
-    if UseFastExit &&
-       ((q0_p[1] + q0_p[2]) <= z) &
-       ((q0_p[3] + q0_p[4]) <= ϵ_cm * a_p) &
-       (sum(S_in_p) <= z) &
-       (D_sed_p[3] <= z) &
-       (D_sed_p[4] <= z) &
-       eq_cloud_absent
-        is_dry, q_sat0_in = _clear_sgs_mixed_phase_dry(
-            tps, ρ, T0, q_v0, T′T′, FT(sgs_moments.λ_eq),
-        )
-        is_dry && return (; q_new = q0_p, q_out = zero(SA.SVector{4, FT}))
-    end
+    entry = sgs_cell_step_setup(
+        sgs_opts, tps, ρ, T0, q_tot0, q0, S_in, D_sed, T′T′, sgs_moments,
+        precip_frac, dt, Val(UseFastExit),
+    )
+    (; q0_p, S_in_p, D_sed_p, a_p, q_sat0_in, eq_cloud_absent) = entry
+    entry.is_dry && return (; q_new = q0_p, q_out = zero(SA.SVector{4, FT}))
 
     prep = _sgs_prepare_cell_rule(
         sgs_opts, tps, ρ, T0, q_tot0, q0_p, S_in_p, T′T′, q′q′, corr_Tq,
@@ -522,13 +567,8 @@ of the cell (`set_covariance_cache!`).
             else
                 idx = k
                 k += Int32(1)
-                w_nd = _select_tuple8(idx, rule.w)
+                (w_nd, Sp_nd, sh_nd) = sgs_rule_node(rule, idx)
                 w_nd > z || continue
-                Sp_nd = _select_tuple8(idx, rule.S′)
-                sh_bit =
-                    ((rule.shaft_mask >> UInt32(idx - Int32(1))) & UInt8(1)) !=
-                    UInt8(0)
-                sh_nd = ifelse(sh_bit, one(FT), z)
                 T_nd = max(T_min, muladd(β_T, Sp_nd, T0))
                 (p₁, t₁, p₂, t₂) = _freezing_split(T_nd, σ⊥, T_freeze)
                 w₁ = w_nd * p₁
@@ -575,6 +615,5 @@ of the cell (`set_covariance_cache!`).
         q_out_acc = q_out_acc + step.q_out .* w_pt
     end
 
-    q_budget = q_v0 + sum(q0_p) + sum(S_in_p .* dt)
-    return _sgs_cap_accumulated_budget(q_new_acc, q_out_acc, q_budget)
+    return _sgs_cap_accumulated_budget(q_new_acc, q_out_acc, entry.q_budget)
 end
