@@ -493,14 +493,14 @@ Adapt.@adapt_structure _Coupled1MEDMFXCompactedSweep
     return _coupled_1m_sweep!(cs.sw, Yc_col, geom_col, pre_col, edmf_col, sfc_col, k_start)
 end
 
-function _run_coupled_1m_edmfx_compacted!(
+# Launch the EDMFX prescan: the highest active cell `ws.k_top` of each column
+# (zero where the column is inert) and the active-column flags `ws.flags`.
+function prescan_coupled_1m_edmfx!(
     ws::_Coupled1MColumnCompactWorkspace,
     sw::Coupled1MColumnSweep{true, HasSGS},
     Yc,
-    geom,
     pre,
     edmf,
-    sfc,
 ) where {HasSGS}
     ᶜk_1 = Fields.level(Yc.ρ, 1)
     sgs_args = HasSGS ? (pre.ᶜsgs_moments, pre.ᶜT′T′) : ()
@@ -522,6 +522,19 @@ function _run_coupled_1m_edmfx_compacted!(
         ᶜk_1;
         enumerate = Val(true),
     )
+    return nothing
+end
+
+function _run_coupled_1m_edmfx_compacted!(
+    ws::_Coupled1MColumnCompactWorkspace,
+    sw::Coupled1MColumnSweep{true},
+    Yc,
+    geom,
+    pre,
+    edmf,
+    sfc,
+)
+    prescan_coupled_1m_edmfx!(ws, sw, Yc, pre, edmf)
     cols = _column_data((Yc, geom, pre, edmf, sfc))
     compacted_sw = _Coupled1MEDMFXCompactedSweep(sw, ws.k_top, ws.Ni, ws.Nj)
     # Cap registers at 128/thread to limit local-memory register spills while
