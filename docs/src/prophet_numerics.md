@@ -230,8 +230,7 @@ on boundaries.
 
 ### Subgrid-scale fluxes onto the grid mean
 
-Vertically, when `edmfx_sgs_mass_flux` is active and `grid_mean_upwinding` is
-not `none` (with a single draft, a prognostic flow, and an IMEX or Rosenbrock
+Vertically, when `edmfx_sgs_mass_flux` is active (with a single draft, a prognostic flow, and an IMEX or Rosenbrock
 integrator), `step_post_ark_physics!` unifies the resolved vertical scalar
 transport and the two-stream EDMF mass-flux transport: `step_vertical_scalar_transport!`
 reconstructs the resolved mass flux ``\tilde{F}`` and pre-transport extensive
@@ -340,7 +339,7 @@ PROPHET terms are distributed between the explicit ARK stages and the post-ARK
 column physics (see [Implicit Solver](implicit_solver.md)) like this. The
 implicit ARK stage (`implicit_tendency!`) leaves the draft variables unchanged.
 In the post-ARK step (`step_post_ark_physics!`), when `edmfx_sgs_mass_flux` is
-active and `grid_mean_upwinding` is not `none` (with a single draft, a
+active (with a single draft, a
 prognostic flow, and an IMEX or Rosenbrock integrator),
 `step_vertical_scalar_transport!` rewinds ``\rho`` and hands the resolved mass
 flux ``\tilde{F}`` and pre-transport state (including prognostic `ρtke` and
@@ -421,12 +420,7 @@ the full post-ARK step sequence and inter-substep refreshes.
 
 In the ARK wave-core stage, `ManualSparseJacobian` assigns `-I` diagonal blocks
 to every `sgsʲs` and `ρtke` variable (`implicit_tendency!` leaves them zero),
-so `BlockArrowheadSolve` eliminates only the resolved wave-core blocks. The
-automatic-differentiation algorithms
-([`AutoSparseJacobian`](@ref ClimaAtmos.AutoSparseJacobian),
-[`AutoDenseJacobian`](@ref ClimaAtmos.AutoDenseJacobian)) remain available for
-verification against finite differences (`*_sparse_autodiff` and
-`*_dense_autodiff` configurations).
+so `BlockArrowheadSolve` eliminates only the resolved wave-core blocks.
 
 ## Regularizations and state filters
 

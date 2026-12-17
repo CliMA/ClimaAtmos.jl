@@ -20,18 +20,6 @@ CTS.needs_update!(::StageOnlyUpdateHandler, ::CTS.EndOfStage) = true
 CTS.needs_update!(::StageOnlyUpdateHandler, ::CTS.EndOfStep) = false
 
 """
-    WithDSSOnlyUpdateHandler
-
-`ClimaTimeSteppers.UpdateSignalHandler` that returns `true` on stage DSS and
-stage-ready signals (`WithDSSSignal`, `EndOfStageSignal`) and `false` at the
-end of the step (`EndOfStepSignal`).
-"""
-struct WithDSSOnlyUpdateHandler <: CTS.UpdateSignalHandler end
-
-CTS.needs_update!(::WithDSSOnlyUpdateHandler, ::CTS.WithDSS) = true
-CTS.needs_update!(::WithDSSOnlyUpdateHandler, ::CTS.EndOfStep) = false
-
-"""
     PredictorOnlyUpdateHandler
 
 `ClimaTimeSteppers.UpdateSignalHandler` that returns `true` only on the DSS
@@ -367,8 +355,7 @@ end
     p.atmos.turbconv_model isa PrognosticEDMFX &&
     n_mass_flux_subdomains(p.atmos.turbconv_model) == 1 &&
     p.atmos.edmfx_model.sgs_mass_flux &&
-    transports_scalars_post_ark(p, integrator_cache) &&
-    !(p.atmos.numerics.grid_mean_upwinding isa Val{:none})
+    transports_scalars_post_ark(p, integrator_cache)
 
 """
     step_post_ark_physics!(Y, p, t, Δt, integrator_cache)
@@ -385,8 +372,8 @@ realized step `Δt` [s], each acting on the state the previous one produced.
  3. `step_column_physics!`: turbulence, convection, microphysics, and
     sedimentation, column by column.
 
-Under `PrognosticEDMFX` with one updraft, an SGS mass flux, and
-`grid_mean_upwinding` other than `none` (`_unifies_edmf_vertical_transport`),
+Under `PrognosticEDMFX` with one updraft and an SGS mass flux
+(`_unifies_edmf_vertical_transport`),
 step 1 rewinds `ρ`, `ρe_tot`, `ρq_tot`, and condensates to their pre-transport
 values and leaves all grid-mean scalars (including `ρtke` and tracers without
 an updraft counterpart) unadvanced (`skip_edmf_scalars = true`). Step 3 then

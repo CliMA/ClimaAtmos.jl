@@ -56,10 +56,7 @@ function _set_col_w!(ᶠu₃_dest, w_vals::AbstractVector)
 end
 
 function _imex_alg(alg_name)
-    nm = CTS.NewtonsMethod(;
-        max_iters = 1,
-        update_j = CTS.UpdateEvery(CTS.NewNewtonIteration),
-    )
+    nm = CA.wave_core_newtons_method()
     return CTS.IMEXAlgorithm(alg_name, nm, CTS.Unconstrained())
 end
 
@@ -72,10 +69,7 @@ function _make_ssprk_integrator(
 ) where {FT}
     alg = CTS.IMEXAlgorithm(
         alg_name,
-        CTS.NewtonsMethod(;
-            max_iters = 1,
-            update_j = CTS.UpdateEvery(CTS.NewNewtonIteration),
-        ),
+        CA.wave_core_newtons_method(),
     )
     Y = CA.initial_state(model)
     p = CA.build_cache(
@@ -94,12 +88,8 @@ function _make_ssprk_integrator(
         (zero(FT), t_end),
         alg,
         nothing,
-        CA.ManualSparseJacobian(),
-        false,
         model.prescribed_flow,
         dt,
-        "stage",
-        "step",
     )
     return CA.bind_post_step_integrator!(CTS.init(int_args...; int_kwargs...))
 end

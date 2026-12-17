@@ -1098,43 +1098,40 @@ end
                 q_vap = FT(0.5) * TD.q_vap_saturation(tps, T, ρ, TD.Liquid())
                 q = SA.SVector{4, FT}(0, 0, q_ss, 0)
                 D_sed = SA.SVector{4, FT}(0, 0, D, 0)
-                for coupling in
-                    (CMP.PerProcessVaporRelaxation(), CMP.JointVaporRelaxation())
-                    mp = CMP.Microphysics1MParams(toml; vapor_relaxation = coupling)
-                    rate =
-                        -BMT.bulk_microphysics_tendencies(
-                            BMT.InstantaneousVerbose(),
-                            BMT.Microphysics1Moment(),
-                            mp,
-                            tps,
-                            ρ,
-                            T,
-                            zero(FT),
-                            q_vap + q_ss,
-                            zero(FT),
-                            zero(FT),
-                            q_ss,
-                            zero(FT),
-                        ).dq_rai_dt
-                    @test rate > zero(FT)
-                    S_in = SA.SVector{4, FT}(0, 0, q_ss * D + rate, 0)
-                    for dt in FT.((1, 10, 60, 300, 600))
-                        step = CA._cell_step_1m(
-                            BMT.FixedDensityEnergy(),
-                            mp,
-                            tps,
-                            ρ,
-                            T,
-                            zero(FT),
-                            q_vap + q_ss,
-                            q,
-                            S_in,
-                            D_sed,
-                            dt,
-                        )
-                        evaporated = -sum(step.q_new - q - S_in * dt + step.q_out)
-                        @test isapprox(evaporated, rate * dt; rtol = FT(0.1))
-                    end
+                mp = CMP.Microphysics1MParams(toml)
+                rate =
+                    -BMT.bulk_microphysics_tendencies(
+                        BMT.InstantaneousVerbose(),
+                        BMT.Microphysics1Moment(),
+                        mp,
+                        tps,
+                        ρ,
+                        T,
+                        zero(FT),
+                        q_vap + q_ss,
+                        zero(FT),
+                        zero(FT),
+                        q_ss,
+                        zero(FT),
+                    ).dq_rai_dt
+                @test rate > zero(FT)
+                S_in = SA.SVector{4, FT}(0, 0, q_ss * D + rate, 0)
+                for dt in FT.((1, 10, 60, 300, 600))
+                    step = CA._cell_step_1m(
+                        BMT.FixedDensityEnergy(),
+                        mp,
+                        tps,
+                        ρ,
+                        T,
+                        zero(FT),
+                        q_vap + q_ss,
+                        q,
+                        S_in,
+                        D_sed,
+                        dt,
+                    )
+                    evaporated = -sum(step.q_new - q - S_in * dt + step.q_out)
+                    @test isapprox(evaporated, rate * dt; rtol = FT(0.1))
                 end
             end
         end

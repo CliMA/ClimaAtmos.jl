@@ -44,18 +44,12 @@ Record the stage-entry face specific internal-plus-kinetic energy
 
 `_VerticalTransportEnergyAndDensityKernel` (and the DSS fallback
 `_reconstruct_pre_transport_energy!`) removes the stage energy transport as
-`ᶠF̃_i ê_i`. That is the transport the stage applied when it takes one Newton
-iteration with the `ManualSparseJacobian` evaluated at the stage-entry state,
-whose `ρe_tot` row is linear in the velocity at fixed `ê_i`. With more Newton
-iterations, a Jacobian kept from an earlier state, or an automatic-
-differentiation Jacobian, the stage transports energy at a later iterate, and
-the `O(Δt²)` difference stays in `ρe_tot` as a conservative central flux
-divergence (water tracers cancel their exact stage tendencies directly). These
-non-default solver options remain allowed for Jacobian verification,
-`:none` central transport, and Newton-convergence studies.
+`ᶠF̃_i ê_i`. That is the transport the stage applies with its single Newton
+iteration and the `ManualSparseJacobian` evaluated at the stage-entry state,
+whose `ρe_tot` row is linear in the velocity at fixed `ê_i` (water tracers
+cancel their exact stage tendencies directly).
 """
 @inline function record_implicit_stage_entry_energy!(Y, p)
-    p.atmos.numerics.grid_mean_upwinding isa Val{:none} && return nothing
     isnothing(post_step_integrator_cache(p)) && return nothing
     stage_bufs = p.precomputed.ᶠstage_entry_χ_e
     k_imp = advance_post_step_stage_index!(p)
@@ -76,7 +70,6 @@ explicit-diagonal IMEX stage (`a_imp[i, i] == 0`, identified by
 `Yₜ === integrator_cache.T_imp[i]`).
 """
 @inline function maybe_record_explicit_imp_stage_energy!(Yₜ, Y, p)
-    p.atmos.numerics.grid_mean_upwinding isa Val{:none} && return nothing
     explicit_stages = post_step_context(p).explicit_imp_stages.rc
     isempty(explicit_stages) && return nothing
     stage_bufs = p.precomputed.ᶠstage_entry_χ_e
@@ -96,7 +89,7 @@ Record the stage density tendency `Yₜ.c.ρ`, weighted water tendencies
 `b_i * Yₜ.c.ρχ`, and stage-entry face energy `ê_i = ᶠinterp(e_tot - Φ)` when
 `implicit_tendency!` evaluates a `RosenbrockAlgorithm` stage
 (`Yₜ === post_step.ros_fU_imp_ref.rc`). Returns immediately for non-Rosenbrock
-schemes and autodiff Jacobian evaluations.
+schemes.
 """
 @inline function maybe_record_rosenbrock_stage!(Yₜ, Y, p)
     hasproperty(p.precomputed, :rosenbrock) || return nothing
@@ -109,33 +102,31 @@ schemes and autodiff Jacobian evaluations.
     1 <= stage_i <= length(ᶜD_stages) || return nothing
     ᶜD_i = ᶜD_stages[stage_i]
     @. ᶜD_i = Yₜ.c.ρ
-    if !(p.atmos.numerics.grid_mean_upwinding isa Val{:none})
-        FT = Spaces.undertype(axes(Y.c))
-        b_i = FT(post_step.ros_b[stage_i])
-        ᶜwater_accum = ros.ᶜwater_accum
-        if !isempty(ᶜwater_accum)
-            water_names = _vertical_transport_water_names(Y)
-            if stage_i == 1
-                unrolled_foreach(StaticOneTo(length(water_names))) do m
-                    @inline
-                    ᶜsrc = MatrixFields.get_field(Yₜ.c, water_names[m])
-                    ᶜdst = ᶜwater_accum[m]
-                    @. ᶜdst = b_i * ᶜsrc
-                end
-            elseif !iszero(b_i)
-                unrolled_foreach(StaticOneTo(length(water_names))) do m
-                    @inline
-                    ᶜsrc = MatrixFields.get_field(Yₜ.c, water_names[m])
-                    ᶜdst = ᶜwater_accum[m]
-                    @. ᶜdst += b_i * ᶜsrc
-                end
+    FT = Spaces.undertype(axes(Y.c))
+    b_i = FT(post_step.ros_b[stage_i])
+    ᶜwater_accum = ros.ᶜwater_accum
+    if !isempty(ᶜwater_accum)
+        water_names = _vertical_transport_water_names(Y)
+        if stage_i == 1
+            unrolled_foreach(StaticOneTo(length(water_names))) do m
+                @inline
+                ᶜsrc = MatrixFields.get_field(Yₜ.c, water_names[m])
+                ᶜdst = ᶜwater_accum[m]
+                @. ᶜdst = b_i * ᶜsrc
+            end
+        elseif !iszero(b_i)
+            unrolled_foreach(StaticOneTo(length(water_names))) do m
+                @inline
+                ᶜsrc = MatrixFields.get_field(Yₜ.c, water_names[m])
+                ᶜdst = ᶜwater_accum[m]
+                @. ᶜdst += b_i * ᶜsrc
             end
         end
-        stage_bufs = p.precomputed.ᶠstage_entry_χ_e
-        if stage_i <= length(stage_bufs)
-            _write_stage_entry_χ_e!(stage_bufs[stage_i], Y, p.core.ᶜΦ)
-            p.precomputed.stage_entry_χ_e_mask[] |= UInt16(1) << (stage_i - 1)
-        end
+    end
+    stage_bufs = p.precomputed.ᶠstage_entry_χ_e
+    if stage_i <= length(stage_bufs)
+        _write_stage_entry_χ_e!(stage_bufs[stage_i], Y, p.core.ᶜΦ)
+        p.precomputed.stage_entry_χ_e_mask[] |= UInt16(1) << (stage_i - 1)
     end
     return nothing
 end
@@ -457,7 +448,6 @@ end
 # Vertical transport dispatch onto ClimaCore.ColumnSolvers
 # ----------------------------------------------------------------------------
 
-@inline _vertical_transport_mode(::Val{:none}) = Val(:none)
 @inline _vertical_transport_mode(::Val{:first_order}) = Val(:first_order)
 @inline _vertical_transport_mode(::Val{:vanleer_limiter}) = Val(:fct)
 @inline _vertical_transport_mode(::Val{:third_order}) = Val(:third_order)
@@ -582,34 +572,6 @@ function _advance_vertical_transport_scalars!(
     Δt_ft::FT,
     eh_mode::Val{M},
 ) where {FT, M}
-    if M === :none
-        # Wave core kept central transport for energy, total water, and
-        # condensates. Number/rime species and TKE are not transported by the
-        # wave core and take `:fct`; passive tracers take `:none`.
-        fct_fields = (transport_fields.ρtke..., transport_fields.indiv...)
-        if !isempty(fct_fields)
-            ColumnSolvers.implicit_vertical_transport!(
-                fct_fields,
-                transport_fields.ρ,
-                ᶠF̃,
-                Δt_ft;
-                order = Val(:fct),
-                nonneg = Val(true),
-            )
-        end
-        if !isempty(transport_fields.passive)
-            ColumnSolvers.implicit_vertical_transport!(
-                transport_fields.passive,
-                transport_fields.ρ,
-                ᶠF̃,
-                Δt_ft;
-                order = Val(:none),
-                nonneg = Val(true),
-            )
-        end
-        return nothing
-    end
-
     tke_mode = _vertical_transport_tke_mode(eh_mode)
     tke_same = (tke_mode === eh_mode)
 
@@ -693,7 +655,6 @@ function _reconstruct_rosenbrock_transport!(
     Δt_ft::FT,
     integrator_cache::CTS.RosenbrockCache{N},
     ᶜaccum,
-    eh_mode,
     space_mask,
 ) where {FT, N}
     ros = p.precomputed.rosenbrock
@@ -753,72 +714,61 @@ function _reconstruct_rosenbrock_transport!(
     end
     ws = (one(FT), Base.tail(bs)...)
 
-    if eh_mode !== Val(:none)
-        water_names = _vertical_transport_water_names(Y)
-        if !isempty(water_names)
-            ᶜwater_accum = ros.ᶜwater_accum
-            unrolled_foreach(StaticOneTo(length(water_names))) do m
-                @inline
-                fname = water_names[m]
-                state_name = center_state_name(fname)
-                ᶜacc_m = ᶜwater_accum[m]
-                W_ψ_u₃ = W_mat[state_name, @name(f.u₃)]
-                if has_uₕ
-                    W_ψ_uₕ = W_mat[state_name, @name(c.uₕ)]
-                    @. ᶜacc_m +=
-                        inv_dtγ * (W_ψ_u₃ * ᶠk_b_u₃ + W_ψ_uₕ * ᶜk_b_uₕ)
-                else
-                    @. ᶜacc_m += inv_dtγ * (W_ψ_u₃ * ᶠk_b_u₃)
-                end
-                needs_dss && _weighted_dss_scalar!(ᶜacc_m, p)
-                ᶜdest = MatrixFields.get_field(Y.c, fname)
-                @. ᶜdest -= Δt_ft * ᶜacc_m
+    water_names = _vertical_transport_water_names(Y)
+    if !isempty(water_names)
+        ᶜwater_accum = ros.ᶜwater_accum
+        unrolled_foreach(StaticOneTo(length(water_names))) do m
+            @inline
+            fname = water_names[m]
+            state_name = center_state_name(fname)
+            ᶜacc_m = ᶜwater_accum[m]
+            W_ψ_u₃ = W_mat[state_name, @name(f.u₃)]
+            if has_uₕ
+                W_ψ_uₕ = W_mat[state_name, @name(c.uₕ)]
+                @. ᶜacc_m +=
+                    inv_dtγ * (W_ψ_u₃ * ᶠk_b_u₃ + W_ψ_uₕ * ᶜk_b_uₕ)
+            else
+                @. ᶜacc_m += inv_dtγ * (W_ψ_u₃ * ᶠk_b_u₃)
             end
+            needs_dss && _weighted_dss_scalar!(ᶜacc_m, p)
+            ᶜdest = MatrixFields.get_field(Y.c, fname)
+            @. ᶜdest -= Δt_ft * ᶜacc_m
         end
-        if needs_dss
-            unrolled_foreach(StaticOneTo(N)) do i
-                @inline
-                _weighted_dss_scalar!(ᶜD_stages[i], p)
-            end
-        end
-        mask = p.precomputed.stage_entry_χ_e_mask[]
-        stage_bufs = p.precomputed.ᶠstage_entry_χ_e
-        ᶠê_fallback = p.scratch.ᶠtemp_scalar
-        needs_fb = false
-        @inbounds for i in 1:N
-            if !iszero(ws[i]) &&
-               !_has_recorded_stage_entry(mask, length(stage_bufs), i)
-                needs_fb = true
-                break
-            end
-        end
-        needs_fb && _write_stage_entry_χ_e!(ᶠê_fallback, Y, p.core.ᶜΦ)
-        ê_stages = ntuple(
-            i -> _stage_entry_χ_e(stage_bufs, ᶠê_fallback, mask, i),
-            Val(N),
-        )
-        ᶜJ = Fields.local_geometry_field(Y.c).J
-        DataLayouts.foreach_column(
-            _VerticalTransportEnergyAndDensityKernel{FT, N}(Δt_ft, ws),
-            Y.c.ρe_tot,
-            Y.c.ρ,
-            p.core.ᶜΦ,
-            ᶜaccum,
-            ᶜJ,
-            ᶜD_stages,
-            ê_stages;
-            mask = space_mask,
-        )
-    else
-        Base.Broadcast.materialize!(
-            ᶜaccum,
-            Base.Broadcast.broadcasted(
-                _WeightedStageAdd{FT, N}(ws),
-                ᶜD_stages...,
-            ),
-        )
-        needs_dss && _weighted_dss_scalar!(ᶜaccum, p)
     end
+    if needs_dss
+        unrolled_foreach(StaticOneTo(N)) do i
+            @inline
+            _weighted_dss_scalar!(ᶜD_stages[i], p)
+        end
+    end
+    mask = p.precomputed.stage_entry_χ_e_mask[]
+    stage_bufs = p.precomputed.ᶠstage_entry_χ_e
+    ᶠê_fallback = p.scratch.ᶠtemp_scalar
+    needs_fb = false
+    @inbounds for i in 1:N
+        if !iszero(ws[i]) &&
+           !_has_recorded_stage_entry(mask, length(stage_bufs), i)
+            needs_fb = true
+            break
+        end
+    end
+    needs_fb && _write_stage_entry_χ_e!(ᶠê_fallback, Y, p.core.ᶜΦ)
+    ê_stages = ntuple(
+        i -> _stage_entry_χ_e(stage_bufs, ᶠê_fallback, mask, i),
+        Val(N),
+    )
+    ᶜJ = Fields.local_geometry_field(Y.c).J
+    DataLayouts.foreach_column(
+        _VerticalTransportEnergyAndDensityKernel{FT, N}(Δt_ft, ws),
+        Y.c.ρe_tot,
+        Y.c.ρ,
+        p.core.ᶜΦ,
+        ᶜaccum,
+        ᶜJ,
+        ᶜD_stages,
+        ê_stages;
+        mask = space_mask,
+    )
     p.precomputed.stage_entry_χ_e_mask[] = UInt16(0)
     return nothing
 end
@@ -844,7 +794,7 @@ Steps:
     `weighted_dss!` on spectral-element grids only when the tableau has an
     explicit-diagonal stage with `b_imp[i] != 0` (implicit-diagonal `T_imp[i]`
     buffers are already continuous across element boundaries).
- 2. When `grid_mean_upwinding != :none`, recover pre-transport extensive
+ 2. Recover pre-transport extensive
     scalars `(ρχ)⁰` by subtracting `Δt * Σ_i b_imp[i] T_imp[i].c.ρχ` for
     scalars advected centrally in `T_imp` (`ρq_tot` and condensate mass
     tracers), and recover
@@ -859,14 +809,12 @@ Steps:
     decomposing `ρq_vap = ρq_tot - Σ ρq_c` in place when prognostic condensates
     are present and reconstructing `ρq_tot = ρq_vap + Σ ρq_c` after transport;
     under `:first_order` or `:third_order`, apply the donor-cell or unlimited
-    third-order update; under `:none`, keep the wave-core transport for
-    energy, total water, and condensates while transporting prognostic TKE and
-    number species with `:fct` and passive tracers with `:none`. Reconstruct
+    third-order update. Reconstruct
     `(ρe_tot)^{n+1} = ρ^{n+1} χ_e^{n+1} + ρ^{n+1} Φ`.
  4. For `PrognosticEDMFX`, `sgsʲs` stays unchanged here and advances under
     `u₃ʲ` in `column_physics/edmf_step.jl`.
 
-When `skip_edmf_scalars` is `true` and `grid_mean_upwinding != :none`, step 3
+When `skip_edmf_scalars` is `true`, step 3
 defers vertical transport of all grid-mean scalars — both draft-carried
 scalars and scalars without an `sgsʲs` counterpart (`ρtke` when
 `use_prognostic_tke` is `true`, and non-draft number and passive tracers) —
@@ -916,7 +864,6 @@ function step_vertical_scalar_transport!(
             Δt_ft,
             integrator_cache,
             ᶜaccum,
-            eh_mode,
             space_mask,
         )
     else
@@ -933,97 +880,85 @@ function step_vertical_scalar_transport!(
             N_st = length(stage_inds)
             ws = ntuple(s -> FT(b_imp[stage_inds[s]]), Val(N_st))
             D_stages = ntuple(s -> T_imp[stage_inds[s]].c.ρ, Val(N_st))
-            if eh_mode !== Val(:none)
-                water_names = _vertical_transport_water_names(Y)
-                if !isempty(water_names)
-                    neg_cs = ntuple(s -> -(Δt_ft * ws[s]), Val(N_st))
-                    dest_water =
-                        unrolled_map(n -> MatrixFields.get_field(Y.c, n), water_names)
-                    src_water = unrolled_map(water_names) do n
-                        ntuple(
-                            s -> MatrixFields.get_field(T_imp[stage_inds[s]].c, n),
-                            Val(N_st),
-                        )
-                    end
-                    DataLayouts.foreach_column(
-                        _SubtractStageWaterTendencyKernel{FT, N_st}(neg_cs),
-                        dest_water,
-                        src_water;
-                        mask = space_mask,
+            water_names = _vertical_transport_water_names(Y)
+            if !isempty(water_names)
+                neg_cs = ntuple(s -> -(Δt_ft * ws[s]), Val(N_st))
+                dest_water =
+                    unrolled_map(n -> MatrixFields.get_field(Y.c, n), water_names)
+                src_water = unrolled_map(water_names) do n
+                    ntuple(
+                        s -> MatrixFields.get_field(T_imp[stage_inds[s]].c, n),
+                        Val(N_st),
                     )
                 end
-                mask = p.precomputed.stage_entry_χ_e_mask[]
-                stage_bufs = p.precomputed.ᶠstage_entry_χ_e
-                ᶠê_fallback = p.scratch.ᶠtemp_scalar
-                if _needs_stage_entry_fallback(
-                    mask,
-                    length(stage_bufs),
-                    integrator_cache,
-                )
-                    _write_stage_entry_χ_e!(ᶠê_fallback, Y, p.core.ᶜΦ)
-                end
-                ê_stages = ntuple(
-                    s -> _stage_entry_χ_e(
-                        stage_bufs,
-                        ᶠê_fallback,
-                        mask,
-                        stage_inds[s],
-                    ),
-                    Val(N_st),
-                )
                 DataLayouts.foreach_column(
-                    _VerticalTransportEnergyAndDensityKernel{FT, N_st}(Δt_ft, ws),
-                    Y.c.ρe_tot,
-                    Y.c.ρ,
-                    p.core.ᶜΦ,
-                    ᶜaccum,
-                    ᶜJ,
-                    D_stages,
-                    ê_stages;
+                    _SubtractStageWaterTendencyKernel{FT, N_st}(neg_cs),
+                    dest_water,
+                    src_water;
                     mask = space_mask,
                 )
-            else
-                Base.Broadcast.materialize!(
-                    ᶜaccum,
-                    Base.Broadcast.broadcasted(
-                        _WeightedStageAdd{FT, N_st}(ws),
-                        D_stages...,
-                    ),
-                )
             end
+            mask = p.precomputed.stage_entry_χ_e_mask[]
+            stage_bufs = p.precomputed.ᶠstage_entry_χ_e
+            ᶠê_fallback = p.scratch.ᶠtemp_scalar
+            if _needs_stage_entry_fallback(
+                mask,
+                length(stage_bufs),
+                integrator_cache,
+            )
+                _write_stage_entry_χ_e!(ᶠê_fallback, Y, p.core.ᶜΦ)
+            end
+            ê_stages = ntuple(
+                s -> _stage_entry_χ_e(
+                    stage_bufs,
+                    ᶠê_fallback,
+                    mask,
+                    stage_inds[s],
+                ),
+                Val(N_st),
+            )
+            DataLayouts.foreach_column(
+                _VerticalTransportEnergyAndDensityKernel{FT, N_st}(Δt_ft, ws),
+                Y.c.ρe_tot,
+                Y.c.ρ,
+                p.core.ᶜΦ,
+                ᶜaccum,
+                ᶜJ,
+                D_stages,
+                ê_stages;
+                mask = space_mask,
+            )
             p.precomputed.stage_entry_χ_e_mask[] = UInt16(0)
         else
-            if eh_mode !== Val(:none)
-                if MatrixFields.has_field(Y.c, @name(ρq_tot))
-                    _subtract_stage_tendency!(
-                        Y.c.ρq_tot,
-                        p,
-                        Δt_ft,
-                        integrator_cache,
-                        @name(ρq_tot),
-                        ᶜaccum,
-                    )
-                end
-                unrolled_foreach(cond_names) do cname
-                    ᶜρqc = MatrixFields.get_field(Y.c, cname)
-                    _subtract_stage_tendency!(
-                        ᶜρqc,
-                        p,
-                        Δt_ft,
-                        integrator_cache,
-                        cname,
-                        ᶜaccum,
-                    )
-                end
-                _reconstruct_pre_transport_energy!(
-                    Y,
+            if MatrixFields.has_field(Y.c, @name(ρq_tot))
+                _subtract_stage_tendency!(
+                    Y.c.ρq_tot,
                     p,
                     Δt_ft,
                     integrator_cache,
+                    @name(ρq_tot),
                     ᶜaccum,
-                    p.scratch.ᶠtemp_CT3,
                 )
             end
+            unrolled_foreach(cond_names) do cname
+                ᶜρqc = MatrixFields.get_field(Y.c, cname)
+                _subtract_stage_tendency!(
+                    ᶜρqc,
+                    p,
+                    Δt_ft,
+                    integrator_cache,
+                    cname,
+                    ᶜaccum,
+                )
+            end
+            _reconstruct_pre_transport_energy!(
+                Y,
+                p,
+                Δt_ft,
+                integrator_cache,
+                ᶜaccum,
+                p.scratch.ᶠtemp_CT3,
+            )
             p.precomputed.stage_entry_χ_e_mask[] = UInt16(0)
             _accumulate_stage_tendency!(ᶜaccum, p, integrator_cache, @name(ρ))
         end
@@ -1033,7 +968,7 @@ function step_vertical_scalar_transport!(
     ᶠF̃ = p.scratch.ᶠF̃
     ColumnSolvers.integrate_column_mass_flux!(ᶠF̃, ᶜD_raw, Y.c.ρ)
 
-    if skip_edmf_scalars && eh_mode !== Val(:none)
+    if skip_edmf_scalars
         DataLayouts.foreach_column(
             _RewindDensityAndEnergyKernel{FT}(Δt_ft),
             Y.c.ρ,

@@ -102,8 +102,6 @@ the valid choices. Each option string names the `CM.Parameters` type it maps to:
   - `cloud_ice_rain_accretion`: `"CloudIceRainAccretion"`.
   - `cloud_ice_snow_accretion`: `"CloudIceSnowAccretion"`.
   - `rain_snow_accretion`: `"RainSnowAccretion"`.
-  - `vapor_relaxation`: `"Joint"` (default) or `"PerProcess"`, the coupling of the
-    vapor-driven phase changes in the `LinearizedAverage` substep solver (not a process; cannot be `~`).
 """
 function get_microphysics_1m_options(parsed_args)
     CMP = CM.Parameters
@@ -225,15 +223,6 @@ function get_microphysics_1m_options(parsed_args)
         ),
         "rain_snow_accretion",
     )
-
-    vapor_relaxation = parse_option(
-        parsed_args["vapor_relaxation"],
-        Dict(
-            "Joint" => CMP.JointVaporRelaxation(),
-            "PerProcess" => CMP.PerProcessVaporRelaxation(),
-        ),
-        "vapor_relaxation",
-    )
     return (;
         cloud_liquid_formation,
         cloud_ice_formation,
@@ -249,7 +238,6 @@ function get_microphysics_1m_options(parsed_args)
         cloud_ice_rain_accretion,
         cloud_ice_snow_accretion,
         rain_snow_accretion,
-        vapor_relaxation,
     )
 end
 
@@ -1134,34 +1122,6 @@ function check_case_consistency(parsed_args)
             "an IMEX-ARK or Rosenbrock integrator).",
         )
     end
-    if !has_prescribed_flow && parsed_args["update_constrain_state_every"] != "step"
-        tnm = parsed_args["tracer_nonnegativity_method"]
-        has_constrain_tracer = tnm in (
-            "elementwise_constraint",
-            "elementwise_constraint_qtot",
-            "vapor_constraint",
-            "vapor_constraint_qtot",
-        )
-        has_stage_water_clip =
-            tnm == "elementwise_constraint_qtot" || (
-                parsed_args["grid_mean_upwinding"] != "none" &&
-                (microphysics in ("1M", "2M") || has_constrain_tracer)
-            )
-        has_stage_edmf_filter =
-            turbconv == "prognostic_edmfx" && parsed_args["edmfx_filter"]
-        if has_stage_water_clip || has_stage_edmf_filter
-            error(
-                "`update_constrain_state_every = " *
-                "$(repr(parsed_args["update_constrain_state_every"]))` is " *
-                "incompatible with post-ARK non-equilibrium/constrained water " *
-                "transport or `edmfx_filter`: stage-cadence `constrain_state!` " *
-                "clips un-rewound central-advection water overshoots before " *
-                "`T_imp` is finalized and clamps updrafts against stale cache " *
-                "quantities. Use `update_constrain_state_every = \"step\"`.",
-            )
-        end
-    end
-
     # ISDAC consistency: the case is selected by `initial_condition: ISDAC`
     # alone; the setup owns the surface, radiation, forcing, subsidence,
     # scm_coriolis, and ls_adv. It only requires a moist microphysics model.

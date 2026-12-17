@@ -271,53 +271,12 @@ end
         smagorinsky_lilly = CA.SmagorinskyLilly(; axes = :UV),
     ) isa CA.AtmosModel
 
-    # Non-`step` `update_constrain_state_every` is rejected with post-ARK
-    # non-equilibrium/constrained water transport or `edmfx_filter`, while
-    # `step` (the default) and `PrescribedFlow` (`ShipwayHill2012`) are allowed.
     check_constrain(extra) = CA.check_case_consistency(
         CA.AtmosConfig(
             merge(Dict{String, Any}("config" => "column"), extra);
             job_id = "constrain_check",
         ).parsed_args,
     )
-    for freq in ("stage", "dss")
-        @test_throws "update_constrain_state_every" check_constrain(
-            Dict(
-                "tracer_nonnegativity_method" => "elementwise_constraint_qtot",
-                "update_constrain_state_every" => freq,
-            ),
-        )
-        @test_throws "update_constrain_state_every" check_constrain(
-            Dict(
-                "microphysics_model" => "1M",
-                "update_constrain_state_every" => freq,
-            ),
-        )
-        @test_throws "update_constrain_state_every" check_constrain(
-            Dict(
-                "turbconv" => "prognostic_edmfx",
-                "edmfx_filter" => true,
-                "update_constrain_state_every" => freq,
-            ),
-        )
-    end
-    @test check_constrain(
-        Dict("tracer_nonnegativity_method" => "elementwise_constraint_qtot"),
-    ) === nothing
-    @test check_constrain(
-        Dict(
-            "microphysics_model" => "1M",
-            "turbconv" => "prognostic_edmfx",
-            "edmfx_filter" => true,
-        ),
-    ) === nothing
-    @test check_constrain(
-        Dict(
-            "initial_condition" => "ShipwayHill2012",
-            "microphysics_model" => "1M",
-            "update_constrain_state_every" => "stage",
-        ),
-    ) === nothing
 
     # Explicit Runge-Kutta (`ERKAlgorithmName`) is only supported with
     # `prescribed_flow`.

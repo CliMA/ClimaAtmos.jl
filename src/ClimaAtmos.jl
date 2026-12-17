@@ -101,9 +101,6 @@ include(joinpath("prognostic_equations", "implicit", "jacobian.jl"))
 include(
     joinpath("prognostic_equations", "implicit", "manual_sparse_jacobian.jl"),
 )
-include(joinpath("prognostic_equations", "implicit", "auto_dense_jacobian.jl"))
-include(joinpath("prognostic_equations", "implicit", "auto_sparse_jacobian.jl"))
-include(joinpath("prognostic_equations", "implicit", "autodiff_utils.jl"))
 
 include(joinpath("prognostic_equations", "remaining_tendency.jl"))
 include(joinpath("prognostic_equations", "forcing", "large_scale_advection.jl")) # TODO: should this be in tendencies/?

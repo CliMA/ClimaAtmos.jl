@@ -509,7 +509,7 @@ end
         )
         ode_config = CTS.IMEXAlgorithm(
             CTS.SSP333(),
-            CTS.NewtonsMethod(; max_iters = 1),
+            CA.wave_core_newtons_method(),
             CTS.Unconstrained(),
         )
         sim = CA.AtmosSimulation(
@@ -676,7 +676,7 @@ end
             column_Y = CA.first_column_view(Y)
             column_p = CA.first_column_view(p)
             column_cache =
-                CA.jacobian_cache(jac.alg, column_Y, p.atmos; verbose = false)
+                CA.jacobian_cache(jac.alg, column_Y, p.atmos)
             CA.update_jacobian!(jac.alg, column_cache, column_Y, column_p, dtγ, t)
             CA._update_u₃_advection_jacobian!(
                 column_cache.matrix,

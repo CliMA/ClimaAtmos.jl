@@ -199,42 +199,24 @@ end
           CA.default_config_dict()["edmfx_updraft_picard_rounds"]
 end
 
-@testset "Fixed-value config keys" begin
+@testset "Removed config keys" begin
     defaults = CA.default_config_dict()
-    for (key, (accepted, _)) in CA.FIXED_VALUE_KEYS
-        # The accepted value is the schema default, so default runs load.
-        @test defaults[key] == accepted
-        config = CA.override_default_config(Dict(key => accepted))
-        @test config[key] == accepted
-        other = accepted isa Bool ? !accepted : accepted + 1
-        @test_throws ArgumentError CA.override_default_config(
-            Dict(key => other),
-        )
-    end
-
-    # The ClimaCoupler AMIP configurations spell out the accepted values.
-    coupler_keys = Dict(
-        "implicit_diffusion" => true,
-        "approximate_linear_solve_iters" => 2,
-    )
-    @test CA.override_default_config(coupler_keys) isa AbstractDict
-
-    # These microphysics keys are absent from default_config.yml.
     for key in (
+        "implicit_diffusion",
+        "approximate_linear_solve_iters",
+        "max_newton_iters_ode",
+        "update_jacobian_every",
+        "update_cache_every",
+        "update_constrain_state_every",
         "implicit_microphysics",
         "microphysics_n_substeps",
         "microphysics_n_substeps_quadrature",
     )
         @test !haskey(defaults, key)
     end
-
-    # No configuration in the repository sets a fixed-value key.
-    for (root, _, files) in walkdir(CA.config_path), f in files
-        endswith(f, ".yml") || continue
-        file = joinpath(root, f)
-        file == CA.default_config_file && continue
-        config = CA.load_yaml_file(file)
-        config isa AbstractDict || continue
-        @test isempty(intersect(keys(config), keys(CA.FIXED_VALUE_KEYS)))
-    end
+    # Configurations that still set a removed key, such as the ClimaCoupler AMIP
+    # configurations, load with the unused-key warning.
+    @test_logs (:warn, r"unused keys") match_mode = :any CA.override_default_config(
+        Dict("implicit_diffusion" => true),
+    )
 end

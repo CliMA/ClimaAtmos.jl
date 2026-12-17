@@ -37,11 +37,42 @@ main
   their separate penalties. New option `dg_lmars_floor` (default `0`, pure
   LMARS) floors the contact speed and upwind rate at a fraction of the sound
   speed.
-- ![][badge-🔥behavioralΔ] `apply_zhang_shu_limiter: true` requires
-  `update_constrain_state_every: "step"`. The limiter acts on each
+- ![][badge-🔥behavioralΔ] `apply_zhang_shu_limiter: true` acts on each
   implicit-stage predictor, outside the implicit stage tendencies that the
   post-ARK vertical transport rewinds, and on the end-of-step state in
   `constrain_state!`.
+- ![][badge-💥breaking] Remove the `vapor_relaxation` configuration key;
+  1-moment microphysics always uses joint vapor relaxation.
+- ![][badge-💥breaking] Fix the Newton method of the IMEX-ARK stages to one
+  iteration with the Jacobian updated each stage and solved directly
+  (`wave_core_newtons_method()`); `args_integrator` rejects any other Newton
+  method. Remove the config options `max_newton_iters_ode`,
+  `update_jacobian_every`, `use_newton_rtol`, `newton_rtol`,
+  `use_krylov_method`, `use_dynamic_krylov_rtol`, `krylov_rtol`,
+  `eisenstat_walker_forcing_alpha`, `jvp_step_adjustment`,
+  `use_dense_jacobian`, `use_auto_jacobian`, `auto_jacobian_padding_bands`,
+  and `debug_jacobian`; the `jacobian` and `debug_jacobian` keywords of
+  `AtmosSimulation`; `AutoDenseJacobian`, `AutoSparseJacobian`, and
+  `SparseJacobian`; Krylov support in `Jacobian`; the autodiff CI jobs and
+  configs; and `post_processing/jacobian_summary.jl`. `ode_configuration` takes
+  only the algorithm name. `SparseMatrixColorings` is no longer a dependency,
+  and `ForwardDiff` is a test-only dependency.
+- ![][badge-💥breaking] Fix the callback cadences of the dynamics operator:
+  `set_precomputed_quantities!` runs at every ARK stage and `constrain_state!`
+  once per step after the post-ARK physics (every stage under
+  `prescribed_flow`). Remove the config options and `AtmosSimulation` keywords
+  `update_cache_every` and `update_constrain_state_every`, the
+  `args_integrator` arguments of the same names,
+  `update_cache_signal_handler`, `update_constrain_state_signal_handler`, and
+  `WithDSSOnlyUpdateHandler`. Remove the `approximate_linear_solve_iters` and
+  `implicit_diffusion` config options, `FIXED_VALUE_KEYS`, and
+  `check_fixed_value_keys`; configurations that still set either key get the
+  unused-key warning.
+- ![][badge-💥breaking] Remove `none` from the `grid_mean_upwinding` options.
+  It kept the central scalar transport of the ARK stages, which the single
+  Newton iteration evaluates from stage-entry values, so it amplified.
+  `AtmosNumerics` now rejects values other than `first_order`, `third_order`,
+  and `vanleer_limiter`; `edmfx_upwinding: none` is unchanged.
 - ![][badge-💥breaking] Remove the unused `AtmosWater.microphysics_tendency_timestepping`
   field (along with the `MTTS` type parameter of `AtmosWater`) and the
   `AbstractTimesteppingMode`, `Explicit`, and `Implicit` types. Remove the

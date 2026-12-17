@@ -1296,10 +1296,7 @@ Whether cloud liquid and ice take the blended flux of
 prognostic), prognostic TKE with the mixing length `ᶜl_mix` for the eddy
 turnover time, and the SGS moments of the saturation excess (`ᶜsgs_moments`)
 for the cloudy fraction. Otherwise the species diffuse down their own
-gradients. The autodiff Jacobian, whose precomputed subset
-(`implicit_precomputed_quantities`) has neither field, also differentiates
-self-diffusion, matching the self-diffusion diagonal the manual Jacobian
-keeps as an upper bound.
+gradients.
 """
 blended_cloud_species_flux(Y, p) =
     p.atmos.microphysics_model isa NonEquilibriumMicrophysics1M &&

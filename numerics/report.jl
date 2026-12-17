@@ -18,7 +18,6 @@ const LEGEND =
 const AREAS = [
     "runs" => r"(^|\.)completed$",
     "stability" => r"^stable_max_dt$",
-    "Newton" => r"newton",
     "convergence" => r"\.(err_production|order)$|^convergence\.",
     "Float32" => r"float32_err$",
     "reference run" => r"^reference_run\.",
@@ -399,11 +398,10 @@ function convergence_section(io, c, m, b, status_of, keys_matching)
     isempty(failed) || print(io, " Failed at ", join(failed, ", "), " s.")
     println(io, "\n")
 
-    n = get(c, "newton_iterations", nothing)
     heading(io,
         status_of(
             k ->
-                occursin(r"\.(err_production|order|float32_err)$|newton|^convergence\.", k),
+                occursin(r"\.(err_production|order|float32_err)$|^convergence\.", k),
         ),
         "Time-step convergence")
     spinup_dt = get(c, "spinup_dt", nothing)
@@ -423,20 +421,14 @@ function convergence_section(io, c, m, b, status_of, keys_matching)
     vars =
         [replace(k, ".err_production" => "") for k in keys_matching(r"\.err_production$")]
     isempty(vars) && return nothing
-    has_newton = !isnothing(n) && any(v -> isnumber(m("$v.newton_err")), vars)
     has_f32 = any(v -> isnumber(m("$v.float32_err")), vars)
     print(io, "| | variable | error | order |")
-    has_newton && print(io, " error, $n Newton | order, $n Newton | default vs $n Newton |")
     has_f32 && print(io, " Float32 |")
-    println(io, "\n|---|---|---|---|", has_newton ? "---|---|---|" : "",
-        has_f32 ? "---|" : "")
+    println(io, "\n|---|---|---|---|", has_f32 ? "---|" : "")
     for v in vars
         print(io, "| ", flag_of(status_of(k -> startswith(k, "$v."))), " | `", v, "` | ",
             against(m("$v.err_production"), b("$v.err_production")), " | ",
             fmt(m("$v.order")), " |")
-        has_newton &&
-            print(io, " ", fmt(m("$v.err_production_newton$n")), " | ",
-                fmt(m("$v.order_newton$n")), " | ", fmt(m("$v.newton_err")), " |")
         has_f32 && print(io, " ", fmt(m("$v.float32_err")), " |")
         println(io)
     end

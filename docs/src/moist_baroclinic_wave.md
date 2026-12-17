@@ -76,7 +76,6 @@ simulation = CA.AtmosSimulation(
     model;
     dt = "1200secs",
     t_end = "10days",
-    update_cache_every = "step",
     diagnostics,
     job_id = "moist_baroclinic_wave",
     output_dir = mktempdir(), # hide
@@ -86,10 +85,7 @@ nothing # hide
 ```
 
 The 1200 s timestep is pushing the timestep limit at this resolution. If a
-change to the case makes the run unstable, reduce the timestep.
-`update_cache_every = "step"` recomputes derived quantities such as pressure
-and temperature once per timestep instead of at every stage of the time
-integrator, as the tested YAML configurations do. The first run in a session
+change to the case makes the run unstable, reduce the timestep. The first run in a session
 spends a few minutes compiling before it starts stepping, and the log reports
 progress as it runs. The output goes to
 `output/moist_baroclinic_wave/output_active`. See [Where output goes](@ref) for

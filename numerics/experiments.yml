@@ -66,7 +66,6 @@ edmf_case_analyses: &edmf_case_analyses
     start_times: ["1hours", "3hours"]
     refine_with_dt: [dt, dt_physics_substep, dt_microphysics_substep]
     float32_check: true
-    newton_iterations: 10
     statistics: *edmf_statistics
     features: *edmf_features
   step_map: &edmf_step_map
@@ -167,8 +166,6 @@ experiments:
               edmfx_nh_pressure: true
               edmfx_vertical_diffusion: true
               edmfx_filter: true
-              implicit_diffusion: true
-              approximate_linear_solve_iters: 2
               microphysics_model: "1M"
               ode_algo: "ARS222"
             diagnostics_period: "1hours"
@@ -196,8 +193,6 @@ gates:
      why: "Peaks, their heights, and the highest levels reached by the updraft or cloud in the reference run should not move much; they do not depend on the exact timing of events."}
   - {metric: "*/reference_run.timing.*", check: no_increase, rel_tol: 0.0, abs_tol: 1800.0, two_sided: true, mode: report,
      why: "Times of events in the reference run (peak, rain onset, updraft reaching a height) should agree within 30 minutes."}
-  - {metric: "*/*.newton_err", check: no_increase, rel_tol: 0.25, abs_tol: 1.0e-10, mode: report,
-     why: "Error of the default implicit solve against a nearly exact one at the production step."}
   - {metric: "*/full.dt*.completed", check: "true", mode: report,
      why: "Whole-case runs at steps above the production step (stability)."}
   - {metric: "*/stable_max_dt", check: no_decrease, rel_tol: 0.0, mode: warn,

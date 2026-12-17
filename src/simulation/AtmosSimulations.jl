@@ -271,18 +271,9 @@ entry point for simulations written as scripts; configuration-driven runs go thr
 
 ### Numerics
 
-  - `ode_config`: Time-stepping algorithm. Defaults to
-    `IMEXAlgorithm(ARS343(), NewtonsMethod(...))` with `max_iters = 1` and
-    `update_j = UpdateEvery(NewNewtonIteration)`.
-  - `jacobian = ManualSparseJacobian()`: Jacobian algorithm
-    for the implicit solve. Use [`ManualSparseJacobian`](@ref),
-    [`AutoSparseJacobian`](@ref), or [`AutoDenseJacobian`](@ref).
-  - `debug_jacobian = false`: Print Jacobian diagnostics while solving.
-  - `update_cache_every = "stage"`: When the cache is refreshed, `"stage"` or `"step"`.
-  - `update_constrain_state_every = "step"`: When state constraints are applied,
-    `"step"`, `"stage"`, or `"dss"`. Non-`"step"` cadences are rejected with
-    post-ARK non-equilibrium/constrained water transport (including a
-    `ZhangShuLimiter`) or `edmfx_filter`.
+  - `ode_config`: Time-stepping algorithm, as built by `ode_configuration`.
+    Defaults to `IMEXAlgorithm(ARS343(), wave_core_newtons_method())`. An
+    `IMEXAlgorithm` must use `wave_core_newtons_method()`.
   - `post_step_hook! = Returns(nothing)`: Optional override callable with
     signature `hook!(Y, p, t, Δt, integrator_cache)`. Any callable other than
     `Returns(nothing)` replaces both vertical scalar transport and column
@@ -322,13 +313,7 @@ function AtmosSimulation(
     start_date = DateTime(2010, 1, 1),
     t_start = 0,
     t_end = 86400 * 10,  # 10 days
-    ode_config = CTS.IMEXAlgorithm(
-        CTS.ARS343(),
-        CTS.NewtonsMethod(;
-            max_iters = 1,
-            update_j = CTS.UpdateEvery(CTS.NewNewtonIteration),
-        ),
-    ),
+    ode_config = CTS.IMEXAlgorithm(CTS.ARS343(), wave_core_newtons_method()),
     steady_state_velocity = nothing, # Predicted steady-state velocity for diagnostics
     job_id = "atmos_sim",
     output_dir = nothing,
@@ -342,10 +327,6 @@ function AtmosSimulation(
     # Diagnostics
     diagnostics = CAD.DiagnosticsConfig(),
     # Numerics
-    jacobian::JacobianAlgorithm = ManualSparseJacobian(),
-    debug_jacobian = false,
-    update_cache_every = "stage",
-    update_constrain_state_every = "step",
     post_step_hook! = Returns(nothing),
     # Misc
     checkpoint_frequency = Inf,
@@ -434,11 +415,8 @@ function AtmosSimulation(
     integrator_args, integrator_kwargs = args_integrator(
         Y, p, (t_start, t_end), ode_config,
         callback_set,
-        jacobian, debug_jacobian,
         model.prescribed_flow,
-        dt,
-        update_cache_every,
-        update_constrain_state_every;
+        dt;
         verbose,
     )
 

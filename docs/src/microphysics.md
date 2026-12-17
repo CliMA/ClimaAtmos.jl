@@ -196,8 +196,7 @@ simulation. The model numerics, however, may produce small negative undershoots
 from:
 
   - dispersive oscillations in high-order horizontal spectral-element transport,
-  - unlimited vertical transport (`grid_mean_upwinding` set to `third_order`
-    or `none`),
+  - unlimited vertical transport (`grid_mean_upwinding` set to `third_order`),
   - fourth-order hyperdiffusion,
   - large downward surface moisture fluxes (dew) over a single column substep.
 
@@ -222,9 +221,9 @@ limits ``q_t - q_r - q_s``, ``q_l``, and ``q_i`` separately and then limits the
 inferred vapor correction (see
 [Discretization and Time Stepping](prophet_numerics.md)).
 
-Selecting `grid_mean_upwinding` as `third_order` or `none` disables the
-Zalesak limiter (or retains unlimited central vertical transport). For moist
-models, `args_integrator` emits a warning when either option is selected;
+Selecting `grid_mean_upwinding` as `third_order` disables the Zalesak
+limiter. For moist models, `args_integrator` emits a warning when it is
+selected;
 prefer `vanleer_limiter` or `first_order` for positive, monotone vertical
 transport.
 
@@ -331,10 +330,8 @@ forms in a cell collects cloud liquid there.
 ### Enforcing physical constraints
 
 Additional corrections are applied through the state-constraint hook
-`constrain_state!`, which runs at the cadence set by
-`update_constrain_state_every` (`"step"` by default, after post-ARK vertical
-transport, column physics, and `dss!`; `"stage"` and `"dss"` are rejected with
-post-ARK non-equilibrium/constrained water transport or `edmfx_filter`). Its
+`constrain_state!`, which runs once per step, after post-ARK vertical
+transport, column physics, and `dss!`. Its
 microphysics and updraft part is
 
 ```julia

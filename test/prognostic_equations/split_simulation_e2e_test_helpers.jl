@@ -68,10 +68,7 @@ end
 end
 
 function _make_imex_algo(alg_name, constraint = CTS.Unconstrained())
-    nm = CTS.NewtonsMethod(;
-        max_iters = 1,
-        update_j = CTS.UpdateEvery(CTS.NewNewtonIteration),
-    )
+    nm = CA.wave_core_newtons_method()
     return CTS.IMEXAlgorithm(alg_name, nm, constraint)
 end
 
