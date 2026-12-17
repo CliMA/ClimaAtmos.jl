@@ -197,6 +197,36 @@ end
     preset_edmf = CA.Presets.prognostic_edmf()
     @test preset_edmf.edmfx_model.updraft_picard_rounds ==
           CA.default_config_dict()["edmfx_updraft_picard_rounds"]
+
+    # Column-physics splitting: default, symbols, strings, and the config key.
+    @test CA.AtmosNumerics().column_physics_splitting === CA.StrangColumnSplitting()
+    @test CA.get_numerics(
+        CA.default_config_dict(),
+        Float32,
+    ).column_physics_splitting === CA.StrangColumnSplitting()
+    @test CA.AtmosNumerics(;
+        column_physics_splitting = :lie,
+    ).column_physics_splitting === CA.LieColumnSplitting()
+    @test CA.AtmosNumerics(;
+        column_physics_splitting = "lie",
+    ).column_physics_splitting === CA.LieColumnSplitting()
+    @test CA.AtmosNumerics(;
+        column_physics_splitting = :strang,
+    ).column_physics_splitting === CA.StrangColumnSplitting()
+    @test CA.AtmosNumerics(;
+        column_physics_splitting = "strang",
+    ).column_physics_splitting === CA.StrangColumnSplitting()
+    @test_throws ErrorException CA.AtmosNumerics(;
+        column_physics_splitting = :unknown,
+    )
+    @test CA.get_numerics(
+        CA.override_default_config(Dict("column_physics_splitting" => "lie")),
+        Float32,
+    ).column_physics_splitting === CA.LieColumnSplitting()
+    @test CA.get_numerics(
+        CA.override_default_config(Dict("column_physics_splitting" => "strang")),
+        Float32,
+    ).column_physics_splitting === CA.StrangColumnSplitting()
 end
 
 @testset "Removed config keys" begin

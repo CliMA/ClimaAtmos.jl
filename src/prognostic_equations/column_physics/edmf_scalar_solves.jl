@@ -234,6 +234,30 @@ end
     return ifelse(off, zero(FT), c)
 end
 
+# State of the transported updraft at one cell for the `CloudMicrophysics`
+# rates: the tuples `micro` and `thermo` (with the vertical velocity `w_k`),
+# the vapor `qv_tr`, and the liquid and ice totals, from the effective total
+# water `qte_k = q_tot - q_rai - q_sno`, the cloud condensate, and the
+# precipitation at fixed moist static energy `mse1_k` and pressure `p_k`.
+@inline function updraft_1m_cell_state(
+    tps, T_min_sgs::FT, mse1_k, Φ_k, p_k, qte_k, ql_tr, qi_tr, qr_k, qs_k, w_k,
+) where {FT}
+    q_tot = qte_k + qr_k + qs_k
+    q_liq_tot = ql_tr + qr_k
+    q_ice_tot = qi_tr + qs_k
+    T = max(
+        T_min_sgs,
+        TD.air_temperature(
+            tps, TD.ph(), mse1_k - Φ_k, q_tot, q_liq_tot, q_ice_tot,
+        ),
+    )
+    ρ = max(eps(FT), TD.air_density(tps, T, p_k, q_tot, q_liq_tot, q_ice_tot))
+    micro = (; q_tot, q_lcl = ql_tr, q_icl = qi_tr, q_rai = qr_k, q_sno = qs_k)
+    thermo = (; ρ, T, w = w_k)
+    qv_tr = max(zero(FT), qte_k - ql_tr - qi_tr)
+    return (; micro, thermo, qv_tr, q_liq_tot, q_ice_tot)
+end
+
 # 1-moment updraft cloud phase-relaxation coefficients `(r_relax, q_eq)`
 # (`[1/s]`, `[kg/kg]`) at a single cell of the transported updraft state,
 # following `CloudMicrophysics.MicrophysicsNonEq`: the condensate relaxes at
@@ -280,31 +304,11 @@ end
     qte_k = is_qte ? max(z, q_tot_arg_k) : max(z, q_tot_arg_k - qr_k - qs_k)
     ql_tr = clamp(ql_ref_k, z, qte_k)
     qi_tr = clamp(qi_ref_k, z, max(z, qte_k - ql_tr))
-    qv_tr = max(z, qte_k - ql_tr - qi_tr)
-    qt_tot_k = qte_k + qr_k + qs_k
-    h1_k = mse1_k - Φ_k
-    q_liq_tot = ql_tr + qr_k
-    q_ice_tot = qi_tr + qs_k
-    T1_tr = max(
-        T_min_sgs,
-        TD.air_temperature(
-            tps, TD.ph(), h1_k, qt_tot_k, q_liq_tot, q_ice_tot,
-        ),
+    (; micro, thermo, qv_tr, q_liq_tot, q_ice_tot) = updraft_1m_cell_state(
+        tps, T_min_sgs, mse1_k, Φ_k, p_k, qte_k, ql_tr, qi_tr, qr_k, qs_k, z,
     )
-    ρ1_tr = max(
-        ε,
-        TD.air_density(
-            tps, T1_tr, p_k, qt_tot_k, q_liq_tot, q_ice_tot,
-        ),
-    )
-    micro = (;
-        q_tot = qt_tot_k,
-        q_lcl = ql_tr,
-        q_icl = qi_tr,
-        q_rai = qr_k,
-        q_sno = qs_k,
-    )
-    thermo = (; ρ = ρ1_tr, T = T1_tr, w = z)
+    T1_tr = thermo.T
+    ρ1_tr = thermo.ρ
 
     if IsLiq
         q_sat = TD.q_vap_saturation(tps, T1_tr, ρ1_tr, TD.Liquid())
@@ -337,7 +341,7 @@ end
         q_avail_max = max(z, qte_k - ql_tr)
     end
 
-    cp_m = TD.cp_m(tps, qt_tot_k, q_liq_tot, q_ice_tot)
+    cp_m = TD.cp_m(tps, micro.q_tot, q_liq_tot, q_ice_tot)
     dqsat_dT_cm = CMNe.dqcld_dT(q_sat, L_lat, R_v, T1_tr)
     Γ_cm = CMNe.gamma_helper(L_lat, cp_m, dqsat_dT_cm)
     δ_tr = qv_tr - q_sat
@@ -353,6 +357,70 @@ end
     else
         return (c_raw * Γ_cm, clamp(q_self + δ_tr / Γ_cm, z, q_avail_max))
     end
+end
+
+const UpdraftConversionCoefficients = MS.CloudConversionCoefficients
+
+# Limit freezing to the space left for cloud ice after the rain transfer.
+@inline function clamped_freezing_inflow(
+    q_tot_arg_k::FT,
+    ql_ref_k::FT,
+    qi_ref_k::FT,
+    dq_r1_k::FT,
+    dq_li_k::FT,
+) where {FT}
+    z = zero(FT)
+    qte_k = max(z, q_tot_arg_k - dq_r1_k)
+    ql_tr = clamp(ql_ref_k, z, qte_k)
+    q_ice_cap = max(z, qte_k - ql_tr)
+    qi_pre = clamp(qi_ref_k, z, q_ice_cap)
+    qi_tr = clamp(qi_pre + max(z, dq_li_k), z, q_ice_cap)
+    return max(z, qi_tr - qi_pre)
+end
+
+# Reconstruct the transported parcel at fixed pressure and moist static
+# energy. The ice pass uses the rain and freezing increments of the liquid
+# pass. Cells with negligible draft mass have zero source coefficients.
+@inline function updraft_1m_cloud_conversion_cell(
+    ::Val{IsLiq},
+    mp,
+    tps,
+    T_min_sgs::FT,
+    ρa1_k::FT,
+    mse1_k::FT,
+    q_tot_arg_k::FT,
+    ql_ref_k::FT,
+    qi_ref_k::FT,
+    qr1_k::FT,
+    qs1_k::FT,
+    w1_k::FT,
+    dq_r1_k::FT,
+    dq_li_k::FT,
+    Φ_k::FT,
+    p_k::FT,
+    Δt::FT,
+)::UpdraftConversionCoefficients{FT} where {IsLiq, FT}
+    z = zero(FT)
+    dq_r = IsLiq ? z : dq_r1_k
+    Δq_in =
+        IsLiq ? z : clamped_freezing_inflow(
+            q_tot_arg_k, ql_ref_k, qi_ref_k, dq_r, dq_li_k,
+        )
+    qte_k = max(z, q_tot_arg_k - dq_r)
+    ql_tr = clamp(ql_ref_k, z, qte_k)
+    qi_tr = clamp(qi_ref_k, z, max(z, qte_k - ql_tr)) + Δq_in
+    qr_k = max(z, max(z, qr1_k) + dq_r)
+    qs_k = max(z, qs1_k)
+    (; micro, thermo) = updraft_1m_cell_state(
+        tps, T_min_sgs, mse1_k, Φ_k, p_k, qte_k, ql_tr, qi_tr, qr_k, qs_k, w1_k,
+    )
+    q = MS.Condensates1M(ql_tr, qi_tr, qr_k, qs_k)
+    coefficients = MS.prepare_cloud_conversion(
+        Val(IsLiq), MS.FixedPressureEnthalpy(), mp, tps,
+        thermo.ρ, thermo.T, thermo.w, micro.q_tot, q, Δq_in, Δt,
+    )
+    has_updraft = ρa1_k > ϵ_numerics(FT)
+    return map(x -> ifelse(has_updraft, x, z), coefficients)
 end
 
 # ----------------------------------------------------------------------------
@@ -572,6 +640,15 @@ Operators.return_space(
     Operators.check_faces(ᶠF1) &&
     Operators.check_centers(ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1_new, ᶜJ, ᶜχ1_in, ᶜχ0_in, ᶜr, ᶜq) &&
     Fields.shared_space(ᶜJ)
+Operators.return_space(
+    ::_EDMFUpdraftRHSF2C{<:Any, true, true}, ᶠF1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1_new, ᶜJ,
+    ᶜχ1_in, ᶜχ0_in, ᶜex, ᶜr, ᶜq,
+) =
+    Operators.check_faces(ᶠF1) &&
+    Operators.check_centers(
+        ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1_new, ᶜJ, ᶜχ1_in, ᶜχ0_in, ᶜex, ᶜr, ᶜq,
+    ) &&
+    Fields.shared_space(ᶜJ)
 Operators.return_eltype(
     ::_EDMFUpdraftRHSF2C, ᶠF1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1_new, ᶜJ, ᶜχ1_in, ᶜχ0_in, extra...,
 ) = eltype(ᶜχ1_in)
@@ -602,6 +679,13 @@ Operators.stencil_interior_width(
     (-Operators.half, Operators.half),
     (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0),
 )
+Operators.stencil_interior_width(
+    ::_EDMFUpdraftRHSF2C{<:Any, true, true}, ᶠF1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1_new, ᶜJ,
+    ᶜχ1_in, ᶜχ0_in, ᶜex, ᶜr, ᶜq,
+) = (
+    (-Operators.half, Operators.half),
+    (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0),
+)
 Operators.reads_without_branching(::_EDMFUpdraftRHSF2C) = true
 Operators.reads_neighbors(
     ::_EDMFUpdraftRHSF2C{<:Any, false, false}, ᶠF1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1_new, ᶜJ,
@@ -631,6 +715,14 @@ Operators.reads_neighbors(
     Val(true),
     Val(false), Val(false), Val(false), Val(false), Val(false), Val(false), Val(false),
     Val(false), Val(false),
+)
+Operators.reads_neighbors(
+    ::_EDMFUpdraftRHSF2C{<:Any, true, true}, ᶠF1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1_new, ᶜJ,
+    ᶜχ1_in, ᶜχ0_in, ᶜex, ᶜr, ᶜq,
+) = (
+    Val(true),
+    Val(false), Val(false), Val(false), Val(false), Val(false), Val(false), Val(false),
+    Val(false), Val(false), Val(false),
 )
 Base.@propagate_inbounds Operators.stencil_value(
     op::_EDMFUpdraftRHSF2C, space, idx, args...,
@@ -684,8 +776,9 @@ Base.@propagate_inbounds function Operators.stencil_interior(
         src_k = src_k + Operators.column_value(extra[1], space, idx)
     end
     if HasRelax
-        r_rel_k = Operators.column_value(extra[1], space, idx)
-        q_eq_k = Operators.column_value(extra[2], space, idx)
+        r_idx = HasExtra ? 2 : 1
+        r_rel_k = Operators.column_value(extra[r_idx], space, idx)
+        q_eq_k = Operators.column_value(extra[r_idx + 1], space, idx)
         src_k = src_k + r_rel_k * q_eq_k
     end
 
