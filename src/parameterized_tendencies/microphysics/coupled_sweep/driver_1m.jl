@@ -229,7 +229,16 @@ function _launch_coupled_1m_edmfx_sweep!(
         hasproperty(p, :scratch) &&
         hasproperty(p.scratch, :coupled_1m_compact) ?
         p.scratch.coupled_1m_compact : nothing
-    if !isnothing(ws) && zero_empty_w
+    worklist =
+        hasproperty(p, :scratch) &&
+        hasproperty(p.scratch, :coupled_1m_worklist) ?
+        p.scratch.coupled_1m_worklist : nothing
+    if !isnothing(worklist) &&
+       !isnothing(ws) &&
+       zero_empty_w &&
+       sw isa Coupled1MColumnSweep{true, true}
+        run_coupled_1m_edmfx_worklist!(worklist, ws, sw, Y.c, geom, pre, edmf, sfc)
+    elseif !isnothing(ws) && zero_empty_w
         _run_coupled_1m_edmfx_compacted!(ws, sw, Y.c, geom, pre, edmf, sfc)
     else
         foreach_column_sweep(

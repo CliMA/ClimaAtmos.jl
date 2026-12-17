@@ -67,6 +67,23 @@ function temporary_quantities(Y, atmos)
                 nothing
             end
         end,
+        # Staging arrays of the level-synchronous 1M EDMFX sweep with SGS
+        # quadrature.
+        coupled_1m_worklist =
+        let ρ_data = Fields.field_values(Y.c.ρ)
+            if (ClimaComms.device(Y.c) isa ClimaComms.CUDADevice) &&
+               (center_space isa Spaces.ExtrudedFiniteDifferenceSpace) &&
+               (atmos.microphysics_model isa NonEquilibriumMicrophysics1M) &&
+               (atmos.turbconv_model isa PrognosticEDMFX) &&
+               !not_quadrature(atmos.sgs_quadrature) &&
+               (Spaces.get_mask(center_space) isa DataLayouts.NoMask) &&
+               (ρ_data isa DataLayouts.VIJHWithF) &&
+               (DataLayouts.nelems(ρ_data) > 0)
+                build_coupled_1m_worklist_workspace(ρ_data)
+            else
+                nothing
+            end
+        end,
         # `ᶠp` in orographic gravity wave drag
         ᶠtemp_scalar = Fields.Field(FT, face_space),
         # `ᶠw_u` in vertical diffusion and `JF1_rel` in EDMF
