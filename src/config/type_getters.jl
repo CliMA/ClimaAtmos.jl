@@ -160,12 +160,10 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
     dg_volume_flux = Symbol(get(parsed_args, "dg_volume_flux", "kg_kpep"))
     dg_volume_flux in (:kg_exner, :div_exner, :kg_kpep, :kg_pflux, :ec_pflux) ||
         error(
-            "dg_volume_flux must be kg_exner, div_exner, kg_kpep, kg_pflux, \
-             or ec_pflux, got $dg_volume_flux",
+            "dg_volume_flux must be kg_exner, div_exner, kg_kpep, kg_pflux, or ec_pflux, got $dg_volume_flux",
         )
-    dg_volume_flux == :ec_pflux && parsed_args["microphysics_model"] != "dry" &&
-        error("dg_volume_flux = ec_pflux requires microphysics_model = dry, \
-               got $(parsed_args["microphysics_model"])")
+    dg_volume_flux === :ec_pflux && parsed_args["microphysics_model"] != "dry" &&
+        error("dg_volume_flux ec_pflux requires microphysics_model dry")
     dg_interface_flux = Symbol(get(parsed_args, "dg_interface_flux", "roe_eos"))
     dg_interface_flux in (:roe_eos, :moist_es, :rusanov, :lmars) || error(
         "dg_interface_flux must be roe_eos, moist_es, rusanov, or lmars, got $dg_interface_flux",

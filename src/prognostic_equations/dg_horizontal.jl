@@ -900,9 +900,8 @@ end
 # two-point fluxes for (ρ, ρe, ρu⃗) with momentum in global Cartesian
 # components, either pressure-free with the Exner-split pressure force of the
 # vector-invariant form (as a nodal gradient, or in the two-point form of
-# `kg_kpep`) or with the pressure in the momentum flux and a two-point gravity
-# force (`kg_pflux`, `ec_pflux`), and an equation-of-state or Rusanov
-# interface dissipation. The
+# `kg_kpep`) or the two-point pressure of `kg_pflux`/`ec_pflux` with a
+# two-point gravity, and an equation-of-state or Rusanov interface dissipation. The
 # Cartesian-component momentum tendency is built in the tangential (E, N)
 # frame and converted to the velocity state: duₕ = (d(ρu) − uₕ dρ)/ρ.
 # ---------------------------------------------------------------------------
@@ -965,17 +964,16 @@ function dg_fddg_flux_setup(Y, p)
 
     # potential of the two-point gravity: for kg_kpep Φ − Φ_r(p), the same
     # combination as the nodal gradient of the Exner split (so ψ ≡ 0 at the
-    # reference state and the rest state stays balanced); for the
-    # pressure-flux families (kg_pflux, ec_pflux) Φ, whose force balances
-    # the pressure flux ∇p. Either way plus the non-horizontal kinetic energy
+    # reference state and the rest state stays balanced), and Φ for the
+    # two-point pressure fluxes; plus the non-horizontal kinetic energy
     # when the vertical exchange is VI (its gradient pairs with the mass flux
-    # like Φ). The pairing is linear in ψ, so the work of Φ alone is
-    # exchanged with the potential energy exactly.
-    kpep = p.atmos.numerics.dg_volume_flux === Val(:kg_kpep)
-    pflux =
-        p.atmos.numerics.dg_volume_flux === Val(:kg_pflux) ||
-        p.atmos.numerics.dg_volume_flux === Val(:ec_pflux)
+    # like Φ). The pairing is linear in ψ, so the work of Φ alone is exchanged
+    # with the potential energy exactly.
+    (; dg_volume_flux, dg_interface_flux) = p.atmos.numerics
+    kpep = dg_volume_flux === Val(:kg_kpep)
+    pflux = dg_volume_flux in (Val(:kg_pflux), Val(:ec_pflux))
     cp_d = thermo_params.cp_d
+    cv_d = TD.Parameters.cv_d(thermo_params)
     ᶜθ_v_diff = @. theta_v(
         thermo_params,
         p.precomputed.ᶜT,
@@ -986,13 +984,13 @@ function dg_fddg_flux_setup(Y, p)
     ) - theta_vr(thermo_params, ᶜp)
     ᶜΠ = @. TD.exner_given_pressure(thermo_params, ᶜp)
     vertical_vi = p.atmos.numerics.dg_fddg_vertical === Val(:vi)
-    ᶜψ_two_point = kpep ? (@. ᶜΦ - phi_r(thermo_params, ᶜp)) : copy(ᶜΦ)
-    vertical_vi &&
-        @. ᶜψ_two_point += ᶜK - FT(1 // 2) * LinearAlgebra.norm_sqr(ᶜuv)
+    ᶜΦ_two_point = pflux ? ᶜΦ : (@. ᶜΦ - phi_r(thermo_params, ᶜp))
+    ᶜψ_two_point =
+        vertical_vi ?
+        (@. ᶜΦ_two_point + ᶜK - FT(1 // 2) * LinearAlgebra.norm_sqr(ᶜuv)) :
+        ᶜΦ_two_point
     ᶜc = dg_sound_speed(Y, p)
-    # temperature and the energy e − c_v,d T − |u|²/2 of the ec_pflux flux
-    (; ᶜT) = p.precomputed
-    cv_d = TD.Parameters.cv_d(thermo_params)
+    ᶜT = p.precomputed.ᶜT
     ᶜe_rest = @. e - cv_d * ᶜT - FT(1 // 2) * LinearAlgebra.norm_sqr(ᶜuv)
     y = map(
         (
@@ -1008,28 +1006,23 @@ function dg_fddg_flux_setup(Y, p)
         ᶜΦ, ᶜe_int, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice, ᶜλq, ᶜλqc, ᶜψ_two_point,
         ᶜθ_v_diff, ᶜΠ, ᶜT, ᶜe_rest,
     )
-    # volume flux family and interface dissipation
-    (; dg_volume_flux, dg_interface_flux) = p.atmos.numerics
-    volume_flux =
+    # volume flux family and interface dissipation. The gravity fluctuations
+    # of kg_kpep and the two-point pressure fluxes are not antisymmetric
+    # face fluxes; their face parts are liftings, and the interface uses the
+    # central flux without them.
+    iface_central =
         dg_volume_flux === Val(:div_exner) ? divergence_cartesian_flux :
+        dg_volume_flux === Val(:kg_pflux) ?
+        kennedy_gruber_pressure_cartesian_flux :
+        dg_volume_flux === Val(:ec_pflux) ?
+        EntropyConservativeFlux(TD.Parameters.R_d(thermo_params), cv_d) :
+        kennedy_gruber_advective_cartesian_flux
+    volume_flux =
         kpep ? KennedyGruberKPEPFlux(cp_d) :
         dg_volume_flux === Val(:kg_pflux) ?
-        TwoPointGravity(
-            kennedy_gruber_pressure_cartesian_flux,
-            arithmetic_density_weight,
-        ) :
+        TwoPointGravity(iface_central, arithmetic_density_weight) :
         dg_volume_flux === Val(:ec_pflux) ?
-        TwoPointGravity(
-            EntropyConservativeFlux(R_d, cv_d),
-            entropy_density_weight,
-        ) :
-        kennedy_gruber_advective_cartesian_flux
-    # the gravity fluctuations of kg_kpep and the pressure-flux families are
-    # not antisymmetric face fluxes; their face parts are the liftings
-    # KPEPFaceLift and GravityFaceLift below
-    iface_central =
-        kpep ? kennedy_gruber_advective_cartesian_flux :
-        pflux ? volume_flux.central : volume_flux
+        TwoPointGravity(iface_central, entropy_density_weight) : iface_central
     moist_es = dg_interface_flux === Val(:moist_es)
     # moist_es dissipates total water with the system (6 slots) unless dry
     Nslots = moist_es && !(microphysics_model isa DryModel) ? 6 : 5
@@ -1283,36 +1276,29 @@ NVTX.@annotate function dg_fddg_horizontal_dynamics!(Yₜ, Y, p, t)
         y,
     )
     Operators.add_numerical_flux_interior!(interface, dy, y)
-    if kpep
-        L_kpep = Operators.lifting_correction(
-            KPEPFaceLift(cp_d),
-            Geometry.UVVector{FT},
-            ᶜψ_two_point,
-            ᶜθ_v_diff,
-            ᶜΠ,
-            Y.c.ρ,
-        )
-        @. Yₜ.c.uₕ -= C12(
-            Geometry.transform(Geometry.Covariant12Axis(), L_kpep / Y.c.ρ),
-        )
-    end
-    if pflux
-        L_gravity = Operators.lifting_correction(
-            GravityFaceLift(volume_flux.weight),
-            Geometry.UVVector{FT},
-            ᶜψ_two_point,
-            Y.c.ρ,
-            p.precomputed.ᶜT,
-        )
+    if kpep || pflux
+        L_gravity =
+            kpep ?
+            Operators.lifting_correction(
+                KPEPFaceLift(cp_d),
+                Geometry.UVVector{FT},
+                ᶜψ_two_point,
+                ᶜθ_v_diff,
+                ᶜΠ,
+                Y.c.ρ,
+            ) :
+            Operators.lifting_correction(
+                GravityFaceLift(volume_flux.weight),
+                Geometry.UVVector{FT},
+                y,
+            )
         @. Yₜ.c.uₕ -= C12(
             Geometry.transform(Geometry.Covariant12Axis(), L_gravity / Y.c.ρ),
         )
-    end
-    if !(kpep || pflux)
+    else
         # Exner-split horizontal PGF of the vector-invariant form (as in
         # horizontal_dynamics_tendency!) without the ∇K part, which the
-        # flux-form advection above carries. kg_kpep carries the whole Exner
-        # force in its two-point form instead.
+        # flux-form advection above carries.
         ᶜΦ_diff = @. ᶜΦ - phi_r(thermo_params, ᶜp)
         @. Yₜ.c.uₕ -= C12(
             gradₕ(ᶜΦ_diff) +
@@ -1366,8 +1352,7 @@ NVTX.@annotate function dg_fddg_horizontal_dynamics!(Yₜ, Y, p, t)
     # w is small (flat); nonzero only for vertical motion over terrain. (With
     # the vector-invariant vertical term for uₕ this cancels its w ∇ₕw part;
     # the flux-form vertical transport has no such part.)
-    # kg_kpep and the pressure-flux families carry this gradient in their
-    # two-point gravity
+    # kg_kpep, kg_pflux and ec_pflux carry this gradient in their two-point gravity
     (kpep || pflux) && return nothing
     # The DG strong gradient is completed by its central lift, so that this
     # term pairs with the mass flux like the other gradients (exactly for
