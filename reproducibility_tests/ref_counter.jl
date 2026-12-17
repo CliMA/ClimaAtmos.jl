@@ -1,4 +1,4 @@
-501
+502
 
 # **README**
 #
@@ -32,6 +32,12 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+502
+- 2026-12-19 (PR #5064): Enable Strang splitting of turbulence-convection and
+  microphysics-sedimentation (`column_physics_splitting: "strang"`) by default
+  for moist `PrognosticEDMFX` models. Couple 1M updraft conversion to the
+  implicit cloud-species solve with either splitting schedule.
+
 501
 - `PrognosticEDMFX`: replace the undamped fixed-point updraft `u₃¹` update with
   a gate-free two-point bracketed rational-secant solver solved with

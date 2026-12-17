@@ -98,6 +98,7 @@ end
 # ============================================================================
 if TEST_GROUP in ("dynamics_split_col", "all")
     @safetestset "Column physics step" begin @time include("prognostic_equations/column_physics_step_tests.jl") end
+    @safetestset "Column physics Strang splitting and coupled updraft conversion" begin @time include("prognostic_equations/column_physics_strang_tests.jl") end
 end
 
 # ============================================================================

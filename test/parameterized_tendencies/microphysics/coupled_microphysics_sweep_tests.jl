@@ -431,6 +431,7 @@ function _build_synthetic_1m_state(
             distribution = CA.GaussianSGS(),
         ) : CA.GridMeanSGS()
     atmos = (;
+        numerics = CA.AtmosNumerics(),
         microphysics_model = mp_model,
         turbconv_model,
         sgs_quadrature,
@@ -731,20 +732,20 @@ function _build_synthetic_2m_state(
     return Y, p
 end
 
-function _measure_sweep_allocs(Y, p, dt; skip_updraft_cloud_formation = false)
+function _measure_sweep_allocs(Y, p, dt; skip_updraft_conversion = false)
     Y_work = deepcopy(Y)
     p_work = deepcopy(p)
     CA.step_coupled_microphysics_sedimentation!(
         Y_work,
         p_work,
         dt;
-        skip_updraft_cloud_formation,
+        skip_updraft_conversion,
     )
     return @allocated CA.step_coupled_microphysics_sedimentation!(
         Y_work,
         p_work,
         dt;
-        skip_updraft_cloud_formation,
+        skip_updraft_conversion,
     )
 end
 
@@ -1518,13 +1519,12 @@ end
 
             if _is_cpu_state(Y0)
                 @test _measure_sweep_allocs(Y0, p0, FT(180)) == 0
-                # The updraft step with the cloud formation left to the
-                # updraft equations
+                # The updraft equations handle cloud formation and conversion.
                 @test _measure_sweep_allocs(
                     Y0,
                     p0,
                     FT(180);
-                    skip_updraft_cloud_formation = true,
+                    skip_updraft_conversion = true,
                 ) == 0
             end
         end
@@ -3433,7 +3433,7 @@ type = "float"
                 @test _measure_sweep_allocs(Y_alloc_dn, p_dense_c, dt) == 0
 
                 # Negative stored updraft condensate must be projected to 0 and
-                # committed even when `skip_updraft_cloud_formation = true`
+                # committed even when `skip_updraft_conversion = true`
                 # (must not trip the updraft dry fast path).
                 Y_neg = deepcopy(Y_dense_p)
                 @. Y_neg.c.sgsʲs.:(1).q_lcl = ifelse(
@@ -3443,7 +3443,7 @@ type = "float"
                 )
                 p_neg = _with_compact(p_plain_base, nothing)
                 CA.step_coupled_microphysics_sedimentation!(
-                    Y_neg, p_neg, dt; skip_updraft_cloud_formation = true,
+                    Y_neg, p_neg, dt; skip_updraft_conversion = true,
                 )
                 @test minimum(_arr(Y_neg.c.sgsʲs.:(1).q_lcl)) >= zero(FT)
             end

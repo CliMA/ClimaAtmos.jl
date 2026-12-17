@@ -520,12 +520,10 @@ Base.@propagate_inbounds @inline function _step_updraft_1m!(
     constraint = MS.FixedPressureEnthalpy()
     uniform = Concentrated(one(FT))
     S_in_1 = F_in_1 .* (one(FT) / (sub_m.ρa1_old * V_k))
-    # `_fall_speeds_1m` reads only autoconversion, melting, and accretion
-    # (never cloud formation), so sharing `sw.mp` avoids compiling a duplicate
-    # specialization for `up.mp_up`.
+    # Fall speeds and the cell solve use the same updraft process mask.
     fall1 = _fall_speeds_1m(
         constraint,
-        sw.mp,
+        up.mp_up,
         tps,
         sw.vc,
         sub_m.ρ1_k,

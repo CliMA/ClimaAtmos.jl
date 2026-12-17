@@ -1715,7 +1715,45 @@ struct HardMinimumBlending <: AbstractScaleBlendingMethod end
 Base.broadcastable(x::AbstractScaleBlendingMethod) = tuple(x)
 
 """
-    AtmosNumerics{GM_UP, ED_UP, DT, DTM, LIM, HD, VWB, CWR}
+    AbstractColumnPhysicsSplitting
+
+Operator-splitting schedule of the turbulence-convection substeps and the
+coupled microphysics-sedimentation calls in `step_column_physics!` for moist
+`PrognosticEDMFX` models. Selected by the YAML key `column_physics_splitting`.
+
+Subtypes:
+
+  - [`StrangColumnSplitting`](@ref): merged-interior Strang splitting (`"strang"`).
+  - [`LieColumnSplitting`](@ref): sequential Lie-Trotter splitting (`"lie"`).
+"""
+abstract type AbstractColumnPhysicsSplitting end
+
+"""
+    LieColumnSplitting
+
+Sequential Lie-Trotter splitting in `step_column_physics!`: each coupled
+microphysics-sedimentation call follows the turbulence-convection substeps of
+its interval and spans that interval. Selected by
+`column_physics_splitting: "lie"`.
+"""
+struct LieColumnSplitting <: AbstractColumnPhysicsSplitting end
+
+"""
+    StrangColumnSplitting
+
+Merged-interior Strang splitting in `step_column_physics!`. With `K`
+microphysics intervals of durations `h_1, …, h_K`, a microphysics-sedimentation
+half-step of `h_1 / 2` precedes the first turbulence-convection substep, a call
+of `(h_j + h_{j+1}) / 2` follows interval `j < K`, and a half-step of `h_K / 2`
+follows the last substep: `K + 1` calls per step. Selected by
+`column_physics_splitting: "strang"` (default). This ordering does not imply
+second-order accuracy with backward-Euler subsolves.
+"""
+struct StrangColumnSplitting <: AbstractColumnPhysicsSplitting end
+Base.broadcastable(x::AbstractColumnPhysicsSplitting) = tuple(x)
+
+"""
+    AtmosNumerics{GM_UP, ED_UP, DT, DTM, LIM, HD, VWB, CWR, CPS}
 
 Numerical options of an `AtmosModel`: upwinding schemes, the column-physics
 substep, limiter, hyperdiffusion, and debugging switches.
@@ -1735,9 +1773,9 @@ symbols or strings.
     scalars and for the draft values in the EDMF subgrid-scale mass flux.
   - `dt_physics_substep`: Maximum duration [s] of a column-physics substep,
     which `PrognosticEDMFX` takes (`column_physics_substeps`).
-  - `dt_microphysics_substep`: `nothing` (run microphysics on every
-    column-physics substep) or the maximum duration [s] of a coupled
-    microphysics-sedimentation substep (`microphysics_substep_stride`).
+  - `dt_microphysics_substep`: `nothing` (one interval per column-physics
+    substep) or the target maximum duration [s] of a microphysics interval
+    (`microphysics_substep_stride`).
   - `test_dycore_consistency`: Whether to fill the cache with `NaN`s before each
     tendency evaluation, so that any quantity the dycore reads without first
     setting it shows up as a `NaN`.
@@ -1757,8 +1795,21 @@ symbols or strings.
   - `column_water_repair`: `Val{true}` (default) or `Val{false}` controlling
     `repair_column_water_conservatively!` and post-FCT downward nonnegativity
     borrowing in EDMF two-stream scalar commits.
+  - `column_physics_splitting`: `StrangColumnSplitting()` (default) or
+    `LieColumnSplitting()`, the splitting schedule of turbulence-convection
+    and microphysics-sedimentation in `step_column_physics!`.
 """
-struct AtmosNumerics{GM_UP, ED_UP, DT, DTM, LIM, HD, VWB, CWR <: ValTF}
+struct AtmosNumerics{
+    GM_UP,
+    ED_UP,
+    DT,
+    DTM,
+    LIM,
+    HD,
+    VWB,
+    CWR <: ValTF,
+    CPS <: AbstractColumnPhysicsSplitting,
+}
     # Upwinding schemes of the grid mean and of the EDMF drafts
     grid_mean_upwinding::GM_UP
     edmfx_upwinding::ED_UP
@@ -1780,6 +1831,9 @@ struct AtmosNumerics{GM_UP, ED_UP, DT, DTM, LIM, HD, VWB, CWR <: ValTF}
     # Enable conservative downward column water and EDMF FCT nonnegativity
     # repair (`Val{true}` or `Val{false}`)
     column_water_repair::CWR
+    # Splitting schedule of turbulence-convection and microphysics-sedimentation
+    # in `step_column_physics!`
+    column_physics_splitting::CPS
 end
 Base.broadcastable(x::AtmosNumerics) = tuple(x)
 
@@ -1795,6 +1849,7 @@ Base.broadcastable(x::AtmosNumerics) = tuple(x)
         hyperdiff = Hyperdiffusion{Float32}(...),
         vertical_water_borrowing_species = nothing,
         column_water_repair = true,
+        column_physics_splitting = StrangColumnSplitting(),
     )
 
 Create an `AtmosNumerics`, converting the upwinding options and
@@ -1819,18 +1874,15 @@ Create an `AtmosNumerics`, converting the upwinding options and
   - `dt_physics_substep = 90`: Maximum duration [s] of a column-physics
     substep, a positive number. With `PrognosticEDMFX`, `step_column_physics!`
     divides the time step `Δt` into `ceil(Δt / dt_physics_substep)` equal
-    substeps of turbulence and convection (and microphysics when
-    `dt_microphysics_substep` is `nothing`), so the substep bounds the
-    splitting error between updraft transport and microphysics; `Inf` gives one
-    substep per time step. All other turbulence-convection models take one step.
-  - `dt_microphysics_substep = 180`: Maximum duration [s] of a coupled
-    microphysics-sedimentation substep, a positive number or `nothing`. When
-    positive, microphysics runs every `stride = microphysics_substep_stride`
-    column-physics substeps (and on the last substep) over the accumulated
-    interval, so each interval has duration at most
-    `max(Δt / n_sub, dt_microphysics_substep)` (values below `Δt / n_sub` clamp
-    to `stride = 1`). When `nothing`, microphysics runs on every column-physics
-    substep.
+    substeps of turbulence and convection; `Inf` gives one substep per time
+    step. All other turbulence-convection models take one step.
+  - `dt_microphysics_substep = 180`: Target maximum duration [s] of a
+    microphysics interval, a positive number or `nothing`. Each interval
+    groups up to `microphysics_substep_stride` column-physics substeps and
+    spans at most `max(Δt / n_sub, dt_microphysics_substep)`. `nothing` gives
+    one interval per substep and `Inf` one interval per time step. For one
+    interval, `column_physics_splitting` selects two half-step calls (`strang`)
+    or one full-step call (`lie`) under moist `PrognosticEDMFX`.
   - `test_dycore_consistency = false`: Pass `true` to fill the cache with `NaN`s.
   - `reproducible_restart = false`: Pass `true` for reproducible restarts.
   - `limiter = nothing`: Pass `QuasiMonotoneLimiter()` to limit horizontal tracer
@@ -1840,6 +1892,9 @@ Create an `AtmosNumerics`, converting the upwinding options and
     `prandtl_number = 1.0`. Pass `nothing` to disable hyperdiffusion.
   - `column_water_repair = true`: Enable conservative downward column water and
     EDMF FCT nonnegativity repair (`Bool` or `Val{true}`/`Val{false}`).
+  - `column_physics_splitting = StrangColumnSplitting()`: Splitting schedule of
+    `step_column_physics!`, as an `AbstractColumnPhysicsSplitting` or as the
+    symbol or string `strang` or `lie`.
 
 An unrecognized keyword, such as a misspelled option, raises a `MethodError`.
 
@@ -1865,12 +1920,24 @@ function AtmosNumerics(;
     ),
     vertical_water_borrowing_species = nothing,
     column_water_repair::Union{Bool, ValTF} = true,
+    column_physics_splitting::Union{
+        Symbol,
+        AbstractString,
+        AbstractColumnPhysicsSplitting,
+    } = StrangColumnSplitting(),
 )
     # Helper to convert symbols/strings to Val types, or keep Val types as-is
     parse_upwinding(x::Union{Symbol, String}) = Val(Symbol(x))
     parse_upwinding(x::Val) = x
     parse_val_tf(x::Bool) = Val(x)
     parse_val_tf(x::ValTF) = x
+    parse_splitting(x::AbstractColumnPhysicsSplitting) = x
+    function parse_splitting(x::Union{Symbol, AbstractString})
+        sym = Symbol(x)
+        sym === :lie && return LieColumnSplitting()
+        sym === :strang && return StrangColumnSplitting()
+        error("`column_physics_splitting` must be `lie` or `strang`; got `$x`.")
+    end
     parse_upwinding(grid_mean_upwinding) in
     (Val(:first_order), Val(:third_order), Val(:vanleer_limiter)) ||
         error("`grid_mean_upwinding` must be `first_order`, `third_order`, or \
@@ -1900,6 +1967,7 @@ function AtmosNumerics(;
         hyperdiff,
         vertical_water_borrowing_species,
         parse_val_tf(column_water_repair),
+        parse_splitting(column_physics_splitting),
     )
 end
 
@@ -2031,6 +2099,18 @@ function EDMFXModel(;
         Int(updraft_picard_rounds),
     )
 end
+
+# The active-set solve requires the monotone first-order transport matrix.
+# Scratch allocation depends only on the model types, not parameter values.
+couples_updraft_conversion(atmos) =
+    atmos.turbconv_model isa PrognosticEDMFX &&
+    atmos.microphysics_model isa NonEquilibriumMicrophysics1M &&
+    atmos.numerics.edmfx_upwinding === Val(:first_order)
+
+# A finite temperature-change limit must act on all sources in one cell solve.
+couples_updraft_conversion(atmos, params) =
+    couples_updraft_conversion(atmos) &&
+    isinf(CAP.microphysics_1m_params(params).max_latent_heating_rate)
 
 # Grouped structs to reduce AtmosModel type parameters
 

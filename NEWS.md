@@ -23,6 +23,17 @@ main
   cumulus top kept its draft scalars and could hold the face below it closed
   where a Float32 run let the draft rise. Float32 results are unchanged;
   Float64 results with `PrognosticEDMFX` change.
+- ![][badge-✨feature/enhancement] ![][badge-🔥behavioralΔ] Split turbulence
+  and convection from microphysics and sedimentation in `step_column_physics!`
+  with Strang splitting by default for moist `PrognosticEDMFX` models
+  (`column_physics_splitting: "strang"`, `StrangColumnSplitting()`);
+  `column_physics_splitting: "lie"` (`LieColumnSplitting()`) selects the
+  sequential Lie splitting. With CloudMicrophysics 0.53 and first-order
+  updraft transport, the 1-moment solver couples cloud formation,
+  autoconversion, same-phase accretion, freezing, and precipitation–vapor
+  exchange to transport. The sweep handles all sources when a finite
+  latent-heating cap is set. PR
+  [#5064](https://github.com/CliMA/ClimaAtmos.jl/pull/5064).
 
 0.44.0
 ------

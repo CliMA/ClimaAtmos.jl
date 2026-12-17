@@ -1606,10 +1606,67 @@ end
 end
 
 
+# Compute the environment FCT flux for one precipitation species, accumulate
+# its low-order mass and FCT flux into `(ᶜρqt, ᶠA0_qt)`, commit the species
+# with optional downward non-negativity repair, and add its updraft mixing
+# ratio back into `ᶜqt1`.
+@inline function commit_precipitation_fct!(
+    gm_order::_EnvOrder,
+    repair_mode,
+    ᶜq1,
+    ᶜρq,
+    ᶜqt1,
+    ᶜρqt,
+    ᶠA0_qt,
+    ᶠA0_tmp,
+    ᶜx0_s,
+    ᶜx0_in_s,
+    ᶠJF0_gm,
+    ᶜρa0_new,
+    ᶜρa1,
+    ᶜJ,
+    ᶜJ_1,
+    ᶜborrow_take,
+    ᶜborrow_fill,
+    ᶜqt_borrow,
+    has_borrow::Bool,
+    Δt::FT,
+) where {FT}
+    _compute_edmf_environment_fct_flux!(
+        ᶠA0_tmp,
+        gm_order,
+        Val(true),
+        Val(false),
+        ᶜx0_s,
+        ᶜx0_in_s,
+        ᶠJF0_gm,
+        ᶜρa0_new,
+        ᶜJ,
+        Δt,
+    )
+    @. ᶜρqt += ᶜρq
+    @. ᶠA0_qt += ᶠA0_tmp
+    has_borrow = _commit_fct_and_repair_nonnegativity!(
+        repair_mode,
+        ᶜρq,
+        ᶜq1,
+        ᶠA0_tmp,
+        ᶜρa1,
+        ᶜJ,
+        ᶜJ_1,
+        ᶜborrow_take,
+        ᶜborrow_fill,
+        Δt,
+        ᶜqt_borrow,
+        has_borrow,
+    )
+    @. ᶜqt1 += ᶜq1
+    return has_borrow
+end
+
 # Unpack one precipitation species (`comp` = `_GetComponent{1}()` for rain or
-# `_GetComponent{2}()` for snow) from the batched `SVector{2}` solve, accumulate
-# its mass and Zalesak FCT flux into `(ᶜqt1, ᶜρqt, ᶠA0_qt)`, and commit the
-# species with non-negativity repair; clears `ᶜq1` when `!has_species`.
+# `_GetComponent{2}()` for snow) from the batched `SVector{2}` solve and commit
+# it into `(ᶜq1, ᶜρq, ᶜqt1, ᶜρqt, ᶠA0_qt)`; clears `ᶜq1` when `!has_species`.
 @inline function _commit_precipitation_species!(
     has_species::Bool,
     comp,
@@ -1642,47 +1699,254 @@ end
         @. ᶜρq = comp(ᶜρχ_low_p)
         ᶜx0_s = @. comp(ᶜx0_p)
         ᶜx0_in_s = @. comp(ᶜχ0_in_p)
-        _compute_edmf_environment_fct_flux!(
-            ᶠA0_tmp,
+        has_borrow = commit_precipitation_fct!(
             gm_order,
-            Val(true),
-            Val(false),
+            repair_mode,
+            ᶜq1,
+            ᶜρq,
+            ᶜqt1,
+            ᶜρqt,
+            ᶠA0_qt,
+            ᶠA0_tmp,
             ᶜx0_s,
             ᶜx0_in_s,
             ᶠJF0_gm,
             ᶜρa0_new,
-            ᶜJ,
-            Δt,
-        )
-        @. ᶜρqt += ᶜρq
-        @. ᶠA0_qt += ᶠA0_tmp
-        has_borrow = _commit_fct_and_repair_nonnegativity!(
-            repair_mode,
-            ᶜρq,
-            ᶜq1,
-            ᶠA0_tmp,
             ᶜρa1,
             ᶜJ,
             ᶜJ_1,
             ᶜborrow_take,
             ᶜborrow_fill,
-            Δt,
             ᶜqt_borrow,
             has_borrow,
+            Δt,
         )
-        @. ᶜqt1 += ᶜq1
     else
         @. ᶜq1 = z
     end
     return has_borrow
 end
 
+# Non-diffusive `SVector{2}`-batched updraft and environment transport for rain
+# and snow (`q_rai`, `q_sno`). Returns `(ᶜχ1_p, ᶜρχ_low_p, ᶜx0_p, ᶜχ0_in_p)`.
+@inline function solve_edmf_precipitation_transport(
+    upw_mode::UpwMode,
+    ᶜqr1,
+    ᶜqs1,
+    ᶜρqr,
+    ᶜρqs,
+    ᶜρa1_in,
+    ᶜρa0_in,
+    ᶜε_tot,
+    ᶜρ,
+    ᶜρa1,
+    ᶜρa0_new,
+    ᶜJ,
+    ᶠF1,
+    ᶠV1,
+    ᶠJF1_gm,
+    ᶠJF0_gm,
+    E_sfc::FT,
+    Δt::FT,
+) where {UpwMode <: _UpwindMode, FT}
+    z = zero(FT)
+    ε = eps(FT)
+    ᶜqr1_in = @. _entry_updraft_clamp(ᶜqr1, ᶜρqr, ᶜρa1_in)
+    ᶜqs1_in = @. _entry_updraft_clamp(ᶜqs1, ᶜρqs, ᶜρa1_in)
+    ᶜχ1_in_p = @. SA.SVector(ᶜqr1_in, ᶜqs1_in)
+    ᶜχ0_in_p = @. SA.SVector(
+        (ᶜρqr - ᶜρa1_in * ᶜqr1_in) / max(ᶜρa0_in, ε),
+        (ᶜρqs - ᶜρa1_in * ᶜqs1_in) / max(ᶜρa0_in, ε),
+    )
+    ᶜρχ_in_p = @. SA.SVector(ᶜρqr, ᶜρqs)
+
+    mat_u3 = _EDMFUpdraftMatrixF2C{false, UpwMode, FT}(Δt, E_sfc, z, false, false)
+    rhs_u3 = _EDMFUpdraftRHSF2C{false, false, false, FT}(
+        Δt, E_sfc, z, z, one(FT), z, true,
+    )
+    ᶜAs_u3 = @. mat_u3(ᶠF1, ᶠV1, ᶠF1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1, ᶜJ)
+    ᶜA_u3 = ᶜAs_u3.A
+    ᶜs_u3 = ᶜAs_u3.s
+    ᶜrhs_p1 = @. rhs_u3(ᶠF1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1, ᶜJ, ᶜχ1_in_p, ᶜχ0_in_p)
+    ᶜχ1_p = _solve_edmf_updraft_column(ᶜA_u3, ᶜs_u3, ᶜrhs_p1)
+
+    mat_e2 = _EDMFEnvMatrixF2C(Δt, false)
+    ᶜA_e2 = @. mat_e2(ᶠJF0_gm, ᶠF1, ᶜρa0_new, ᶜJ)
+    ᶜx0_p, ᶜρχ_low_p = _solve_edmf_environment_and_grid_mean(
+        upw_mode,
+        ᶜA_e2,
+        ᶜρχ_in_p,
+        ᶜχ1_p,
+        nothing,
+        ᶠJF1_gm,
+        ᶠJF0_gm,
+        ᶠF1,
+        ᶠF1,
+        nothing,
+        ᶜρa1,
+        ᶜρa0_new,
+        ᶜJ,
+        Δt,
+        false,
+        SA.SVector(z, z),
+    )
+    return (ᶜχ1_p, ᶜρχ_low_p, ᶜx0_p, ᶜχ0_in_p)
+end
+
+# Rain and snow of the updraft and the grid-mean after the coupled updraft
+# conversion, from the transported `χ1_p = (q_rai, q_sno)` and `ρχ_low_p =
+# (ρq_rai, ρq_sno)`. The increments `dq_r1` and `dq_s1` are bounded below by the
+# precipitation available in both the updraft and the grid mean (so nonnegative
+# `ρq` stays nonnegative without breaking grid-mean water conservation), and
+# their positive parts are scaled so that their sum stays within the updraft
+# vapor `qt1 - ql1 - qi1`.
+# Returns `SA.SVector(q_rai, q_sno, ρq_rai, ρq_sno, Δq_p)`, where `Δq_p` is the
+# water that the increments take from the updraft `q_tot`.
+@inline function updraft_precipitation_handoff_cell(
+    χ1_p::SA.SVector{2, FT},
+    ρχ_low_p::SA.SVector{2, FT},
+    qt1::FT,
+    ql1::FT,
+    qi1::FT,
+    ρa1::FT,
+    dq_r1::FT,
+    dq_s1::FT,
+) where {FT}
+    z = zero(FT)
+    o = one(FT)
+    tiny = floatmin(FT)
+    has_draft = ρa1 > ϵ_numerics(FT)
+    ρa1_safe = ifelse(has_draft, ρa1, o)
+    q_r_u, q_s_u = χ1_p[1], χ1_p[2]
+    ρq_r_u, ρq_s_u = ρχ_low_p[1], ρχ_low_p[2]
+    q_r_avail = ifelse(has_draft, max(z, min(q_r_u, max(z, ρq_r_u) / ρa1_safe)), z)
+    q_s_avail = ifelse(has_draft, max(z, min(q_s_u, max(z, ρq_s_u) / ρa1_safe)), z)
+    Δq_r0 = ifelse(has_draft, max(-q_r_avail, dq_r1), z)
+    Δq_s0 = ifelse(has_draft, max(-q_s_avail, dq_s1), z)
+    q_v_av = max(z, qt1 - ql1 - qi1)
+    pos_p = max(z, Δq_r0) + max(z, Δq_s0)
+    neg_p = min(z, Δq_r0) + min(z, Δq_s0)
+    γ_p = ifelse(
+        Δq_r0 + Δq_s0 > q_v_av,
+        clamp((q_v_av - neg_p) / max(pos_p, tiny), z, o),
+        o,
+    )
+    Δq_r = ifelse(Δq_r0 > z, γ_p * Δq_r0, Δq_r0)
+    Δq_s = ifelse(Δq_s0 > z, γ_p * Δq_s0, Δq_s0)
+    Δq_p = Δq_r + Δq_s
+    qr_post = max(z, q_r_u + Δq_r)
+    qs_post = max(z, q_s_u + Δq_s)
+    ρqr_raw = ρq_r_u + ρa1 * Δq_r
+    ρqs_raw = ρq_s_u + ρa1 * Δq_s
+    # Clamp only roundoff below zero when `ρq` entered nonnegative; pre-existing
+    # negatives pass through unchanged for conservative downward borrow later.
+    ρqr_post = ifelse(ρq_r_u >= z, max(z, ρqr_raw), ρqr_raw)
+    ρqs_post = ifelse(ρq_s_u >= z, max(z, ρqs_raw), ρqs_raw)
+    return SA.SVector{5, FT}(qr_post, qs_post, ρqr_post, ρqs_post, Δq_p)
+end
+
+# Pack the five handoff outputs `(q_rai, q_sno, ρq_rai, ρq_sno, Δq_p)` and the
+# four environment mixing ratios `(x0_r, x0_s, x0_in_r, x0_in_s)` into the
+# 9-tuple of `ᶜuvwx.components.data` so the handoff writes directly into
+# preallocated scratch without keeping column `SVector` registers live across
+# the cloud FCT commit.
+@inline function pack_handoff_and_env_to_uvwx(
+    v::SA.SVector{5, FT},
+    x0_p::SA.SVector{2, FT},
+    χ0_in_p::SA.SVector{2, FT},
+) where {FT}
+    return (
+        v[1], v[2], v[3], v[4], v[5],
+        x0_p[1], x0_p[2], χ0_in_p[1], χ0_in_p[2],
+    )
+end
+
+# Rescale cloud condensate to the effective total-water budget when updraft
+# condensation is coupled, apply the vapor nonnegativity guard to the
+# environment FCT fluxes `(ᶠA0_qt, ᶠA0_ql, ᶠA0_qi)`, and commit the cloud
+# FCT corrections with optional downward nonnegativity repair.
+@inline function commit_cloud_fct_and_vapor_guard!(
+    couple_cond::Bool,
+    repair_mode,
+    ᶜρqt,
+    ᶜqt1,
+    ᶜρql,
+    ᶜql1,
+    ᶜρqi,
+    ᶜqi1,
+    ᶠA0_qt,
+    ᶠA0_ql,
+    ᶠA0_qi,
+    ᶜρa1,
+    ᶜJ,
+    ᶜJ_1,
+    ᶜborrow_take,
+    ᶜborrow_fill,
+    ᶜqt_borrow,
+    Δt::FT,
+) where {FT}
+    z = zero(FT)
+    if couple_cond
+        comp1 = _GetComponent{1}()
+        comp2 = _GetComponent{2}()
+        ᶜq1_sc = @. _rescale_pair_to_budget(ᶜql1, ᶜqi1, ᶜqt1)
+        @. ᶜql1 = comp1(ᶜq1_sc)
+        @. ᶜqi1 = comp2(ᶜq1_sc)
+        ᶜρq_sc = @. _rescale_pair_to_budget(ᶜρql, ᶜρqi, ᶜρqt)
+        @. ᶜρql = comp1(ᶜρq_sc)
+        @. ᶜρqi = comp2(ᶜρq_sc)
+    end
+
+    # Vapor nonnegativity guard on `A_qv = A0_qt_eff - A0_ql - A0_qi`.
+    ᶠA0_qv = @. ᶠA0_qt - ᶠA0_ql - ᶠA0_qi
+    ᶜρqv_L = @. max(z, ᶜρqt - ᶜρql - ᶜρqi)
+    ᶠr_qv = _donor_scale(ᶠA0_qv, ᶜρqv_L, ᶜJ, Δt)
+    @. ᶠA0_qt *= ᶠr_qv
+    @. ᶠA0_ql *= ᶠr_qv
+    @. ᶠA0_qi *= ᶠr_qv
+
+    # Commit cloud FCT corrections (with downward-only nonnegativity repair
+    # when `repair_mode` is `Val(true)`, accumulating any realized borrow shift
+    # into `ᶜqt_borrow` for `ᶜρqt` and `ᶜρ`).
+    has_borrow = _commit_fct_and_repair_nonnegativity!(
+        repair_mode,
+        ᶜρql,
+        ᶜql1,
+        ᶠA0_ql,
+        ᶜρa1,
+        ᶜJ,
+        ᶜJ_1,
+        ᶜborrow_take,
+        ᶜborrow_fill,
+        Δt,
+        ᶜqt_borrow,
+        false,
+    )
+    has_borrow = _commit_fct_and_repair_nonnegativity!(
+        repair_mode,
+        ᶜρqi,
+        ᶜqi1,
+        ᶠA0_qi,
+        ᶜρa1,
+        ᶜJ,
+        ᶜJ_1,
+        ᶜborrow_take,
+        ᶜborrow_fill,
+        Δt,
+        ᶜqt_borrow,
+        has_borrow,
+    )
+    return has_borrow
+end
+
 # Level-parallel column kernel completing the two-stream EDMF scalar sweep under
-# `NonEquilibriumMicrophysics`: optional condensate budget rescaling, vapor
-# nonnegativity guard, cloud FCT commits, `SVector{2}`-batched non-diffusive
-# rain & snow solves (reassembling full `q_tot` from `q_tot_eff` in
-# `state.ᶜρqt`/`state.ᶜqt1` and `inter.ᶠA0_qt`), final `q_tot` commit, and `ρ`
-# update.
+# `NonEquilibriumMicrophysics`: `SVector{2}`-batched non-diffusive rain & snow
+# transport (with `updraft_precipitation_handoff_cell` updating `ᶜqt1`/`ᶜρqt`
+# when coupled updraft conversion is active, where `ᶜuvwx` is its scratch field
+# and `()` otherwise), optional condensate budget rescaling, vapor
+# nonnegativity guard, cloud FCT commits, precipitation commits (reassembling
+# full `q_tot` from `q_tot_eff` in `state.ᶜρqt`/`state.ᶜqt1` and
+# `inter.ᶠA0_qt`), final `q_tot` commit, and `ρ` update.
 struct _EDMFPostCloudPrecipitationDensityKernel{
     AdvanceGM,
     UpwMode <: _UpwindMode,
@@ -1691,7 +1955,6 @@ struct _EDMFPostCloudPrecipitationDensityKernel{
     FT,
 }
     Δt::FT
-    couple_cond::Bool
     repair_mode::RepairMode
 end
 
@@ -1702,11 +1965,11 @@ end
     ᶜJ,
     scratch,
     inter,
+    ᶜuvwx,
     lvl1,
 ) where {AdvanceGM, UpwMode, GMOrder, RepairMode, FT}
     Δt = op.Δt
     z = zero(FT)
-    ε = eps(FT)
 
     ᶜρ = state.ᶜρ
     ᶜρqt = state.ᶜρqt
@@ -1741,168 +2004,253 @@ end
 
     E_sfc = max(z, @inbounds Fields.field_values(lvl1.sfc_mf_src)[])
 
-    if op.couple_cond
-        comp1 = _GetComponent{1}()
-        comp2 = _GetComponent{2}()
-        ᶜq1_sc = @. _rescale_pair_to_budget(ᶜql1, ᶜqi1, ᶜqt1)
-        @. ᶜql1 = comp1(ᶜq1_sc)
-        @. ᶜqi1 = comp2(ᶜq1_sc)
-        ᶜρq_sc = @. _rescale_pair_to_budget(ᶜρql, ᶜρqi, ᶜρqt)
-        @. ᶜρql = comp1(ᶜρq_sc)
-        @. ᶜρqi = comp2(ᶜρq_sc)
+    # Precipitation species (`q_rai`, `q_sno`), non-diffusive, solved as one
+    # `SVector{2}` batch when either species is present in the column. When
+    # coupled updraft conversion is active (`has_conversion`, a compile-time
+    # constant), transport and `updraft_precipitation_handoff_cell` run first
+    # and spill `(x0_p, χ0_in_p)` into `uvwx_d.:6..:9` so cloud-budget rescaling
+    # and the vapor FCT guard see the post-conversion `(ᶜqt1, ᶜρqt)` without
+    # duplicating the cloud commit or keeping `SVector{2}` registers live.
+    has_conversion = !(ᶜuvwx isa Tuple{})
+    s_rs = Operators.register_similar(lvl1.ᶜJ_1, Int32)
+    if has_conversion
+        uvwx_d = ᶜuvwx.components.data
+        ᶜdq_r1 = uvwx_d.:1
+        ᶜdq_s1 = uvwx_d.:2
+        Operators.column_reduce!(
+            |,
+            s_rs,
+            (@. lazy(
+                ifelse(
+                    (ᶜρqr != z) | (ᶜqr1 > z) | (ᶜdq_r1 != z),
+                    Int32(1), Int32(0),
+                ) |
+                ifelse(
+                    (ᶜρqs != z) | (ᶜqs1 > z) | (ᶜdq_s1 != z),
+                    Int32(2), Int32(0),
+                ),
+            )),
+        )
+        rs_mask = @inbounds Fields.field_values(s_rs)[]
+        has_qr = (rs_mask & Int32(1)) != Int32(0)
+        has_qs = (rs_mask & Int32(2)) != Int32(0)
+
+        if has_qr || has_qs
+            ᶜχ1_p, ᶜρχ_low_p, ᶜx0_p, ᶜχ0_in_p =
+                solve_edmf_precipitation_transport(
+                    UpwMode(),
+                    ᶜqr1,
+                    ᶜqs1,
+                    ᶜρqr,
+                    ᶜρqs,
+                    ᶜρa1_in,
+                    ᶜρa0_in,
+                    ᶜε_tot,
+                    ᶜρ,
+                    ᶜρa1,
+                    ᶜρa0_new,
+                    ᶜJ,
+                    ᶠF1,
+                    ᶠV1,
+                    ᶠJF1_gm,
+                    ᶠJF0_gm,
+                    E_sfc,
+                    Δt,
+                )
+            @. uvwx_d = pack_handoff_and_env_to_uvwx(
+                updraft_precipitation_handoff_cell(
+                    ᶜχ1_p, ᶜρχ_low_p, ᶜqt1, ᶜql1, ᶜqi1, ᶜρa1,
+                    ᶜdq_r1, ᶜdq_s1,
+                ),
+                ᶜx0_p,
+                ᶜχ0_in_p,
+            )
+            ᶜqr_ho = uvwx_d.:1
+            ᶜqs_ho = uvwx_d.:2
+            ᶜρqr_ho = uvwx_d.:3
+            ᶜρqs_ho = uvwx_d.:4
+            ᶜΔq_p = uvwx_d.:5
+            if has_qr
+                @. ᶜqr1 = ᶜqr_ho
+                @. ᶜρqr = ᶜρqr_ho
+            else
+                @. ᶜqr1 = z
+            end
+            if has_qs
+                @. ᶜqs1 = ᶜqs_ho
+                @. ᶜρqs = ᶜρqs_ho
+            else
+                @. ᶜqs1 = z
+            end
+            @. ᶜqt1 -= ᶜΔq_p
+            @. ᶜρqt -= ᶜρa1 * ᶜΔq_p
+        else
+            @. ᶜqr1 = z
+            @. ᶜqs1 = z
+        end
     end
 
-    # Vapor nonnegativity guard on `A_qv = A0_qt_eff - A0_ql - A0_qi`.
-    ᶠA0_qv = @. ᶠA0_qt - ᶠA0_ql - ᶠA0_qi
-    ᶜρqv_L = @. max(z, ᶜρqt - ᶜρql - ᶜρqi)
-    ᶠr_qv = _donor_scale(ᶠA0_qv, ᶜρqv_L, ᶜJ, Δt)
-    @. ᶠA0_qt *= ᶠr_qv
-    @. ᶠA0_ql *= ᶠr_qv
-    @. ᶠA0_qi *= ᶠr_qv
-
-    # Commit cloud FCT corrections (with downward-only nonnegativity repair
-    # when `op.repair_mode` is `Val(true)`, accumulating any
-    # realized borrow shift into `ᶜqt_borrow` for `ᶜρqt` and `ᶜρ`).
-    has_borrow = _commit_fct_and_repair_nonnegativity!(
+    has_borrow = commit_cloud_fct_and_vapor_guard!(
+        has_conversion,
         op.repair_mode,
+        ᶜρqt,
+        ᶜqt1,
         ᶜρql,
         ᶜql1,
-        ᶠA0_ql,
-        ᶜρa1,
-        ᶜJ,
-        lvl1.ᶜJ_1,
-        ᶜborrow_take,
-        ᶜborrow_fill,
-        Δt,
-        ᶜqt_borrow,
-        false,
-    )
-    has_borrow = _commit_fct_and_repair_nonnegativity!(
-        op.repair_mode,
         ᶜρqi,
         ᶜqi1,
+        ᶠA0_qt,
+        ᶠA0_ql,
         ᶠA0_qi,
         ᶜρa1,
         ᶜJ,
         lvl1.ᶜJ_1,
         ᶜborrow_take,
         ᶜborrow_fill,
-        Δt,
         ᶜqt_borrow,
-        has_borrow,
+        Δt,
     )
 
-    # Precipitation species (`q_rai`, `q_sno`), non-diffusive, solved as one
-    # `SVector{2}` batch when either species is present in the column.
-    s_rs = Operators.register_similar(lvl1.ᶜJ_1, Int32)
-    Operators.column_reduce!(
-        |,
-        s_rs,
-        (@. lazy(
-            ifelse((ᶜρqr != z) | (ᶜqr1 > z), Int32(1), Int32(0)) |
-            ifelse((ᶜρqs != z) | (ᶜqs1 > z), Int32(2), Int32(0)),
-        )),
-    )
-    rs_mask = @inbounds Fields.field_values(s_rs)[]
-    has_qr = (rs_mask & Int32(1)) != Int32(0)
-    has_qs = (rs_mask & Int32(2)) != Int32(0)
-
-    if has_qr || has_qs
-        ᶜqr1_in = @. _entry_updraft_clamp(ᶜqr1, ᶜρqr, ᶜρa1_in)
-        ᶜqs1_in = @. _entry_updraft_clamp(ᶜqs1, ᶜρqs, ᶜρa1_in)
-        ᶜχ1_in_p = @. SA.SVector(ᶜqr1_in, ᶜqs1_in)
-        ᶜχ0_in_p = @. SA.SVector(
-            (ᶜρqr - ᶜρa1_in * ᶜqr1_in) / max(ᶜρa0_in, ε),
-            (ᶜρqs - ᶜρa1_in * ᶜqs1_in) / max(ᶜρa0_in, ε),
-        )
-        ᶜρχ_in_p = @. SA.SVector(ᶜρqr, ᶜρqs)
-
-        mat_u3 = _EDMFUpdraftMatrixF2C{false, UpwMode, FT}(Δt, E_sfc, z, false, false)
-        rhs_u3 = _EDMFUpdraftRHSF2C{false, false, false, FT}(
-            Δt, E_sfc, z, z, one(FT), z, true,
-        )
-        ᶜAs_u3 = @. mat_u3(ᶠF1, ᶠV1, ᶠF1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1, ᶜJ)
-        ᶜA_u3 = ᶜAs_u3.A
-        ᶜs_u3 = ᶜAs_u3.s
-        ᶜrhs_p1 = @. rhs_u3(ᶠF1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1, ᶜJ, ᶜχ1_in_p, ᶜχ0_in_p)
-        ᶜχ1_p = _solve_edmf_updraft_column(ᶜA_u3, ᶜs_u3, ᶜrhs_p1)
-
-        mat_e2 = _EDMFEnvMatrixF2C(Δt, false)
-        ᶜA_e2 = @. mat_e2(ᶠJF0_gm, ᶠF1, ᶜρa0_new, ᶜJ)
-        ᶜx0_p, ᶜρχ_low_p = _solve_edmf_environment_and_grid_mean(
-            UpwMode(),
-            ᶜA_e2,
-            ᶜρχ_in_p,
-            ᶜχ1_p,
-            nothing,
-            ᶠJF1_gm,
-            ᶠJF0_gm,
-            ᶠF1,
-            ᶠF1,
-            nothing,
-            ᶜρa1,
-            ᶜρa0_new,
-            ᶜJ,
-            Δt,
-            false,
-            SA.SVector(z, z),
-        )
-
-        has_borrow = _commit_precipitation_species!(
-            has_qr,
-            _GetComponent{1}(),
-            GMOrder(),
-            op.repair_mode,
-            ᶜqr1,
-            ᶜρqr,
-            ᶜqt1,
-            ᶜρqt,
-            ᶠA0_qt,
-            ᶠA0_tmp,
-            ᶜχ1_p,
-            ᶜρχ_low_p,
-            ᶜx0_p,
-            ᶜχ0_in_p,
-            ᶠJF0_gm,
-            ᶜρa0_new,
-            ᶜρa1,
-            ᶜJ,
-            lvl1.ᶜJ_1,
-            ᶜborrow_take,
-            ᶜborrow_fill,
-            ᶜqt_borrow,
-            has_borrow,
-            Δt,
-        )
-        has_borrow = _commit_precipitation_species!(
-            has_qs,
-            _GetComponent{2}(),
-            GMOrder(),
-            op.repair_mode,
-            ᶜqs1,
-            ᶜρqs,
-            ᶜqt1,
-            ᶜρqt,
-            ᶠA0_qt,
-            ᶠA0_tmp,
-            ᶜχ1_p,
-            ᶜρχ_low_p,
-            ᶜx0_p,
-            ᶜχ0_in_p,
-            ᶠJF0_gm,
-            ᶜρa0_new,
-            ᶜρa1,
-            ᶜJ,
-            lvl1.ᶜJ_1,
-            ᶜborrow_take,
-            ᶜborrow_fill,
-            ᶜqt_borrow,
-            has_borrow,
-            Δt,
-        )
+    if has_conversion
+        if has_qr
+            has_borrow = commit_precipitation_fct!(
+                GMOrder(),
+                op.repair_mode,
+                ᶜqr1,
+                ᶜρqr,
+                ᶜqt1,
+                ᶜρqt,
+                ᶠA0_qt,
+                ᶠA0_tmp,
+                uvwx_d.:6,
+                uvwx_d.:8,
+                ᶠJF0_gm,
+                ᶜρa0_new,
+                ᶜρa1,
+                ᶜJ,
+                lvl1.ᶜJ_1,
+                ᶜborrow_take,
+                ᶜborrow_fill,
+                ᶜqt_borrow,
+                has_borrow,
+                Δt,
+            )
+        end
+        if has_qs
+            has_borrow = commit_precipitation_fct!(
+                GMOrder(),
+                op.repair_mode,
+                ᶜqs1,
+                ᶜρqs,
+                ᶜqt1,
+                ᶜρqt,
+                ᶠA0_qt,
+                ᶠA0_tmp,
+                uvwx_d.:7,
+                uvwx_d.:9,
+                ᶠJF0_gm,
+                ᶜρa0_new,
+                ᶜρa1,
+                ᶜJ,
+                lvl1.ᶜJ_1,
+                ᶜborrow_take,
+                ᶜborrow_fill,
+                ᶜqt_borrow,
+                has_borrow,
+                Δt,
+            )
+        end
     else
-        @. ᶜqr1 = z
-        @. ᶜqs1 = z
+        Operators.column_reduce!(
+            |,
+            s_rs,
+            (@. lazy(
+                ifelse((ᶜρqr != z) | (ᶜqr1 > z), Int32(1), Int32(0)) |
+                ifelse((ᶜρqs != z) | (ᶜqs1 > z), Int32(2), Int32(0)),
+            )),
+        )
+        rs_mask = @inbounds Fields.field_values(s_rs)[]
+        has_qr = (rs_mask & Int32(1)) != Int32(0)
+        has_qs = (rs_mask & Int32(2)) != Int32(0)
+
+        if has_qr || has_qs
+            ᶜχ1_p, ᶜρχ_low_p, ᶜx0_p, ᶜχ0_in_p =
+                solve_edmf_precipitation_transport(
+                    UpwMode(),
+                    ᶜqr1,
+                    ᶜqs1,
+                    ᶜρqr,
+                    ᶜρqs,
+                    ᶜρa1_in,
+                    ᶜρa0_in,
+                    ᶜε_tot,
+                    ᶜρ,
+                    ᶜρa1,
+                    ᶜρa0_new,
+                    ᶜJ,
+                    ᶠF1,
+                    ᶠV1,
+                    ᶠJF1_gm,
+                    ᶠJF0_gm,
+                    E_sfc,
+                    Δt,
+                )
+            has_borrow = _commit_precipitation_species!(
+                has_qr,
+                _GetComponent{1}(),
+                GMOrder(),
+                op.repair_mode,
+                ᶜqr1,
+                ᶜρqr,
+                ᶜqt1,
+                ᶜρqt,
+                ᶠA0_qt,
+                ᶠA0_tmp,
+                ᶜχ1_p,
+                ᶜρχ_low_p,
+                ᶜx0_p,
+                ᶜχ0_in_p,
+                ᶠJF0_gm,
+                ᶜρa0_new,
+                ᶜρa1,
+                ᶜJ,
+                lvl1.ᶜJ_1,
+                ᶜborrow_take,
+                ᶜborrow_fill,
+                ᶜqt_borrow,
+                has_borrow,
+                Δt,
+            )
+            has_borrow = _commit_precipitation_species!(
+                has_qs,
+                _GetComponent{2}(),
+                GMOrder(),
+                op.repair_mode,
+                ᶜqs1,
+                ᶜρqs,
+                ᶜqt1,
+                ᶜρqt,
+                ᶠA0_qt,
+                ᶠA0_tmp,
+                ᶜχ1_p,
+                ᶜρχ_low_p,
+                ᶜx0_p,
+                ᶜχ0_in_p,
+                ᶠJF0_gm,
+                ᶜρa0_new,
+                ᶜρa1,
+                ᶜJ,
+                lvl1.ᶜJ_1,
+                ᶜborrow_take,
+                ᶜborrow_fill,
+                ᶜqt_borrow,
+                has_borrow,
+                Δt,
+            )
+        else
+            @. ᶜqr1 = z
+            @. ᶜqs1 = z
+        end
     end
 
     ᶜρ_adv = AdvanceGM ? @.(ᶜρa1 + ᶜρa0_new) : nothing
