@@ -612,6 +612,9 @@ function TurbulenceConvectionParameters(
         turb_entr_tke_coeff = FT(0),
         pressure_drag_plume_radius_slope = FT(0),
         pressure_drag_plume_radius_max = FT(0),
+        # TKE-assisted convective velocity floor in surface EDMF launch
+        # (`effective_sfc_buoyancy_flux`); coefficient 0 = off.
+        sfc_tke_wstar_coeff = FT(0),
     )
     provisional_present = filter(collect(keys(provisional_defaults))) do name
         haskey(toml_dict.data, string(name))
@@ -635,9 +638,12 @@ function TurbulenceConvectionParameters(
     0 <= f_ev <= 1 || throw(
         ArgumentError("edmf_buoyancy_clear_env_weight must lie in [0, 1]; got $f_ev"),
     )
-    (; entr_subsat_coeff, entr_subsat_power) = parameters
+    (; entr_subsat_coeff, entr_subsat_power, sfc_tke_wstar_coeff) = parameters
     entr_subsat_coeff >= 0 || throw(
         ArgumentError("entr_subsat_coeff must be nonnegative; got $entr_subsat_coeff"),
+    )
+    sfc_tke_wstar_coeff >= 0 || throw(
+        ArgumentError("sfc_tke_wstar_coeff must be nonnegative; got $sfc_tke_wstar_coeff"),
     )
     # A power below one gives the humidity factor an infinite derivative where
     # the draft and environment humidities meet.

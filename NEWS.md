@@ -3,6 +3,13 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] Add an opt-in TKE-assisted convective
+  velocity floor `sfc_tke_wstar_coeff` (default `0`, inactive) for PROPHET
+  surface updraft launch (`set_edmfx_surface_conditions!`,
+  `effective_sfc_buoyancy_flux`), active only when both surface total-enthalpy
+  and total-water fluxes are upward, with a consistent convective Obukhov-length
+  guard (`effective_sfc_obukhov_and_ustar`) and upward scalar-flux gating in
+  `sgs_scalar_first_interior_bc`.
 - ![][badge-💥breaking] Remove the `vapor_relaxation` configuration key;
   1-moment microphysics always uses joint vapor relaxation.
 - ![][badge-💥breaking] Fix the Newton method of the IMEX-ARK stages to one
