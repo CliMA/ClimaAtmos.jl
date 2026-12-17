@@ -66,8 +66,15 @@ function set_edmfx_surface_conditions!(Y, p)
     h_tot_int_val = Fields.field_values(Fields.level(ᶜh_tot, 1))
     K_int_val = Fields.field_values(Fields.level(ᶜK, 1))
     ρq_tot_int_val = Fields.field_values(Fields.level(Y.c.ρq_tot, 1))
+    has_tke = hasproperty(Y.c, :ρtke)
+    ρtke_int_val =
+        has_tke ? Fields.field_values(Fields.level(Y.c.ρtke, 1)) : ρ_int_val
     ᶜdz = Fields.Δz_field(axes(Y.c))
     dz_int_val = Fields.field_values(Fields.level(ᶜdz, 1))
+    FT = eltype(params)
+    c_tke_w = FT(CAP.sfc_tke_wstar_coeff(turbconv_params))
+    z_i_sfc = FT(CAP.convective_zi(turbconv_params))
+    vkc = FT(CAP.von_karman_const(params))
 
     drafts = unrolled_map(StaticOneTo(n)) do j
         @inline
@@ -87,6 +94,7 @@ function set_edmfx_surface_conditions!(Y, p)
         h_tot_int_val,
         K_int_val,
         ρq_tot_int_val,
+        ρtke_int_val,
         z_int_val,
         dz_int_val,
     )
@@ -113,6 +121,7 @@ function set_edmfx_surface_conditions!(Y, p)
             h_tot_int_pt,
             K_int_pt,
             ρq_tot_int_pt,
+            ρtke_int_pt,
             z_int_pt,
             dz_int_pt,
         ) = int_pt
@@ -132,6 +141,8 @@ function set_edmfx_surface_conditions!(Y, p)
         h_tot_int_s = h_tot_int_pt[]
         K_int_s = K_int_pt[]
         ρq_tot_int_s = ρq_tot_int_pt[]
+        tke_int_s =
+            has_tke ? max(zero(FT), specific(ρtke_int_pt[], ρ_int_s)) : zero(FT)
         z_diff_s = z_int_pt[] - z_sfc_pt[]
         dz_int_s = dz_int_pt[]
 
@@ -164,6 +175,22 @@ function set_edmfx_surface_conditions!(Y, p)
         q_tot_int_s = specific(ρq_tot_int_s, ρ_int_s)
         ρ_flux_h_tot_s = projected_c3_data(ρ_flux_h_tot_face_val[], lg_s)
         ρ_flux_q_tot_s = projected_c3_data(ρ_flux_q_tot_face_val[], lg_s)
+        bf_eff_s = effective_sfc_buoyancy_flux(
+            bf_s,
+            tke_int_s,
+            ρ_flux_h_tot_s,
+            ρ_flux_q_tot_s,
+            c_tke_w,
+            z_i_sfc,
+        )
+        obukhov_eff_s, ustar_var_s = effective_sfc_obukhov_and_ustar(
+            obukhov_s,
+            ustar_s,
+            bf_s,
+            bf_eff_s,
+            c_tke_w,
+            vkc,
+        )
 
         unrolled_foreach(
             drafts_pt,
@@ -176,10 +203,10 @@ function set_edmfx_surface_conditions!(Y, p)
         )
             @inline
             mse_b = edmfx_sfc_buoyant(
-                bf_s,
+                bf_eff_s,
                 ρ_int_s,
-                ustar_s,
-                obukhov_s,
+                ustar_var_s,
+                obukhov_eff_s,
                 lg_s,
                 z_diff_s,
                 h_tot_int_s - K_int_s,
@@ -187,10 +214,10 @@ function set_edmfx_surface_conditions!(Y, p)
                 turbconv_params,
             )
             q_tot_b = edmfx_sfc_buoyant(
-                bf_s,
+                bf_eff_s,
                 ρ_int_s,
-                ustar_s,
-                obukhov_s,
+                ustar_var_s,
+                obukhov_eff_s,
                 lg_s,
                 z_diff_s,
                 q_tot_int_s,
@@ -200,7 +227,7 @@ function set_edmfx_surface_conditions!(Y, p)
             mse_buoyantʲ[] = mse_b
             q_tot_buoyantʲ[] = q_tot_b
             mass_flux_sourceʲ[] = edmfx_sfc_mass_flux_source(
-                bf_s,
+                bf_eff_s,
                 ρʲ[],
                 ρaʲ[],
                 ustar_s,
@@ -216,6 +243,85 @@ function set_edmfx_surface_conditions!(Y, p)
         end
     end
     return nothing
+end
+
+"""
+    effective_sfc_buoyancy_flux(
+        sfc_buoyancy_flux, tke_int, sfc_ρ_flux_h_tot, sfc_ρ_flux_q_tot,
+        c_tke_w, z_i,
+    )
+
+Effective surface buoyancy flux [m²/s³] driving PROPHET updraft launch
+(`set_edmfx_surface_conditions!`).
+
+When `c_tke_w > 0` (`sfc_tke_wstar_coeff`) and both the surface total-enthalpy
+flux `sfc_ρ_flux_h_tot` [W/m²] and surface total-water flux `sfc_ρ_flux_q_tot`
+[kg/m²/s] are upward (`> 0`), floors `sfc_buoyancy_flux` by `w_tke³ / z_i` with
+`w_tke = c_tke_w √max(0, tke_int)`. Over rain-cooled or evaporatively cooled
+surfaces where downward sensible heat flux makes the dry/virtual surface
+buoyancy flux non-positive despite upward moisture and moist-static-energy
+fluxes, boundary-layer turbulence continues to launch moist thermals; in
+genuinely stable layers (`sfc_ρ_flux_h_tot ≤ 0` or `sfc_ρ_flux_q_tot ≤ 0`), or
+when `c_tke_w == 0`, returns `sfc_buoyancy_flux` unchanged.
+"""
+@inline function effective_sfc_buoyancy_flux(
+    sfc_buoyancy_flux::FT,
+    tke_int::FT,
+    sfc_ρ_flux_h_tot::FT,
+    sfc_ρ_flux_q_tot::FT,
+    c_tke_w::FT,
+    z_i::FT,
+) where {FT}
+    w_tke = c_tke_w * sqrt(max(zero(FT), tke_int))
+    bf_tke = (w_tke * w_tke * w_tke) / max(z_i, eps(FT))
+    return ifelse(
+        (c_tke_w > zero(FT)) &
+        (sfc_ρ_flux_h_tot > zero(FT)) &
+        (sfc_ρ_flux_q_tot > zero(FT)),
+        max(sfc_buoyancy_flux, bf_tke),
+        sfc_buoyancy_flux,
+    )
+end
+
+"""
+    effective_sfc_obukhov_and_ustar(
+        obukhov_length, ustar, sfc_buoyancy_flux, bf_eff, c_tke_w, vkc,
+    )
+
+Return `(obukhov_eff, ustar_eff)` ([m], [m/s]) for the surface-layer scalar
+variance (`edmfx_sfc_buoyant`) when `bf_eff` (`effective_sfc_buoyancy_flux`)
+overrides a non-convective surface state (`sfc_buoyancy_flux ≤ 0` or
+`obukhov_length ≥ 0`).
+
+In free convection (`ustar → 0`), the `1 / ustar` factor in the flux scale
+`c∗ = -⟨w'c'⟩_s / ustar` cancels against `(-z / L)^(-1/3) ∝ ustar` in
+`get_first_interior_variance` only when `L = -ustar³ / (κ B) < 0`. When
+`c_tke_w > 0` activates updraft launch (`bf_eff > 0`) under
+`sfc_buoyancy_flux ≤ 0` (where the surface scheme diagnosed
+`obukhov_length ≥ 0`), floors `ustar_eff = max(ustar, 5 × 10⁻³ m/s)` and
+evaluates the consistent convective Obukhov length
+`L_eff = -ustar_eff³ / (κ bf_eff) < 0`. Otherwise returns
+`(obukhov_length, ustar)` unchanged.
+"""
+@inline function effective_sfc_obukhov_and_ustar(
+    obukhov_length::FT,
+    ustar::FT,
+    sfc_buoyancy_flux::FT,
+    bf_eff::FT,
+    c_tke_w::FT,
+    vkc::FT,
+) where {FT}
+    ustar_floor = FT(5e-3)
+    u_eff = max(ustar, ustar_floor)
+    L_conv = -(u_eff * u_eff * u_eff) / (vkc * max(bf_eff, eps(FT)))
+    use_conv =
+        (c_tke_w > zero(FT)) &
+        (bf_eff > zero(FT)) &
+        ((sfc_buoyancy_flux <= zero(FT)) | (obukhov_length >= zero(FT)))
+    return (
+        ifelse(use_conv, L_conv, obukhov_length),
+        ifelse(use_conv, u_eff, ustar),
+    )
 end
 
 """
@@ -415,8 +521,9 @@ with `σ²` from `get_first_interior_variance` (Monin-Obukhov similarity
 theory) and `C = percentile_bounds_mean_norm(1 - ᶜaʲ_int, 1)` the mean of a
 standard normal truncated to its upper `ᶜaʲ_int` tail.
 
-The adjustment is applied only when the surface buoyancy flux is positive
-(unstable, surface-driven updrafts); otherwise the grid-mean value is
+The adjustment is applied only when both the effective surface buoyancy flux
+and the scalar's surface flux are positive (unstable, surface-driven updrafts
+with an upward surface flux of the scalar); otherwise the grid-mean value is
 returned unchanged.
 
 # Arguments
@@ -438,7 +545,8 @@ returned unchanged.
 # Returns
 
 The SGS updraft value of the scalar at the first interior level, in the units
-of `ᶜscalar_int`; `ᶜscalar_int` itself when `sfc_buoyancy_flux ≤ 0`.
+of `ᶜscalar_int`; `ᶜscalar_int` itself when `sfc_buoyancy_flux ≤ 0` or
+`sfc_ρ_flux_scalar ≤ 0`.
 """
 function sgs_scalar_first_interior_bc(
     ᶜz_int::FT,
@@ -451,8 +559,9 @@ function sgs_scalar_first_interior_bc(
     obukhov_length,
     sfc_local_geometry,
 ) where {FT}
-    # Only apply adjustment if surface buoyancy flux is positive (unstable conditions)
-    sfc_buoyancy_flux > 0 || return ᶜscalar_int
+    # Only apply positive tail adjustment when both effective buoyancy flux and
+    # the scalar's surface flux are upward.
+    (sfc_buoyancy_flux > 0 && sfc_ρ_flux_scalar > 0) || return ᶜscalar_int
 
     kinematic_sfc_flux_scalar = sfc_ρ_flux_scalar / ᶜρ_int # Convert to kinematic flux [K m/s]
 

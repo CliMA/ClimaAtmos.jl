@@ -931,13 +931,26 @@ with ``w_*`` the Deardorff convective velocity scale, ``z_i`` a prescribed
 boundary-layer depth (`convective_zi`), and ``a_s`` a diagnostic estimate of the
 surface-layer area occupied by active thermals that interpolates between free
 convection (``a_s \to a_{s,\max}``) and shear-dominated conditions
-(``a_s \to 0``). It vanishes in stable boundary layers. This closure is
-resolution-aware in the same sense as the mass-flux fluxes: once the grid
-resolves boundary-layer thermals, the resolved state carries the anomalies and
-the seeding shuts off.
+(``a_s \to 0``). When `sfc_tke_wstar_coeff` (``c_{\mathrm{tke},w}``, default
+`0`) is positive and both the surface total-enthalpy and total-water fluxes are
+upward, ``\overline{w'b'}_s`` is floored by ``w_{\mathrm{tke}}^3 / z_i`` with
+``w_{\mathrm{tke}} = c_{\mathrm{tke},w} \sqrt{e_1}``
+(`effective_sfc_buoyancy_flux`), so boundary-layer turbulence continues to seed
+moist drafts over rain-cooled or evaporatively cooled surfaces where downward
+sensible heat flux makes ``\overline{w'b'}_s \le 0`` despite upward moisture and
+moist-static-energy fluxes; where this floor overrides a non-convective surface
+state (``\overline{w'b'}_s \le 0`` or ``L \ge 0``), the surface-layer variance
+below uses the consistent convective Obukhov length
+``L_{\mathrm{eff}} = -u_{*,\mathrm{eff}}^3 / (\kappa B_{\mathrm{eff}})`` with
+``u_{*,\mathrm{eff}} = \max(u_*, 5 \times 10^{-3}\text{ m s}^{-1})``
+(`effective_sfc_obukhov_and_ustar`). It vanishes in genuinely stable boundary
+layers. This closure is resolution-aware in the same sense as the mass-flux
+fluxes: once the grid resolves boundary-layer thermals, the resolved state
+carries the anomalies and the seeding shuts off.
 
 The injected air carries the conditional mean of the upper ``a_s`` tail of the
-surface-layer distribution,
+surface-layer distribution when the scalar's surface flux is upward (and the
+first-cell grid mean otherwise),
 
 ```math
 \psi^{\mathrm{entr}}(z_0) = \psi(z_0) + D_{\mathcal{P}}(a_s) \, \sigma_{\psi,s} ,
@@ -1013,6 +1026,7 @@ covariance, quadrature and cloud-fraction closures,
 | ``a_{\min}``, ``a_{\max}``                                                                      | `min_area`, `max_area`                                                                                                                                                                                                               | `EDMF_min_area`, `EDMF_max_area`                                                                        |
 | ``a_{s,\max}``                                                                                  | `max_surface_area`                                                                                                                                                                                                                   | `EDMF_max_surface_area`                                                                                 |
 | ``c_u``, ``z_i``, ``\alpha``                                                                    | `sfc_mass_flux_ustar_coeff`, `convective_zi`, `sfc_mass_flux_cap_fraction`                                                                                                                                                           | `EDMF_sfc_mass_flux_ustar_coeff`, `EDMF_convective_zi`, `EDMF_sfc_mass_flux_cap_fraction`               |
+| ``c_{\mathrm{tke},w}``                                                                          | `sfc_tke_wstar_coeff`                                                                                                                                                                                                                | —                                                                                                       |
 | ``c_\varepsilon``, ``1/L_\varepsilon``                                                          | `entr_coeff`, `entr_inv_length`                                                                                                                                                                                                      | `entr_coeff`, `entr_inv_length`                                                                         |
 | ``c_{\mathrm{sub}}``, ``p_{\mathrm{sub}}``                                                      | `entr_subsat_coeff`, `entr_subsat_power`                                                                                                                                                                                             | `entr_subsat_coeff`, `entr_subsat_power`                                                                |
 | ``c_{\varepsilon b}``, ``\tau_\varepsilon^{-1}``                                                | `entr_buoy_coeff`, `entr_inv_tau`                                                                                                                                                                                                    | `entr_buoy_coeff`, `entr_inv_tau`                                                                       |
