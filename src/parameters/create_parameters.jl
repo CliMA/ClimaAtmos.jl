@@ -776,12 +776,16 @@ function SGSQuadratureParameters(
         # 1M cloud liquid and cloud ice terminal velocities are evaluated
         # (`set_precipitation_velocities!`): 1 = the mean specific humidity.
         sgs_cloud_sedimentation_cf_floor = FT(1),
-        # Unresolved in-cloud condensate inhomogeneity seen by radiation
-        # (`cloud_condensate_relative_variance`): relative variance 0.25, a
-        # relative standard deviation of 0.5, within the 0.4–0.8 observed for
-        # the liquid water path of overcast marine stratocumulus. Applied to all
-        # cloud types; ice and convective clouds are likely more inhomogeneous.
-        cloud_condensate_relative_variance_floor = FT(0.25),
+        # Large-scale unresolved in-cloud condensate inhomogeneity seen by
+        # shortwave radiation (`cloud_condensate_relative_variance`,
+        # `phase_blended_rv_floor`, `rv_floor_scale_factor`): asymptotic
+        # relative variance 0.20 for liquid (relative standard deviation ~0.45,
+        # within the 0.4–0.8 observed for the liquid water path of overcast
+        # marine stratocumulus) and 0.54 for ice (greater inhomogeneity of ice
+        # and convective anvil clouds at coarse resolution, and of
+        # non-equilibrium ice beyond the truncated-Gaussian shape).
+        cloud_liquid_relative_variance_floor = FT(0.20),
+        cloud_ice_relative_variance_floor = FT(0.54),
         # Floor on the cloud-fraction width as a fraction of the subsaturation
         # deficit (`_sgs_augmented_sigma`): 0 = the absolute floor alone.
         # TODO: ClimaParams defines `cloud_fraction_eps_rel` with default 0.02
@@ -842,19 +846,20 @@ function SGSQuadratureParameters(
             :sgs_env_autoconversion_detrained_velocity,
             parameters.sgs_env_autoconversion_detrained_velocity,
         ),
+        (
+            :cloud_liquid_relative_variance_floor,
+            parameters.cloud_liquid_relative_variance_floor,
+        ),
+        (
+            :cloud_ice_relative_variance_floor,
+            parameters.cloud_ice_relative_variance_floor,
+        ),
     )
         value >= 0 || throw(ArgumentError("$name must be non-negative; got $value"))
     end
     w_eq = parameters.sgs_fidelity_equilibrium_weight
     0 <= w_eq <= 1 || throw(
         ArgumentError("sgs_fidelity_equilibrium_weight must lie in [0, 1]; got $w_eq"),
-    )
-    rv_floor = parameters.cloud_condensate_relative_variance_floor
-    rv_floor >= 0 || throw(
-        ArgumentError(
-            "cloud_condensate_relative_variance_floor must be non-negative; " *
-            "got $rv_floor",
-        ),
     )
     cf_floor = parameters.sgs_cloud_sedimentation_cf_floor
     0 < cf_floor <= 1 || throw(

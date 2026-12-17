@@ -3,6 +3,19 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-💥breaking] ![][badge-🔥behavioralΔ] ![][badge-✨feature/enhancement]
+  Blend the unresolved in-cloud relative-variance floor of the shortwave
+  effective-thickness factor (`set_sw_cloud_optical_depth_factor!`,
+  `phase_blended_rv_floor`) linearly by cloud-condensate ice mass fraction
+  between liquid (`cloud_liquid_relative_variance_floor`, default changed from
+  `0.25` to `0.20`) and ice (`cloud_ice_relative_variance_floor`, new
+  provisional parameter, default `0.54`), evaluated separately for the
+  environment and for each cloudy updraft under `PrognosticEDMFX`, and taper the
+  floors with horizontal grid spacing (`rv_floor_scale_factor`) below the
+  `~16.7 km` mesoscale turnover scale of Boutle et al. (2014). Results with
+  `QuadratureCloud` and interactive clouds in all-sky radiation change. The
+  provisional parameter `cloud_condensate_relative_variance_floor` is renamed
+  `cloud_liquid_relative_variance_floor`; TOML overrides must use the new name.
 - ![][badge-💥breaking] Remove the `vapor_relaxation` configuration key;
   1-moment microphysics always uses joint vapor relaxation.
 - ![][badge-💥breaking] Fix the Newton method of the IMEX-ARK stages to one

@@ -185,6 +185,8 @@ end
         @test CAP.cloud_fraction_eps_rel(sq) == FT(0.05)
         @test CAP.sgs_env_autoconversion_updraft_velocity_weight(sq) == FT(0)
         @test CAP.sgs_env_autoconversion_detrained_velocity(sq) == FT(0)
+        @test CAP.cloud_liquid_relative_variance_floor(sq) == FT(0.20)
+        @test CAP.cloud_ice_relative_variance_floor(sq) == FT(0.54)
     end
     @test_throws ArgumentError CA.SGSQuadratureParameters(
         Float64,
@@ -201,6 +203,14 @@ end
     @test_throws ArgumentError CA.SGSQuadratureParameters(
         Float64,
         (; sgs_env_autoconversion_detrained_velocity = -1.0),
+    )
+    @test_throws ArgumentError CA.SGSQuadratureParameters(
+        Float64,
+        (; cloud_liquid_relative_variance_floor = -0.1),
+    )
+    @test_throws ArgumentError CA.SGSQuadratureParameters(
+        Float64,
+        (; cloud_ice_relative_variance_floor = -0.1),
     )
     @test CAP.edmf_tail_entr_fraction(CA.TurbulenceConvectionParameters(Float64)) ==
           0.5
