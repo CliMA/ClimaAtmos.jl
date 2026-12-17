@@ -1,16 +1,19 @@
 #=
 Cartesian-momentum two-point and interface fluxes for the flux-form
 horizontal DG dynamics (dg_equation_form = :fddg). The volume fluxes are
-pressure-free advective fluxes (Kennedy-Gruber, divergence form, and
-Kennedy-Gruber with the two-point Exner force of `kg_kpep`); the pressure
-force is the Exner-split gradient. The interface dissipations use the model's
+either pressure-free advective fluxes (Kennedy-Gruber, divergence form, and
+Kennedy-Gruber with the two-point Exner force of `kg_kpep`), with the pressure
+force the Exner-split gradient, or fluxes with the pressure in the momentum
+flux and a two-point gravity force (`kg_pflux`, and the entropy-conservative
+`ec_pflux`). The interface dissipations use the model's
 equation of state (`roe_eos`, `moist_es`), the low-Mach approximate Riemann
 solver (`lmars`), or a uniform Rusanov rate. State fields: `ρ`, `ρe`, `e`,
 `p`, `uv` (orthonormal horizontal velocity), `u1`, `u2`, `u3` (Cartesian
 components of the horizontal velocity), `E1`, `E2`, `E3` (tangential
 projections of the Cartesian unit vectors), `λ` (Rusanov speed), `c` (sound
 speed); `pm = p − p_ref` and `ρm = ρ − ρ_ref` are the deviations from the
-hydrostatic reference used in the Roe and LMARS wave amplitudes.
+hydrostatic reference used in the Roe and LMARS wave amplitudes; `T`, `e_rest`
+and the gravity potential `ψ` enter the pressure-flux families.
 =#
 
 """
@@ -95,6 +98,146 @@ end
     ) * normal
 
 """
+    logarithmic_mean(a, b)
+
+Logarithmic mean `(a − b) / (ln a − ln b)` of positive `a` and `b`, evaluated
+by its series in `((a − b)/(a + b))²` near `a = b` (Ranocha et al. 2021).
+"""
+@inline function logarithmic_mean(a, b)
+    f² = ((a - b) / (a + b))^2
+    return f² < oftype(f², 1e-4) ?
+           (a + b) / (2 * (1 + f² / 3 + f²^2 / 5 + f²^3 / 7)) :
+           (a - b) / log(a / b)
+end
+
+# Global Cartesian components of the mean metric vector {Ja} of a node pair.
+@inline mean_cartesian_normal(nvec_a, nvec_b, y_a, y_b) = (
+    (y_a.E1' * nvec_a + y_b.E1' * nvec_b) / 2,
+    (y_a.E2' * nvec_a + y_b.E2' * nvec_b) / 2,
+    (y_a.E3' * nvec_a + y_b.E3' * nvec_b) / 2,
+)
+
+"""
+    kennedy_gruber_pressure_cartesian_flux(nvec_a, nvec_b, y_a, y_b)
+
+Kennedy-Gruber two-point flux of (ρ, ρe, Cartesian ρu) with the pressure `{p}`
+in the momentum flux, contracted with the mean metric vector `{Ja}`. Central
+flux of `dg_volume_flux = kg_pflux`.
+"""
+function kennedy_gruber_pressure_cartesian_flux(nvec_a, nvec_b, y_a, y_b)
+    (n1, n2, n3) = mean_cartesian_normal(nvec_a, nvec_b, y_a, y_b)
+    ρ̄ = (y_a.ρ + y_b.ρ) / 2
+    ē = (y_a.e + y_b.e) / 2
+    p̄ = (y_a.p + y_b.p) / 2
+    ū1 = (y_a.u1 + y_b.u1) / 2
+    ū2 = (y_a.u2 + y_b.u2) / 2
+    ū3 = (y_a.u3 + y_b.u3) / 2
+    ūn = ū1 * n1 + ū2 * n2 + ū3 * n3
+    F = ρ̄ * ūn
+    return (
+        ρ = F,
+        ρe = (ρ̄ * ē + p̄) * ūn,
+        ρu1 = F * ū1 + p̄ * n1,
+        ρu2 = F * ū2 + p̄ * n2,
+        ρu3 = F * ū3 + p̄ * n3,
+    )
+end
+
+"""
+    EntropyConservativeFlux(R_d, cv_d)
+
+Entropy-conservative, kinetic-energy-preserving two-point flux of
+(ρ, ρe, Cartesian ρu) for dry air (Chandrashekar 2013), contracted with the
+mean metric vector `{Ja}`: mass flux `F = ρ̂ {u}⋅n̄` with `ρ̂` the logarithmic
+mean of ρ, pressure `R_d {ρ} / {1/T}`, and specific energy carried by `F` of
+`c_v,d / (1/T)^ln + {u}⋅{u} − {|u|²}/2 + {e_rest}`, where
+`e_rest = e − c_v,d T − |u|²/2` holds the constant offset of the internal
+energy, the geopotential, and the vertical kinetic energy. Central flux of
+`dg_volume_flux = ec_pflux`.
+"""
+struct EntropyConservativeFlux{FT}
+    R_d::FT
+    cv_d::FT
+end
+function (f::EntropyConservativeFlux)(nvec_a, nvec_b, y_a, y_b)
+    (n1, n2, n3) = mean_cartesian_normal(nvec_a, nvec_b, y_a, y_b)
+    β_a = 1 / y_a.T
+    β_b = 1 / y_b.T
+    ū1 = (y_a.u1 + y_b.u1) / 2
+    ū2 = (y_a.u2 + y_b.u2) / 2
+    ū3 = (y_a.u3 + y_b.u3) / 2
+    ūn = ū1 * n1 + ū2 * n2 + ū3 * n3
+    F = logarithmic_mean(y_a.ρ, y_b.ρ) * ūn
+    p̂ = f.R_d * (y_a.ρ + y_b.ρ) / (β_a + β_b)
+    ê =
+        f.cv_d / logarithmic_mean(β_a, β_b) + ū1^2 + ū2^2 + ū3^2 -
+        (y_a.u1^2 + y_a.u2^2 + y_a.u3^2 + y_b.u1^2 + y_b.u2^2 + y_b.u3^2) / 4 +
+        (y_a.e_rest + y_b.e_rest) / 2
+    return (
+        ρ = F,
+        ρe = F * ê + p̂ * ūn,
+        ρu1 = F * ū1 + p̂ * n1,
+        ρu2 = F * ū2 + p̂ * n2,
+        ρu3 = F * ū3 + p̂ * n3,
+    )
+end
+
+"""
+    TwoPointGravity(central, weight)
+
+Two-point flux `central` plus the potential force `w (ψ_b − ψ_a)/2 n̄` in the
+momentum slots, with `n̄` the Cartesian mean metric vector and
+`w = weight(ρ_a, T_a, ρ_b, T_b)` the density weight of the force at node `a`.
+Volume flux of `dg_volume_flux = kg_pflux` and `ec_pflux`.
+"""
+struct TwoPointGravity{C, W}
+    central::C
+    weight::W
+end
+function (f::TwoPointGravity)(nvec_a, nvec_b, y_a, y_b)
+    F = f.central(nvec_a, nvec_b, y_a, y_b)
+    (n1, n2, n3) = mean_cartesian_normal(nvec_a, nvec_b, y_a, y_b)
+    g = f.weight(y_a.ρ, y_a.T, y_b.ρ, y_b.T) * (y_b.ψ - y_a.ψ) / 2
+    return (
+        ρ = F.ρ,
+        ρe = F.ρe,
+        ρu1 = F.ρu1 + g * n1,
+        ρu2 = F.ρu2 + g * n2,
+        ρu3 = F.ρu3 + g * n3,
+    )
+end
+
+"""
+    GravityFaceLift(weight)
+
+Face lifting of the `TwoPointGravity` force, `w ⟦ψ⟧/2 n̂`, as a `UVVector`.
+"""
+struct GravityFaceLift{W}
+    weight::W
+end
+(f::GravityFaceLift)(normal, (ψ⁻, ρ⁻, T⁻), (ψ⁺, ρ⁺, T⁺)) =
+    (f.weight(ρ⁻, T⁻, ρ⁺, T⁺) * (ψ⁺ - ψ⁻) / 2) * normal
+
+"""
+    arithmetic_density_weight(ρ_a, T_a, ρ_b, T_b)
+
+Density weight `{ρ}` of the `kg_pflux` gravity force, which pairs it with the
+Kennedy-Gruber mass flux `{ρ}{u}⋅n̄`.
+"""
+arithmetic_density_weight(ρ_a, T_a, ρ_b, T_b) = (ρ_a + ρ_b) / 2
+
+"""
+    entropy_density_weight(ρ_a, T_a, ρ_b, T_b)
+
+Density weight `ρ̂ T_a {1/T}` of the `ec_pflux` gravity force at node `a`, with
+`ρ̂` the logarithmic mean of ρ. With it the force is entropy conservative
+alongside the mass flux `ρ̂ {u}⋅n̄`, and it balances the pressure flux exactly
+in an isothermal hydrostatic state at rest.
+"""
+entropy_density_weight(ρ_a, T_a, ρ_b, T_b) =
+    logarithmic_mean(ρ_a, ρ_b) * T_a * (1 / T_a + 1 / T_b) / 2
+
+"""
     CentralMinusDissipation(central, dissipation)
 
 Interface flux `central − dissipation/2` over the slots (ρ, ρe, ρu1, ρu2, ρu3).
@@ -116,23 +259,6 @@ function (f::CentralMinusDissipation)(normal, (y⁻,), (y⁺,))
 end
 rusanov_dissipation_cartesian(normal, y⁻, y⁺) =
     rusanov_dissipation_cartesian(y⁻, y⁺)
-
-"""
-    kennedy_gruber_advective_rusanov_cartesian(normal, argvals⁻, argvals⁺)
-
-Kennedy-Gruber central flux minus half the Rusanov dissipation `λ⟦q⟧`.
-"""
-function kennedy_gruber_advective_rusanov_cartesian(normal, (y⁻,), (y⁺,))
-    F = kennedy_gruber_advective_cartesian_flux(normal, normal, y⁻, y⁺)
-    D = rusanov_dissipation_cartesian(y⁻, y⁺)
-    return (
-        ρ = F.ρ - D.ρ / 2,
-        ρe = F.ρe - D.ρe / 2,
-        ρu1 = F.ρu1 - D.ρu1 / 2,
-        ρu2 = F.ρu2 - D.ρu2 / 2,
-        ρu3 = F.ρu3 - D.ρu3 / 2,
-    )
-end
 
 # Rusanov dissipation `λ ⟦q⟧` of the conserved variables, λ = max(λ⁻, λ⁺)
 # (momentum jumps via `ρ * u_c`). The interface flux subtracts half of it.

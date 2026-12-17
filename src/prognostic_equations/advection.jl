@@ -321,7 +321,8 @@ NVTX.@annotate function explicit_vertical_advection_tendency!(Yₜ, Y, p, t)
     # staggered flux form of dg_fddg_vertical_flux! and the horizontal
     # advection of u₃ and of every u₃ʲ is the dual-grid flux form of
     # dg_fddg_w_flux!, so the horizontal curls of u₃ and u₃ʲ stay zero, the ω¹²
-    # terms of u₃ are dropped below, and only the Coriolis terms stay.
+    # and ∇ᵥK terms of u₃ and every u₃ʲ are dropped below, and only the
+    # Coriolis terms stay.
     fddg_vflux =
         is_dg_horizontal(axes(Y.c)) &&
         p.atmos.numerics.dg_equation_form === Val(:fddg) &&
@@ -397,12 +398,21 @@ NVTX.@annotate function explicit_vertical_advection_tendency!(Yₜ, Y, p, t)
             # The draft velocity and kinetic energy, and the vertical part of
             # the kinetic energy at faces.
             ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, ᶠu₃ʲ)
-            ᶜKʲ = compute_kinetic(Yc.uₕ, ᶠu₃ʲ)
-            ᶠKᵥʲ = @. lazy((adjoint(CT3(ᶠu₃ʲ)) * ᶠu₃ʲ) / 2)
-            ᶠω¹²ʲ = @. lazy(ᶠcurlᵥuₕ + ᶠω¹²ₕʲ)
-            ᶠω¹²ʲ_tot = ᶠf¹² === () ? ᶠω¹²ʲ : (@. lazy(ᶠf¹² + ᶠω¹²ʲ))
-            @. ᶠu₃ʲₜ -=
-                ᶠω¹²ʲ_tot × ᶠinterp(CT12(ᶜuʲ)) + ᶠgradᵥ(ᶜKʲ - ᶜinterp(ᶠKᵥʲ))
+            if fddg_vflux
+                # As for the grid-mean u₃ above, drop the vertical-shear pair
+                # ᶠcurlᵥuₕ × uʲ + ∇ᵥ(Kʲ − Kᵥʲ) and keep only the Coriolis term.
+                # The pair cancels exactly on flat grids but not over
+                # terrain, where keeping it for u₃ʲ alone would force wʲ − w.
+                ᶠf¹² !== () && (@. ᶠu₃ʲₜ -= ᶠf¹² × ᶠinterp(CT12(ᶜuʲ)))
+            else
+                ᶜKʲ = compute_kinetic(Yc.uₕ, ᶠu₃ʲ)
+                ᶠKᵥʲ = @. lazy((adjoint(CT3(ᶠu₃ʲ)) * ᶠu₃ʲ) / 2)
+                ᶠω¹²ʲ = @. lazy(ᶠcurlᵥuₕ + ᶠω¹²ₕʲ)
+                ᶠω¹²ʲ_tot = ᶠf¹² === () ? ᶠω¹²ʲ : (@. lazy(ᶠf¹² + ᶠω¹²ʲ))
+                @. ᶠu₃ʲₜ -=
+                    ᶠω¹²ʲ_tot × ᶠinterp(CT12(ᶜuʲ)) +
+                    ᶠgradᵥ(ᶜKʲ - ᶜinterp(ᶠKᵥʲ))
+            end
         end
     end
 end
