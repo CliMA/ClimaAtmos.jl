@@ -219,6 +219,33 @@ end
             (; edmf_buoyancy_clear_env_weight = f_ev),
         )
     end
+    for FT in (Float32, Float64)
+        @test CAP.sfc_tke_wstar_coeff(CA.TurbulenceConvectionParameters(FT)) ===
+              zero(FT)
+        @test CAP.sfc_tke_neg_buoy_coeff(
+            CA.TurbulenceConvectionParameters(FT),
+        ) === FT(0.1)
+        @test CAP.sfc_tke_wstar_coeff(
+            CA.TurbulenceConvectionParameters(
+                FT,
+                (; sfc_tke_wstar_coeff = FT(0.38)),
+            ),
+        ) === FT(0.38)
+        @test CAP.sfc_tke_neg_buoy_coeff(
+            CA.TurbulenceConvectionParameters(
+                FT,
+                (; sfc_tke_neg_buoy_coeff = FT(0.25)),
+            ),
+        ) === FT(0.25)
+    end
+    @test_throws ArgumentError CA.TurbulenceConvectionParameters(
+        Float64,
+        (; sfc_tke_wstar_coeff = -0.1),
+    )
+    @test_throws ArgumentError CA.TurbulenceConvectionParameters(
+        Float64,
+        (; sfc_tke_neg_buoy_coeff = -0.1),
+    )
     # A run toml overrides the defaults.
     mktemp() do path, io
         write(
@@ -233,6 +260,12 @@ end
   [cloud_fraction_eps_rel]
   value = 0.25
   type = "float"
+  [sfc_tke_wstar_coeff]
+  value = 0.38
+  type = "float"
+  [sfc_tke_neg_buoy_coeff]
+  value = 0.2
+  type = "float"
   """,
         )
         flush(io)
@@ -240,10 +273,13 @@ end
             Dict("toml" => [path]),
             job_id = "parameter_test_sgs_variance_scale_factor",
         )
-        sq = CA.ClimaAtmosParameters(config).sgs_quadrature_params
+        ca_params = CA.ClimaAtmosParameters(config)
+        sq = ca_params.sgs_quadrature_params
         @test CAP.sgs_variance_horizontal_scale_factor(sq) == 2.0
         @test CAP.sgs_ice_uniform_fraction(sq) == 0.5
         @test CAP.cloud_fraction_eps_rel(sq) == 0.25
+        @test CAP.sfc_tke_wstar_coeff(ca_params) == Float32(0.38)
+        @test CAP.sfc_tke_neg_buoy_coeff(ca_params) == Float32(0.2)
         @test CAP.sgs_liquid_uniform_fraction(sq) ==
               CAP.sgs_liquid_uniform_fraction(CA.SGSQuadratureParameters(Float32))
     end

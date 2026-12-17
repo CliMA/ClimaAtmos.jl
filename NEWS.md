@@ -3,6 +3,9 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] Add opt-in TKE-assisted PROPHET surface
+  updraft launch over surfaces with upward enthalpy and water fluxes
+  (`sfc_tke_wstar_coeff`, default `0`, off; `sfc_tke_neg_buoy_coeff`).
 - ![][badge-💥breaking] Remove the `vapor_relaxation` configuration key;
   1-moment microphysics always uses joint vapor relaxation.
 - ![][badge-💥breaking] Fix the Newton method of the IMEX-ARK stages to one
