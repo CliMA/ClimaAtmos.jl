@@ -30,6 +30,16 @@ function temporary_quantities(Y, atmos)
     FT = Spaces.undertype(center_space)
     uvw_vec = UVW(FT(0), FT(0), FT(0))
     has_cov = uses_covariances(atmos)
+    ρ_data = Fields.field_values(Y.c.ρ)
+    # The device workspaces of the coupled 1M sweeps (compaction, and the
+    # level-synchronous sweep) are built for the same grids.
+    has_coupled_1m_gpu_workspaces =
+        (ClimaComms.device(Y.c) isa ClimaComms.CUDADevice) &&
+        (center_space isa Spaces.ExtrudedFiniteDifferenceSpace) &&
+        (atmos.microphysics_model isa NonEquilibriumMicrophysics1M) &&
+        (Spaces.get_mask(center_space) isa DataLayouts.NoMask) &&
+        (ρ_data isa DataLayouts.VIJHWithF) &&
+        (DataLayouts.nelems(ρ_data) > 0)
     return (;
         ᶠF̃ = Fields.Field(CT3{FT}, face_space),
         temp_sfc_uₕ_level = atmos.turbconv_model isa PrognosticEDMFX ?
@@ -54,19 +64,16 @@ function temporary_quantities(Y, atmos)
         temp_sfc_h_demand_level = atmos.turbconv_model isa PrognosticEDMFX ?
                                   Fields.level(Fields.Field(C3{FT}, face_space), half) :
                                   (),
-        coupled_1m_compact =
-        let ρ_data = Fields.field_values(Y.c.ρ)
-            if (ClimaComms.device(Y.c) isa ClimaComms.CUDADevice) &&
-               (center_space isa Spaces.ExtrudedFiniteDifferenceSpace) &&
-               (atmos.microphysics_model isa NonEquilibriumMicrophysics1M) &&
-               (Spaces.get_mask(center_space) isa DataLayouts.NoMask) &&
-               (ρ_data isa DataLayouts.VIJHWithF) &&
-               (DataLayouts.nelems(ρ_data) > 0)
-                _build_coupled_1m_compact_workspace(ρ_data)
-            else
-                nothing
-            end
-        end,
+        coupled_1m_compact = has_coupled_1m_gpu_workspaces ?
+                             _build_coupled_1m_compact_workspace(ρ_data) : nothing,
+        # Staging arrays of the level-synchronous 1M EDMFX sweep with SGS
+        # quadrature, which also uses `coupled_1m_compact`. The sweep runs only
+        # with fall speeds that vanish in empty cells.
+        coupled_1m_worklist = has_coupled_1m_gpu_workspaces &&
+                              (atmos.turbconv_model isa PrognosticEDMFX) &&
+                              !not_quadrature(atmos.sgs_quadrature) &&
+                              has_zero_empty_fall_speeds(atmos.water) ?
+                              build_coupled_1m_worklist_workspace(ρ_data) : nothing,
         # `ᶠp` in orographic gravity wave drag
         ᶠtemp_scalar = Fields.Field(FT, face_space),
         # `ᶠw_u` in vertical diffusion and `JF1_rel` in EDMF

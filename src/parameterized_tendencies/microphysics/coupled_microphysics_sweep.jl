@@ -8,6 +8,7 @@
 # sedimentation act together on the species of the cell and the flux that
 # enters from the cell above.
 
+import Atomix
 import StaticArrays as SA
 import Thermodynamics as TD
 import ClimaCore: DataLayouts, Fields, Geometry
@@ -25,6 +26,7 @@ include(joinpath("coupled_sweep", "fall_speeds_1m.jl"))
 include(joinpath("coupled_sweep", "cell_step_1m.jl"))
 include(joinpath("coupled_sweep", "sweep_1m.jl"))
 include(joinpath("coupled_sweep", "compaction_1m.jl"))
+include(joinpath("coupled_sweep", "worklist_1m.jl"))
 include(joinpath("coupled_sweep", "sweep_0m.jl"))
 include(joinpath("coupled_sweep", "sweep_2m.jl"))
 include(joinpath("coupled_sweep", "driver_1m.jl"))

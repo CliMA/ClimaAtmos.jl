@@ -193,6 +193,14 @@ The rate is at most `(q + S_in dt) / dt`, the mass available over the step.
 @inline _donor_bounded_production(D, q, S_in, D_sed, dt) =
     D * _exponential_sedimentation_step(q, S_in * dt, (D_sed + D) * dt).x_mean
 
+# Whether every 1-moment species of `water` (`AtmosWater`) has zero terminal
+# velocity at zero condensate.
+has_zero_empty_fall_speeds(water) =
+    !(water.terminal_velocity_liquid isa FixedTerminalVelocity) &&
+    !(water.terminal_velocity_ice isa FixedTerminalVelocity) &&
+    !(water.terminal_velocity_rain isa FixedTerminalVelocity) &&
+    !(water.terminal_velocity_snow isa FixedTerminalVelocity)
+
 # Whether every species in `vc` has zero terminal velocity at zero condensate.
 @inline _has_zero_empty_fall_speeds(
     ::VelocityConfig1M{ML, MI, MR, MS},

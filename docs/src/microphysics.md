@@ -318,7 +318,14 @@ while conserving column water and total energy. On GPUs, both the grid-mean and
 each column with a binary active-column flag (and per-column highest active
 level `k_top` under `PrognosticEDMFX` to skip dry upper levels), compacting the
 active columns via `DataLayouts.IJHMask` whenever fewer than ``7/8`` of the
-columns are active and running uncompacted in near-dense regimes. For 2-moment
+columns are active and running uncompacted in near-dense regimes. With
+`PrognosticEDMFX`, subgrid-scale quadrature, and fall speeds that vanish in
+empty cells (no `FixedTerminalVelocity`), the GPU sweep instead advances
+all columns one level at a time (`coupled_sweep/worklist_1m.jl`): after one
+kernel has prepared the quadrature nodes of a level, the microphysics steps of
+its active nodes run with one thread each, so that no thread waits for the
+steps of another column, and a last kernel commits the level; the results agree
+with those of the column sweep to rounding error. For 2-moment
 microphysics, the sweep takes equal
 substeps of at most `dt_sub_2m = 30 s`. The cell step integrates the relaxation
 of cloud liquid toward saturation in time, so it is stable for every substep,

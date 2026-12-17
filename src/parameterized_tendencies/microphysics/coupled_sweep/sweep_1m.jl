@@ -575,10 +575,10 @@ end
 # entry projection leaves the stored state unchanged); no process acts on the
 # updraft, which is committed with its entry state; or the updraft takes a
 # `_coupled_step_1m`.
-const _UPDRAFT_ABSENT = Int32(0)
-const _UPDRAFT_UNCHANGED = Int32(1)
-const _UPDRAFT_INERT = Int32(2)
-const _UPDRAFT_STEPPED = Int32(3)
+const UPDRAFT_ABSENT = Int32(0)
+const UPDRAFT_UNCHANGED = Int32(1)
+const UPDRAFT_INERT = Int32(2)
+const UPDRAFT_STEPPED = Int32(3)
 
 # The part of the updraft step of cell `k` that precedes its `_coupled_step_1m`:
 # how the updraft is advanced (`code`), its fall speeds `w1_k`, its mean
@@ -611,7 +611,7 @@ Base.@propagate_inbounds @inline function prepare_updraft_step_1m(
     if !sub_m.has_updraft
         uvw = Geometry.UVWVector(z, z, z)
         return (;
-            code = _UPDRAFT_ABSENT, w1_k = z4, q̄1 = q̄1_idle, ρ, T = z, uvw,
+            code = UPDRAFT_ABSENT, w1_k = z4, q̄1 = q̄1_idle, ρ, T = z, uvw,
             S_in = z4, D_sed = z4,
         )
     end
@@ -623,7 +623,7 @@ Base.@propagate_inbounds @inline function prepare_updraft_step_1m(
         sw, up_fvs, k, ρa1_k_raw, sub_m, T, qt1_0, q1_0, F_in_1, FhΦ_1,
     )
         return (;
-            code = _UPDRAFT_UNCHANGED, w1_k = z4, q̄1 = q̄1_idle, ρ, T, uvw,
+            code = UPDRAFT_UNCHANGED, w1_k = z4, q̄1 = q̄1_idle, ρ, T, uvw,
             S_in = z4, D_sed = z4,
         )
     end
@@ -651,8 +651,8 @@ Base.@propagate_inbounds @inline function prepare_updraft_step_1m(
     D_sed = w1_k .* inv_dz
     code = ifelse(
         _is_inert_cell_1m(sw.updraft.mp_up, sw.tps, ρ, T, qt1_0, q1_0, S_in, D_sed),
-        _UPDRAFT_INERT,
-        _UPDRAFT_STEPPED,
+        UPDRAFT_INERT,
+        UPDRAFT_STEPPED,
     )
     return (; code, w1_k, q̄1 = fall1.q̄, ρ, T, uvw, S_in, D_sed)
 end
@@ -660,7 +660,7 @@ end
 # The part of the updraft step of cell `k` that follows its `_coupled_step_1m`,
 # with the species `q1_ode` at the end of the step and the mass `q1_out` of each
 # that leaves through the bottom face (`q1_0` and zero unless the updraft is
-# `_UPDRAFT_STEPPED`): commits the updraft prognostics and caches in place.
+# `UPDRAFT_STEPPED`): commits the updraft prognostics and caches in place.
 Base.@propagate_inbounds @inline function finish_updraft_step_1m!(
     sw::Coupled1MColumnSweep{true},
     up_fvs,
@@ -684,10 +684,10 @@ Base.@propagate_inbounds @inline function finish_updraft_step_1m!(
     FT = typeof(sw.dt)
     z = zero(FT)
     tps = sw.tps
-    if code == _UPDRAFT_ABSENT
+    if code == UPDRAFT_ABSENT
         _set4!(edmf_fvs.w1_fvs, k, zero(SA.SVector{4, FT}))
         return _idle_updraft_step(q1_0, z, z, z)
-    elseif code == _UPDRAFT_UNCHANGED
+    elseif code == UPDRAFT_UNCHANGED
         e_int1_post = TD.internal_energy(tps, T1_0, qt1_0, q1_0[3], q1_0[4])
         ρe1_post = sub_m.ρa1_old * (e_int1_post + norm_sqr(uvw1) / 2 + Φ_k)
         return _idle_updraft_step(q1_0, sub_m.ρa1_old, qt1_0, ρe1_post)
@@ -750,7 +750,7 @@ Base.@propagate_inbounds @inline function _step_updraft_1m!(
         sw, up_fvs, edmf_fvs, uₕ_k, k, ρa1_k_raw, sub_m, qt1_0, q1_0, F_in_1,
         FhΦ_1, w_above_1, lg_k, V_k, dz_eff, inv_dz,
     )
-    res1 = if pr.code == _UPDRAFT_STEPPED
+    res1 = if pr.code == UPDRAFT_STEPPED
         _coupled_step_1m(
             MS.FixedPressureEnthalpy(),
             sw.updraft.mp_up,
