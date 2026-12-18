@@ -96,10 +96,19 @@ Returns the flux leaving the cell and the `SVector` `(ρE_r, ρE_s, ρe)` of the
 evaporation rates of rain and snow [kg m⁻³ s⁻¹] and their energy [W m⁻³], and
 accumulates the two rates into the diagnostics of `col` with the weights of
 the sweep `sw`. Without evaporation parameters (`evaporation` is `nothing`),
-the flux and the diagnostics are unchanged and the rates are zero.
+the flux leaving the cell is the incoming flux plus the production of the
+cell, the diagnostics are unchanged, and the rates are zero.
 """
-@inline _evaporation_0m!(::Nothing, col, k, sw, tps, flux, S, w_vol, air) =
-    (flux, zero(SA.SVector{3, typeof(w_vol)}))
+@inline function _evaporation_0m!(::Nothing, col, k, sw, tps, flux, S, w_vol, air)
+    (F_r, F_s, G_r, G_s) = flux
+    flux_out = (
+        F_r + S[1] * w_vol,
+        F_s + S[2] * w_vol,
+        G_r + S[3] * w_vol,
+        G_s + S[4] * w_vol,
+    )
+    return (flux_out, zero(SA.SVector{3, typeof(w_vol)}))
+end
 @inline function _evaporation_0m!(
     evaporation,
     col,
@@ -133,23 +142,76 @@ the flux and the diagnostics are unchanged and the rates are zero.
 end
 
 """
-    _update_cell_0m!(col, k, sw, S, E, w_vol)
+    _melting_0m(tps, dt, flux, w_vol, air, cv)
 
-Apply the production `S` of `_precipitation_production_0m` and the evaporation `E` of
-`_evaporation_0m!` to the grid-mean density, total water, and total energy of
-cell `k` over `sw.dt`, and accumulate the net water and energy tendencies into
-the diagnostics of `col`. The evaporated water returns to the vapor with the
-energy `E[3]`.
+Melting of the snow flux entering a cell. `flux` is the state
+`(F_r, F_s, G_r, G_s)` of `precipitation_evaporation_step` entering from
+above, `w_vol` the layer depth of the column integral, `air` the tuple
+`(ρ_env, ρa_env, T, p_over_ps, q_vap)` of `_evaporation_0m!`, and `cv` the
+isochoric specific heat of that air.
+
+Falling snow stays frozen until its surface, at the wet-bulb temperature
+`T_w` of the air, is above freezing. The snow melts in the cell up to the
+heat that brings the air from `T_w` down to `T_freeze` over `dt`,
+`ρa_env cv (T_w - T_freeze) / (e_fus dt)` per unit volume, where
+`e_fus = I_liq(T_freeze) - I_ice(T_freeze)` is the energy of fusion. Since
+`T_w ≤ T` and below-cloud evaporation cools the air at most to `T_w`, melting
+and evaporation together leave the air at or above freezing.
+
+The melted snow moves to the rain flux with its share of the snow energy flux
+`G_s` plus `e_fus`, which the air gives up. Returns the flux leaving the
+melting and the `SVector` `(ρM, ρe_M)` of the melting rate [kg m⁻³ s⁻¹] and the
+energy it takes from the air [W m⁻³].
+"""
+@inline function _melting_0m(tps, dt, flux, w_vol, air, cv)
+    (F_r, F_s, G_r, G_s) = flux
+    (ρ_env, ρa_env, T, _, q_vap) = air
+    FT = typeof(F_s)
+    T_freeze = TD.Parameters.T_freeze(tps)
+    L_v = TD.latent_heat_vapor(tps, T)
+    q_sat = TD.q_vap_saturation(tps, T, ρ_env, TD.Liquid())
+    T_w =
+        T -
+        L_v * wet_bulb_vapor_deficit(tps, one(FT), q_sat, q_vap, L_v, T) /
+        TD.Parameters.cp_d(tps)
+    e_fus =
+        TD.internal_energy_liquid(tps, T_freeze) -
+        TD.internal_energy_ice(tps, T_freeze)
+    ΔF_heat =
+        max(ρa_env, zero(FT)) * cv * max(T_w - T_freeze, zero(FT)) * w_vol /
+        (e_fus * dt)
+    melts_all = ΔF_heat >= F_s
+    ΔF = ifelse(melts_all, F_s, ΔF_heat)
+    ΔG_s = ifelse(melts_all, G_s, ΔF * G_s / max(F_s, floatmin(FT)))
+    flux_out = (
+        F_r + ΔF,
+        ifelse(melts_all, zero(FT), F_s - ΔF),
+        G_r + ΔG_s + ΔF * e_fus,
+        G_s - ΔG_s,
+    )
+    ρM = ΔF / w_vol
+    return (flux_out, SA.SVector(ρM, ρM * e_fus))
+end
+
+"""
+    _update_cell_0m!(col, k, sw, S, E, M, w_vol)
+
+Apply the production `S` of `_precipitation_production_0m`, the evaporation `E` of
+`_evaporation_0m!`, and the melting `M` of `_melting_0m` to the grid-mean
+density, total water, and total energy of cell `k` over `sw.dt`, and accumulate
+the net water and energy tendencies into the diagnostics of `col`. The
+evaporated water returns to the vapor with the energy `E[3]`; melting moves
+snow to rain and takes the energy `M[2]` from the air.
 
 Returns the contributions of the cell to the column sums, the `SVector` of the
 surface rain, snow, and energy fluxes and of the column-integrated rain and
 snow evaporation.
 """
-@inline function _update_cell_0m!(col, k, sw, S, E, w_vol)
-    ρ_dq_rai = E[1] - S[1]
-    ρ_dq_sno = E[2] - S[2]
+@inline function _update_cell_0m!(col, k, sw, S, E, M, w_vol)
+    ρ_dq_rai = E[1] - S[1] - M[1]
+    ρ_dq_sno = E[2] - S[2] + M[1]
     ρ_dq_net = ρ_dq_rai + ρ_dq_sno
-    ρ_de_net = E[3] - (S[3] + S[4])
+    ρ_de_net = E[3] - (S[3] + S[4]) - M[2]
     Δρ = ρ_dq_net * sw.dt
     @inbounds begin
         col.dq_fv[k] =
@@ -205,11 +267,12 @@ Column functor of the 0-moment precipitation removal of the grid mean.
 removes precipitation over `sw.dt` in one column, scanning it top-down. Each
 cell removes its condensate excess (`_removal_0m`, with the temperature and
 condensate of the saturation adjustment of the cell), which joins the rain
-flux at `T ≥ T_freeze` and the snow flux otherwise. With evaporation
-parameters in `cm0`, the cell then takes up the evaporation of the flux
-entering from above (`_evaporation_0m!` against the grid-mean state); the
-evaporated water returns to the vapor with the flux-mean specific energy of
-its phase.
+flux at `T ≥ T_freeze` and the snow flux otherwise. Snow entering the cell
+from above melts into rain where the wet-bulb temperature of the cell is above
+freezing (`_melting_0m`). With evaporation parameters in `cm0`, the cell then
+takes up the evaporation of the flux entering from above (`_evaporation_0m!`
+against the grid-mean state); the evaporated water returns to the vapor with
+the flux-mean specific energy of its phase.
 
 The surface rain, snow, and energy fluxes written to `sfc_col` are the column
 integrals of the cell sinks less the evaporation, so total water and total
@@ -287,9 +350,11 @@ end
         w_vol = lg_k.J * inv_A_sfc
         q_vap = max(zero(FT), q_tot - sa.q_liq - sa.q_ice)
         air = (ρ, ρ, sa.T, p_fv[k] / p_sfc, q_vap)
+        cv = TD.cv_m(tps, q_tot, sa.q_liq, sa.q_ice)
+        flux, M = _melting_0m(tps, sw.dt, flux, w_vol, air, cv)
         flux, E =
             _evaporation_0m!(cm0.evaporation, col, k, sw, tps, flux, S, w_vol, air)
-        acc += _update_cell_0m!(col, k, sw, S, E, w_vol)
+        acc += _update_cell_0m!(col, k, sw, S, E, M, w_vol)
     end
 
     _write_surface_0m!(sfc_col, acc, sw, cm0.evaporation)
@@ -316,11 +381,12 @@ temperature. The updraft removal lowers the updraft area, total water, and
 `mse` with the specific energy of the removed condensate; it acts where the
 updraft mass exceeds `ϵ_numerics`.
 
-With evaporation parameters in `cm0`, the precipitation flux evaporates into
-the environment (`_evaporation_0m!` with the environment density, mass per
-unit volume `ρa⁰`, temperature, and vapor). The evaporated water and its
-energy enter the grid mean, so the updraft prognostics are unchanged and the
-environment takes them up.
+Snow entering a cell from above melts with the heat of the environment
+(`_melting_0m`). With evaporation parameters in `cm0`, the precipitation flux
+evaporates into the environment (`_evaporation_0m!` with the environment
+density, mass per unit volume `ρa⁰`, temperature, and vapor). The melting
+energy and the evaporated water and its energy enter the grid mean, so the
+updraft prognostics are unchanged and the environment takes them up.
 
 The surface fluxes and the step-mean diagnostics are those of
 `Coupled0MGridMeanSweep`; the column integral of the updraft removal
@@ -456,9 +522,11 @@ end
         w_vol = lg_fv[k].J * inv_A_sfc
         q_vap0 = max(zero(FT), qt0 - ql0_fv[k] - qi0_fv[k])
         air = (ρ0, ρa0, T0, p_fv[k] / p_sfc, q_vap0)
+        cv0 = TD.cv_m(tps, qt0, ql0_fv[k], qi0_fv[k])
+        flux, M = _melting_0m(tps, sw.dt, flux, w_vol, air, cv0)
         flux, E =
             _evaporation_0m!(cm0.evaporation, col, k, sw, tps, flux, S, w_vol, air)
-        acc += _update_cell_0m!(col, k, sw, S, E, w_vol)
+        acc += _update_cell_0m!(col, k, sw, S, E, M, w_vol)
         updraft_acc -= (S1[1] + S1[2]) * w_vol
     end
 

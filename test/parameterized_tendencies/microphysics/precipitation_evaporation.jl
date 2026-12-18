@@ -3,7 +3,8 @@ Single-column test of the below-cloud evaporation and sublimation of the
 0-moment precipitation flux in `step_coupled_microphysics_sedimentation!`,
 without EDMF and with PrognosticEDMFX: the water, mass, and energy column
 budgets close with the surface fluxes, which stay non-positive. When all
-precipitation evaporates (virga), no energy reaches the surface.
+precipitation evaporates (virga), no energy reaches the surface. Snow melts
+where the wet-bulb temperature is above freezing, up to the heat above it.
 =#
 using Test
 using Dates
@@ -19,6 +20,7 @@ const TD = CA.TD
 const FT = Float64
 const grid = CA.ColumnGrid(FT; z_elem = 30, z_max = 15e3, z_stretch = false)
 const dt = FT(120)
+const SA_M = CA.SA.SVector{2, FT}
 
 tm_pedmfx(params) = (;
     turbconv_model = CA.PrognosticEDMFX{1, false}(CAP.turbconv_params(params).min_area),
@@ -193,6 +195,92 @@ end
                 @test snow3 ≈ 0 atol = 1e-10 * prod
                 @test energy3 ≈ 0 atol = 1e-10 * abs(energy0)
             end
+        end
+    end
+end
+
+@testset "0M snow melting" begin
+    params = CA.ClimaAtmosParameters(FT)
+    thp = CAP.thermodynamics_params(params)
+    T_freeze = TD.Parameters.T_freeze(thp)
+    e_fus =
+        TD.internal_energy_liquid(thp, T_freeze) -
+        TD.internal_energy_ice(thp, T_freeze)
+    ρ = FT(1)
+    w_vol = FT(300)
+    cv = TD.cv_m(thp, FT(0.01), FT(0), FT(0))
+    q_sat(T) = TD.q_vap_saturation(thp, T, ρ, TD.Liquid())
+    melt(flux, T, q_vap) =
+        CA._melting_0m(thp, dt, flux, w_vol, (ρ, ρ, T, FT(1), q_vap), cv)
+    G_snow(F) = F * (TD.internal_energy_ice(thp, FT(260)) + FT(5e4))
+
+    @testset "saturated warm layer: melting cools the air to freezing" begin
+        T = T_freeze + 2
+        F_s = FT(5e-2)  # more than the layer can melt over `dt`
+        flux = (FT(0), F_s, FT(0), G_snow(F_s))
+        (out, M) = melt(flux, T, q_sat(T))
+        ΔF = M[1] * w_vol
+        @test 0 < ΔF < F_s
+        @test M[2] * dt ≈ ρ * cv * (T - T_freeze) rtol = 1e-10
+        @test out[1] + out[2] ≈ F_s rtol = 1e-14
+        @test sum(out[3:4]) ≈ G_snow(F_s) + M[2] * w_vol rtol = 1e-12
+        @test out[4] / out[2] ≈ flux[4] / flux[2] rtol = 1e-12
+        @test (out[3] - ΔF * e_fus) / ΔF ≈ flux[4] / flux[2] rtol = 1e-10
+    end
+
+    @testset "light snow melts entirely" begin
+        T = T_freeze + 2
+        F_s = FT(1e-5)
+        flux = (FT(2e-5), F_s, FT(7), G_snow(F_s))
+        (out, M) = melt(flux, T, q_sat(T))
+        @test out[2] == 0 && out[4] == 0
+        @test M[1] * w_vol == F_s
+        @test out[1] == flux[1] + F_s
+        @test out[3] ≈ flux[3] + flux[4] + F_s * e_fus rtol = 1e-14
+    end
+
+    @testset "dry air above freezing with the wet bulb below it" begin
+        T = T_freeze + 2
+        flux = (FT(0), FT(5e-2), FT(0), G_snow(FT(5e-2)))
+        (out, M) = melt(flux, T, FT(0.3) * q_sat(T))
+        @test out == flux
+        @test M == zero(M)
+        # Moist air at the same temperature melts some of it.
+        (out_moist, M_moist) = melt(flux, T, FT(0.95) * q_sat(T))
+        @test 0 < M_moist[1] * w_vol < flux[2]
+    end
+
+    @testset "no melting below freezing or without snow" begin
+        T = T_freeze - 1
+        flux = (FT(0), FT(1e-3), FT(0), G_snow(FT(1e-3)))
+        @test melt(flux, T, q_sat(T)) == (flux, zero(SA_M))
+        zero_flux = (FT(0), FT(0), FT(0), FT(0))
+        @test melt(zero_flux, T_freeze + 5, q_sat(T_freeze + 5)) ==
+              (zero_flux, zero(SA_M))
+    end
+
+    @testset "column: no snow reaches warm ground" begin
+        # Cloud at 3-10 km, below freezing, over a near-saturated layer above
+        # freezing at the ground: the snow formed aloft melts before reaching
+        # the surface, with and without evaporation, and the column budgets
+        # still close.
+        for edmf in (false, true), evaporation in (false, true)
+            (Y, p) = build(edmf; evaporation)
+            ᶜz = Fields.coordinate_field(Y.c).z
+            ᶜq_sat = @. TD.q_vap_saturation(thp, p.precomputed.ᶜT, Y.c.ρ)
+            @. Y.c.ρq_tot =
+                Y.c.ρ * ifelse((ᶜz > 3e3) & (ᶜz < 10e3), 1.5 * ᶜq_sat, 0.95 * ᶜq_sat)
+            CA.set_precomputed_quantities!(Y, p, FT(0))
+            T = col(p.precomputed.ᶜT)
+            @test T[1] > T_freeze
+            (Yn, b0, b1) = sweep(Y, p)
+            test_column_budgets(b0, b1, p)
+            # Precipitation forms in the cloud below freezing.
+            removal = col(p.precomputed.ᶜρ_dq_tot_dt)
+            @test any((removal .< 0) .& (T .< T_freeze))
+            (rain, snow, energy) = sfc(p)
+            @test rain < 0
+            @test snow == 0
         end
     end
 end
