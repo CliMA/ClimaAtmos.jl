@@ -1,4 +1,4 @@
-499
+500
 
 # **README**
 #
@@ -32,6 +32,10 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+500
+- 0M: falling snow melts into rain where the wet-bulb temperature is above
+  freezing. Changes the output of 0M jobs with snow.
+
 499
 - Blend the unresolved in-cloud relative-variance floor of the shortwave
   effective-thickness factor between liquid

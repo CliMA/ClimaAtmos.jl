@@ -2201,7 +2201,10 @@ end
                 if T_up > 273.15
                     @test all(P_rain .< 0.0) && all(P_snow .== 0.0)
                 else
-                    @test all(P_snow .< 0.0) && all(P_rain .== 0.0)
+                    # The updraft snow melts as it falls through the warm
+                    # environment; only the snow of the lowest cell reaches
+                    # the surface as snow.
+                    @test all(P_snow .< 0.0) && all(P_rain .< P_snow)
                 end
                 _assert_column_conservation(b0, b1, 120.0, P_rain, P_snow, P_ener, 16)
             end

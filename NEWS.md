@@ -3,6 +3,11 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-🔥behavioralΔ] 0M: snow falling into a cell whose wet-bulb
+  temperature is above freezing melts into rain, up to the heat that brings the
+  air from its wet-bulb temperature to freezing, and the energy of fusion comes
+  from that cell. Without it, snow formed aloft reached warm ground and built up
+  a snowpack on tropical land.
 - ![][badge-💥breaking] Update to CloudMicrophysics 0.52 (module
   `MicrophysicsSolvers`). Remove the `mp1m_`, `mp1mup_`, and `mp1men_`
   diagnostics and the `heating_latent` field of `BeresSourceParams`;
