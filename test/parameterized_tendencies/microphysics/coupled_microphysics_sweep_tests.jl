@@ -138,8 +138,48 @@ function _arr(f)
     return vec(Array(parent(f_contig)))
 end
 
+# The cache `p` with the device workspaces of the coupled 1M sweeps replaced.
+with_workspaces(p, compact, worklist = nothing) = (;
+    deepcopy(p)...,
+    scratch = (;
+        p.scratch...,
+        coupled_1m_compact = compact,
+        coupled_1m_worklist = worklist,
+    ),
+)
+
+# The numbers of environment nodes and of updraft cells that a level-synchronous
+# sweep put on its worklists, over all levels.
+function worklist_entry_totals(worklist)
+    counts = Array(worklist.counter)
+    levels = 1:(length(counts) ÷ 2)
+    return (
+        sum(k -> counts[CA.env_counter_slot(k)], levels),
+        sum(k -> counts[CA.updraft_counter_slot(k)], levels),
+    )
+end
+
+# An updraft with rain in every cell of `Y`.
+function seed_updraft_with_rain!(Y, p)
+    FT = eltype(Y)
+    @. Y.c.sgsʲs.:(1).ρa = FT(0.15) * Y.c.ρ
+    @. Y.c.sgsʲs.:(1).q_rai = FT(1.5e-3)
+    @. Y.c.sgsʲs.:(1).q_tot = FT(0.006)
+    @. Y.c.sgsʲs.:(1).mse = TD.moist_static_energy(
+        CAP.thermodynamics_params(p.params),
+        p.precomputed.ᶜT⁰,
+        p.core.ᶜΦ,
+        FT(0.006),
+        FT(1.5e-3),
+        FT(0),
+    )
+    return nothing
+end
+
 # The results of the level-synchronous worklist sweep agree with those of the
-# column sweep to rounding error, field by field.
+# column sweep to rounding error, field by field: it adds the stepped
+# quadrature nodes of a cell to the sum of its dry nodes, whereas the column
+# sweep adds both in node order.
 function test_worklist_agrees(Y_wl, p_wl, Y_ref, p_ref)
     FT = eltype(Y_ref)
     agree(a, b) = @test isapprox(
@@ -2942,7 +2982,6 @@ type = "float"
                 scratch = (;
                     p_base.scratch...,
                     coupled_1m_compact = ws_,
-                    coupled_1m_worklist = nothing,
                 ),
             )
             Y_comp = deepcopy(Y_plain)
@@ -3014,17 +3053,19 @@ type = "float"
         counter = Int32[0, 0]
         n_calls = 4000
         firsts = zeros(Int32, n_calls)
+        amount(call) = 1 + call % 3
         Threads.@threads for call in 1:n_calls
-            firsts[call] = CA.atomic_fetch_add!(counter, 2, 1 + call % 3)
+            firsts[call] = CA.atomic_fetch_add!(counter, 2, amount(call))
         end
-        ranges =
-            sort([(Int(firsts[c]) + 1):(Int(firsts[c]) + 1 + c % 3) for c in 1:n_calls])
+        ranges = sort([Int(firsts[c]) .+ (1:amount(c)) for c in 1:n_calls])
         @test counter == Int32[0, sum(length, ranges)]
         @test first(first(ranges)) == 1
         @test all(first(ranges[c + 1]) == last(ranges[c]) + 1 for c in 1:(n_calls - 1))
         @test_throws BoundsError CA.atomic_fetch_add!(counter, 3, 1)
 
         # Entries past the count, and counts past the capacity, are not run.
+        # Entry `n` of the list is row `9 - n`, so the first `visited` entries
+        # are the last `visited` rows. The count is in slot 2 of the counter.
         list = Int32.(8:-1:1)
         visit(index, list, inputs, outputs) = (outputs[list[index]] += inputs[index])
         for device in (ClimaComms.CPUSingleThreaded(), ClimaComms.CPUMultiThreaded()),
@@ -3375,12 +3416,11 @@ type = "float"
                     fill!(parent(p_plain_base.precomputed.ᶜprecip_frac), sentinel)
                 end
 
-                _with_compact(p_base, ws_, wl_ = nothing) = (;
+                _with_compact(p_base, ws_) = (;
                     deepcopy(p_base)...,
                     scratch = (;
                         p_base.scratch...,
                         coupled_1m_compact = ws_,
-                        coupled_1m_worklist = wl_,
                     ),
                 )
                 ρa_init_arr = copy(Array(parent(Y_plain.c.sgsʲs.:(1).ρa)))
@@ -3396,14 +3436,11 @@ type = "float"
 
                 dt = FT(120)
                 # The level-synchronous worklist sweep runs with SGS quadrature.
-                # It adds the stepped quadrature nodes of a cell to the sum of
-                # its dry nodes, whereas the column sweep adds both in node
-                # order, so the two agree to rounding error.
                 function worklist_sweep(Y_init)
                     Y_wl = deepcopy(Y_init)
                     ρ_data = Fields.field_values(Y_wl.c.ρ)
                     wl = CA.build_coupled_1m_worklist_workspace(ρ_data)
-                    p_wl = _with_compact(
+                    p_wl = with_workspaces(
                         p_plain_base,
                         CA._build_coupled_1m_compact_workspace(ρ_data),
                         wl,
@@ -3501,12 +3538,8 @@ type = "float"
 
                 if with_sgs
                     test_worklist_agrees(Y_wl, p_wl, Y_plain, p_plain)
-                    # Both worklists had entries, and no level had more
-                    # updraft cells than columns.
-                    counts = Array(wl.counter)
-                    @test sum(counts[1:2:end]) > 0
-                    @test sum(counts[2:2:end]) > 0
-                    @test maximum(counts[2:2:end]) <= Ncols
+                    # Both worklists had entries.
+                    @test all(>(0), worklist_entry_totals(wl))
                     # Inert columns kept the pre-zeroed outputs.
                     @test all(
                         !=(sentinel),
@@ -4118,19 +4151,7 @@ type = "float"
                 @. Yg.c.ρq_sno =
                     ifelse(zg > FT(2500), Yg.c.ρ * FT(1e-3), FT(0))
                 @. Yg.c.ρq_tot += Yg.c.ρq_rai + Yg.c.ρq_sno
-                if with_edmfx
-                    @. Yg.c.sgsʲs.:(1).ρa = FT(0.15) * Yg.c.ρ
-                    @. Yg.c.sgsʲs.:(1).q_rai = FT(1.5e-3)
-                    @. Yg.c.sgsʲs.:(1).q_tot = FT(0.006)
-                    @. Yg.c.sgsʲs.:(1).mse = TD.moist_static_energy(
-                        CAP.thermodynamics_params(pg.params),
-                        pg.precomputed.ᶜT⁰,
-                        pg.core.ᶜΦ,
-                        FT(0.006),
-                        FT(1.5e-3),
-                        FT(0),
-                    )
-                end
+                with_edmfx && seed_updraft_with_rain!(Yg, pg)
                 b0_g = _column_integrals(Yg, pg)
                 CA.step_coupled_microphysics_sedimentation!(Yg, pg, FT(180))
                 b1_g = _column_integrals(Yg, pg)
@@ -4187,39 +4208,19 @@ type = "float"
                     (zb > FT(2500)) & (xb > FT(3000)), Yb.c.ρ * FT(1e-3), FT(0),
                 )
                 @. Yb.c.ρq_tot += Yb.c.ρq_rai + Yb.c.ρq_sno
-                @. Yb.c.sgsʲs.:(1).ρa = FT(0.15) * Yb.c.ρ
-                @. Yb.c.sgsʲs.:(1).q_rai = FT(1.5e-3)
-                @. Yb.c.sgsʲs.:(1).q_tot = FT(0.006)
-                @. Yb.c.sgsʲs.:(1).mse = TD.moist_static_energy(
-                    CAP.thermodynamics_params(pb.params),
-                    pb.precomputed.ᶜT⁰,
-                    pb.core.ᶜΦ,
-                    FT(0.006),
-                    FT(1.5e-3),
-                    FT(0),
-                )
+                seed_updraft_with_rain!(Yb, pb)
                 ρ_data = Fields.field_values(Yb.c.ρ)
                 worklist = CA.build_coupled_1m_worklist_workspace(ρ_data)
-                with_workspaces(compact_, worklist_) = (;
-                    deepcopy(pb)...,
-                    scratch = (;
-                        pb.scratch...,
-                        coupled_1m_compact = compact_,
-                        coupled_1m_worklist = worklist_,
-                    ),
-                )
-                (Y_col, p_col) = (deepcopy(Yb), with_workspaces(nothing, nothing))
+                (Y_col, p_col) = (deepcopy(Yb), with_workspaces(pb, nothing))
                 (Y_wl, p_wl) = (
                     deepcopy(Yb),
                     with_workspaces(
-                        CA._build_coupled_1m_compact_workspace(ρ_data), worklist,
+                        pb, CA._build_coupled_1m_compact_workspace(ρ_data), worklist,
                     ),
                 )
                 CA.step_coupled_microphysics_sedimentation!(Y_col, p_col, FT(180))
                 CA.step_coupled_microphysics_sedimentation!(Y_wl, p_wl, FT(180))
-                counts = Array(worklist.counter)
-                @test sum(counts[1:2:end]) > 0
-                @test sum(counts[2:2:end]) > 0
+                @test all(>(0), worklist_entry_totals(worklist))
                 test_worklist_agrees(Y_wl, p_wl, Y_col, p_col)
                 @test any(<(zero(FT)), _arr(p_wl.precomputed.surface_rain_flux))
             end

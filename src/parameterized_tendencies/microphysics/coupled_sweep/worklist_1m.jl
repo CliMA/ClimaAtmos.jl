@@ -25,19 +25,26 @@
 # once (`threaded_worklist`). The number of entries of each worklist stays on
 # the device; the host reads only the highest active level, once per sweep.
 #
-# The staging rows of a column are fixed (`WL_MAX_NODES * (column - 1) + node`),
-# so the sum in Commit(k) does not depend on the order in which columns append.
-# Commit(k) adds the stepped nodes of a cell to the sum of its dry nodes,
-# whereas the column sweep adds both in node order, so the two sweeps agree to
-# rounding error.
+# The staging rows of a column are fixed (`staging_row_offset`), so the sum in
+# Commit(k) does not depend on the order in which columns append. Commit(k)
+# adds the stepped nodes of a cell to the sum of its dry nodes, whereas the
+# column sweep adds both in node order, so the two sweeps agree to rounding
+# error.
+#
+# Two arrays hold values from one level to the next: `carry`, what each cell
+# hands to the cell below, and `counter`, which has its own pair of slots for
+# every level, so that it is zeroed once per sweep and not between the kernels
+# of two levels. The staging arrays, `prepared`, and `status` hold values of
+# the current level only, from Prepare(k) to Commit(k).
 
-# Most quadrature nodes of a cell: 8 nodes of the conditional rule, each split
-# in two at freezing.
-const WL_MAX_NODES = 16
+# Nodes of the conditional quadrature rule, and the most quadrature nodes of a
+# cell: each node of the rule is split in two at freezing.
+const WL_RULE_NODES = 8
+const WL_MAX_NODES = 2 * WL_RULE_NODES
 
 # Columns of the staging arrays: the inputs `ρ`, `T`, `w_air`, `q_tot`, `q` (4),
-# `S_in` (4), and `D_sed` (4) of a `_coupled_step_1m`, and its results `q_new`
-# (4) and `q_out` (4).
+# `S_in` (4), and `D_sed` (4) of a `_coupled_step_1m` (`write_step_inputs!`),
+# and its results `q_new` (4) and `q_out` (4) (`write_step_outputs!`).
 const WL_INPUT_COLUMNS = 16
 const WL_OUTPUT_COLUMNS = 8
 # Columns of `carry`, the fluxes and fall speeds that a cell hands to the cell
@@ -47,6 +54,21 @@ const WL_OUTPUT_COLUMNS = 8
 # dry nodes, and the water budget of the environment.
 const WL_CARRY_COLUMNS = 22
 const WL_PREPARED_COLUMNS = 18
+# Columns of `status`: whether the cell takes a step (1) or is inert (0), how
+# its updraft is advanced (`prepare_updraft_step_1m`), and the number of its
+# active environment nodes.
+const WL_STATUS_ACTIVE = 1
+const WL_STATUS_UPDRAFT = 2
+const WL_STATUS_ENV_NODES = 3
+const WL_STATUS_COLUMNS = 3
+
+# The slots of `counter` that hold the number of entries of the two worklists
+# of level `k`.
+@inline env_counter_slot(k) = 2 * k - 1
+@inline updraft_counter_slot(k) = 2 * k
+
+# The staging rows of the environment nodes of column `col` follow this row.
+@inline staging_row_offset(col) = WL_MAX_NODES * (col - 1)
 
 """
     Coupled1MWorklistWorkspace
@@ -54,18 +76,18 @@ const WL_PREPARED_COLUMNS = 18
 Device arrays of the level-synchronous 1M EDMFX sweep
 (`run_coupled_1m_edmfx_worklist!`), with `Ncols` columns:
 
-  - `counter`: the number of entries of the worklists of level `k`, at `2k - 1`
-    for the environment nodes and `2k` for the updraft cells.
+  - `counter`: the number of entries of the worklists of level `k`, at
+    `env_counter_slot(k)` for the environment nodes and at
+    `updraft_counter_slot(k)` for the updraft cells.
   - `env_list`, `env_in`, `env_weight`, `env_out`: the worklist of staging rows of
     the active environment nodes, and the inputs, quadrature weight, and results
     of each row (`WL_MAX_NODES` rows per column).
   - `up_list`, `up_in`, `up_out`: the same for the updraft cells (one row per
     column).
-  - `carry`, `prepared`: one row per column (`WL_CARRY_COLUMNS`,
-    `WL_PREPARED_COLUMNS`).
-  - `status`: for each column whether the cell takes a step, how its updraft is
-    advanced (`prepare_updraft_step_1m`), and the number of its active
-    environment nodes.
+  - `carry`: what each cell hands to the cell below, one row per column
+    (`write_level_carry!`).
+  - `prepared`, `status`: what Prepare(k) hands to Commit(k), one row per column
+    (`WL_PREPARED_COLUMNS`, `WL_STATUS_COLUMNS`).
 """
 struct Coupled1MWorklistWorkspace{C, L, M, V, MI}
     counter::C
@@ -92,7 +114,7 @@ function build_coupled_1m_worklist_workspace(ρ_data::DataLayouts.VIJHWithF)
     capacity = WL_MAX_NODES * Ncols
     array(T, dims...) = fill!(similar(parent(ρ_data), T, dims...), zero(T))
     return Coupled1MWorklistWorkspace(
-        array(Int32, 2 * Nv),
+        array(Int32, updraft_counter_slot(Nv)),
         array(Int32, capacity),
         array(FT, capacity, WL_INPUT_COLUMNS),
         array(FT, capacity),
@@ -102,7 +124,7 @@ function build_coupled_1m_worklist_workspace(ρ_data::DataLayouts.VIJHWithF)
         array(FT, Ncols, WL_OUTPUT_COLUMNS),
         array(FT, Ncols, WL_CARRY_COLUMNS),
         array(FT, Ncols, WL_PREPARED_COLUMNS),
-        array(Int32, Ncols, 3),
+        array(Int32, Ncols, WL_STATUS_COLUMNS),
         Ni,
         Nj,
         Ncols,
@@ -130,29 +152,47 @@ Base.@propagate_inbounds function write_step_inputs!(m, row, ρ, T, w_air, q_tot
     staging_set4!(m, row, 13, D)
     return nothing
 end
+Base.@propagate_inbounds read_step_inputs(m, row) = (
+    m[row, 1],
+    m[row, 2],
+    m[row, 3],
+    m[row, 4],
+    staging_get4(m, row, 5),
+    staging_get4(m, row, 9),
+    staging_get4(m, row, 13),
+)
+
+# Write the results `q_new` and `q_out` of one `_coupled_step_1m` to a row of a
+# staging array.
+Base.@propagate_inbounds function write_step_outputs!(m, row, q_new, q_out)
+    staging_set4!(m, row, 1, q_new)
+    staging_set4!(m, row, 5, q_out)
+    return nothing
+end
+Base.@propagate_inbounds read_step_outputs(m, row) =
+    (staging_get4(m, row, 1), staging_get4(m, row, 5))
 
 # What the cell of column `col` hands to the cell below: the condensate mass
 # fluxes and the static-energy and kinetic-energy fluxes of the environment
 # (`_0`) and the updraft (`_1`), their fall speeds, the precipitation fraction,
-# and the area fraction of the updraft.
-Base.@propagate_inbounds function write_level_carry!(
-    carry, col, F_mass_0, F_e_0, w_0, a_p, F_mass_1, F_hΦ_1, F_K_1, F_K_0, w_1, a1,
-)
-    staging_set4!(carry, col, 1, F_mass_0)
-    carry[col, 5] = F_e_0
-    staging_set4!(carry, col, 6, w_0)
-    carry[col, 10] = a_p
-    staging_set4!(carry, col, 11, F_mass_1)
-    carry[col, 15] = F_hΦ_1
-    carry[col, 16] = F_K_1
-    carry[col, 17] = F_K_0
-    staging_set4!(carry, col, 18, w_1)
-    carry[col, 22] = a1
+# and the area fraction of the updraft. `below` has the properties that
+# `read_level_carry` returns.
+Base.@propagate_inbounds function write_level_carry!(carry, col, below)
+    staging_set4!(carry, col, 1, below.F_mass_0)
+    carry[col, 5] = below.F_hΦ_0
+    staging_set4!(carry, col, 6, below.w_0)
+    carry[col, 10] = below.a_p
+    staging_set4!(carry, col, 11, below.F_mass_1)
+    carry[col, 15] = below.F_hΦ_1
+    carry[col, 16] = below.F_K_1
+    carry[col, 17] = below.F_K_0
+    staging_set4!(carry, col, 18, below.w_1)
+    carry[col, 22] = below.a1
     return nothing
 end
 Base.@propagate_inbounds read_level_carry(carry, col) = (;
     F_mass_0 = staging_get4(carry, col, 1),
-    F_e_0 = carry[col, 5],
+    F_hΦ_0 = carry[col, 5],
     w_0 = staging_get4(carry, col, 6),
     a_p = carry[col, 10],
     F_mass_1 = staging_get4(carry, col, 11),
@@ -163,7 +203,27 @@ Base.@propagate_inbounds read_level_carry(carry, col) = (;
     a1 = carry[col, 22],
 )
 
-# One `_coupled_step_1m` per entry of a worklist.
+# What an inert cell hands to the cell below: no fluxes and no precipitation,
+# the empty fall speeds, and the area fraction of its updraft.
+@inline function inert_level_carry(w_0::SA.SVector{4, FT}, w_1, a1) where {FT}
+    z = zero(FT)
+    z4 = zero(SA.SVector{4, FT})
+    return (;
+        F_mass_0 = z4,
+        F_hΦ_0 = z,
+        w_0,
+        a_p = z,
+        F_mass_1 = z4,
+        F_hΦ_1 = z,
+        F_K_1 = z,
+        F_K_0 = z,
+        w_1,
+        a1,
+    )
+end
+
+# One `_coupled_step_1m` per entry of a worklist. Its fields are the same on
+# the host and the device, so it needs no `Adapt` rule.
 struct WL1MEval{C, MP, TPS, FT} <: Function
     constraint::C
     mp::MP
@@ -175,25 +235,16 @@ end
     @inbounds begin
         row = Int(list[index])
         step = _coupled_step_1m(
-            ev.constraint,
-            ev.mp,
-            ev.tps,
-            inputs[row, 1],
-            inputs[row, 2],
-            inputs[row, 3],
-            inputs[row, 4],
-            staging_get4(inputs, row, 5),
-            staging_get4(inputs, row, 9),
-            staging_get4(inputs, row, 13),
-            ev.dt,
+            ev.constraint, ev.mp, ev.tps, read_step_inputs(inputs, row)..., ev.dt,
         )
-        staging_set4!(outputs, row, 1, step.q_new)
-        staging_set4!(outputs, row, 5, step.q_out)
+        write_step_outputs!(outputs, row, step.q_new, step.q_out)
     end
 end
 
-# The state of cell `k` that Prepare(k) and Commit(k) both read, from fields
-# that neither changes before Commit(k) has read them.
+# The state of cell `k` that Prepare(k) and Commit(k) each read, as they do
+# `edmfx_cell_entry_state`, so that it is not staged. Of the fields of cell `k`,
+# Prepare(k) writes only the precipitation fraction, and Commit(k) writes the
+# others after it has read them.
 Base.@propagate_inbounds @inline function cell_mass_state(Yc_col, up_fvs, edmf_fvs, k::Int)
     ρ_old = Yc_col.ρ[k]
     ρq_k = SA.SVector(
@@ -251,7 +302,7 @@ Base.@propagate_inbounds @inline function stage_env_nodes!(
     n = 0
     acc_new = z4
     acc_out = z4
-    for idx in Int32(1):Int32(8)
+    for idx in Int32(1):Int32(WL_RULE_NODES)
         (w_nd, Sp_nd, sh_nd) = sgs_rule_node(rule, idx)
         w_nd > z || continue
         T_nd = max(T_min, muladd(β_T, Sp_nd, T0))
@@ -299,8 +350,6 @@ Adapt.@adapt_structure WL1MPrepare
 )
     (; sw, worklist, k) = pr
     FT = typeof(sw.dt)
-    z = zero(FT)
-    z4 = zero(SA.SVector{4, FT})
     (; up_fvs, edmf_fvs) = edmfx_sweep_columns(sw, Yc_col, edmf_col)
     @inbounds begin
         above = read_level_carry(worklist.carry, col)
@@ -315,17 +364,17 @@ Adapt.@adapt_structure WL1MPrepare
             # The launch requires zero empty fall speeds, so an inert cell
             # leaves its fields as they are.
             write_level_carry!(
-                worklist.carry, col, z4, z, w0_empty, z, z4, z, z, z, w1_empty,
-                sub_m.a1_eff,
+                worklist.carry, col,
+                inert_level_carry(w0_empty, w1_empty, sub_m.a1_eff),
             )
-            worklist.status[col, 1] = Int32(0)
+            worklist.status[col, WL_STATUS_ACTIVE] = Int32(0)
             return nothing
         end
 
         (; lg_k, V_k, dz_eff, inv_dz) = sweep_cell_geometry(geom_col, k, FT)
         entry = edmfx_cell_entry_state(
             sw, up_fvs, edmf_fvs, k, lg_k, ρ_old, ρqt_old, ρq_k, ρa1_k_raw, sub_m,
-            above.F_mass_1, above.F_mass_0, above.F_hΦ_1, above.F_e_0, above.a1,
+            above.F_mass_1, above.F_mass_0, above.F_hΦ_1, above.F_hΦ_0, above.a1,
         )
         (; q0_env, qt0_env, uvw0, T0_env, ρ0_env) = entry
 
@@ -341,7 +390,7 @@ Adapt.@adapt_structure WL1MPrepare
                 worklist.up_in, col, up.ρ, up.T, up.uvw.w, entry.qt1_0, entry.q1_0,
                 up.S_in, up.D_sed,
             )
-            n_before = atomic_fetch_add!(worklist.counter, 2 * k, 1)
+            n_before = atomic_fetch_add!(worklist.counter, updraft_counter_slot(k), 1)
             worklist.up_list[n_before + 1] = Int32(col)
         end
 
@@ -367,7 +416,7 @@ Adapt.@adapt_structure WL1MPrepare
             ) / max(ρ_old, floatmin(FT))
         a_p_k = _set_precip_fraction!(sw, pre_col, k, q̄_precip, a_p_cand)
 
-        row0 = WL_MAX_NODES * (col - 1)
+        row0 = staging_row_offset(col)
         (n_env, acc_new, acc_out, q_budget) = stage_env_nodes!(
             worklist, row0, sw.sgs_quad, sw.sgs_opts, sw.tps, ρ0_env, T0_env, w_mp0,
             qt0_env, q0_env, S_in_0, w0_k .* inv_dz,
@@ -375,8 +424,9 @@ Adapt.@adapt_structure WL1MPrepare
             pre_col.ᶜsgs_moments[k], pre_col.ᶜα[k], a_p_k, sw.dt,
         )
         if n_env > 0
-            n_before =
-                Int(atomic_fetch_add!(worklist.counter, 2 * k - 1, n_env))
+            n_before = Int(
+                atomic_fetch_add!(worklist.counter, env_counter_slot(k), n_env),
+            )
             for node in 1:n_env
                 worklist.env_list[n_before + node] = Int32(row0 + node)
             end
@@ -389,9 +439,9 @@ Adapt.@adapt_structure WL1MPrepare
         staging_set4!(prepared, col, 10, acc_new)
         staging_set4!(prepared, col, 14, acc_out)
         prepared[col, 18] = q_budget
-        worklist.status[col, 1] = Int32(1)
-        worklist.status[col, 2] = up.code
-        worklist.status[col, 3] = Int32(n_env)
+        worklist.status[col, WL_STATUS_ACTIVE] = Int32(1)
+        worklist.status[col, WL_STATUS_UPDRAFT] = up.code
+        worklist.status[col, WL_STATUS_ENV_NODES] = Int32(n_env)
     end
 end
 
@@ -414,7 +464,7 @@ Adapt.@adapt_structure WL1MCommit
     FT = typeof(sw.dt)
     z4 = zero(SA.SVector{4, FT})
     @inbounds begin
-        worklist.status[col, 1] == Int32(0) && return nothing
+        worklist.status[col, WL_STATUS_ACTIVE] == Int32(0) && return nothing
         (; up_fvs, edmf_fvs) = edmfx_sweep_columns(sw, Yc_col, edmf_col)
         above = read_level_carry(worklist.carry, col)
         prepared = worklist.prepared
@@ -424,37 +474,38 @@ Adapt.@adapt_structure WL1MCommit
         acc_new = staging_get4(prepared, col, 10)
         acc_out = staging_get4(prepared, col, 14)
         q_budget = prepared[col, 18]
-        up_code = worklist.status[col, 2]
-        n_env = Int(worklist.status[col, 3])
+        up_code = worklist.status[col, WL_STATUS_UPDRAFT]
+        n_env = Int(worklist.status[col, WL_STATUS_ENV_NODES])
 
         (; ρ_old, ρqt_old, ρq_k, ρa1_k_raw, sub_m) =
             cell_mass_state(Yc_col, up_fvs, edmf_fvs, k)
         (; lg_k, Φ_k, V_k, A_bot) = sweep_cell_geometry(geom_col, k, FT)
         entry = edmfx_cell_entry_state(
             sw, up_fvs, edmf_fvs, k, lg_k, ρ_old, ρqt_old, ρq_k, ρa1_k_raw, sub_m,
-            above.F_mass_1, above.F_mass_0, above.F_hΦ_1, above.F_e_0, above.a1,
+            above.F_mass_1, above.F_mass_0, above.F_hΦ_1, above.F_hΦ_0, above.a1,
         )
         ρe_old = Yc_col.ρe_tot[k]
 
         # Updraft. Commit(k) does not need the mean contents of the updraft over
         # the step, which only set the precipitation fraction in Prepare(k).
-        stepped = up_code == UPDRAFT_STEPPED
+        (q1_new, q1_out) =
+            up_code == UPDRAFT_STEPPED ?
+            read_step_outputs(worklist.up_out, col) : (entry.q1_0, z4)
         up_res = finish_updraft_step_1m!(
             sw, up_fvs, edmf_fvs, k, sub_m, up_code,
             _draft_uvw_at_cell(Yc_col.uₕ[k], edmf_fvs.u31_fv, k, lg_k),
-            edmf_fvs.T1_fv[k], entry.qt1_0, entry.q1_0,
-            stepped ? staging_get4(worklist.up_out, col, 1) : entry.q1_0,
-            stepped ? staging_get4(worklist.up_out, col, 5) : z4,
+            edmf_fvs.T1_fv[k], entry.qt1_0, entry.q1_0, q1_new, q1_out,
             entry.F_in_1, entry.FhΦ_1, w1_k, z4, Φ_k, V_k,
         )
 
         # Environment: add the stepped nodes to the dry ones in node order.
-        row0 = WL_MAX_NODES * (col - 1)
+        row0 = staging_row_offset(col)
         for node in 1:n_env
             row = row0 + node
             w_node = worklist.env_weight[row]
-            acc_new = acc_new + staging_get4(worklist.env_out, row, 1) .* w_node
-            acc_out = acc_out + staging_get4(worklist.env_out, row, 5) .* w_node
+            (q_new, q_out) = read_step_outputs(worklist.env_out, row)
+            acc_new = acc_new + q_new .* w_node
+            acc_out = acc_out + q_out .* w_node
         end
         res0 = _sgs_cap_accumulated_budget(acc_new, acc_out, q_budget)
         scale_0 = (sub_m.ρa0_old * V_k) / max(sw.dt, floatmin(FT))
@@ -468,7 +519,7 @@ Adapt.@adapt_structure WL1MCommit
                 mass_0 = above.F_mass_0,
                 hΦ_1 = above.F_hΦ_1,
                 K_1 = above.F_K_1,
-                hΦ_0 = above.F_e_0,
+                hΦ_0 = above.F_hΦ_0,
                 K_0 = above.F_K_0,
             ),
             Φ_k, V_k,
@@ -483,9 +534,20 @@ Adapt.@adapt_structure WL1MCommit
         _set4!((pre_col.ᶜwₗ, pre_col.ᶜwᵢ, pre_col.ᶜwᵣ, pre_col.ᶜwₛ), k, update.w_gs)
 
         write_level_carry!(
-            worklist.carry, col, F_mass_out_0, update.F_e_out_0 - update.F_K_out_0,
-            w0_k, a_p_k, up_res.F_mass_out_1, up_res.F_hΦ_out_1,
-            up_res.F_K_out_1, update.F_K_out_0, up_res.w1_k, sub_m.a1_eff,
+            worklist.carry,
+            col,
+            (;
+                F_mass_0 = F_mass_out_0,
+                F_hΦ_0 = update.F_e_out_0 - update.F_K_out_0,
+                w_0 = w0_k,
+                a_p = a_p_k,
+                F_mass_1 = up_res.F_mass_out_1,
+                F_hΦ_1 = up_res.F_hΦ_out_1,
+                F_K_1 = up_res.F_K_out_1,
+                F_K_0 = update.F_K_out_0,
+                w_1 = up_res.w1_k,
+                a1 = sub_m.a1_eff,
+            ),
         )
         if k == 1
             _write_surface!(
@@ -537,11 +599,11 @@ function run_coupled_1m_edmfx_worklist!(
     for k in k_max:-1:1
         threaded_columns(device, WL1MPrepare(sw, worklist, k), worklist, cols)
         threaded_worklist(
-            device, eval_env, worklist.counter, 2 * k - 1, worklist.env_list,
+            device, eval_env, worklist.counter, env_counter_slot(k), worklist.env_list,
             worklist.env_in, worklist.env_out,
         )
         threaded_worklist(
-            device, eval_up, worklist.counter, 2 * k, worklist.up_list,
+            device, eval_up, worklist.counter, updraft_counter_slot(k), worklist.up_list,
             worklist.up_in, worklist.up_out,
         )
         threaded_columns(device, WL1MCommit(sw, worklist, k), worklist, cols)
