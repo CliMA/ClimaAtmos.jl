@@ -177,6 +177,7 @@ include(joinpath("cache", "cache.jl"))
 include(joinpath("cache", "eddy_diffusivity_coefficient.jl"))
 include(joinpath("prognostic_equations", "constrain_state.jl"))
 include(joinpath("prognostic_equations", "limited_tendencies.jl"))
+include(joinpath("prognostic_equations", "dg_modal_filter.jl"))
 
 include(joinpath("cosp", "callbacks.jl"))
 include(joinpath("callbacks", "callbacks.jl"))

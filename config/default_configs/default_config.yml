@@ -76,6 +76,9 @@ dg_vi_interface_flux:
 dg_tracer_penalty:
   help: "DG tracer jump-penalty rate [`acoustic` (default; |u| + c), `advective` (max(|u|, dg_vi_shear_floor c))]."
   value: "acoustic"
+dg_modal_filter_timescale:
+  help: "e-folding time of the highest horizontal Legendre mode in each DG element, damped once per step; conserves element mass, energy and tracer mass. Examples: [`1hours`, `~` (no filter, default)]. Requires horizontal_discretization: DG."
+  value: ~
 dg_fddg_vertical:
   help: "FDDG vertical momentum transport [`vi` (default; vector-invariant, exact 3D kinetic energy), `full_flux` (staggered flux form with a w jump penalty)]. Used only with dg_equation_form: fddg."
   value: "vi"
