@@ -14,14 +14,14 @@ import CloudMicrophysics as CM
 import ClimaParams as CP
 import CloudMicrophysics.Parameters as CMP
 import CloudMicrophysics.Microphysics0M as CM0
-import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
+import CloudMicrophysics.MicrophysicsSolvers as MS
 
 # Import limiters and SGS helpers
 import ClimaAtmos: limit_sink, sgs_local_condensate
 
 @testset "Microphysics Wrappers" begin
 
-    @testset "BMT 0M sign convention" begin
+    @testset "0M sign convention" begin
         for FT in (Float32, Float64)
             @testset "FT = $FT" begin
                 toml_dict = CP.create_toml_dict(FT)
@@ -38,42 +38,30 @@ import ClimaAtmos: limit_sink, sgs_local_condensate
                     q_ice = FT(0.0005)
 
                     # 3-arg form (condensate threshold)
-                    result = BMT.bulk_microphysics_tendencies(
-                        BMT.Microphysics0Moment(),
-                        mp, thp, T, q_liq, q_ice,
-                    )
+                    result = CM0.remove_precipitation(mp.precip, q_liq, q_ice)
                     @test result <= FT(0)
                     @test isfinite(result)
 
                     # 4-arg form (supersaturation threshold)
                     q_vap_sat = TD.q_vap_saturation(thp, T, ρ)
-                    result_sat = BMT.bulk_microphysics_tendencies(
-                        BMT.Microphysics0Moment(),
-                        mp, thp, T, q_liq, q_ice, q_vap_sat,
-                    )
+                    result_sat =
+                        CM0.remove_precipitation(mp.precip, q_liq, q_ice, q_vap_sat)
                     @test result_sat <= FT(0)
                     @test isfinite(result_sat)
                 end
 
                 @testset "dq_tot_dt is zero when no condensate" begin
-                    result = BMT.bulk_microphysics_tendencies(
-                        BMT.Microphysics0Moment(),
-                        mp, thp, FT(280.0), FT(0), FT(0),
-                    )
+                    result = CM0.remove_precipitation(mp.precip, FT(0), FT(0))
                     @test result == FT(0)
                 end
 
-                @testset "limit_sink preserves sign from BMT" begin
-                    T = FT(280.0)
+                @testset "limit_sink preserves sign from CM0" begin
                     q_tot = FT(0.015)
                     q_liq = FT(0.001)
                     q_ice = FT(0.0005)
 
-                    bmt_result = BMT.bulk_microphysics_tendencies(
-                        BMT.Microphysics0Moment(),
-                        mp, thp, T, q_liq, q_ice,
-                    )
-                    limited = limit_sink(bmt_result, q_tot, dt, 1)
+                    result = CM0.remove_precipitation(mp.precip, q_liq, q_ice)
+                    limited = limit_sink(result, q_tot, dt, 1)
 
                     # limit_sink should keep the tendency negative (sink)
                     @test limited <= FT(0)
@@ -87,16 +75,12 @@ import ClimaAtmos: limit_sink, sgs_local_condensate
 
                 @testset "limit_sink with tiny q_tot" begin
                     # Edge case: very small q_tot should limit the magnitude
-                    T = FT(280.0)
                     q_tot = FT(1e-6)   # Very small amount
                     q_liq = FT(0.01)   # Large condensate (edge case)
                     q_ice = FT(0)
 
-                    bmt_result = BMT.bulk_microphysics_tendencies(
-                        BMT.Microphysics0Moment(),
-                        mp, thp, T, q_liq, q_ice,
-                    )
-                    limited = limit_sink(bmt_result, q_tot, dt, 1)
+                    result = CM0.remove_precipitation(mp.precip, q_liq, q_ice)
+                    limited = limit_sink(result, q_tot, dt, 1)
 
                     # Should still be a sink
                     @test limited <= FT(0)
@@ -106,17 +90,13 @@ import ClimaAtmos: limit_sink, sgs_local_condensate
                 end
 
                 @testset "type stability" begin
-                    result = BMT.bulk_microphysics_tendencies(
-                        BMT.Microphysics0Moment(),
-                        mp, thp, FT(280.0), FT(0.001), FT(0.0005),
-                    )
+                    result = CM0.remove_precipitation(mp.precip, FT(0.001), FT(0.0005))
                     @test typeof(result) == FT
 
                     # 4-arg form
                     q_vap_sat = TD.q_vap_saturation(thp, FT(280.0), FT(1.0))
-                    result_sat = BMT.bulk_microphysics_tendencies(
-                        BMT.Microphysics0Moment(),
-                        mp, thp, FT(280.0), FT(0.001), FT(0.0005), q_vap_sat,
+                    result_sat = CM0.remove_precipitation(
+                        mp.precip, FT(0.001), FT(0.0005), q_vap_sat,
                     )
                     @test typeof(result_sat) == FT
 
@@ -127,56 +107,7 @@ import ClimaAtmos: limit_sink, sgs_local_condensate
         end
     end
 
-    @testset "BMT 1M sign convention" begin
-        for FT in (Float32, Float64)
-            @testset "FT = $FT" begin
-                toml_dict = CP.create_toml_dict(FT)
-                mp = CMP.Microphysics1MParams(toml_dict;
-                    rain_autoconversion = CMP.PrescribedNd(toml_dict),
-                )
-                thp = TD.Parameters.ThermodynamicsParameters(toml_dict)
-
-                ρ = FT(1.0)
-                T = FT(280.0)
-                q_tot = FT(0.015)
-                q_liq = FT(0.001)
-                q_ice = FT(0.0005)
-                q_rai = FT(0.0001)
-                q_sno = FT(0.00005)
-                dt = FT(60.0)
-
-                result = BMT.bulk_microphysics_tendencies(
-                    BMT.LinearizedAverage(),
-                    BMT.Microphysics1Moment(),
-                    mp, thp, ρ, T, FT(0),
-                    q_tot, q_liq, q_ice, q_rai, q_sno, dt,
-                )
-
-                @testset "return type" begin
-                    @test haskey(result, :dq_lcl_dt)
-                    @test haskey(result, :dq_icl_dt)
-                    @test haskey(result, :dq_rai_dt)
-                    @test haskey(result, :dq_sno_dt)
-                end
-
-                @testset "finite values" begin
-                    @test isfinite(result.dq_lcl_dt)
-                    @test isfinite(result.dq_icl_dt)
-                    @test isfinite(result.dq_rai_dt)
-                    @test isfinite(result.dq_sno_dt)
-                end
-
-                @testset "type stability" begin
-                    @test typeof(result.dq_lcl_dt) == FT
-                    @test typeof(result.dq_icl_dt) == FT
-                    @test typeof(result.dq_rai_dt) == FT
-                    @test typeof(result.dq_sno_dt) == FT
-                end
-            end
-        end
-    end
-
-    @testset "BMT 1M vertical-velocity plumbing" begin
+    @testset "1M vertical-velocity plumbing" begin
         # CloudMicrophysics 0.44: the Kessler1M rain autoconversion blends its timescale
         # between a stratiform and a convective value with the subdomain vertical velocity
         # (f(w) = w₊² / (w₊² + w₀²), w₊ = max(w, 0), w₀ = 1.5 m/s by default). The
@@ -184,8 +115,8 @@ import ClimaAtmos: limit_sink, sgs_local_condensate
         # made active here by giving the stratiform regime a longer timescale. The tests
         # then check that `w` reaches CloudMicrophysics through every 1M wrapper: an
         # updraft (w = 10 m/s) must convert cloud liquid to rain faster than quiescent air
-        # (w = 0), and each wrapper must agree with the direct BMT call made with the
-        # same `w`.
+        # (w = 0), and each wrapper must agree with `_cell_step_1m` made with the same
+        # `w`.
         for FT in (Float32, Float64)
             @testset "FT = $FT" begin
                 # Stratiform timescale = 1000 s · 10.0 = 10000 s (convective 1000 s).
@@ -217,7 +148,7 @@ import ClimaAtmos: limit_sink, sgs_local_condensate
                 q0 = SA.SVector{4, FT}(q_lcl, q_icl, q_rai, q_sno)
                 z4 = zero(q0)
                 cell(w) = ClimaAtmos._cell_step_1m(
-                    BMT.FixedDensityEnergy(), mp, thp, ρ, T, w, q_tot, q0, z4, z4, dt,
+                    MS.FixedDensityEnergy(), mp, thp, ρ, T, w, q_tot, q0, z4, z4, dt,
                 )
                 ref_rest = cell(w_rest)
                 ref_up = cell(w_up)
@@ -237,7 +168,7 @@ import ClimaAtmos: limit_sink, sgs_local_condensate
                         FT(0), FT(0), FT(0), FT(1), q_tot - q_rai - q_sno,
                     )
                     sgs_cell(w) = ClimaAtmos._sgs_cell_step_1m(
-                        BMT.FixedDensityEnergy(), quad, opts, mp, thp, ρ, T, w,
+                        MS.FixedDensityEnergy(), quad, opts, mp, thp, ρ, T, w,
                         q_tot, q0, z4, z4, FT(0), FT(0), FT(0), mom, FT(1),
                         FT(1), dt,
                     )

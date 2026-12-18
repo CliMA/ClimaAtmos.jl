@@ -3,6 +3,10 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-💥breaking] Update to CloudMicrophysics 0.52 (module
+  `MicrophysicsSolvers`). Remove the `mp1m_`, `mp1mup_`, and `mp1men_`
+  diagnostics and the `heating_latent` field of `BeresSourceParams`;
+  `nogw_beres_heating_latent: true` raises an error (temporarily unavailable).
 - ![][badge-💥breaking] ![][badge-🔥behavioralΔ] ![][badge-✨feature/enhancement]
   Blend the unresolved in-cloud relative-variance floor of the shortwave
   effective-thickness factor (`set_sw_cloud_optical_depth_factor!`,

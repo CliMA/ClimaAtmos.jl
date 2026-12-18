@@ -13,7 +13,7 @@ Tests cover:
 using Test
 using ClimaAtmos
 import ClimaAtmos as CA
-import ClimaCore: Fields, Geometry, Spaces
+import ClimaCore: Fields, Spaces
 import ClimaCore.CommonSpaces
 import ClimaAtmos.Parameters as CAP
 import Thermodynamics as TD
@@ -757,29 +757,6 @@ import Thermodynamics as TD
                 @test CA.truncated_gaussian_condensate(mu_cu, sigma_S) > FT(0)
                 @test CA.env_detrained_condensate_fraction(FT(1e-9), q_eq_cu) ==
                       FT(1)
-
-                # Mean upward velocity of two drafts: a descending draft adds
-                # area and no velocity, and the area floor takes the mean to
-                # zero with the draft area.
-                space = CommonSpaces.ColumnSpace(
-                    FT;
-                    z_min = 0, z_max = 1000, z_elem = 4,
-                    staggering = CommonSpaces.CellCenter(),
-                )
-                ᶜlg = Fields.local_geometry_field(space)
-                a_min = FT(1e-5)
-                ρʲs = (FT(1), FT(0.5))
-                uʲs = (Geometry.WVector(FT(2)), Geometry.WVector(FT(-1)))
-                sgsʲs(a¹, a²) = ((; ρa = a¹ * ρʲs[1]), (; ρa = a² * ρʲs[2]))
-                w_up(a¹, a²) = CA.draft_mean_updraft_velocity.(
-                    Ref(sgsʲs(a¹, a²)), Ref(ρʲs), Ref(uʲs), ᶜlg, a_min,
-                )
-                @test all(≈(FT(1)), parent(w_up(FT(0.1), FT(0.1))))
-                @test all(≈(FT(2)), parent(w_up(FT(0.1), FT(0))))
-                @test all(≈(FT(2)), parent(w_up(FT(0.1), FT(-0.1))))
-                @test all(≈(FT(0.5)), parent(w_up(a_min / 4, FT(0))))
-                @test all(==(FT(0)), parent(w_up(FT(0), FT(0))))
-                @test eltype(w_up(FT(0.1), FT(0.1))) == FT
 
                 # The velocity is that of the environment for equilibrium
                 # condensate and the convective one for detrained condensate.

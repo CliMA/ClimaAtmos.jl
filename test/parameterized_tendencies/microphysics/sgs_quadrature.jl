@@ -289,7 +289,7 @@ using ClimaAtmos
         import Thermodynamics as TD
         import ClimaParams as CP
         import CloudMicrophysics.Parameters as CMP
-        import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
+        import CloudMicrophysics.MicrophysicsSolvers as MS
         using Test: @inferred
 
         for FT in (Float32, Float64)
@@ -301,7 +301,7 @@ using ClimaAtmos
                 opts = ClimaAtmos.SGSMicrophysicsOptions(
                     FT(0), FT(0), FT(0), FT(0.5),
                 )
-                constraint = BMT.FixedDensityEnergy()
+                constraint = MS.FixedDensityEnergy()
 
                 ρ = FT(1.2)
                 T_mean = FT(280.0)
@@ -407,7 +407,6 @@ using ClimaAtmos
         # This is critical: the 0M dq_tot_dt should always be ≤ 0 (precipitation is a sink).
 
         import CloudMicrophysics.Parameters as CMP
-        import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
         import Thermodynamics as TD
         import ClimaParams as CP
 
@@ -537,11 +536,11 @@ using ClimaAtmos
 
     @testset "Performance Scaling" begin
         # Verify that the computational cost scales as expected with quadrature order
-        # and that the direct (non-quadrature) path has negligible overhead vs raw BMT.
+        # and that the direct (non-quadrature) path has negligible overhead vs raw CM0.
         import Thermodynamics as TD
         import ClimaParams as CP
         import CloudMicrophysics.Parameters as CMP
-        import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
+        import CloudMicrophysics.Microphysics0M as CM0
         using ClimaAtmos: microphysics_tendencies_0m
 
         FT = Float64
@@ -572,17 +571,13 @@ using ClimaAtmos
         # We would be getting better measurements with BenchmarkTools, but I did not
         # want to add them to the dependencies.
         @testset "0M Performance" begin
-            # Direct BMT 0M
+            # Direct CM0
             q_vap_sat = TD.q_vap_saturation(thp, T, ρ)
             for _ in 1:N_warmup
-                BMT.bulk_microphysics_tendencies(
-                    BMT.Microphysics0Moment(), mp_0m, thp, T, q_liq, q_ice, q_vap_sat,
-                )
+                CM0.remove_precipitation(mp_0m.precip, q_liq, q_ice, q_vap_sat)
             end
             t_direct_0m = @elapsed for _ in 1:N_bench
-                BMT.bulk_microphysics_tendencies(
-                    BMT.Microphysics0Moment(), mp_0m, thp, T, q_liq, q_ice, q_vap_sat,
-                )
+                CM0.remove_precipitation(mp_0m.precip, q_liq, q_ice, q_vap_sat)
             end
 
             # Non-quadrature wrapper 0M
@@ -618,7 +613,7 @@ using ClimaAtmos
 
             @info "0M Performance ($(N_bench) calls)" t_direct_0m t_wrapper_0m timings_0m
 
-            # Non-quadrature wrapper cost should be within direct BMT cost
+            # Non-quadrature wrapper cost should be within direct CM0 cost
             @test t_wrapper_0m < 1.1 * t_direct_0m
 
             # 3-point should not be more expensive than 3*3 * 1-point

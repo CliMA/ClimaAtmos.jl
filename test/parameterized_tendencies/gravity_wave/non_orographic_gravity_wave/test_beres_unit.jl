@@ -7,7 +7,7 @@
 #
 #   1. Source spectrum            — CA.wave_source (transient Beres spectrum)
 #   2. Steady (ν=0) component     — CA.wave_source c≈0 bin + _beres_steady_*
-#   3. Canonical latent heating   — CA._beres_latent_heating dual-formulation oracle
+#   3. Canonical latent heating   — @test_broken (nogw_beres_heating_latent is unavailable)
 #
 # Simulation-based Beres coverage lives in test_beres_single_column.jl
 # (single-column build) and test_beres_sphere_integration.jl (sphere build).
@@ -20,10 +20,6 @@ import ClimaComms
 import ClimaCore
 import ClimaCore.Fields as Fields
 import ClimaCore.Spaces as Spaces
-import Thermodynamics as TD
-import ClimaParams as CP
-import CloudMicrophysics.Parameters as CMP
-import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
 
 const BeresSourceParams = CA.BeresSourceParams
 const wave_source = CA.wave_source
@@ -686,258 +682,29 @@ end
     end
 end
 
-# ============================================================================
-# Beres canonical latent-heating — pointwise dual-formulation oracle
-#
-# The shipped in-cloud heating (when `nogw_beres_heating_latent: true`) is
-#   Q_lat = (1/cp⁽ʲ⁾) [ L_v·(dq_lcl + dq_rai) + L_s·(dq_icl + dq_sno) ]
-# i.e. CA._beres_latent_heating, built from the CloudMicrophysics 1-moment
-# *aggregated* phase-change tendencies (the tested `_aggregate_tendencies`).
-#
-# An integral-only check cannot localize a sign/coefficient bug in a small
-# melt/freeze term — such a bug preserves the column integral while corrupting
-# the vertical SHAPE, which is the entire reason for the change (Beres-G
-# consumes the profile). So this test computes Q_lat a SECOND, independent way —
-# the explicit per-process Σ_p L_p R_p sum over the verbose source terms — and
-# requires agreement at EVERY state to ~machine precision.
-#
-# The two forms are algebraically identical (the reservoir grouping is just the
-# explicit sum regrouped), so they must match to round-off. A mismatch localizes
-# a sign or selection error in the explicit oracle below; a clean match confirms
-# the shipped reservoir form picks up every phase change with the right sign —
-# including the freezing terms (S_accr_lcl_sno_cold, S_accr_rai_sno_cold) and the
-# warm-arm ice-rain melt (S_accr_melt_icl_rai) that a naive hand-selection omits.
-# ============================================================================
-
-# Independent oracle: the explicit canonical sum Q_lat = (1/cp) Σ_p L_p R_p,
-# assembled from the individual verbose source terms with hand-assigned signs
-# and the COMPLETE latent-heat-releasing selection (audited against
-# CloudMicrophysics `_aggregate_tendencies`). L_f is derived as L_s − L_v so the
-# two forms share identical constants and must agree to round-off.
-function Q_lat_explicit(mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno)
-    FT = typeof(ρ)
-    src = BMT.bulk_microphysics_tendencies(
-        BMT.InstantaneousVerbose(),
-        BMT.Microphysics1Moment(),
-        mp,
-        thp,
-        ρ,
-        T,
-        FT(0),
-        q_tot,
-        q_lcl,
-        q_icl,
-        q_rai,
-        q_sno,
-    )
-    Lv = TD.Parameters.LH_v0(thp)
-    Ls = TD.Parameters.LH_s0(thp)
-    Lf = Ls - Lv
-    cp = TD.cp_m(thp, q_tot, q_lcl, q_icl)
-
-    # vapor ↔ liquid (condensation/evaporation), +L_v
-    q_vap_liq = Lv * (src.S_phase_change_vap_lcl + src.S_phase_change_vap_rai)
-    # vapor ↔ ice (deposition/sublimation), +L_s
-    q_vap_ice = Ls * (src.S_phase_change_vap_icl + src.S_phase_change_vap_sno)
-    # liquid → ice (freezing), +L_f
-    freeze =
-        src.S_accr_lcl_sno_cold +
-        src.S_accr_freeze_icl_rai +
-        src.S_accr_rai_sno_cold +
-        src.S_freeze_lcl_icl
-    # ice → liquid (melting), −L_f
-    melt =
-        src.S_melt_icl_lcl +
-        src.S_melt_sno_rai +
-        src.S_accr_melt_lcl_sno +
-        src.S_accr_melt_icl_rai +
-        src.S_accr_melt_rai_sno
-    q_liq_ice = Lf * (freeze - melt)
-
-    return (q_vap_liq + q_vap_ice + q_liq_ice) / cp
-end
-
-# Source terms that must be exercised (nonzero in at least one swept state) for
-# the oracle to actually cover the freeze/melt sign handling.
-const FREEZE_MELT_TERMS = (
-    :S_accr_lcl_sno_cold,
-    :S_accr_freeze_icl_rai,
-    :S_accr_rai_sno_cold,
-    :S_melt_icl_lcl,
-    :S_melt_sno_rai,
-    :S_accr_melt_lcl_sno,
-    :S_accr_melt_icl_rai,
-    :S_accr_melt_rai_sno,
-    :S_freeze_lcl_icl,
-)
-
 @testset "Beres canonical latent heating: dual-formulation oracle" begin
-    for FT in (Float32, Float64)
-        @testset "FT = $FT" begin
-            toml_dict = CP.create_toml_dict(FT)
-            mp = CMP.Microphysics1MParams(
-                toml_dict;
-                rain_autoconversion = CMP.PrescribedNd(toml_dict),
-            )
-            thp = TD.Parameters.ThermodynamicsParameters(toml_dict)
-
-            ρ = FT(0.7)  # kg/m³, mid-troposphere
-            # Sweep temperature across the melting layer so cold (freezing),
-            # warm (melting) and mixed-phase arms all activate, with all four
-            # condensate species present so accretion/melt terms are nonzero.
-            Ts = FT.((248, 258, 268, 271, 273, 275, 285, 298))
-            qs = (
-                # (q_tot, q_lcl, q_icl, q_rai, q_sno)
-                (FT(1.5e-2), FT(1.0e-3), FT(8.0e-4), FT(6.0e-4), FT(5.0e-4)),
-                (FT(2.0e-2), FT(2.0e-3), FT(2.0e-4), FT(1.0e-3), FT(1.0e-3)),
-                (FT(8.0e-3), FT(5.0e-4), FT(1.2e-3), FT(2.0e-4), FT(9.0e-4)),
-                (FT(2.5e-2), FT(3.0e-3), FT(0.0), FT(1.5e-3), FT(2.0e-4)),
-            )
-
-            exercised = Dict(s => false for s in FREEZE_MELT_TERMS)
-            maxrelerr = zero(FT)
-            rtol = FT === Float32 ? FT(2e-4) : FT(1e-6)
-            atol = FT === Float32 ? FT(1e-9) : FT(1e-10)
-
-            for T in Ts, (q_tot, q_lcl, q_icl, q_rai, q_sno) in qs
-                shipped = CA._beres_latent_heating(
-                    mp,
-                    thp,
-                    ρ,
-                    T,
-                    FT(0),
-                    q_tot,
-                    q_lcl,
-                    q_icl,
-                    q_rai,
-                    q_sno,
-                )
-                oracle =
-                    Q_lat_explicit(mp, thp, ρ, T, q_tot, q_lcl, q_icl, q_rai, q_sno)
-
-                # The load-bearing assertion: pointwise agreement to round-off.
-                @test isapprox(shipped, oracle; rtol = rtol, atol = atol)
-                if abs(oracle) > atol
-                    maxrelerr =
-                        max(maxrelerr, abs(shipped - oracle) / abs(oracle))
-                end
-
-                # Track which freeze/melt terms the sweep actually exercises.
-                src = BMT.bulk_microphysics_tendencies(
-                    BMT.InstantaneousVerbose(),
-                    BMT.Microphysics1Moment(),
-                    mp,
-                    thp,
-                    ρ,
-                    T,
-                    FT(0),
-                    q_tot,
-                    q_lcl,
-                    q_icl,
-                    q_rai,
-                    q_sno,
-                )
-                for s in FREEZE_MELT_TERMS
-                    abs(getfield(src, s)) > atol && (exercised[s] = true)
-                end
-            end
-
-            @info "Q_lat oracle agreement (FT=$FT): max relative error = $maxrelerr"
-
-            # Coverage: the sweep must actually exercise freezing AND melting,
-            # otherwise the oracle silently passes without testing those signs.
-            n_exercised = count(values(exercised))
-            @info "freeze/melt terms exercised (FT=$FT): $n_exercised / $(length(FREEZE_MELT_TERMS))" exercised
-            @test exercised[:S_melt_icl_lcl] || exercised[:S_melt_sno_rai]      # some melting
-            @test exercised[:S_accr_lcl_sno_cold] ||
-                  exercised[:S_accr_rai_sno_cold] ||
-                  exercised[:S_accr_freeze_icl_rai]                            # some freezing
-        end
-    end
+    @test_broken isdefined(CA, :_beres_latent_heating)
 end
 
 @testset "Beres canonical latent heating: physical sign sanity" begin
-    FT = Float64
-    toml_dict = CP.create_toml_dict(FT)
-    mp = CMP.Microphysics1MParams(
-        toml_dict;
-        rain_autoconversion = CMP.PrescribedNd(toml_dict),
-    )
-    thp = TD.Parameters.ThermodynamicsParameters(toml_dict)
-    ρ = FT(0.7)
-
-    # Warm, strongly supersaturated, no ice → net condensation → warming.
-    T_warm = FT(295)
-    q_sat_warm = TD.q_vap_saturation(thp, T_warm, ρ)
-    Q_cond = CA._beres_latent_heating(
-        mp,
-        thp,
-        ρ,
-        T_warm,
-        FT(0),               # w
-        FT(2) * q_sat_warm,  # q_tot well above saturation
-        FT(1e-3),
-        FT(0),
-        FT(5e-4),
-        FT(0),
-    )
-    @test Q_cond > 0  # condensation releases latent heat
-
-    # Warm, strongly subsaturated, rain present → net evaporation → cooling.
-    Q_evap = CA._beres_latent_heating(
-        mp,
-        thp,
-        ρ,
-        T_warm,
-        FT(0),                 # w
-        FT(0.1) * q_sat_warm,  # very dry
-        FT(0),
-        FT(0),
-        FT(1e-3),
-        FT(0),
-    )
-    @test Q_evap < 0  # evaporation absorbs latent heat
+    @test_broken isdefined(CA, :_beres_latent_heating)
 end
 
 @testset "Beres canonical latent heating: construction gate" begin
-    # The getter must reject nogw_beres_heating_latent unless the run has BOTH
-    # 1-moment microphysics (per-phase rates) AND prognostic_edmfx (per-draft
-    # state). The validation reads parsed_args only and throws before `params`
-    # is dereferenced, so `nothing` params is safe for the rejection paths.
-    base = Dict{String, Any}(
+    args = Dict{String, Any}(
         "non_orographic_gravity_wave" => true,
         "nogw_beres_source" => true,
         "nogw_beres_heating_latent" => true,
         "turbconv" => "prognostic_edmfx",
         "microphysics_model" => "1M",
     )
-
-    # 0M microphysics → reject (no explicit per-phase rates).
-    args_0m = merge(base, Dict("microphysics_model" => "0M"))
-    @test_throws ErrorException CA.get_non_orographic_gravity_wave_model(
-        args_0m,
-        nothing,
-        Float64,
+    params = CA.ClimaAtmosParameters(
+        Float64;
+        has_non_orographic_gw = true,
+        has_beres_source = true,
     )
-
-    # diagnostic_edmfx → reject (no per-draft prognostic condensate state).
-    args_diag = merge(base, Dict("turbconv" => "diagnostic_edmfx"))
-    @test_throws ErrorException CA.get_non_orographic_gravity_wave_model(
-        args_diag,
-        nothing,
-        Float64,
-    )
-
-    # The struct itself defaults heating_latent to false (inert path).
-    bsp = CA.BeresSourceParams{Float64}(;
-        Q0_threshold = 1.0e-5,
-        beres_scale_factor = 2.0e-6,
-        σ_x = 4000.0,
-        ν_min = 8.727e-4,
-        ν_max = 1.047e-2,
-        n_ν = 9,
-    )
-    @test bsp.heating_latent == false
+    @test_broken CA.get_non_orographic_gravity_wave_model(args, params, Float64) isa
+                 CA.NonOrographicGravityWave
 end
 
 struct _TestIsbitsSweep <: CA.ColumnSweep

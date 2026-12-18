@@ -972,9 +972,6 @@ convective heating.
     `Q_t(0)² = dc_frac · ν_min` [-].
   - `beres_L_system`: Largest system scale, which sets `k_min = 2π/L` in the
     even-folded heating profile used by the steady source [m].
-  - `heating_latent`: Whether to source the in-cloud heating from the latent
-    heating `Q_lat = Σ_p L_p R_p` (requires 1-moment microphysics with
-    `PrognosticEDMFX`) instead of the dry-static-energy budget `Q₁`.
   - `detailed_diagnostics`: Whether to expose the `nogw_*` source-internal
     extended diagnostics.
   - `n_h_avg`: Number of heating depths to average over, to smooth the resonance
@@ -994,7 +991,6 @@ convective heating.
     beres_steady_source::Bool = true # boolean flag for steady (ν=0) stationary component: deposits only if a c≈0 bin exits
     beres_steady_dc_frac::FT = FT(1.0) # artificial steady DC weight: Q_t(0)² = dc_frac·ν_min
     beres_L_system::FT = FT(1.0e6)     # m, largest system scale; sets k_min=2π/L in even-folded H; for the steady-state source
-    heating_latent::Bool = false       # source in-cloud heating from latent Q_lat=Σ L_p R_p (1M+PrognosticEDMFX) vs DSE-Q₁
     detailed_diagnostics::Bool = false # expose nogw_* source-internal extended diagnostics
 
     # --- h-averaging (resonance smoothing; default off) ---
@@ -1005,7 +1001,7 @@ end
 # The keyword constructor calls this positional constructor, which checks n_ν, ν_min and
 # ν_max before calling the generic one of `@params`
 function BeresSourceParams{FT}(
-    Q0_threshold, beres_scale_factor, σ_x, ν_min, ν_max, n_ν::Integer, args::Vararg{Any, 9},
+    Q0_threshold, beres_scale_factor, σ_x, ν_min, ν_max, n_ν::Integer, args::Vararg{Any, 8},
 ) where {FT}
     n_ν >= 5 && (n_ν - 1) % 4 == 0 || error(
         "BeresSourceParams: n_ν must satisfy n_ν >= 5 and (n_ν - 1) % 4 == 0 " *
@@ -1017,7 +1013,7 @@ function BeresSourceParams{FT}(
     )
     return invoke(
         BeresSourceParams{FT},
-        NTuple{15, Any},
+        NTuple{14, Any},
         Q0_threshold, beres_scale_factor, σ_x, ν_min, ν_max, n_ν, args...,
     )
 end

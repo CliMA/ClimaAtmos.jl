@@ -271,7 +271,7 @@ and the updraft total energy `ρe1_post`.
     q1_liq_p = q1_int_new[1] + q1_int_new[3]
     q1_ice_p = q1_int_new[2] + q1_int_new[4]
     (; T_k, F_hΦ_out, F_K_out) = _post_microphysics_temperature_and_fluxes(
-        BMT.FixedPressureEnthalpy(),
+        MS.FixedPressureEnthalpy(),
         tps,
         mse1_avail,
         ρa1_old,
