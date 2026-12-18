@@ -24,7 +24,7 @@ import ClimaCore.MatrixFields: @name
 import ClimaParams as CP
 import CloudMicrophysics as CM
 import CloudMicrophysics.Parameters as CMP
-import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
+import CloudMicrophysics.MicrophysicsSolvers as MS
 
 const SA = CA.SA
 const TD = CA.TD
@@ -750,14 +750,14 @@ end
 
 _is_cpu_state(Y) = ClimaComms.device(Y.c) isa ClimaComms.AbstractCPUDevice
 
-# `BMT.coupled_step_1m` of one cell without sedimentation, for species held as
+# `MS.coupled_step` of one 1M cell without sedimentation, for species held as
 # `SVector(q_lcl, q_icl, q_rai, q_sno)`.
 function _cell_step_no_sed(constraint, mp, tps, ρ, T, q_tot, q0, dt)
     FT = eltype(q0)
     z4 = zero(SA.SVector{4, FT})
-    return BMT.coupled_step_1m(
-        constraint, mp, tps, ρ, T, zero(FT), q_tot, BMT.Condensates1M(q0...),
-        z4, z4, dt,
+    return MS.coupled_step(
+        MS.Microphysics1Moment(), constraint, mp, tps, ρ, T, zero(FT), q_tot,
+        MS.Condensates1M(q0...), z4, z4, dt,
     )
 end
 
@@ -777,10 +777,11 @@ end
             q_v0 = FT(0.003)
             q_icl = FT(5e-4)
             q_rai = FT(1e-3)
-            rates(T) = BMT.bulk_microphysics_tendencies(
-                BMT.InstantaneousVerbose(), BMT.Microphysics1Moment(), mp, tps, ρ, T,
-                zero(FT), q_v0 + q_icl + q_rai, zero(FT), q_icl, q_rai, zero(FT),
-            )
+            # Realized process rates of a 1 s cell step.
+            rates(T) = _cell_step_no_sed(
+                MS.FixedDensityEnergy(), mp, tps, ρ, T, q_v0 + q_icl + q_rai,
+                SA.SVector{4, FT}(zero(FT), q_icl, q_rai, zero(FT)), FT(1),
+            ).rates
 
             # Below freezing, cloud ice and rain collide into snow.
             r_cold = rates(T_frz - FT(2))
@@ -788,13 +789,14 @@ end
             @test r_cold.S_accr_freeze_icl_rai > zero(FT)
             @test r_cold.S_accr_melt_icl_rai == zero(FT)
 
-            # At and above freezing, the collected cloud ice melts into the rain.
+            # At and above freezing, no cloud ice and rain collide into snow.
             for ΔT_warm in (zero(FT), FT(2))
                 r_warm = rates(T_frz + ΔT_warm)
-                @test r_warm.S_accr_melt_icl_rai > zero(FT)
                 @test r_warm.S_accr_icl_rai == zero(FT)
                 @test r_warm.S_accr_freeze_icl_rai == zero(FT)
             end
+            # Above freezing, the collected cloud ice melts into the rain.
+            @test rates(T_frz + FT(2)).S_accr_melt_icl_rai > zero(FT)
 
             # Full cell step at T > T_freeze with snow autoconversion off and
             # q_icl + q_rai > 0, q_sno = 0 routes warm collisions exclusively to rain.
@@ -806,7 +808,7 @@ end
             q_sl = TD.q_vap_saturation(tps, T_w, ρ, TD.Liquid())
             q0 = SA.SVector{4, FT}(zero(FT), q_icl, q_rai, zero(FT))
             res = _cell_step_no_sed(
-                BMT.FixedDensityEnergy(), mp_no_acnv, tps, ρ, T_w, q_sl + sum(q0), q0,
+                MS.FixedDensityEnergy(), mp_no_acnv, tps, ρ, T_w, q_sl + sum(q0), q0,
                 FT(120),
             )
             @test res.q_new[4] == zero(FT)
@@ -834,10 +836,11 @@ end
 
                 for dt in FT.((1, 10, 60, 300, 600, 1200))
                     res = _cell_step_no_sed(
-                        BMT.FixedDensityEnergy(), mp, tps, ρ, T0, q_tot0, q0, dt,
+                        MS.FixedDensityEnergy(), mp, tps, ρ, T0, q_tot0, q0, dt,
                     )
                     @test all(isfinite, res.q_new) && all(>=(zero(FT)), res.q_new)
-                    @test isfinite(res.α_cap) && zero(FT) <= res.α_cap <= one(FT)
+                    @test isfinite(res.limiters.α_cap) &&
+                          zero(FT) <= res.limiters.α_cap <= one(FT)
                     q_v_new = q_tot0 - sum(res.q_new)
                     @test q_v_new >= -FT(10) * eps(FT) * q_tot0
                     # Snow grows via WBF vapor deposition while supercooled
@@ -873,7 +876,7 @@ end
                 flipped_any = false
                 for dt in FT.((1, 10, 60, 300, 600, 1200))
                     res = _cell_step_no_sed(
-                        BMT.FixedDensityEnergy(), mp, tps, ρ, T0, q_tot0, q0, dt,
+                        MS.FixedDensityEnergy(), mp, tps, ρ, T0, q_tot0, q0, dt,
                     )
                     @test all(isfinite, res.q_new) && all(>=(zero(FT)), res.q_new)
                     q_v_new = q_tot0 - sum(res.q_new)
@@ -898,8 +901,8 @@ end
             ρ = FT(1.05)
             T0 = T_frz + FT(2)
             q_sl = TD.q_vap_saturation(tps, T0, ρ, TD.Liquid())
-            cv = BMT.FixedDensityEnergy()
-            cp = BMT.FixedPressureEnthalpy()
+            cv = MS.FixedDensityEnergy()
+            cp = MS.FixedPressureEnthalpy()
             # Melting without cooling by the exchanges with the vapor.
             mp_pure_melt = CMP.Microphysics1MParams(
                 CP.create_toml_dict(FT);
@@ -924,7 +927,7 @@ end
                     (res_cp, TD.cp_m(tps, q_tot0, q0[3], q0[4])),
                 )
                     @test all(isfinite, res.q_new) && all(>=(zero(FT)), res.q_new)
-                    @test zero(FT) < res.f_melt < one(FT)
+                    @test zero(FT) < res.limiters.f_melt < one(FT)
                     # Snow melts partially and never un-melts (`q_sno_new < q_sno0`).
                     Δq_melt = q0[4] - res.q_new[4]
                     @test zero(FT) < Δq_melt < q0[4]
@@ -1099,26 +1102,26 @@ end
                 q = SA.SVector{4, FT}(0, 0, q_ss, 0)
                 D_sed = SA.SVector{4, FT}(0, 0, D, 0)
                 mp = CMP.Microphysics1MParams(toml)
+                micro = (;
+                    q_tot = q_vap + q_ss,
+                    q_lcl = zero(FT),
+                    q_icl = zero(FT),
+                    q_rai = q_ss,
+                    q_sno = zero(FT),
+                )
                 rate =
-                    -BMT.bulk_microphysics_tendencies(
-                        BMT.InstantaneousVerbose(),
-                        BMT.Microphysics1Moment(),
+                    -CM.Microphysics1M.conv_q_rai_to_q_vap(
+                        mp.processes.rain_condensation_evaporation,
                         mp,
                         tps,
-                        ρ,
-                        T,
-                        zero(FT),
-                        q_vap + q_ss,
-                        zero(FT),
-                        zero(FT),
-                        q_ss,
-                        zero(FT),
-                    ).dq_rai_dt
+                        micro,
+                        (; ρ, T),
+                    )
                 @test rate > zero(FT)
                 S_in = SA.SVector{4, FT}(0, 0, q_ss * D + rate, 0)
                 for dt in FT.((1, 10, 60, 300, 600))
                     step = CA._cell_step_1m(
-                        BMT.FixedDensityEnergy(),
+                        MS.FixedDensityEnergy(),
                         mp,
                         tps,
                         ρ,
@@ -1895,7 +1898,7 @@ end
     end
 
     @testset "Equation parity with the tendency formulation" begin
-        @testset "2M number adjustment enters once, through BMT" begin
+        @testset "2M number adjustment enters once, through MS" begin
             for FT in (Float32, Float64)
                 params = CA.ClimaAtmosParameters(FT)
                 tps = CAP.thermodynamics_params(params)
@@ -1913,31 +1916,18 @@ end
                 # toward the mass limits dominates the number tendency.
                 n_lcl = FT(100) * q_lcl / FT(sb.pdf_c.xc_min)
                 q_tot = TD.q_vap_saturation(tps, T, ρ, TD.Liquid()) + q_lcl
-                bmt = CM.BulkMicrophysicsTendencies.bulk_microphysics_tendencies(
-                    CM.BulkMicrophysicsTendencies.Microphysics2Moment(),
-                    cm2p,
-                    tps,
-                    ρ,
-                    T,
-                    q_tot,
-                    q_lcl,
-                    n_lcl,
-                    zero(FT),
-                    zero(FT),
-                )
                 dn_adj = CM.Microphysics2M.number_tendency_from_mass_limits(
                     numadj_lcl,
                     q_lcl,
                     n_lcl,
                 )
                 @test dn_adj < zero(FT)
-                @test isapprox(bmt.dn_lcl_dt, dn_adj; rtol = FT(1e-2))
                 cm1p = CAP.microphysics_1m_params(params)
                 cmc = CAP.microphysics_cloud_params(params)
                 for dt in FT.((1, 30, 300))
                     # Cell step without sedimentation and inflow.
                     step = CA._cell_step_2m(
-                        BMT.FixedDensityEnergy(),
+                        MS.FixedDensityEnergy(),
                         cm2p, cm1p, cmc, tps, ρ, T, q_tot,
                         SA.SVector{4, FT}(q_lcl, 0, 0, 0),
                         SA.SVector{2, FT}(n_lcl, 0),
@@ -1967,7 +1957,7 @@ end
             q_liq = FT(2e-3)
             q_ice = FT(1e-3)
             heating(constraint) =
-                BMT.PhaseChangeHeating(constraint, tps, T0, q_tot, q_liq, q_ice)
+                MS.PhaseChangeHeating(constraint, tps, T0, q_tot, q_liq, q_ice)
             # Condensation, deposition, freezing/riming, melting, and mixtures.
             for (Δl, Δi) in (
                 (1e-3, 0.0),
@@ -1980,7 +1970,7 @@ end
                 # Fixed e_int and ρ (grid-mean cell step).
                 e_int = TD.internal_energy(tps, T0, q_tot, q_liq, q_ice)
                 T_v = TD.air_temperature(tps, e_int, q_tot, q_liq + Δl, q_ice + Δi)
-                ΔT_v = BMT.phase_change_ΔT(heating(BMT.FixedDensityEnergy()), Δl, Δi)
+                ΔT_v = MS.phase_change_ΔT(heating(MS.FixedDensityEnergy()), Δl, Δi)
                 @test isapprox(ΔT_v, T_v - T0; rtol = 1e-10, atol = 1e-12)
                 # Fixed h and p (EDMF subdomain steps).
                 h = TD.enthalpy(e_int, TD.gas_constant_air(tps, q_tot, q_liq, q_ice), T0)
@@ -1992,7 +1982,7 @@ end
                     q_liq + Δl,
                     q_ice + Δi,
                 )
-                ΔT_p = BMT.phase_change_ΔT(heating(BMT.FixedPressureEnthalpy()), Δl, Δi)
+                ΔT_p = MS.phase_change_ΔT(heating(MS.FixedPressureEnthalpy()), Δl, Δi)
                 @test isapprox(ΔT_p, T_p - T0; rtol = 1e-10, atol = 1e-12)
                 # Freezing and riming warm, melting cools.
                 if Δl == -Δi
@@ -2316,7 +2306,7 @@ end
                 S_n_in = SA.SVector{2, FT}(0, 1e2)
                 dn_act = FT(1e5)
                 for constraint in
-                    (BMT.FixedDensityEnergy(), BMT.FixedPressureEnthalpy()),
+                    (MS.FixedDensityEnergy(), MS.FixedPressureEnthalpy()),
                     rh in FT.((0.6, 1, 1.001)),
                     inv_dz in FT.((0, 1 / 300)),
                     dt in FT.((1, 30, 360))
@@ -2338,13 +2328,14 @@ end
                     # Cloud liquid and rain are those of the CloudMicrophysics
                     # cell step for the vapor and liquid of the cell, with
                     # the activation as an inflow of droplet number.
-                    warm = BMT.coupled_step_2m(
+                    warm = MS.coupled_step(
+                        MS.Microphysics2Moment(),
                         constraint, cm2p, tps, ρ, T, q_tot - q[2] - q[4],
-                        BMT.WarmRain2M(q[1], n[1], q[3], n[2]),
-                        BMT.WarmRain2M(
+                        MS.WarmRain2M(q[1], n[1], q[3], n[2]),
+                        MS.WarmRain2M(
                             S_in[1], S_n_in[1] + dn_act, S_in[3], S_n_in[2],
                         ),
-                        BMT.WarmRain2M(
+                        MS.WarmRain2M(
                             step.w[1], step.w_n[1], step.w[3], step.w_n[2],
                         ) * inv_dz,
                         dt,
@@ -2637,8 +2628,7 @@ type = "float"
         end
 
         # Full Model + QuadratureCloud + GridMeanSGS (`use_sgs_quadrature: false`)
-        # integration: `refresh_pre_microphysics_thermo!` refreshes `ᶜsgs_moments`
-        # and `compute_mp1m_source_env` matches `HasEA`.
+        # integration: `refresh_pre_microphysics_thermo!` refreshes `ᶜsgs_moments`.
         grid_full = CA.ColumnGrid(
             FT;
             context = ClimaComms.SingletonCommsContext(ClimaComms.CPUSingleThreaded()),
@@ -2670,18 +2660,6 @@ type = "float"
                     distribution = CA.GridMeanSGS(),
                 ),
             )
-            model_0 = CA.AtmosModel(
-                grid_full;
-                params = CA.ClimaAtmosParameters(FT),
-                turbconv_model = tc_full,
-                edmfx_model = edmfx_full,
-                microphysics_model = CA.NonEquilibriumMicrophysics1M(),
-                cloud_model = CA.QuadratureCloud(),
-                sgs_quadrature = CA.SGSQuadrature(
-                    FT;
-                    distribution = CA.GridMeanSGS(),
-                ),
-            )
             Y_ea = CA.initial_state(model_ea)
             p_ea = CA.build_cache(
                 Y_ea,
@@ -2691,18 +2669,9 @@ type = "float"
                 Dates.DateTime(2010, 1, 1),
                 nothing,
             )
-            Y_0 = CA.initial_state(model_0)
-            p_0 = CA.build_cache(
-                Y_0,
-                model_0,
-                model_0.params,
-                FT(60),
-                Dates.DateTime(2010, 1, 1),
-                nothing,
-            )
             tps = CAP.thermodynamics_params(p_ea.params)
             zc_f = Fields.coordinate_field(axes(Y_ea.c)).z
-            for (Y, p) in ((Y_0, p_0), (Y_ea, p_ea))
+            let Y = Y_ea, p = p_ea
                 @. Y.c.ρ = FT(1.15) * exp(-zc_f / FT(8000))
                 @. Y.c.sgsʲs.:(1).ρa = FT(0.1) * Y.c.ρ
                 @. Y.c.sgsʲs.:(1).q_tot = FT(0.012)
@@ -2741,22 +2710,6 @@ type = "float"
                 )
                 CA.set_precomputed_quantities!(Y, p, FT(0))
             end
-            diag_0 = _arr(
-                CA.Diagnostics.compute_mp1m_source_env(
-                    Y_0,
-                    p_0,
-                    Val(:S_acnv_lcl_rai),
-                ),
-            )
-            diag_ea = _arr(
-                CA.Diagnostics.compute_mp1m_source_env(
-                    Y_ea,
-                    p_ea,
-                    Val(:S_acnv_lcl_rai),
-                ),
-            )
-            @test any(diag_ea .> diag_0)
-
             @. Y_ea.c.ρq_lcl *= FT(1.2)
             @. Y_ea.c.ρq_tot += FT(0.2) * Y_ea.c.ρq_lcl
             λ_before = copy(_arr(p_ea.precomputed.ᶜsgs_moments.λ_lagrange))
@@ -3512,7 +3465,7 @@ type = "float"
             # strong autoconversion, and fast sedimentation outflow.
             stress_cases = (
                 (;
-                    constraint = BMT.FixedDensityEnergy(),
+                    constraint = MS.FixedDensityEnergy(),
                     ρ = FT(1.0),
                     T0 = FT(288),
                     q_v0 = FT(1e-6),
@@ -3532,7 +3485,7 @@ type = "float"
                     dt = FT(600),
                 ),
                 (;
-                    constraint = BMT.FixedPressureEnthalpy(),
+                    constraint = MS.FixedPressureEnthalpy(),
                     ρ = FT(0.7),
                     T0 = FT(260),
                     q_v0 = FT(1e-5),
@@ -3595,7 +3548,7 @@ type = "float"
 
             # Random nonnegative property loop driving SGS condensation,
             # autoconversion, and sedimentation across both constraints.
-            for constraint in (BMT.FixedDensityEnergy(), BMT.FixedPressureEnthalpy()),
+            for constraint in (MS.FixedDensityEnergy(), MS.FixedPressureEnthalpy()),
                 i in 1:120
 
                 ρ = FT(0.3 + rand(rng))

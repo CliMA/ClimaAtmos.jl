@@ -298,7 +298,7 @@ The production rates are evaluated at the means `q̄` of their donors and are
 bounded by the donor mass (`_donor_bounded_production`); the melting is also
 bounded by the mass whose melting cools the cell to freezing, with the heat
 capacity of `constraint`. They set the fall speeds only: the species change by
-`BMT.coupled_step_1m`.
+`MicrophysicsSolvers.coupled_step`.
 """
 @inline function _fall_speeds_1m(
     constraint,

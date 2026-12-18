@@ -26,8 +26,8 @@ Treat anything not in the package's `docs/` as internal and unstable.
 
 ## CloudMicrophysics.jl
 
-- The microphysics scheme is passed as a singleton type (e.g. `Microphysics0Moment()`, `Microphysics1Moment()`, `Microphysics2Moment()`); dispatch on it eliminates dead branches at compile time.
-- The bulk-tendency wrappers (e.g. `bulk_microphysics_tendencies`) return `NamedTuple`s. Materialize them into a pre-allocated `NamedTuple`-of-`Field`s scratch slot in the cache and then issue one `@.` broadcast per target field. See the "Materialization" and "Multi-field updates" subsections in [GPU Performance Guide §3](../performance/gpu_performance.md). Process-rate primitives (e.g. `accretion`, `terminal_velocity`, `conv_q_icl_to_q_sno`) return scalars and can be broadcast directly.
+- The microphysics scheme is passed as a singleton type (e.g. `Microphysics1Moment()`, `Microphysics2Moment()`); dispatch on it eliminates dead branches at compile time.
+- `MicrophysicsSolvers.coupled_step` advances one cell and returns a `NamedTuple`; ClimaAtmos calls it per cell inside the column sweeps. Process-rate primitives (e.g. `accretion`, `terminal_velocity`, `conv_q_icl_to_q_sno`) return scalars and can be broadcast directly.
 - The terminal-velocity parameters live in a unified container `CMP.TerminalVelocityParams` with fields `stokes`, `chen2022`, `blk1m`. Use these documented fields rather than poking into internal scheme-specific structs.
 
 ## SurfaceFluxes.jl

@@ -13,7 +13,8 @@ import StaticArrays as SA
 import Thermodynamics as TD
 import ClimaParams as CP
 import CloudMicrophysics.Parameters as CMP
-import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
+import CloudMicrophysics.Microphysics0M as CM0
+import CloudMicrophysics.MicrophysicsSolvers as MS
 
 import ClimaAtmos: limit_sink
 
@@ -95,25 +96,15 @@ function _allocs_cloud_fraction_fused(thp, sgs_quad)
     )
 end
 
-function _allocs_bmt_0m(mp, thp)
+function _allocs_remove_precipitation(mp, thp)
     FT = Float64
     T = FT(280.0)
     ρ = FT(1.0)
     q_liq = FT(0.001)
     q_ice = FT(0.0005)
     q_vap_sat = TD.q_vap_saturation(thp, T, ρ)
-    BMT.bulk_microphysics_tendencies(
-        BMT.Microphysics0Moment(),
-        mp,
-        thp,
-        T,
-        q_liq,
-        q_ice,
-        q_vap_sat,
-    )
-    return @allocated BMT.bulk_microphysics_tendencies(
-        BMT.Microphysics0Moment(), mp, thp, T, q_liq, q_ice, q_vap_sat,
-    )
+    CM0.remove_precipitation(mp.precip, q_liq, q_ice, q_vap_sat)
+    return @allocated CM0.remove_precipitation(mp.precip, q_liq, q_ice, q_vap_sat)
 end
 
 function _allocs_energy_helper(thp)
@@ -203,7 +194,7 @@ function _allocs_conditional_1m(thp, cmp, quad, ::Type{FT}, T = FT(285)) where {
         mom.sigma_S, -mom.λ_lagrange / FT(0.7), -mom.λ_eq, t_p,
     )
     ClimaAtmos._sgs_cell_step_1m(
-        BMT.FixedDensityEnergy(), quad, opts, cmp, thp, ρ, T, FT(0.1), q_tot,
+        MS.FixedDensityEnergy(), quad, opts, cmp, thp, ρ, T, FT(0.1), q_tot,
         q0, z4, z4, FT(0.25), FT(2.5e-7), FT(0.5), mom, FT(0.7), FT(0.4),
         FT(180),
     )
@@ -215,7 +206,7 @@ function _allocs_conditional_1m(thp, cmp, quad, ::Type{FT}, T = FT(285)) where {
         mom.sigma_S, -mom.λ_lagrange / FT(0.7), -mom.λ_eq, t_p,
     )
     a_step = @allocated ClimaAtmos._sgs_cell_step_1m(
-        BMT.FixedDensityEnergy(), quad, opts, cmp, thp, ρ, T, FT(0.1), q_tot,
+        MS.FixedDensityEnergy(), quad, opts, cmp, thp, ρ, T, FT(0.1), q_tot,
         q0, z4, z4, FT(0.25), FT(2.5e-7), FT(0.5), mom, FT(0.7), FT(0.4),
         FT(180),
     )
@@ -261,7 +252,7 @@ end
         # Warm up the barrier functions themselves (JIT)
         _allocs_cloud_fraction_simple()
         _allocs_cloud_fraction_fused(thp, quad)
-        _allocs_bmt_0m(mp, thp)
+        _allocs_remove_precipitation(mp, thp)
         _allocs_energy_helper(thp)
         _allocs_limit_sink()
         _allocs_sgs_sat_adj(thp, quad)
@@ -272,8 +263,8 @@ end
             @test _allocs_cloud_fraction_fused(thp, quad) == 0
         end
 
-        @testset "BMT 0M + energy helper + limit_sink" begin
-            @test _allocs_bmt_0m(mp, thp) == 0
+        @testset "CM0 + energy helper + limit_sink" begin
+            @test _allocs_remove_precipitation(mp, thp) == 0
             @test _allocs_energy_helper(thp) == 0
             @test _allocs_limit_sink() == 0
         end

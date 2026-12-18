@@ -1,6 +1,5 @@
 import Thermodynamics as TD
 import CloudMicrophysics.Parameters as CMP
-import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
 import CloudMicrophysics.Microphysics0M as CM0
 import CloudMicrophysics.AerosolModel as CMAM
 import CloudMicrophysics.AerosolActivation as CMAA
@@ -88,7 +87,7 @@ end
 Evaluate the 0-moment tendency at one quadrature point `(T_hat, q_hat)` [K, kg/kg].
 
 Diagnoses the local condensate by saturation adjustment, then calls
-`BMT.bulk_microphysics_tendencies(BMT.Microphysics0Moment(), ...)`.
+`CM0.remove_precipitation` with the condensate floored at zero.
 
 # Returns
 
@@ -107,9 +106,9 @@ that its SGS average is the true energy sink `E[dq·e]` (averaging `dq` and
     )
 
     # Compute 0M dq_tot_dt at this quadrature point
-    dq_tot_dt = BMT.bulk_microphysics_tendencies(
-        BMT.Microphysics0Moment(), eval.cm_params, eval.sat_eval.thermo_params,
-        T_hat, sa.q_liq, sa.q_ice, q_vap_sat,
+    dq_tot_dt = CM0.remove_precipitation(
+        eval.cm_params.precip, max(zero(sa.q_liq), sa.q_liq),
+        max(zero(sa.q_ice), sa.q_ice), q_vap_sat,
     )
     # Energy helper at this quadrature point using the locally-diagnosed
     # condensate; returned as the product with dq_tot_dt (see docstring).
@@ -193,8 +192,8 @@ end
     # based on provided mean temperature, total water, liquid and ice specific humidities.
     # Does not take into account SGS fluctuations.
     q_vap_sat = TD.q_vap_saturation(thp, T, ρ)
-    dq_tot_dt = BMT.bulk_microphysics_tendencies(
-        BMT.Microphysics0Moment(), cmp, thp, T, q_liq, q_ice, q_vap_sat,
+    dq_tot_dt = CM0.remove_precipitation(
+        cmp.precip, max(zero(q_liq), q_liq), max(zero(q_ice), q_ice), q_vap_sat,
     )
     e_tot_hlpr = e_tot_0M_precipitation_sources_helper(thp, T, q_liq, q_ice, Φ)
 

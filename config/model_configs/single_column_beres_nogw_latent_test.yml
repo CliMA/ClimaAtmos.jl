@@ -3,9 +3,8 @@
 #  test_beres_single_column.jl, last testset).
 #
 # Same column as single_column_beres_nogw_test.yml but with 1-moment
-# microphysics and `nogw_beres_heating_latent: true`, so that the in-cloud
-# heating is sourced from the per-draft latent-heat sum (which evaluates the
-# 1M microphysics tendencies with the draft vertical velocity).
+# microphysics and `nogw_beres_heating_latent: true`, which is temporarily
+# unavailable: building a simulation from this config raises an error.
 initial_condition: "IsothermalProfile"
 config: "column"
 FLOAT_TYPE: "Float64"

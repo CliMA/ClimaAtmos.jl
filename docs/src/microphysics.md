@@ -285,11 +285,11 @@ the step.
 Microphysical processes can produce large negative tendencies (sinks) for
 tracer variables. The coupled sweep writes each sink as a decay of its donor
 species and integrates the decays together with sedimentation, so a sink
-removes at most what its donor holds. The 1-moment cell step is `coupled_step_1m` of
-`CloudMicrophysics.BulkMicrophysicsTendencies`, at fixed density and energy for
+removes at most what its donor holds. The cell step is `coupled_step` of
+`CloudMicrophysics.MicrophysicsSolvers`, at fixed density and energy for
 the grid mean and EDMF environment and at fixed pressure and enthalpy for the
-EDMF updraft. The 2-moment cell step is `coupled_step_2m` of the same module
-for cloud liquid and rain, with the same two constraints. Both cell
+EDMF updraft: with `Microphysics1Moment()` for the 1-moment species and with
+`Microphysics2Moment()` for cloud liquid and rain of the 2-moment scheme. Both cell
 steps enforce the cell vapor budget (including floating-point rounding guards),
 keeping post-step condensate, sedimentation outflow, and water vapor
 non-negative at arbitrary sedimentation Courant numbers.

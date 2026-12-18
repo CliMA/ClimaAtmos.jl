@@ -9,73 +9,6 @@ import ClimaCore.Spaces as Spaces
 import ClimaCore.Fields as Fields
 import ClimaCore.Geometry as Geometry
 import ClimaCore.Operators as Operator
-import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
-
-"""
-    _beres_latent_heating(mp, thp, ρ, T, w, q_tot, q_lcl, q_icl, q_rai, q_sno)
-
-Return Beres' transport-free latent heating rate for one updraft [K/s]:
-
-    Q_lat = (1/cp⁽ʲ⁾) Σ_p L_p R_p⁽ʲ⁾
-
-where `p` runs over the microphysical phase-change processes (e.g., condensation,
-evaporation), `L_p` is the latent heat released or absorbed by process `p` [J/kg], and
-`R_p⁽ʲ⁾` is the mass-mixing-ratio tendency [kg/kg/s], built from the CloudMicrophysics
-1-moment aggregated phase-change tendencies `dq_{lcl,icl,rai,sno}_dt`. `cp⁽ʲ⁾` is the
-subdomain moist heat capacity `TD.cp_m(thp, q_tot, q_lcl, q_icl)`.
-
-Relative to a vapor reference, the liquid reservoir (`lcl + rai`) is weighted by `L_v` and
-the ice reservoir (`icl + sno`) by `L_s`. Within the reservoir sums, same-phase mass
-transfers cancel, and liquid↔ice transfers become `L_f = L_s − L_v`, so
-
-    Q_lat = (1/cp⁽ʲ⁾) [ L_v·(dq_lcl_dt + dq_rai_dt) + L_s·(dq_icl_dt + dq_sno_dt) ]
-
-with reference-`T₀` constants `L_v` and `L_s`. The 1M species tendencies are those of
-the parameters `mp`, so the latent heating reflects every active 1M process.
-Condensate inputs are floored at zero and `q_tot` at the condensate sum before evaluating
-`cp_m` and the tendencies. Called from `compute_beres_convective_heating!` when
-`heating_latent` is enabled.
-"""
-@inline function _beres_latent_heating(
-    mp,
-    thp,
-    ρ,
-    T,
-    w,
-    q_tot,
-    q_lcl,
-    q_icl,
-    q_rai,
-    q_sno,
-)
-    FT = typeof(ρ)
-    q_lcl = max(zero(FT), q_lcl)
-    q_icl = max(zero(FT), q_icl)
-    q_rai = max(zero(FT), q_rai)
-    q_sno = max(zero(FT), q_sno)
-    q_tot = max(zero(FT), q_tot, q_lcl + q_icl + q_rai + q_sno)
-    src = BMT.bulk_microphysics_tendencies(
-        BMT.InstantaneousVerbose(),
-        BMT.Microphysics1Moment(),
-        mp,
-        thp,
-        ρ,
-        T,
-        w,
-        q_tot,
-        q_lcl,
-        q_icl,
-        q_rai,
-        q_sno,
-    )
-    Lv = TD.Parameters.LH_v0(thp)
-    Ls = TD.Parameters.LH_s0(thp)
-    cpʲ = TD.cp_m(thp, q_tot, q_lcl, q_icl)
-    return (
-        Lv * (src.dq_lcl_dt + src.dq_rai_dt) +
-        Ls * (src.dq_icl_dt + src.dq_sno_dt)
-    ) / cpʲ
-end
 
 """
     non_orographic_gravity_wave_cache(Y, atmos::AtmosModel)
@@ -578,9 +511,7 @@ anomalies, `s = c_pd·T + g·z` (the `g·z` terms cancel in the anomaly, leaving
   - `gw_Q_conv_ic` — the ρaʲ-weighted in-cloud (conditional-mean) heating, with no area
     factor. This is the local amplitude convention Beres' linear theory expects: it sets
     the envelope and `gw_Q0`, and the deposited flux is later diluted by `gw_a_cover` in
-    `waveforcing_column_accumulate!`, giving a grid-mean flux ∝ ā·Q_ic². When
-    `heating_latent` is set, `gw_Q_conv_ic` is instead the ρaʲ-weighted in-cloud mean of
-    the transport-free latent heating `_beres_latent_heating`; `gw_Q_conv` is untouched.
+    `waveforcing_column_accumulate!`, giving a grid-mean flux ∝ ā·Q_ic².
 
 The envelope `[z_bot, z_top]` is obtained by moment matching over `z ≥ z_bot_floor` (2 km
 by default, which excludes the EDMF boundary-layer and dry-thermal signal): a half-sine of
@@ -614,7 +545,6 @@ function compute_beres_convective_heating!(Y, p, ᶜN)
     draft_indices = StaticOneTo(n_updrafts)
 
     (; ᶜρʲs, ᶜTʲs, ᶜT) = p.precomputed
-    ᶜuʲs = ᶜdraft_velocities(Y, p)
     (; ᶠu³) = p.precomputed
     (;
         gw_Q0,
@@ -647,7 +577,7 @@ function compute_beres_convective_heating!(Y, p, ᶜN)
 
     # Compute DSE-based mass-flux Q₁ (Yanai apparent heat source):
     #   ρ·Q₁ ≈ -∂/∂z [Mᶜ·(s_c − s̄)]  where s = cp_d·T + g·z
-    # Note 1: Beres activation is always determined by Q₁, regardless of whether we use 0M or 1M microphysics. Only latent heating computation differs between microphysics schemes.
+    # Note 1: Beres activation is determined by Q₁.
     # Note 2: MSE (h = cp·T + gz + Lv·q) is conserved under condensation, so its mass-flux divergence gives Q₁−Q₂, masking the latent-heating signal. DSE works because Tʲ is saturation-adjusted: the warming from condensation along the parcel trajectory is already encoded in Tʲ, so cp_d·(Tʲ − T̄) weighs the cumulative latent heat release.
     #
     # The g·z terms cancel in (sʲ − s̄), leaving cp_d·(Tʲ − T̄).
@@ -702,53 +632,6 @@ function compute_beres_convective_heating!(Y, p, ᶜN)
         @. ᶜQ_conv = ᶜQ_conv_sum
         # Finalize the ρa-weighted in-cloud mean over drafts
         @. ᶜQ_conv_ic = ifelse(ᶜρa_sum > ϵ, ᶜQ_conv_ic_sum / ᶜρa_sum, _zero)
-    end
-
-    # When enabled, replace the in-cloud DSE flux-divergence Q₁
-    # just computed in gw_Q_conv_ic with Q_lat = (1/cp⁽ʲ⁾) Σ_p L_p R_p⁽ʲ⁾, the
-    # ρaʲ-weighted in-cloud mean of the per-draft latent heating.
-    # The grid-mean gw_Q_conv (Q₁) above is left untouched, as it still drives activation criteria and the z_bot threshold, which are calibrated to grid-mean Q₁ magnitudes.
-    # The heating_latent flag requires 1M + PrognosticEDMFX at construction.
-    if gw_beres_source.heating_latent
-        mp = CAP.microphysics_1m_params(p.params)
-        thp = CAP.thermodynamics_params(p.params)
-        (; ᶜq_tot_nonnegʲs) = ᶜdraft_thermo_tuples(Y, p)
-        gw_Q_conv_ic .= FT(0)
-        for j in 1:n_updrafts
-            ᶜρaʲ = Y.c.sgsʲs.:($j).ρa
-            ᶜρʲ = ᶜρʲs.:($j)
-            ᶜTʲ = ᶜTʲs.:($j)
-            ᶜuʲ = ᶜuʲs.:($j)
-            ᶜq_totʲ = ᶜq_tot_nonnegʲs.:($j)
-            ᶜq_lclʲ = Y.c.sgsʲs.:($j).q_lcl
-            ᶜq_iclʲ = Y.c.sgsʲs.:($j).q_icl
-            ᶜq_raiʲ = Y.c.sgsʲs.:($j).q_rai
-            ᶜq_snoʲ = Y.c.sgsʲs.:($j).q_sno
-            # physical draft vertical velocity [m/s] for the velocity-dependent autoconversion
-            ᶜwʲ_air = @. lazy(w_component(WVec(ᶜuʲ)))
-            @. gw_Q_conv_ic += ifelse(
-                ᶜρʲ > eps(FT),
-                max(ᶜρaʲ, FT(0)) * _beres_latent_heating(
-                    mp,
-                    thp,
-                    ᶜρʲ,
-                    ᶜTʲ,
-                    ᶜwʲ_air,
-                    ᶜq_totʲ,
-                    ᶜq_lclʲ,
-                    ᶜq_iclʲ,
-                    ᶜq_raiʲ,
-                    ᶜq_snoʲ,
-                ),
-                FT(0),
-            )
-        end
-        # The draft weights of the in-cloud heating are the non-negative draft
-        # densities max(ρaʲ, 0) [kg/m³].
-        positive_draft_mass = sgsʲ -> max(sgsʲ.ρa, zero(sgsʲ.ρa))
-        ᶜdraft_mass = @. lazy(draft_sum(positive_draft_mass, Y.c.sgsʲs))
-        @. gw_Q_conv_ic =
-            ifelse(ᶜdraft_mass > eps(FT), gw_Q_conv_ic / ᶜdraft_mass, FT(0))
     end
 
     # `ᶜuv_temp` holds UVVector(uₕ), which `non_orographic_gravity_wave_compute_tendency!`
@@ -882,9 +765,8 @@ function compute_beres_convective_heating!(Y, p, ᶜN)
     end
 
     # Unpack Pass 2 results, and set the beres_active flag: GRID-MEAN amplitude above
-    # threshold AND heating depth above minimum. The activation trigger always uses
-    # grid-mean Q₁ (slot 1) to ensure the same activation criteria between 0M and 1M
-    # microphysics.
+    # threshold AND heating depth above minimum. The activation trigger uses
+    # grid-mean Q₁ (slot 1).
     Q0_threshold = gw_beres_source.Q0_threshold
     h_heat_min = gw_beres_source.h_heat_min
     _one = FT(1)

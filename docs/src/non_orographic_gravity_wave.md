@@ -127,13 +127,13 @@ which is the same construction without the area-fraction dilution. The distincti
 
 The dry static energy $s = c_{p,d} T + gz$ is used because $T^j$ is computed via saturation adjustment and already reflects the warming from condensation along the parcel trajectory. Since $s^j - \bar{s} = c_{p,d}(T^j - \bar{T})$ (the $gz$ terms are identical at a given level and cancel in the anomaly), no explicit $L_v(c-e)$ correction is needed.
 
-**Alternative heating source: canonical latent heating (one-moment microphysics).** The DSE-based $Q_1$ is an apparent heat source: it is the heating convection imparts to the resolved environment, and because it is a transport (mass-flux divergence) term it carries the convective redistribution of dry static energy as well as the latent release. Under one-moment (non-equilibrium) microphysics with PROPHET, the in-cloud heating that sets the source amplitude can instead be drawn from the transport-free latent heating (`nogw_beres_heating_latent`, off by default),
+**Alternative heating source: canonical latent heating (one-moment microphysics; temporarily unavailable).** The DSE-based $Q_1$ is an apparent heat source: it is the heating convection imparts to the resolved environment, and because it is a transport (mass-flux divergence) term it carries the convective redistribution of dry static energy as well as the latent release. Under one-moment (non-equilibrium) microphysics with PROPHET, the in-cloud heating that sets the source amplitude could instead be drawn from the transport-free latent heating (`nogw_beres_heating_latent`, off by default),
 
 ```math
 Q_{\text{lat}}^j = \frac{1}{c_p^j} \sum_p L_p \, \mathcal{R}_p^j,
 ```
 
-the per-draft sum of latent heat $L_p$ times net phase-conversion rate $\mathcal{R}_p^j$ (vapor–liquid, vapor–ice, liquid–ice) with the subdomain moist heat capacity $c_p^j$. The two heatings describe the same convective event but distribute it differently in the vertical: $Q_{\text{lat}}$ is the pure diabatic profile (lower and more vertically compact than the transport-shifted $Q_1$), so selecting it lowers and compacts the launched source. This path is available only under one-moment microphysics, where the per-phase conversion rates are exposed. Equilibrium (zero-moment, saturation-adjustment) microphysics does not expose them, so there $Q_1$ is the only option. In either case, the grid-mean $Q_1$ continues to drive envelope detection and the activation of the convective gravity-wave source.
+the per-draft sum of latent heat $L_p$ times net phase-conversion rate $\mathcal{R}_p^j$ (vapor–liquid, vapor–ice, liquid–ice) with the subdomain moist heat capacity $c_p^j$. The two heatings describe the same convective event but distribute it differently in the vertical: $Q_{\text{lat}}$ is the pure diabatic profile (lower and more vertically compact than the transport-shifted $Q_1$), so selecting it lowers and compacts the launched source. This path needs the per-phase conversion rates of one-moment microphysics. Equilibrium (zero-moment, saturation-adjustment) microphysics does not expose them, so there $Q_1$ is the only option. In either case, the grid-mean $Q_1$ continues to drive envelope detection and the activation of the convective gravity-wave source. Setting `nogw_beres_heating_latent: true` raises an error.
 
 From the column profiles, we extract:
 
@@ -287,7 +287,8 @@ Every dt (integrator step):
 
 The scheme is switched on with `non_orographic_gravity_wave: true`. The Beres
 convective source is added with `nogw_beres_source`, which requires PROPHET;
-`nogw_beres_heating_latent` and `nogw_beres_detailed_diagnostics` control the
-heating source and the verification diagnostics. See
+`nogw_beres_heating_latent` (temporarily unavailable) and
+`nogw_beres_detailed_diagnostics` control the heating source and the
+verification diagnostics. See
 [Configuration Options](configuration_options.md) and
 [Running Global Simulations](global_simulations.md).

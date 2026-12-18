@@ -149,16 +149,16 @@ end
 
 # Air heat capacity at constant volume (`FixedDensityEnergy`) or pressure
 # (`FixedPressureEnthalpy`).
-@inline _heat_capacity(::BMT.FixedDensityEnergy, tps, q_tot, q_liq, q_ice) =
+@inline _heat_capacity(::MS.FixedDensityEnergy, tps, q_tot, q_liq, q_ice) =
     TD.cv_m(tps, q_tot, q_liq, q_ice)
-@inline _heat_capacity(::BMT.FixedPressureEnthalpy, tps, q_tot, q_liq, q_ice) =
+@inline _heat_capacity(::MS.FixedPressureEnthalpy, tps, q_tot, q_liq, q_ice) =
     TD.cp_m(tps, q_tot, q_liq, q_ice)
 
 # Reference-temperature specific air energy for
 # `_post_microphysics_temperature_and_fluxes`: internal energy plus air kinetic energy
 # under `FixedDensityEnergy`, enthalpy under `FixedPressureEnthalpy`.
 @inline _post_microphysics_air_reference_energy(
-    ::BMT.FixedDensityEnergy,
+    ::MS.FixedDensityEnergy,
     tps,
     T_0,
     q_tot,
@@ -168,7 +168,7 @@ end
 ) = TD.internal_energy(tps, T_0, q_tot, q_liq, q_ice) + norm_sqr(uvw_air) / 2
 
 @inline _post_microphysics_air_reference_energy(
-    ::BMT.FixedPressureEnthalpy,
+    ::MS.FixedPressureEnthalpy,
     tps,
     T_0,
     q_tot,
@@ -227,7 +227,7 @@ end
         m_out[3] * sedimentation_kinetic_energy(w_sed[3], uvw_air) +
         m_out[4] * sedimentation_kinetic_energy(w_sed[4], uvw_air)
 
-    ke_in_balance = constraint isa BMT.FixedDensityEnergy ? sum_mK : zero(FT)
+    ke_in_balance = constraint isa MS.FixedDensityEnergy ? sum_mK : zero(FT)
     E_ref_T0 =
         ρ_new * (e_air_T0 + Φ_k) +
         m_out_tot * Φ_k +
@@ -285,7 +285,7 @@ kinetic-energy part `Σ_s m_out,s K_s` of `F_e_out`.
     q_ice_post = max(zero(FT), (ρq_new[2] + ρq_new[4]) * inv_ρ_new)
     E_avail = ρe_tot_old + (dt / V_k) * F_e_in
     (; T_k, F_hΦ_out, F_K_out) = _post_microphysics_temperature_and_fluxes(
-        BMT.FixedDensityEnergy(),
+        MS.FixedDensityEnergy(),
         tps,
         E_avail,
         ρ_old,

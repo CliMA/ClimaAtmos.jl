@@ -16,7 +16,7 @@ import UnrolledUtilities: unrolled_foreach, unrolled_map
 import CloudMicrophysics.Parameters as CMP
 import CloudMicrophysics.Microphysics1M as CM1
 import CloudMicrophysics.Microphysics2M as CM2
-import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
+import CloudMicrophysics.MicrophysicsSolvers as MS
 import CloudMicrophysics.ExponentialIntegrators as EI
 
 include(joinpath("coupled_sweep", "sweep_column_helpers.jl"))
@@ -56,7 +56,7 @@ subdomain thermodynamic caches (`ᶜT⁰`, `ᶜTʲs`, `ᶜρʲs` under `Prognost
 
 Under `NonEquilibriumMicrophysics2M`, the sweep takes equal substeps of at most
 `dt_sub_2m` [s]. Each substep advances cloud liquid and rain of a cell with
-`coupled_step_2m` of `CloudMicrophysics.BulkMicrophysicsTendencies`, in which
+`coupled_step` of `CloudMicrophysics.MicrophysicsSolvers`, in which
 the warm-rain microphysics and the sedimentation through the cell act
 together. The step integrates the relaxation of cloud liquid toward saturation
 in time and is stable for every substep. Its process rates are those of the
