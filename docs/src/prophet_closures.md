@@ -1028,8 +1028,9 @@ and `edmf_pds_area_factor`, `edmf_pds_area_min`, `edmf_pds_area_max`
 evaporation), `pdsddmf` (cloud-base downdraft mass flux), `zpdslfs` (downdraft
 source height), and the model-level profiles `pdsmf` and `pdsevap3d`. The PDS
 cache fields (including three model-level tuple fields) are allocated only in
-mode 2. Recommended (tested in 1° coupled 1M forecasts): the shaft settings
-above (``\tau_{fo}`` 300 s, ``\beta = 0``, ``D_{\min}`` 4000 m) with
+mode 2. Recommended (tested in 1° coupled 1M forecasts on main 7fe7536d1,
+before the post-ARK column-physics split): the shaft settings above
+(``\tau_{fo}`` 300 s, ``\beta = 0``, ``D_{\min}`` 4000 m) with
 `edmf_updraft_precip_shaft` ``= 2`` and the `edmf_pds_*` keys at their
 defaults; the `edmf_pds_*` defaults are the tested values.
 

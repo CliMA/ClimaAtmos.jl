@@ -34,8 +34,8 @@ main
   `edmf_pds_*` (validated only in mode 2); diagnostics `prpdssfc`, `pdsevap`,
   `pdsddmf`, `zpdslfs`, `pdsmf`, `pdsevap3d`. Off by default; the PDS cache is
   allocated only in mode 2. Recommended (tested in 1° coupled 1M forecasts
-  before the post-ARK column-physics split): the shaft settings above with `edmf_updraft_precip_shaft = 2` and the
-  `edmf_pds_*` keys at their defaults.
+  before the post-ARK column-physics split): the shaft settings above with
+  `edmf_updraft_precip_shaft = 2` and the `edmf_pds_*` keys at their defaults.
 - ![][badge-💥breaking] ![][badge-🔥behavioralΔ] ![][badge-✨feature/enhancement]
   Blend the unresolved in-cloud relative-variance floor of the shortwave
   effective-thickness factor (`set_sw_cloud_optical_depth_factor!`,
