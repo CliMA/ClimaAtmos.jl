@@ -733,26 +733,6 @@ function dg_sgs_tracer_completion!(Yₜ_lim, Y, p)
 end
 
 """
-    dg_fddg_tke_advection!(Yₜ, Y, p)
-
-Add the horizontal advection of `ρtke` by the flux-form DG density flux to
-`Yₜ`.
-"""
-function dg_fddg_tke_advection!(Yₜ, Y, p)
-    ᶜWJ = Fields.local_geometry_field(Y.c).WJ
-    (; y, volume_flux, interface, ᶜλ_tracer) = dg_fddg_flux_setup(Y, p)
-    r = dg_carried_tracer_residual(
-        volume_flux,
-        interface,
-        y,
-        (@. Y.c.ρtke / Y.c.ρ),
-        ᶜλ_tracer,
-    )
-    @. Yₜ.c.ρtke += r / ᶜWJ
-    return nothing
-end
-
-"""
     central_velocity_gradient_lift(normal, (u⁻, lg⁻), (u⁺, lg⁺))
 
 Central face lifting `n̂ ⊗ (u⁺ − u⁻)/2` of the DG gradient of the velocity `u`,
@@ -921,7 +901,6 @@ function dg_fddg_flux_setup(Y, p)
 
     # Geographic components of the Cartesian unit vectors (position-dependent,
     # state-independent) and their tangential projections as UVVectors.
-    # TODO: memoize (static per grid), together with ᶜp_ref below.
     eE1 = @. -sind(coords.long)
     eE2 = @. cosd(coords.long)
     eE3 = @. zero(eE1)
@@ -939,16 +918,14 @@ function dg_fddg_flux_setup(Y, p)
     u2 = @. uE * eE2 + uN * eN2
     u3 = @. uE * eE3 + uN * eN3
     e = @. Y.c.ρe_tot / Y.c.ρ
-    ᶜp_ref = @. pref_from_phi(thermo_params, ᶜΦ)
+    (; ᶜp_ref, ᶜρ_ref) = p.core
     pm = @. ᶜp - ᶜp_ref
-    # Reference density ρ_ref = p_ref/(R_d T_r) and perturbation density
-    # ρm = ρ − ρ_ref. The interface dissipation's contact/entropy amplitude
+    # Perturbation density ρm = ρ − ρ_ref, with the reference density
+    # ρ_ref = p_ref/(R_d T_r). The interface dissipation's contact/entropy amplitude
     # uses ⟦ρm⟧ (not ⟦ρ⟧) so it vanishes at the hydrostatic reference over
     # terrain — without this, the O(⟦ρ_ref⟧) contact residual injects a
     # spurious mass flux at rest, unbalancing the column (spurious vertical
     # velocity that destabilizes boundary-layer closures).
-    R_d = TD.Parameters.R_d(thermo_params)
-    ᶜρ_ref = @. ᶜp_ref / (R_d * air_temperature_reference(thermo_params, ᶜp_ref))
     ρm = @. Y.c.ρ - ᶜρ_ref
     # equation-of-state inputs of the `roe_eos` dissipation: specific
     # internal energy, the water species at the diagnosed partition, and the
@@ -1079,100 +1056,142 @@ function dg_fddg_flux_setup(Y, p)
 end
 
 """
-    dg_carried_tracer_residual(volume_flux, mass_interface, y, ᶜχ, ᶜλχ)
+    dg_carried_residuals(volume_flux, interface, y, ᶜχs, ᶜλχ)
 
-Return the mass-weighted residual of `ρχ` for `χ` carried by the flux-form DG
-mass flux, with a tracer penalty at the rate `ᶜλχ`.
+Return the mass-weighted residuals of the scalars in the `NamedTuple` field
+`ᶜχs` carried by the flux-form DG mass flux, with a tracer penalty at the rate
+`ᶜλχ`, as a field with the keys of `ᶜχs`. The mass flux is evaluated once for
+all the scalars.
 """
-function dg_carried_tracer_residual(volume_flux, mass_interface, y, ᶜχ, ᶜλχ)
-    FT = Spaces.undertype(axes(ᶜχ))
-    yχ = map((yy, c, l) -> merge(yy, (; χ = c, λχ = l)), y, ᶜχ, ᶜλχ)
+function dg_carried_residuals(volume_flux, interface, y, ᶜχs, ᶜλχ)
+    yχ = map((yy, χs, λχ) -> merge(yy, (; χs, λχ)), y, ᶜχs, ᶜλχ)
     vol(na, nb, ya, yb) =
-        (; ρχ = volume_flux(na, nb, ya, yb).ρ * (ya.χ + yb.χ) / 2)
-    ifc(n, (ym,), (yp,)) =
-        let F = mass_interface(n, (ym,), (yp,)).ρ
-            r =
-                carried_upwind_rate(mass_interface, F, ym, yp) +
-                max(ym.λχ, yp.λχ) * (ym.ρ + yp.ρ) / 2
-            (; ρχ = F * (ym.χ + yp.χ) / 2 - r / 2 * (yp.χ - ym.χ))
+        let F = volume_flux(na, nb, ya, yb).ρ
+            map((χa, χb) -> F * (χa + χb) / 2, ya.χs, yb.χs)
         end
-    dy = Fields.Field(NamedTuple{(:ρχ,), Tuple{FT}}, axes(ᶜχ))
+    ifc(n, (ym,), (yp,)) =
+        let F = interface(n, (ym,), (yp,)).ρ
+            r =
+                carried_upwind_rate(interface, F, ym, yp) +
+                max(ym.λχ, yp.λχ) * (ym.ρ + yp.ρ) / 2
+            map((χm, χp) -> F * (χm + χp) / 2 - r / 2 * (χp - χm), ym.χs, yp.χs)
+        end
+    dy = similar(ᶜχs)
     fill!(parent(dy), 0)
     Operators.add_flux_differencing_divergence!(vol, dy, yχ)
     Operators.add_numerical_flux_interior!(ifc, dy, yχ)
-    return dy.ρχ
+    return dy
 end
 
-"""
-    dg_fddg_tracer_transport!(Yₜ_lim, Y, p)
-
-Add the horizontal transport of the grid-mean tracers by the flux-form DG
-density flux to `Yₜ_lim`.
-"""
-function dg_fddg_tracer_transport!(Yₜ_lim, Y, p)
-    ᶜWJ = Fields.local_geometry_field(Y.c).WJ
-    (; y, volume_flux, interface, iface_central, Nslots, ᶜλ_tracer) =
-        dg_fddg_flux_setup(Y, p)
-    central(n, (ym,), (yp,)) = iface_central(n, n, ym, yp)
-    ᶜλ_zero = @. zero(ᶜλ_tracer)
-    foreach_gs_tracer(Yₜ_lim, Y) do ᶜρχₜ, ᶜρχ, ρχ_name
-        water_in_system = Nslots == 6 && ρχ_name == @name(ρq_tot)
-        r = dg_carried_tracer_residual(
-            volume_flux,
-            water_in_system ? central : interface,
-            y,
-            (@. ᶜρχ / Y.c.ρ),
-            water_in_system ? ᶜλ_zero : ᶜλ_tracer,
-        )
-        @. ᶜρχₜ += r / ᶜWJ
-    end
-    return nothing
-end
-
-"""
-    dg_fddg_mass_carrier(Y, p)
-
-Return the carried-residual map `χ ↦ R(χ)` of the flux-form DG mass flux and
-the density residual `R(1)`.
-"""
-function dg_fddg_mass_carrier(Y, p)
-    (; y, volume_flux, interface, ᶜλ_tracer) = dg_fddg_flux_setup(Y, p)
-    carried(ᶜχ) =
-        dg_carried_tracer_residual(volume_flux, interface, y, ᶜχ, ᶜλ_tracer)
-    ᶜR₁ = carried(@. one(Y.c.ρ))
-    return carried, ᶜR₁
-end
+# Center field of `NamedTuple{keys}`s holding the values of the center fields
+# or lazy broadcasts `χ_fields`.
+dg_named_field(::Val{keys}, χ_fields) where {keys} =
+    Base.materialize(@. lazy(NamedTuple{keys}(tuple(χ_fields...))))
 
 # Advective-form transport `-uₕ⋅∇ₕχ` of the updraft specific quantity `ᶜχ`
-# into `ᶜχₜ`: `(R(χ) − χ R(1)) / ρ` with the grid-mean mass flux of the
-# dynamics (the updrafts share the grid-mean horizontal velocity). It vanishes
-# for uniform `χ`, and its weight is the grid-mean ρ, not the updraft ρa,
-# which may be arbitrarily small.
-function add_dg_fddg_advective_tendency!(ᶜχₜ, ᶜχ, carried, ᶜR₁, Y)
+# into `ᶜχₜ`: `(R(χ) − χ R(1)) / ρ`, from the carried residuals `ᶜR = R(χ)` and
+# `ᶜR₁ = R(1)` of the grid-mean mass flux of the dynamics (the updrafts share
+# the grid-mean horizontal velocity). It vanishes for uniform `χ`, and its
+# weight is the grid-mean ρ, not the updraft ρa, which may be arbitrarily small.
+function add_dg_fddg_advective_tendency!(ᶜχₜ, ᶜχ, ᶜR, ᶜR₁, Y)
     ᶜWJ = Fields.local_geometry_field(Y.c).WJ
-    ᶜR = carried(ᶜχ)
     @. ᶜχₜ += (ᶜR - ᶜχ * ᶜR₁) / (Y.c.ρ * ᶜWJ)
     return nothing
 end
 
 """
-    dg_fddg_sgs_dynamics!(Yₜ, Y, p)
+    dg_fddg_tracer_transport!(Yₜ_lim, Y, p, setup = dg_fddg_flux_setup(Y, p))
 
-Add the horizontal transport of the updraft `ρa` and `mse` by the flux-form DG
-density flux to `Yₜ`.
+Add the horizontal transport of the grid-mean tracers, and the horizontal
+advection of the updraft `q_tot` and SGS tracers, by the flux-form DG density
+flux to `Yₜ_lim`.
 """
-function dg_fddg_sgs_dynamics!(Yₜ, Y, p)
+function dg_fddg_tracer_transport!(Yₜ_lim, Y, p, setup = dg_fddg_flux_setup(Y, p))
     n = n_prognostic_mass_flux_subdomains(p.atmos.turbconv_model)
+    isempty(gs_tracer_names(Y)) && n == 0 && return nothing
     ᶜWJ = Fields.local_geometry_field(Y.c).WJ
-    carried, ᶜR₁ = dg_fddg_mass_carrier(Y, p)
+    (; y, volume_flux, interface, iface_central, Nslots, ᶜλ_tracer) = setup
+    sgs_names = (@name(q_tot), sgs_tracer_names(Y)...)
+    sgs_key(name, j) = Symbol(MatrixFields.extract_first(name), :_updraft_, j)
+    keys = (
+        :unit,
+        unrolled_map(MatrixFields.extract_first, specific_gs_tracer_names(Y))...,
+    )
+    χ_fields = (
+        (@. lazy(one(Y.c.ρ))),
+        unrolled_map(gs_tracer_names(Y)) do ρχ_name
+            ᶜρχ = MatrixFields.get_field(Y.c, ρχ_name)
+            @. lazy(specific(ᶜρχ, Y.c.ρ))
+        end...,
+    )
+    for j in 1:n, name in sgs_names
+        keys = (keys..., sgs_key(name, j))
+        χ_fields = (χ_fields..., MatrixFields.get_field(Y.c.sgsʲs.:($j), name))
+    end
+    ᶜχs = dg_named_field(Val(keys), χ_fields)
+    R = dg_carried_residuals(volume_flux, interface, y, ᶜχs, ᶜλ_tracer)
+    if Nslots == 6
+        # total water rides the central mass flux, without a tracer penalty
+        central(n, (ym,), (yp,)) = iface_central(n, n, ym, yp)
+        ᶜq_tot = map(χs -> (; χs.q_tot), ᶜχs)
+        ᶜλ_zero = @. zero(ᶜλ_tracer)
+        R.q_tot .= dg_carried_residuals(volume_flux, central, y, ᶜq_tot, ᶜλ_zero).q_tot
+    end
+    foreach_gs_tracer(Yₜ_lim, R) do ᶜρχₜ, ᶜr, _
+        @. ᶜρχₜ += ᶜr / ᶜWJ
+    end
+    for j in 1:n, name in sgs_names
+        add_dg_fddg_advective_tendency!(
+            MatrixFields.get_field(Yₜ_lim.c.sgsʲs.:($j), name),
+            MatrixFields.get_field(Y.c.sgsʲs.:($j), name),
+            getproperty(R, sgs_key(name, j)),
+            R.unit,
+            Y,
+        )
+    end
+    return nothing
+end
+
+"""
+    dg_fddg_tke_and_sgs_transport!(Yₜ, Y, p, setup = dg_fddg_flux_setup(Y, p))
+
+Add the horizontal transport of `ρtke` and of the updraft `ρa` and `mse` by
+the flux-form DG density flux to `Yₜ`.
+"""
+function dg_fddg_tke_and_sgs_transport!(
+    Yₜ,
+    Y,
+    p,
+    setup = dg_fddg_flux_setup(Y, p),
+)
+    (; turbconv_model) = p.atmos
+    tke = use_prognostic_tke(turbconv_model)
+    n = n_prognostic_mass_flux_subdomains(turbconv_model)
+    tke || n > 0 || return nothing
+    ᶜWJ = Fields.local_geometry_field(Y.c).WJ
+    (; y, volume_flux, interface, ᶜλ_tracer) = setup
+    keys = (:unit,)
+    χ_fields = ((@. lazy(one(Y.c.ρ))),)
+    if tke
+        keys = (keys..., :tke)
+        χ_fields = (χ_fields..., (@. lazy(Y.c.ρtke / Y.c.ρ)))
+    end
     for j in 1:n
-        ᶜR_ρa = carried(@. Y.c.sgsʲs.:($$j).ρa / Y.c.ρ)
-        @. Yₜ.c.sgsʲs.:($$j).ρa += ᶜR_ρa / ᶜWJ
+        keys = (keys..., Symbol(:mass_fraction_, j), Symbol(:mse_, j))
+        ᶜρaʲ = Y.c.sgsʲs.:($j).ρa
+        χ_fields = (χ_fields..., (@. lazy(ᶜρaʲ / Y.c.ρ)), Y.c.sgsʲs.:($j).mse)
+    end
+    ᶜχs = dg_named_field(Val(keys), χ_fields)
+    R = dg_carried_residuals(volume_flux, interface, y, ᶜχs, ᶜλ_tracer)
+    tke && (@. Yₜ.c.ρtke += R.tke / ᶜWJ)
+    for j in 1:n
+        ᶜR_ρaʲ = getproperty(R, Symbol(:mass_fraction_, j))
+        @. Yₜ.c.sgsʲs.:($$j).ρa += ᶜR_ρaʲ / ᶜWJ
         add_dg_fddg_advective_tendency!(
             Yₜ.c.sgsʲs.:($j).mse,
             Y.c.sgsʲs.:($j).mse,
-            carried,
-            ᶜR₁,
+            getproperty(R, Symbol(:mse_, j)),
+            R.unit,
             Y,
         )
     end
@@ -1180,42 +1199,18 @@ function dg_fddg_sgs_dynamics!(Yₜ, Y, p)
 end
 
 """
-    dg_fddg_sgs_tracer_transport!(Yₜ_lim, Y, p)
-
-Add the horizontal advection of the updraft `q_tot` and SGS tracers by the
-flux-form DG density flux to `Yₜ_lim`.
-"""
-function dg_fddg_sgs_tracer_transport!(Yₜ_lim, Y, p)
-    n = n_prognostic_mass_flux_subdomains(p.atmos.turbconv_model)
-    carried, ᶜR₁ = dg_fddg_mass_carrier(Y, p)
-    for j in 1:n
-        add_dg_fddg_advective_tendency!(
-            Yₜ_lim.c.sgsʲs.:($j).q_tot,
-            Y.c.sgsʲs.:($j).q_tot,
-            carried,
-            ᶜR₁,
-            Y,
-        )
-        for χ_name in sgs_tracer_names(Y)
-            add_dg_fddg_advective_tendency!(
-                MatrixFields.get_field(Yₜ_lim.c.sgsʲs.:($j), χ_name),
-                MatrixFields.get_field(Y.c.sgsʲs.:($j), χ_name),
-                carried,
-                ᶜR₁,
-                Y,
-            )
-        end
-    end
-    return nothing
-end
-
-"""
-    dg_fddg_horizontal_dynamics!(Yₜ, Y, p, t)
+    dg_fddg_horizontal_dynamics!(Yₜ, Y, p, t, setup = dg_fddg_flux_setup(Y, p))
 
 Add the flux-form DG horizontal dynamics tendencies of (ρ, ρe_tot, uₕ), and of
 `u₃` with `dg_fddg_vertical = full_flux`, to `Yₜ`.
 """
-NVTX.@annotate function dg_fddg_horizontal_dynamics!(Yₜ, Y, p, t)
+NVTX.@annotate function dg_fddg_horizontal_dynamics!(
+    Yₜ,
+    Y,
+    p,
+    t,
+    setup = dg_fddg_flux_setup(Y, p),
+)
     FT = Spaces.undertype(axes(Y.c))
     (; ᶜΦ) = p.core
     (; ᶜp, ᶜK) = p.precomputed
@@ -1256,8 +1251,7 @@ NVTX.@annotate function dg_fddg_horizontal_dynamics!(Yₜ, Y, p, t)
         moist_es,
         Nslots,
         interface,
-    ) =
-        dg_fddg_flux_setup(Y, p)
+    ) = setup
     dy = if Nslots == 6
         Fields.Field(
             NamedTuple{(:ρ, :ρe, :ρu1, :ρu2, :ρu3, :ρq_tot), NTuple{6, FT}},
@@ -1401,50 +1395,35 @@ function dg_zero_boundary_faces!(ᶠx)
 end
 
 """
-    dg_carried_scalar_residual(volume_flux, interface, y, ᶜχa, ᶜχb)
+    dg_w_horizontal_tendencies(volume_flux, interface, y, ᶜdyρ, ᶠws, ᶜρWJ)
 
-Return the mass-weighted residuals of two scalars carried by the flux-form DG
-mass flux.
+Return the horizontal flux-form advection tendencies `ẇ` [m/s²] of the face
+vertical velocities in the tuple `ᶠws`, zero on the bottom and top faces.
 """
-function dg_carried_scalar_residual(volume_flux, interface, y, ᶜχa, ᶜχb)
-    FT = Spaces.undertype(axes(ᶜχa))
-    yχ = map((yy, ca, cb) -> merge(yy, (; χa = ca, χb = cb)), y, ᶜχa, ᶜχb)
-    vol(na, nb, ya, yb) =
-        let F = volume_flux(na, nb, ya, yb).ρ
-            (; a = F * (ya.χa + yb.χa) / 2, b = F * (ya.χb + yb.χb) / 2)
-        end
-    ifc(n, (ym,), (yp,)) =
-        let F = interface(n, (ym,), (yp,)).ρ
-            r = carried_upwind_rate(interface, F, ym, yp)
-            (;
-                a = F * (ym.χa + yp.χa) / 2 - r / 2 * (yp.χa - ym.χa),
-                b = F * (ym.χb + yp.χb) / 2 - r / 2 * (yp.χb - ym.χb),
-            )
-        end
-    dy = Fields.Field(NamedTuple{(:a, :b), NTuple{2, FT}}, axes(ᶜχa))
-    fill!(parent(dy), 0)
-    Operators.add_flux_differencing_divergence!(vol, dy, yχ)
-    Operators.add_numerical_flux_interior!(ifc, dy, yχ)
-    return dy
-end
-
-"""
-    dg_w_horizontal_tendency(volume_flux, interface, y, ᶜdyρ, ᶠw, ᶜρWJ)
-
-Return the horizontal flux-form advection tendency `ẇ` [m/s²] of the face
-vertical velocity, zero on the bottom and top faces.
-"""
-function dg_w_horizontal_tendency(volume_flux, interface, y, ᶜdyρ, ᶠw, ᶜρWJ)
+function dg_w_horizontal_tendencies(volume_flux, interface, y, ᶜdyρ, ᶠws, ᶜρWJ)
     ᶜspace = axes(ᶜdyρ)
-    ᶠspace = axes(ᶠw)
-    ᶜw_above = dg_face_to_center_shift(ᶠw, ᶜspace, true)
-    ᶜw_below = dg_face_to_center_shift(ᶠw, ᶜspace, false)
-    R = dg_carried_scalar_residual(volume_flux, interface, y, ᶜw_above, ᶜw_below)
-    ᶠRρw = dg_centers_to_interior_faces(R.a, R.b, ᶠspace)
+    ᶠspace = axes(first(ᶠws))
+    n = length(ᶠws)
+    above_keys = ntuple(i -> Symbol(:above_, i), n)
+    below_keys = ntuple(i -> Symbol(:below_, i), n)
+    χ_fields = (
+        map(ᶠw -> dg_face_to_center_shift(ᶠw, ᶜspace, true), ᶠws)...,
+        map(ᶠw -> dg_face_to_center_shift(ᶠw, ᶜspace, false), ᶠws)...,
+    )
+    ᶜχs = dg_named_field(Val((above_keys..., below_keys...)), χ_fields)
+    R = dg_carried_residuals(volume_flux, interface, y, ᶜχs, (@. zero(ᶜdyρ)))
     ᶠRρ = dg_centers_to_interior_faces(ᶜdyρ, ᶜdyρ, ᶠspace)
     ᶠρWJ = dg_centers_to_interior_faces(ᶜρWJ, ᶜρWJ, ᶠspace)
-    ẇ = @. (ᶠRρw - ᶠw * ᶠRρ) / ifelse(ᶠρWJ == 0, one(ᶠρWJ), ᶠρWJ)
-    return dg_zero_boundary_faces!(ẇ)
+    return ntuple(n) do i
+        ᶠw = ᶠws[i]
+        ᶠRρw = dg_centers_to_interior_faces(
+            getproperty(R, above_keys[i]),
+            getproperty(R, below_keys[i]),
+            ᶠspace,
+        )
+        ẇ = @. (ᶠRρw - ᶠw * ᶠRρ) / ifelse(ᶠρWJ == 0, one(ᶠρWJ), ᶠρWJ)
+        dg_zero_boundary_faces!(ẇ)
+    end
 end
 
 """
@@ -1506,15 +1485,20 @@ function dg_fddg_w_flux!(Yₜ, Y, p, y, volume_flux, interface, ᶜdyρ, ᶜuv)
     ᶠρ_dual = @. ᶠρJ / ᶠJ
     ᶠuv = @. ᶠinterp(ᶜuv)
     ᶠc = @. ᶠinterp($(dg_sound_speed(Y, p)))
-    # horizontal flux-form advection of a face vertical velocity by the
-    # grid-mean mass flux, with its face dissipation
-    function horizontal_tendency(ᶠw)
-        ẇ = dg_w_horizontal_tendency(volume_flux, interface, y, ᶜdyρ, ᶠw, ᶜρWJ)
-        lmars || (@. ẇ += $(dg_w_jump_penalty(ᶠw, ᶠρ_dual, ᶠuv, ᶠc, ε)))
-        return ẇ
+    # horizontal flux-form advection of the grid-mean and updraft face
+    # vertical velocities by the grid-mean mass flux, with its face dissipation
+    n = n_prognostic_mass_flux_subdomains(p.atmos.turbconv_model)
+    ᶠws = (
+        ᶠw,
+        ntuple(j -> (@. Y.f.sgsʲs.:($$j).u₃.components.data.:1 / ᶠJv), n)...,
+    )
+    ẇ_hs = dg_w_horizontal_tendencies(volume_flux, interface, y, ᶜdyρ, ᶠws, ᶜρWJ)
+    lmars || foreach(ẇ_hs, ᶠws) do ẇ_h, ᶠw_h
+        @. ẇ_h += $(dg_w_jump_penalty(ᶠw_h, ᶠρ_dual, ᶠuv, ᶠc, ε))
     end
 
-    ẇ = @. $(horizontal_tendency(ᶠw)) + $(dg_w_vertical_tendency(ᶠw, ᶠG, ᶠρJ))
+    ẇ_h = first(ẇ_hs)
+    ẇ = @. ẇ_h + $(dg_w_vertical_tendency(ᶠw, ᶠG, ᶠρJ))
 
     deep = !isnothing(p.core.ᶠf¹²)
     if deep
@@ -1546,9 +1530,8 @@ function dg_fddg_w_flux!(Yₜ, Y, p, y, volume_flux, interface, ᶜdyρ, ᶜuv)
     # centripetal term +|uₕ|²/r. explicit_vertical_advection_tendency! drops
     # their vector-invariant ω¹² and ∇ᵥK terms (which carried it), as for the
     # grid mean; their vertical advection is in the EDMF column step.
-    for j in 1:n_prognostic_mass_flux_subdomains(p.atmos.turbconv_model)
-        ᶠwʲ = @. Y.f.sgsʲs.:($$j).u₃.components.data.:1 / ᶠJv
-        ẇʲ = horizontal_tendency(ᶠwʲ)
+    for j in 1:n
+        ẇʲ = ẇ_hs[j + 1]
         deep && (@. ẇʲ += ᶠcentripetal)
         @. Yₜ.f.sgsʲs.:($$j).u₃ += Geometry.Covariant3Vector(ᶠJv * ẇʲ)
     end

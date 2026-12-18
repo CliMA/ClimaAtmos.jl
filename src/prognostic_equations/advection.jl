@@ -233,24 +233,21 @@ tracer transport, which rides the density flux of the dynamics, to `Yₜ_lim`.
 Either tendency vector can be `nothing`, which skips its terms.
 """
 function dg_fddg_horizontal_advection_tendency!(Yₜ, Yₜ_lim, Y, p, t)
-    (; turbconv_model) = p.atmos
+    setup = dg_fddg_flux_setup(Y, p)
     if !isnothing(Yₜ)
         (; ᶜu) = p.precomputed
-        dg_fddg_horizontal_dynamics!(Yₜ, Y, p, t)
+        dg_fddg_horizontal_dynamics!(Yₜ, Y, p, t, setup)
         @. Yₜ.c.uₕ -= p.core.ᶜf³ × CT12(ᶜu)
-        # ρtke rides the density flux of the dynamics like the grid-mean tracers
-        use_prognostic_tke(turbconv_model) && dg_fddg_tke_advection!(Yₜ, Y, p)
-        # the updraft ρaʲ and mseʲ ride the same density flux
-        turbconv_model isa PrognosticEDMFX && dg_fddg_sgs_dynamics!(Yₜ, Y, p)
+        # ρtke and the updraft ρaʲ and mseʲ ride the density flux of the
+        # dynamics like the grid-mean tracers
+        dg_fddg_tke_and_sgs_transport!(Yₜ, Y, p, setup)
         # with the vector-invariant vertical exchange, w and every wʲ get the
         # same face jump penalty
         p.atmos.numerics.dg_fddg_vertical === Val(:vi) &&
             dg_w_penalty!(Yₜ, Y, p; grid_mean = true)
     end
     if !isnothing(Yₜ_lim)
-        dg_fddg_tracer_transport!(Yₜ_lim, Y, p)
-        turbconv_model isa PrognosticEDMFX &&
-            dg_fddg_sgs_tracer_transport!(Yₜ_lim, Y, p)
+        dg_fddg_tracer_transport!(Yₜ_lim, Y, p, setup)
     end
     return nothing
 end
