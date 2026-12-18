@@ -265,12 +265,29 @@ function build_cache(
     sfc_local_geometry =
         Fields.level(Fields.local_geometry_field(Y.f), Fields.half)
 
+    # hydrostatic reference pressure and density of the flux-form DG dynamics
+    fddg =
+        atmos.numerics.dg_equation_form === Val(:fddg) &&
+        is_dg_horizontal(axes(Y.c))
+    thermo_params = CAP.thermodynamics_params(params)
+    ᶜp_ref = fddg ? pref_from_phi.(thermo_params, ᶜΦ) : nothing
+    ᶜρ_ref =
+        fddg ?
+        @.(
+            ᶜp_ref / (
+                TD.Parameters.R_d(thermo_params) *
+                air_temperature_reference(thermo_params, ᶜp_ref)
+            )
+        ) : nothing
+
     core = (
         ᶜΦ,
         ᶠgradᵥ_ᶜΦ = ᶠgradᵥ.(ᶜΦ),
         ᶜgradᵥ_ᶠΦ = ᶜgradᵥ.(ᶠΦ),
         ᶜf³,
         ᶠf¹²,
+        ᶜp_ref,
+        ᶜρ_ref,
         # ∂ξ³/∂x³ on faces: a vertical flux is CT3(ᶠ∂ξ³∂x³ * w), the value that
         # converting WVector(w) computes from the 3x3 inverse of ∂x∂ξ
         ᶠ∂ξ³∂x³ = (lg -> parent(lg.∂ξ∂x)[3, 3]).(Fields.local_geometry_field(Y.f)),
