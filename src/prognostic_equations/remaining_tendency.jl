@@ -127,6 +127,8 @@ Accumulates contributions from:
   - Idealized Held-Suarez forcing (when `radiation_mode isa HeldSuarezForcing`).
   - Single-column Coriolis forcing, prescribed large-scale advection, subsidence,
     and external forcings (see `external_forcing_tendency!`).
+  - Updraft precipitation fallout, precipitation shaft, and precipitating
+    shaft with diagnostic downdraft (`edmfx_precip_fallout.jl`).
   - Radiation and chemistry.
   - Non-orographic and orographic gravity-wave drag.
   - Surface temperature evolution, horizontal Smagorinsky-Lilly and the
@@ -222,6 +224,15 @@ NVTX.@annotate function additional_tendency!(Yₜ, Y, p, t)
     end
 
     external_forcing_tendency!(Yₜ, Y, p, t, p.atmos.external_forcing)
+
+    edmfx_updraft_precip_fallout_tendency!(
+        Yₜ,
+        Y,
+        p,
+        t,
+        p.atmos.turbconv_model,
+        p.atmos.microphysics_model,
+    )
 
     radiation_tendency!(Yₜ, Y, p, t, p.atmos.radiation_mode)
 

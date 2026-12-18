@@ -3,6 +3,39 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] Opt-in updraft precipitation fallout and
+  precipitation shaft for `PrognosticEDMFX` with 1M microphysics and one updraft
+  (`edmfx_precip_fallout.jl`). With `edmf_updraft_precip_fallout_timescale` `τ > 0`,
+  rain and snow leave updraft 1 at the rate `min(1/τ, 1/(2Δt))` where they fall
+  relative to it (velocity weight `edmf_updraft_precip_fallout_velocity_weight`,
+  default `1`), at the updraft temperature. With `edmf_updraft_precip_shaft = 0`
+  they join the environment at the same level (the grid mean is untouched); with
+  `edmf_updraft_precip_shaft = 1` what is released above the updraft cloud base
+  falls in a shaft to the level just below the cloud base, with the melting and
+  warming enthalpy taken at the melting level, conserving column mass, water and
+  energy to round-off. `edmf_updraft_precip_shaft_min_depth` ramps the shaft off
+  for updrafts shallower than the given depth (plus 1 km). New diagnostics
+  `edmfprecipfo`, `prshaft` and `zshaftd`. All keys default to off, and the
+  default path is unchanged; the shaft cache is allocated only when the shaft
+  is on. Recommended (tested in 1° coupled 1M forecasts before the post-ARK
+  column-physics split):
+  `edmf_updraft_precip_fallout_timescale = 300`,
+  `edmf_updraft_precip_fallout_velocity_weight = 0`,
+  `edmf_updraft_precip_shaft = 1`, `edmf_updraft_precip_shaft_min_depth = 4000`.
+- ![][badge-✨feature/enhancement] Opt-in precipitating shaft and diagnostic
+  downdraft (PDS) for the updraft precipitation shaft
+  (`edmf_updraft_precip_shaft = 2`, `edmfx_precip_fallout.jl`). The released
+  updraft rain and snow fall through a shaft with 1M melting, evaporation and
+  sublimation at the in-shaft concentrations, and drive a saturated downdraft
+  from the level of minimum moist static energy in the lowest
+  `edmf_pds_source_depth` (precipitation-limited mass flux, fraction
+  `edmf_pds_downdraft_fraction` of the updraft mass flux). Flux-form grid
+  tendencies conserve column mass, water and energy to round-off. Keys
+  `edmf_pds_*` (validated only in mode 2); diagnostics `prpdssfc`, `pdsevap`,
+  `pdsddmf`, `zpdslfs`, `pdsmf`, `pdsevap3d`. Off by default; the PDS cache is
+  allocated only in mode 2. Recommended (tested in 1° coupled 1M forecasts
+  before the post-ARK column-physics split): the shaft settings above with
+  `edmf_updraft_precip_shaft = 2` and the `edmf_pds_*` keys at their defaults.
 - ![][badge-💥breaking] ![][badge-🔥behavioralΔ] ![][badge-✨feature/enhancement]
   Blend the unresolved in-cloud relative-variance floor of the shortwave
   effective-thickness factor (`set_sw_cloud_optical_depth_factor!`,

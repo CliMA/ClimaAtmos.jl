@@ -278,7 +278,8 @@ function build_cache(
     scratch = temporary_quantities(Y, atmos)
     precomputed = precomputed_quantities(
         Y,
-        atmos;
+        atmos,
+        params;
         n_tableau_stages,
         is_rosenbrock,
         post_step_hook!,

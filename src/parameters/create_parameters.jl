@@ -534,6 +534,36 @@ to_tuple(x) = x
 to_tuple(x::NamedTuple) = map(x -> to_tuple(x), x)
 
 """
+    validate_pds_parameters(ps)
+
+Throw an `ArgumentError` listing every violation of the ranges of the PDS
+keys (`edmf_pds_*`; see `TurbulenceConvectionParameters`). Called only when
+`edmf_updraft_precip_shaft = 2`, so the keys are inert otherwise.
+"""
+function validate_pds_parameters(ps)
+    errors = String[]
+    check(ok, msg) = ok || push!(errors, msg)
+    γ = ps.edmf_pds_downdraft_fraction
+    check(0 <= γ <= 1, "edmf_pds_downdraft_fraction must lie in [0, 1]; got $γ")
+    D_s = ps.edmf_pds_source_depth
+    check(D_s > 0, "edmf_pds_source_depth must be positive; got $D_s")
+    ε = ps.edmf_pds_downdraft_entrainment
+    check(ε >= 0, "edmf_pds_downdraft_entrainment must be nonnegative; got $ε")
+    λ = ps.edmf_pds_exposure
+    check(0 <= λ <= 1, "edmf_pds_exposure must lie in [0, 1]; got $λ")
+    κ = ps.edmf_pds_area_factor
+    check(κ > 0, "edmf_pds_area_factor must be positive; got $κ")
+    (a_lo, a_hi) = (ps.edmf_pds_area_min, ps.edmf_pds_area_max)
+    check(
+        0 < a_lo <= a_hi <= 1,
+        "edmf_pds_area_min and edmf_pds_area_max must satisfy \
+         0 < min <= max <= 1; got $a_lo, $a_hi",
+    )
+    isempty(errors) || throw(ArgumentError(join(errors, "; ")))
+    return nothing
+end
+
+"""
     TurbulenceConvectionParameters(FT, overrides = NamedTuple())
     TurbulenceConvectionParameters(toml_dict, overrides = NamedTuple())
 
@@ -612,6 +642,27 @@ function TurbulenceConvectionParameters(
         turb_entr_tke_coeff = FT(0),
         pressure_drag_plume_radius_slope = FT(0),
         pressure_drag_plume_radius_max = FT(0),
+        # Updraft rain and snow fallout (1M; `edmfx_precip_fallout.jl`): time
+        # scale (0 = off) and velocity weight (1 = only where the species
+        # falls relative to the updraft).
+        edmf_updraft_precip_fallout_timescale = FT(0),
+        edmf_updraft_precip_fallout_velocity_weight = FT(1),
+        # Destination of the released water: 0 = the environment at the same
+        # level, 1 = a precipitation shaft to just below the updraft cloud
+        # base. Depth gate of the shaft [m] (0 = no gate).
+        edmf_updraft_precip_shaft = FT(0),
+        edmf_updraft_precip_shaft_min_depth = FT(0),
+        # Precipitating shaft + diagnostic downdraft (PDS; read only with
+        # `edmf_updraft_precip_shaft = 2`): downdraft fraction γ, source
+        # window depth [m], downdraft entrainment [1/m], exposure λ of the
+        # shaft above the downdraft, and the shaft area factor and bounds.
+        edmf_pds_downdraft_fraction = FT(0.3),
+        edmf_pds_source_depth = FT(1500),
+        edmf_pds_downdraft_entrainment = FT(2e-4),
+        edmf_pds_exposure = FT(0),
+        edmf_pds_area_factor = FT(1),
+        edmf_pds_area_min = FT(0.01),
+        edmf_pds_area_max = FT(0.3),
     )
     provisional_present = filter(collect(keys(provisional_defaults))) do name
         haskey(toml_dict.data, string(name))
@@ -625,6 +676,32 @@ function TurbulenceConvectionParameters(
         )
     parameters =
         merge(parameters, provisional_defaults, provisional_params, overrides)
+    τ_fo = parameters.edmf_updraft_precip_fallout_timescale
+    τ_fo >= 0 || throw(
+        ArgumentError(
+            "edmf_updraft_precip_fallout_timescale must be nonnegative; got $τ_fo",
+        ),
+    )
+    β_fo = parameters.edmf_updraft_precip_fallout_velocity_weight
+    0 <= β_fo <= 1 || throw(
+        ArgumentError(
+            "edmf_updraft_precip_fallout_velocity_weight must lie in [0, 1]; got $β_fo",
+        ),
+    )
+    shaft = parameters.edmf_updraft_precip_shaft
+    shaft in (0, 1, 2) || throw(
+        ArgumentError(
+            "edmf_updraft_precip_shaft must be 0 (same-level release), 1 \
+             (shaft) or 2 (precipitating shaft + downdraft, PDS); got $shaft",
+        ),
+    )
+    shaft == 2 && validate_pds_parameters(parameters)
+    D_min = parameters.edmf_updraft_precip_shaft_min_depth
+    D_min >= 0 || throw(
+        ArgumentError(
+            "edmf_updraft_precip_shaft_min_depth must be nonnegative; got $D_min",
+        ),
+    )
     f_tail = parameters.edmf_tail_entr_fraction
     # The entrained air is the mean of a nonempty top fraction of the
     # environment, at most all of it.
