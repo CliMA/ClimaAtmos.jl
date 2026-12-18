@@ -1827,3 +1827,185 @@ end
         @test isfile(joinpath(repro_dir, "computed_rms_$commit_sha_03.dat"))
     end
 end
+
+isdefined(@__MODULE__, :ReferenceStatistics) ||
+    include(joinpath("..", "reproducibility_tests", "reference_statistics.jl"))
+import .ReferenceStatistics as RS
+
+@testset "Reference statistics" begin
+    z_centers = [0.125, 0.375, 0.625, 0.875]
+    state(ᶜspace, ᶠspace) = Fields.FieldVector(;
+        c = (z -> (; ρ = 1 + z, e = -z)).(Fields.coordinate_field(ᶜspace).z),
+        f = (z -> (; w = z)).(Fields.coordinate_field(ᶠspace).z),
+    )
+
+    grid = ExtrudedCubedSphereGrid(;
+        z_elem = 4,
+        z_min = 0,
+        z_max = 1,
+        radius = 10,
+        h_elem = 4,
+        n_quad_points = 3,
+    )
+    ᶜspace = Spaces.ExtrudedFiniteDifferenceSpace(grid, Grids.CellCenter())
+    ᶠspace = Spaces.ExtrudedFiniteDifferenceSpace(grid, Grids.CellFace())
+    Y = state(ᶜspace, ᶠspace)
+    stats = RS.compute_statistics(Y)
+    @test Set(keys(stats)) == Set(["c.ρ", "c.e", "f.w"])
+    ρ = stats["c.ρ"]
+    @test ρ["min"] ≈ 1.125 && ρ["max"] ≈ 1.875
+    @test ρ["profile"] ≈ 1 .+ z_centers
+    # The mean is volume weighted
+    @test ρ["mean"] * sum(ones(ᶜspace)) ≈ sum(Y.c.ρ)
+    @test length(stats["f.w"]["profile"]) == 5
+    @test length(ρ["projections"]) == RS.N_PROJECTIONS
+    # The projections are deterministic, and a change at one point moves them
+    # beyond tolerance where the averages hide it
+    @test RS.compute_statistics(Y)["c.ρ"]["projections"] == ρ["projections"]
+    Y_one_point = copy(Y)
+    parent(Y_one_point.c.ρ)[1] += 1e-3
+    one_point_stats = RS.compute_statistics(Y_one_point)
+    one_point = RS.compare_statistics(one_point_stats, stats)
+    @test ("c.ρ", "projections") in Set((f.var, f.stat) for f in one_point)
+    @test ("c.ρ", "mean") ∉ Set((f.var, f.stat) for f in one_point)
+    # Projections are unweighted: a single-point change Δ moves each by ±Δ/√N
+    expected_proj_diff = 1e-3 / sqrt(length(parent(Y.c.ρ)))
+    @test all(
+        isapprox(abs(a - b), expected_proj_diff; rtol = 1e-4) for
+        (a, b) in zip(one_point_stats["c.ρ"]["projections"], ρ["projections"])
+    )
+
+    # SplitMix64 projection_sign is deterministic and collapses signed zeros
+    c1 = RS.Geometry.LatLongZPoint(12.3456f0, -45.6789f0, 1234.5f0)
+    c2 = RS.Geometry.LatLongZPoint(
+        nextfloat(12.3456f0),
+        prevfloat(-45.6789f0),
+        nextfloat(1234.5f0),
+    )
+    @test all(
+        RS.projection_sign(c1, k) == RS.projection_sign(c2, k) for
+        k in 1:RS.N_PROJECTIONS
+    )
+    @test RS.quantize_coord(-0.0f0) == RS.quantize_coord(0.0f0)
+
+    # 2D horizontal surface space (e.g. SlabOceanTemperature Y.sfc on a sphere)
+    sfc_2d = Spaces.horizontal_space(ᶜspace)
+    Y_sfc_2d = Fields.FieldVector(;
+        sfc = (p -> (; T = 300.0 + p.lat / 90)).(Fields.coordinate_field(sfc_2d)),
+    )
+    sfc_2d_stats = RS.compute_statistics(Y_sfc_2d)
+    @test haskey(sfc_2d_stats["sfc.T"], "mean")
+    @test !haskey(sfc_2d_stats["sfc.T"], "profile")
+    @test length(sfc_2d_stats["sfc.T"]["projections"]) == RS.N_PROJECTIONS
+
+    # 0D PointSpace (e.g. SlabOceanTemperature Y.sfc on a single column)
+    sfc_pt = Spaces.PointSpace(
+        ClimaComms.SingletonCommsContext(ClimaComms.CPUSingleThreaded()),
+        RS.Geometry.ZPoint(0.0),
+    )
+    Y_sfc_pt = Fields.FieldVector(;
+        sfc = (p -> (; T = 295.0)).(Fields.coordinate_field(sfc_pt)),
+    )
+    sfc_pt_stats = RS.compute_statistics(Y_sfc_pt)
+    @test sfc_pt_stats["sfc.T"]["mean"] ≈ 295.0
+    @test !haskey(sfc_pt_stats["sfc.T"], "profile")
+    @test !haskey(sfc_pt_stats["sfc.T"], "projections")
+
+    mktempdir() do dir
+        file = joinpath(dir, "stats.toml")
+        RS.write_statistics(file, stats)
+        reference = RS.read_statistics(file)
+        @test isempty(RS.compare_statistics(stats, reference))
+        @test isempty(RS.compare_statistics(reference, stats))
+
+        within = deepcopy(reference)
+        within["c.ρ"]["mean"] += 1e-8
+        @test isempty(RS.compare_statistics(within, reference))
+
+        changed = deepcopy(reference)
+        changed["c.ρ"]["mean"] += 1e-3
+        changed["c.ρ"]["profile"][2] += 1e-3
+        delete!(changed, "f.w")
+        failures = RS.compare_statistics(changed, reference)
+        @test Set((f.var, f.stat, f.at) for f in failures) ==
+              Set([("c.ρ", "mean", ""), ("c.ρ", "profile", "[2]"), ("f.w", "", "")])
+        mean_fail = only(filter(f -> f.var == "c.ρ" && f.stat == "mean", failures))
+        @test mean_fail.ref == reference["c.ρ"]["mean"]
+        @test mean_fail.computed == changed["c.ρ"]["mean"]
+
+        # NaN values fail tolerance instead of matching
+        nan_stats = Dict("c.ρ" => Dict("mean_abs" => 1.0, "mean" => NaN))
+        @test !isempty(RS.compare_statistics(nan_stats, nan_stats))
+
+        # Sparse fields where max >> mean_abs tolerate Float32 rounding in max
+        sparse_ref = Dict("c.q" => Dict("mean_abs" => 1e-4, "max" => 1.0))
+        sparse_ulp =
+            Dict("c.q" => Dict("mean_abs" => 1e-4, "max" => 1.0 + Float64(eps(Float32))))
+        @test isempty(RS.compare_statistics(sparse_ulp, sparse_ref))
+        sparse_big = Dict("c.q" => Dict("mean_abs" => 1e-4, "max" => 1.0 + 1e-3))
+        @test length(RS.compare_statistics(sparse_big, sparse_ref)) == 1
+    end
+
+    # A column's profile is its full state, so projections are omitted
+    col_grid = ColumnGrid(; z_elem = 4, z_min = 0, z_max = 1)
+    ᶜcol = Spaces.FiniteDifferenceSpace(col_grid, Grids.CellCenter())
+    ᶠcol = Spaces.FiniteDifferenceSpace(col_grid, Grids.CellFace())
+    col_stats = RS.compute_statistics(state(ᶜcol, ᶠcol))
+    @test col_stats["c.ρ"]["profile"] ≈ 1 .+ z_centers
+    @test !haskey(col_stats["c.ρ"], "projections")
+
+    # Baseline commit lookup on reproducibility-references branch
+    mktempdir() do repo
+        git(args...) = run(Cmd(`git -C $repo $args`))
+        git_out(args...) = readchomp(`git -C $repo $args`)
+        git("init", "-q", "-b", "main")
+        git("config", "user.name", "Test")
+        git("config", "user.email", "test@example.com")
+        git("commit", "-q", "--allow-empty", "-m", "main 1")
+        m1 = git_out("rev-parse", "HEAD")
+        git("commit", "-q", "--allow-empty", "-m", "main 2")
+        m2 = git_out("rev-parse", "HEAD")
+
+        git("checkout", "-q", "--orphan", "reproducibility-references")
+        git("commit", "-q", "--allow-empty", "-m", "Update refs (#1)\n\nMain-Commit: $m1")
+        r1 = git_out("rev-parse", "HEAD")
+        RS.write_statistics(joinpath(repo, "test_job.toml"), stats)
+        git("add", "test_job.toml")
+        git("commit", "-q", "-m", "Update refs (#2)\n\nMain-Commit: $m2")
+        r2 = git_out("rev-parse", "HEAD")
+        git("checkout", "-q", "main")
+
+        @test RS.find_baseline_commit(
+            repo;
+            base_ref = m1,
+            ref_branch = "reproducibility-references",
+        ) == r1
+        @test RS.find_baseline_commit(
+            repo;
+            base_ref = m2,
+            ref_branch = "reproducibility-references",
+        ) == r2
+        @test isnothing(
+            RS.find_baseline_commit(
+                repo;
+                base_ref = m2,
+                ref_branch = "nonexistent-branch",
+            ),
+        )
+
+        # Drift check reports failures against the merge-base baseline
+        drifted = deepcopy(stats)
+        drifted["c.ρ"]["profile"][2] += 1e-3
+        failures = Logging.with_logger(Logging.NullLogger()) do
+            RS.check_job_statistics(
+                drifted;
+                job_id = "test_job",
+                repo_dir = repo,
+                ref_branch = "reproducibility-references",
+                base_ref = "main",
+            )
+        end
+        @test Set((f.var, f.stat, f.at) for f in failures) ==
+              Set([("c.ρ", "profile", "[2]")])
+    end
+end
