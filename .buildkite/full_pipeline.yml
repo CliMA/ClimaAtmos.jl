@@ -92,6 +92,17 @@ steps:
         retry: *retry_policy
         command: "julia --color=yes --project=.buildkite test/unit_reproducibility_infra.jl"
 
+  - group: "Unit tests on GPU"
+    steps:
+      - label: ":umbrella: GPU: coupled microphysics and sedimentation sweep"
+        retry: *retry_policy
+        command: "julia --color=yes --project=.buildkite test/parameterized_tendencies/microphysics/coupled_microphysics_sweep_tests.jl"
+        env:
+          CLIMACOMMS_DEVICE: "CUDA"
+        agents:
+          slurm_gpus: 1
+          slurm_mem: 20GB
+
   - group: "Radiation"
     steps:
       - label: ":sun_with_face: Radiation: Gray"

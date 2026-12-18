@@ -182,6 +182,15 @@ main
   does, and `GridScaleCloud` sets `ᶜcloud_fraction⁰` to the binary cover of the
   environment cloud condensate. Results with `MLCloud` or `GridScaleCloud` and
   1M/2M microphysics change.
+- ![][badge-🚀performance] On GPUs, the coupled 1-moment microphysics and
+  sedimentation sweep with `PrognosticEDMFX` and SGS quadrature runs one level
+  at a time (`coupled_sweep/worklist_1m.jl`): a kernel with one thread per
+  column prepares the quadrature nodes of the level, kernels with one thread
+  per active node and per active updraft cell take the microphysics steps, and
+  a kernel with one thread per column commits the level. It is about twice as
+  fast as the column sweep on a spun-up AMIP state. Its results agree with
+  those of the column sweep to rounding error, so GPU results with this
+  configuration change at that level. ClimaAtmos now depends on Atomix.jl.
 
 0.43.3
 ------

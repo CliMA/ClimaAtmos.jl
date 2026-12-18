@@ -138,6 +138,90 @@ function _arr(f)
     return vec(Array(parent(f_contig)))
 end
 
+# The cache `p` with the device workspaces of the coupled 1M sweeps replaced.
+with_workspaces(p, compact, worklist = nothing) = (;
+    deepcopy(p)...,
+    scratch = (;
+        p.scratch...,
+        coupled_1m_compact = compact,
+        coupled_1m_worklist = worklist,
+    ),
+)
+
+# The numbers of environment nodes and of updraft cells that a level-synchronous
+# sweep put on its worklists, over all levels.
+function worklist_entry_totals(worklist)
+    counts = Array(worklist.counter)
+    levels = 1:(length(counts) ÷ 2)
+    return (
+        sum(k -> counts[CA.env_counter_slot(k)], levels),
+        sum(k -> counts[CA.updraft_counter_slot(k)], levels),
+    )
+end
+
+# An updraft with rain in every cell of `Y`.
+function seed_updraft_with_rain!(Y, p)
+    FT = eltype(Y)
+    @. Y.c.sgsʲs.:(1).ρa = FT(0.15) * Y.c.ρ
+    @. Y.c.sgsʲs.:(1).q_rai = FT(1.5e-3)
+    @. Y.c.sgsʲs.:(1).q_tot = FT(0.006)
+    @. Y.c.sgsʲs.:(1).mse = TD.moist_static_energy(
+        CAP.thermodynamics_params(p.params),
+        p.precomputed.ᶜT⁰,
+        p.core.ᶜΦ,
+        FT(0.006),
+        FT(1.5e-3),
+        FT(0),
+    )
+    return nothing
+end
+
+# The results of the level-synchronous worklist sweep agree with those of the
+# column sweep to rounding error, field by field: it adds the stepped
+# quadrature nodes of a cell to the sum of its dry nodes, whereas the column
+# sweep adds both in node order.
+function test_worklist_agrees(Y_wl, p_wl, Y_ref, p_ref)
+    FT = eltype(Y_ref)
+    agree(a, b) = @test isapprox(
+        _arr(a), _arr(b);
+        atol = 100 * eps(FT) * maximum(abs, _arr(b)),
+        rtol = 0,
+        norm = x -> maximum(abs, x),
+    )
+    for fname in
+        (:ρ, :ρe_tot, :ρq_tot, :ρq_lcl, :ρq_icl, :ρq_rai, :ρq_sno)
+        agree(getproperty(Y_wl.c, fname), getproperty(Y_ref.c, fname))
+    end
+    for sname in (:ρa, :mse, :q_tot, :q_lcl, :q_icl, :q_rai, :q_sno)
+        agree(
+            getproperty(Y_wl.c.sgsʲs.:(1), sname),
+            getproperty(Y_ref.c.sgsʲs.:(1), sname),
+        )
+    end
+    for vname in (
+        :ᶜwₗ,
+        :ᶜwᵢ,
+        :ᶜwᵣ,
+        :ᶜwₛ,
+        :ᶜT⁰,
+        :ᶜprecip_frac,
+        :surface_rain_flux,
+        :surface_snow_flux,
+        :col_integrated_precip_energy_tendency,
+    )
+        agree(
+            getproperty(p_wl.precomputed, vname),
+            getproperty(p_ref.precomputed, vname),
+        )
+    end
+    for vname in (:ᶜwₗʲs, :ᶜwᵢʲs, :ᶜwᵣʲs, :ᶜwₛʲs, :ᶜTʲs, :ᶜρʲs)
+        agree(
+            getproperty(p_wl.precomputed, vname).:(1),
+            getproperty(p_ref.precomputed, vname).:(1),
+        )
+    end
+end
+
 # The face velocity of the single EDMFX draft, `sgsʲs = ((; u₃),)` with
 # `Covariant3Vector(u3)`, for the faces of the synthetic EDMFX states.
 _edmfx_face_state(u3) = (;
@@ -500,7 +584,7 @@ function _build_synthetic_0m_edmfx_state(
         ᶜρ_dq_tot_dt = zeros(cspace),
         ᶜρ_de_tot_dt = zeros(cspace),
         ᶜprecip_evap = broadcast(
-            _ -> (; ρ_evap_rai = zero(FT), ρ_evap_sno = zero(FT)),
+            x -> (; ρ_evap_rai = zero(x), ρ_evap_sno = zero(x)),
             zeros(cspace),
         ),
         col_integrated_precip_evap_rai = zeros(sfc_space),
@@ -2895,7 +2979,10 @@ type = "float"
 
             _with_compact(p_base, ws_) = (;
                 deepcopy(p_base)...,
-                scratch = (; p_base.scratch..., coupled_1m_compact = ws_),
+                scratch = (;
+                    p_base.scratch...,
+                    coupled_1m_compact = ws_,
+                ),
             )
             Y_comp = deepcopy(Y_plain)
             p_plain = _with_compact(p_plain_base, nothing)
@@ -2959,6 +3046,44 @@ type = "float"
             Y_gm_da = deepcopy(Y_gm_dc)
             @test _measure_sweep_allocs(Y_gm_da, p_gm_dc, FT(120)) == 0
         end
+    end
+
+    @testset "Worklist helpers of the level-synchronous 1M sweep" begin
+        # Every thread gets its own range, and the counter ends at the total.
+        counter = Int32[0, 0]
+        n_calls = 4000
+        firsts = zeros(Int32, n_calls)
+        amount(call) = 1 + call % 3
+        Threads.@threads for call in 1:n_calls
+            firsts[call] = CA.atomic_fetch_add!(counter, 2, amount(call))
+        end
+        ranges = sort([Int(firsts[c]) .+ (1:amount(c)) for c in 1:n_calls])
+        @test counter == Int32[0, sum(length, ranges)]
+        @test first(first(ranges)) == 1
+        @test all(first(ranges[c + 1]) == last(ranges[c]) + 1 for c in 1:(n_calls - 1))
+        @test_throws BoundsError CA.atomic_fetch_add!(counter, 3, 1)
+
+        # Entries past the count, and counts past the capacity, are not run.
+        # Entry `n` of the list is row `9 - n`, so the first `visited` entries
+        # are the last `visited` rows. The count is in slot 2 of the counter.
+        list = Int32.(8:-1:1)
+        visit(index, list, inputs, outputs) = (outputs[list[index]] += inputs[index])
+        for device in (ClimaComms.CPUSingleThreaded(), ClimaComms.CPUMultiThreaded()),
+            (count, capacity, visited) in ((0, 8, 0), (5, 8, 5), (12, 8, 8), (5, 3, 3))
+
+            outputs = zeros(Int, 8)
+            CA.threaded_worklist(
+                device, visit, Int32[7, count], 2, list[1:capacity], fill(1, 8), outputs,
+            )
+            @test outputs == [i > 8 - visited ? 1 : 0 for i in 1:8]
+        end
+
+        (Ni, Nj, Nh) = (3, 4, 5)
+        indices = CartesianIndices((Ni, Nj, Nh))
+        @test all(
+            CA.column_cartesian_index(CA._column_linear_index(index, Ni, Nj), Ni, Nj) ==
+            index for index in indices
+        )
     end
 
     @testset "EDMFX 1M CPU mixed-column compaction equivalence (VIJHWithF)" begin
@@ -3293,7 +3418,10 @@ type = "float"
 
                 _with_compact(p_base, ws_) = (;
                     deepcopy(p_base)...,
-                    scratch = (; p_base.scratch..., coupled_1m_compact = ws_),
+                    scratch = (;
+                        p_base.scratch...,
+                        coupled_1m_compact = ws_,
+                    ),
                 )
                 ρa_init_arr = copy(Array(parent(Y_plain.c.sgsʲs.:(1).ρa)))
                 Y_comp = deepcopy(Y_plain)
@@ -3307,6 +3435,24 @@ type = "float"
                 p_comp = _with_compact(p_plain_base, ws)
 
                 dt = FT(120)
+                # The level-synchronous worklist sweep runs with SGS quadrature.
+                function worklist_sweep(Y_init; kwargs...)
+                    Y_wl = deepcopy(Y_init)
+                    ρ_data = Fields.field_values(Y_wl.c.ρ)
+                    wl = CA.build_coupled_1m_worklist_workspace(ρ_data)
+                    p_wl = with_workspaces(
+                        p_plain_base,
+                        CA._build_coupled_1m_compact_workspace(ρ_data),
+                        wl,
+                    )
+                    CA.step_coupled_microphysics_sedimentation!(
+                        Y_wl, p_wl, dt; kwargs...,
+                    )
+                    return (Y_wl, p_wl, wl)
+                end
+                if with_sgs
+                    (Y_wl, p_wl, wl) = worklist_sweep(Y_plain)
+                end
                 CA.step_coupled_microphysics_sedimentation!(Y_plain, p_plain, dt)
                 CA.step_coupled_microphysics_sedimentation!(Y_comp, p_comp, dt)
 
@@ -3392,6 +3538,18 @@ type = "float"
                     _arr(p_comp.precomputed.surface_rain_flux),
                 )
 
+                if with_sgs
+                    test_worklist_agrees(Y_wl, p_wl, Y_plain, p_plain)
+                    # Both worklists had entries.
+                    @test all(>(0), worklist_entry_totals(wl))
+                    # Inert columns kept the pre-zeroed outputs.
+                    @test all(
+                        !=(sentinel),
+                        _arr(p_wl.precomputed.surface_rain_flux),
+                    )
+                    @test _measure_sweep_allocs(deepcopy(Y_wl), p_wl, dt) == 0
+                end
+
                 # Zero CPU allocations on the sparse compacted path.
                 Y_alloc_sp = deepcopy(Y_comp)
                 @test _measure_sweep_allocs(Y_alloc_sp, p_comp, dt) == 0
@@ -3411,6 +3569,7 @@ type = "float"
                     Y_dense_p.c.ρq_rai + Y_dense_p.c.ρq_sno,
                 )
                 Y_dense_c = deepcopy(Y_dense_p)
+                Y_dense_init = deepcopy(Y_dense_p)
                 p_dense_p = _with_compact(p_plain_base, nothing)
                 p_dense_c = _with_compact(p_plain_base, ws)
                 ws.mask.N[1] = -99
@@ -3428,6 +3587,21 @@ type = "float"
                       _arr(p_dense_p.precomputed.surface_rain_flux)
                 Y_alloc_dn = deepcopy(Y_dense_c)
                 @test _measure_sweep_allocs(Y_alloc_dn, p_dense_c, dt) == 0
+                if with_sgs
+                    (Y_dense_w, p_dense_w, _) = worklist_sweep(Y_dense_init)
+                    test_worklist_agrees(Y_dense_w, p_dense_w, Y_dense_p, p_dense_p)
+                    # With the updraft parameters of `step_column_physics!`.
+                    skip = (; skip_updraft_cloud_formation = true)
+                    Y_skip_p = deepcopy(Y_dense_init)
+                    p_skip_p = _with_compact(p_plain_base, nothing)
+                    CA.step_coupled_microphysics_sedimentation!(
+                        Y_skip_p, p_skip_p, dt; skip...,
+                    )
+                    (Y_skip_w, p_skip_w, wl_skip) =
+                        worklist_sweep(Y_dense_init; skip...)
+                    @test all(>(0), worklist_entry_totals(wl_skip))
+                    test_worklist_agrees(Y_skip_w, p_skip_w, Y_skip_p, p_skip_p)
+                end
 
                 # Negative stored updraft condensate must be projected to 0 and
                 # committed even when `skip_updraft_cloud_formation = true`
@@ -3990,19 +4164,7 @@ type = "float"
                 @. Yg.c.ρq_sno =
                     ifelse(zg > FT(2500), Yg.c.ρ * FT(1e-3), FT(0))
                 @. Yg.c.ρq_tot += Yg.c.ρq_rai + Yg.c.ρq_sno
-                if with_edmfx
-                    @. Yg.c.sgsʲs.:(1).ρa = FT(0.15) * Yg.c.ρ
-                    @. Yg.c.sgsʲs.:(1).q_rai = FT(1.5e-3)
-                    @. Yg.c.sgsʲs.:(1).q_tot = FT(0.006)
-                    @. Yg.c.sgsʲs.:(1).mse = TD.moist_static_energy(
-                        CAP.thermodynamics_params(pg.params),
-                        pg.precomputed.ᶜT⁰,
-                        pg.core.ᶜΦ,
-                        FT(0.006),
-                        FT(1.5e-3),
-                        FT(0),
-                    )
-                end
+                with_edmfx && seed_updraft_with_rain!(Yg, pg)
                 b0_g = _column_integrals(Yg, pg)
                 CA.step_coupled_microphysics_sedimentation!(Yg, pg, FT(180))
                 b1_g = _column_integrals(Yg, pg)
@@ -4019,6 +4181,71 @@ type = "float"
                     Pe_g,
                     16,
                 )
+            end
+
+            # The level-synchronous sweep launches its kernels of one level
+            # after another, and agrees with the column sweep to rounding error.
+            for FT in (Float32, Float64)
+                box_grid = CA.BoxGrid(
+                    FT;
+                    context = ClimaComms.SingletonCommsContext(gpu_dev),
+                    x_elem = 2,
+                    x_max = FT(6000),
+                    y_elem = 2,
+                    y_max = FT(6000),
+                    z_elem = 16,
+                    z_max = FT(4000),
+                    nh_poly = 2,
+                    z_stretch = false,
+                )
+                spaces = CA.get_spaces(box_grid)
+                # The sweep runs with fall speeds that vanish in empty cells.
+                Yb, pb = _build_synthetic_1m_state(
+                    spaces.center_space,
+                    spaces.face_space;
+                    w_mode_lcl = CA.StokesTerminalVelocity(),
+                    w_mode_icl = CA.Chen2022TerminalVelocity(),
+                    w_mode_rai = CA.Chen2022TerminalVelocity(),
+                    w_mode_sno = CA.Chen2022TerminalVelocity(),
+                    with_edmfx = true,
+                    with_sgs = true,
+                )
+                # Precipitation aloft in half of the columns, and an updraft
+                # with rain in all of them.
+                coords = Fields.coordinate_field(spaces.center_space)
+                (xb, zb) = (coords.x, coords.z)
+                @. Yb.c.ρq_rai = ifelse(
+                    (zb > FT(1500)) & (xb > FT(3000)), Yb.c.ρ * FT(2e-3), FT(0),
+                )
+                @. Yb.c.ρq_sno = ifelse(
+                    (zb > FT(2500)) & (xb > FT(3000)), Yb.c.ρ * FT(1e-3), FT(0),
+                )
+                @. Yb.c.ρq_tot += Yb.c.ρq_rai + Yb.c.ρq_sno
+                seed_updraft_with_rain!(Yb, pb)
+                ρ_data = Fields.field_values(Yb.c.ρ)
+                # `step_column_physics!` skips the cloud formation of the
+                # updraft.
+                for skip_updraft_cloud_formation in (false, true)
+                    worklist = CA.build_coupled_1m_worklist_workspace(ρ_data)
+                    (Y_col, p_col) = (deepcopy(Yb), with_workspaces(pb, nothing))
+                    (Y_wl, p_wl) = (
+                        deepcopy(Yb),
+                        with_workspaces(
+                            pb,
+                            CA._build_coupled_1m_compact_workspace(ρ_data),
+                            worklist,
+                        ),
+                    )
+                    CA.step_coupled_microphysics_sedimentation!(
+                        Y_col, p_col, FT(180); skip_updraft_cloud_formation,
+                    )
+                    CA.step_coupled_microphysics_sedimentation!(
+                        Y_wl, p_wl, FT(180); skip_updraft_cloud_formation,
+                    )
+                    @test all(>(0), worklist_entry_totals(worklist))
+                    test_worklist_agrees(Y_wl, p_wl, Y_col, p_col)
+                    @test any(<(zero(FT)), _arr(p_wl.precomputed.surface_rain_flux))
+                end
             end
 
             for with_edmfx in (false, true)
