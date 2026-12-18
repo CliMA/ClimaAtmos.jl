@@ -3,6 +3,9 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+
+0.44.0
+------
 - ![][badge-🔥behavioralΔ] 0M: snow falling into a cell whose wet-bulb
   temperature is above freezing melts into rain, up to the heat that brings the
   air from its wet-bulb temperature to freezing, and the energy of fusion comes
