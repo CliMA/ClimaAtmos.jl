@@ -960,7 +960,7 @@ not changed. The settings tested in 1° coupled 1M weather forecasts (5-day
 forecasts scored against ERA5) are:
 
 | Key                                           | Recommended | Default |
-|:----------------------------------------------|:------------|:--------|
+|:--------------------------------------------- |:----------- |:------- |
 | `edmf_updraft_precip_fallout_timescale`       | `300` s     | `0`     |
 | `edmf_updraft_precip_fallout_velocity_weight` | `0`         | `1`     |
 | `edmf_updraft_precip_shaft`                   | `1`         | `0`     |
@@ -969,14 +969,20 @@ forecasts scored against ERA5) are:
 With ``\beta = 0`` the rain and snow leave the updraft whatever its velocity
 (the lateral exit of a tilted or finite plume, as in mass-flux schemes);
 the depth gate keeps the shaft to deep updrafts (fully on above 5 km depth).
-This is not the instantaneous precipitation removal of 0M microphysics: the
-updraft still forms its rain and snow with the 1M processes (autoconversion
-and accretion, not a condensate threshold), they leave it on the 300 s time
-scale while its cloud condensate stays in it and detrains, and the shaft
-delivers them as prognostic rain and snow just below the cloud base, where they
-fall, evaporate and melt with the 1M grid-mean microphysics (0M removes the
-water from the column with no evaporation or melting). Grid-scale and
-environment precipitation are unchanged, and shallow updrafts keep theirs.
+
+*How this differs from 0M microphysics.* 0M removes the cloud condensate above
+a threshold, ``\max(0, q_c - q_{c0})/\tau_{\mathrm{precip}}`` (1000 s by
+default), from the air; its below-cloud evaporation is opt-in
+(`precipitation_evaporation_0m: Kessler`) and it has no melting. Here, the
+updraft forms rain and snow with the 1M processes (autoconversion and
+accretion, not a condensate threshold), and its cloud condensate stays in it
+and detrains as before. Only updraft precipitation is affected: grid-scale and
+environment precipitation are unchanged, and shallow updrafts keep theirs. The
+water is not removed: it arrives as prognostic rain and snow just below the
+cloud base, where it falls, melts and evaporates with the 1M grid-mean
+microphysics. The overlap with 0M is real, though: with ``\beta = 0`` the
+release does not depend on ``w^j``, and the transfer to ``z_d`` is
+instantaneous, with no evaporation between the release level and ``z_d``.
 
 ## Boundary conditions
 
@@ -1104,7 +1110,7 @@ covariance, quadrature and cloud-fraction closures,
 | ``c_d``                                                                                         | `tke_dissipation_coefficient` (derived)                                                                                                                                                                                              | —                                                                                                       |
 | ``\mathrm{Pr}_n``, ``\omega_{\mathrm{pr}}``, ``\mathrm{Pr}_{\max}``                             | `Prandtl_number_0`, `Prandtl_number_scale`, `Pr_max`                                                                                                                                                                                 | `mixing_length_Prandtl_number_0`, `mixing_length_Prandtl_number_scale`, `mixing_length_Prandtl_maximum` |
 | ``c_k``                                                                                         | `tke_surf_flux_coeff`                                                                                                                                                                                                                | `mixing_length_tke_surf_flux_coeff`                                                                     |
-| ``\tau_{fo}``, ``\beta``, ``D_{\min}``, shaft | `edmf_updraft_precip_fallout_timescale`, `edmf_updraft_precip_fallout_velocity_weight`, `edmf_updraft_precip_shaft_min_depth`, `edmf_updraft_precip_shaft` | — |
+| ``\tau_{fo}``, ``\beta``, ``D_{\min}``, shaft                                                   | `edmf_updraft_precip_fallout_timescale`, `edmf_updraft_precip_fallout_velocity_weight`, `edmf_updraft_precip_shaft_min_depth`, `edmf_updraft_precip_shaft`                                                                           | —                                                                                                       |
 | ``f_m``                                                                                         | `edmfx_updraft_kh_diffusion_factor`                                                                                                                                                                                                  | `edmfx_updraft_kh_diffusion_factor`                                                                     |
 | ``c_\sigma``                                                                                    | `diagnostic_covariance_coeff` (``\ell_v^2 = 2 c_\sigma l_d^2``)                                                                                                                                                                      | `diagnostic_covariance_coeff`                                                                           |
 | ``r_{T,q_t}``                                                                                   | `Tq_correlation_coefficient`                                                                                                                                                                                                         | `Tq_correlation_coefficient`                                                                            |
@@ -1130,6 +1136,6 @@ these to change first.
 | Variances, cloud fraction, Picard iteration          | [microphysics/cloud_fraction.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/cloud_fraction.jl)           |
 | In-cloud condensate inhomogeneity for SW radiation   | [microphysics/cloud_inhomogeneity.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/cloud_inhomogeneity.jl) |
 | SGS quadrature over ``(T, q_t)``                     | [microphysics/sgs_quadrature.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/sgs_quadrature.jl)           |
-| Updraft precipitation fallout and shaft | [edmfx_precip_fallout.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/edmfx_precip_fallout.jl) |
+| Updraft precipitation fallout and shaft              | [edmfx_precip_fallout.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/edmfx_precip_fallout.jl)                             |
 | Surface conditions for the drafts                    | [edmfx_boundary_condition.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/edmfx_boundary_condition.jl)                     |
 | Closure parameter set                                | [parameters/Parameters.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameters/Parameters.jl)                                                |
