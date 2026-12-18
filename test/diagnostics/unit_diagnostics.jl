@@ -564,6 +564,9 @@ SKIP_CASES = Set([
     "husra_pos_frac", "husra_pos_mean", "husra_pos_sum",
     "hussn_max", "hussn_min", "hussn_neg_frac", "hussn_neg_mean", "hussn_neg_sum",
     "hussn_pos_frac", "hussn_pos_mean", "hussn_pos_sum",
+    # edmfx_diagnostics.jl — need the opt-in updraft precipitation fallout
+    # (and shaft) keys; covered by edmfx_precip_shaft_tests.jl.
+    "edmfprecipfo", "prshaft", "zshaftd",
     # tendency_diagnostics.jl — debug-only, expensive per-sample (each runs a
     # full tendency evaluation). Exercised in single-column runs when the
     # `debug_tendency_diagnostics` config flag is enabled.

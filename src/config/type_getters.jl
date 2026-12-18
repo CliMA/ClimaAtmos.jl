@@ -79,6 +79,8 @@ function get_atmos(config::AtmosConfig, params, grid; setup_type)
     # TODO: Should this go in the AtmosModel constructor?
     @assert !@any_reltype(_physics_fields(atmos), (UnionAll, DataType))
 
+    check_updraft_precip_fallout(atmos, CAP.turbconv_params(params))
+
     @info "AtmosModel: \n$(summary(atmos))"
     microphysics_model = atmos.water.microphysics_model
     if microphysics_model isa NonEquilibriumMicrophysics1M

@@ -124,6 +124,7 @@ if TEST_GROUP in ("dynamics_edmfx", "all")
     @safetestset "Enforce physical constraints" begin @time include("prognostic_equations/enforce_physical_constraints_tests.jl") end
     @safetestset "Eddy diffusion closures" begin @time include("prognostic_equations/eddy_diffusion_closures_tests.jl") end
     @safetestset "EDMFX tail entrainment" begin @time include("prognostic_equations/edmfx_tail_entrainment_tests.jl") end
+    @safetestset "EDMFX updraft precipitation fallout and shaft" begin @time include("prognostic_equations/edmfx_precip_shaft_tests.jl") end
 end
 
 # ============================================================================

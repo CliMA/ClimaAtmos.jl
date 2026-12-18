@@ -89,7 +89,7 @@ end
 
 """
     precomputed_quantities(
-        Y, atmos;
+        Y, atmos, params = nothing;
         n_tableau_stages = 0,
         is_rosenbrock = false,
         post_step_hook! = Returns(nothing),
@@ -103,7 +103,10 @@ explicitly (updated only before explicit tendency evaluations), and the
 step-scoped post-ARK transport and Rosenbrock buffers that persist across ODE
 stages. Which fields are allocated depends on the model configuration:
 microphysics scheme, turbulence-convection model, SGS quadrature, COSP, and LES
-closures.
+closures. The parameters `params` (`ClimaAtmosParameters`; `nothing` skips
+them) switch on the cache of opt-in parameterizations that are enabled by a
+parameter value, such as the updraft precipitation shaft
+(`updraft_precip_shaft_quantities`).
 
 # Keyword Arguments
 
@@ -123,7 +126,8 @@ TODO: Reduce the number of cached values by computing them on the fly.
 """
 function precomputed_quantities(
     Y,
-    atmos;
+    atmos,
+    params = nothing;
     n_tableau_stages::Int = 0,
     is_rosenbrock::Bool = false,
     post_step_hook! = Returns(nothing),
@@ -365,6 +369,11 @@ function precomputed_quantities(
             precipitation_sgs_quantities...,
         ) : (;)
 
+    # Updraft precipitation shaft (`edmfx_updraft_precip_shaft_tendency!`):
+    # 2D column fields, allocated only when the shaft is on
+    # (`updraft_precip_shaft_on`).
+    precip_shaft_quantities = updraft_precip_shaft_quantities(Y, atmos, params)
+
     edonly_quantities =
         atmos.turbconv_model isa EDOnlyEDMFX ?
         (; ρtke_flux = similar(Fields.level(Y.f, half), C3{FT}),) : (;)
@@ -402,6 +411,7 @@ function precomputed_quantities(
         implicit_precomputed_quantities(Y, atmos)...,
         gs_quantities...,
         advective_sgs_quantities...,
+        precip_shaft_quantities...,
         edonly_quantities...,
         precipitation_quantities...,
         surface_precip_fluxes...,
