@@ -421,13 +421,16 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     condensate that has outlived its drafts; `0` by default [m/s]. This
     velocity and `c_w` act relative to the `Kessler1M` velocity scale
     `rain_autoconversion_velocity_scale`.
-  - `cloud_condensate_relative_variance_floor`: Relative variance of an
-    unresolved, unit-mean in-cloud condensate inhomogeneity that multiplies the
-    truncated-Gaussian in-cloud distribution in the radiative
-    effective-thickness factor (`cloud_condensate_relative_variance`), `≥ 0`;
-    `0` keeps the truncated-Gaussian variance. Applies to all cloud types; the
-    default `0.25` is set from overcast stratocumulus and is likely low for ice
-    and convective clouds at coarse resolution [-].
+  - `cloud_liquid_relative_variance_floor`,
+    `cloud_ice_relative_variance_floor`: Large-scale asymptotic relative
+    variances of the unresolved, unit-mean in-cloud condensate inhomogeneity for
+    liquid (default `0.20`, from overcast stratocumulus) and ice (default `0.54`,
+    for ice and convective clouds at coarse resolution), tapered with horizontal
+    grid spacing (`rv_floor_scale_factor`) and blended by cloud-condensate mass
+    fraction (`phase_blended_rv_floor`) to multiply the truncated-Gaussian
+    in-cloud distribution in the shortwave effective-thickness factor
+    (`cloud_condensate_relative_variance`), `≥ 0`; `0` keeps the
+    truncated-Gaussian variance [-].
 """
 @params struct SGSQuadratureParameters{FT} <: ASQP
     diagnostic_covariance_coeff::FT
@@ -460,7 +463,8 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     sgs_cloud_species_constant_timescales::FT
     sgs_env_autoconversion_updraft_velocity_weight::FT
     sgs_env_autoconversion_detrained_velocity::FT
-    cloud_condensate_relative_variance_floor::FT
+    cloud_liquid_relative_variance_floor::FT
+    cloud_ice_relative_variance_floor::FT
 end
 
 """

@@ -102,26 +102,67 @@ end
 
 Relative variance [-] of the in-cloud condensate of the truncated-Gaussian
 cloud with cloud fraction `cf` [-], multiplied by an independent unit-mean
-inhomogeneity of relative variance `rv_floor` [-], set by
-`cloud_condensate_relative_variance_floor`:
+inhomogeneity of relative variance `rv_floor` [-]:
 
     1 + rv = (1 + rv_gauss(cf)) (1 + rv_floor).
 
 The factor represents in-cloud variability beyond the saturation-excess PDF:
 the truncated Gaussian of an overcast layer (`cf → 1`) is nearly homogeneous,
 whereas observed overcast stratocumulus has a relative standard deviation of
-liquid water path of about 0.4–0.8.
-
-The factor applies to every cloud type. Its default is set from overcast
-stratocumulus; ice and convective clouds are more inhomogeneous, and the
-inhomogeneity grows with grid spacing, so a scale-aware or phase-dependent
-value is a possible refinement. For ice under non-equilibrium microphysics,
-the truncated-Gaussian shape is a weaker model and the floor accounts for more
-of the variability.
+liquid water path of about 0.4–0.8, and ice and convective clouds at coarse
+resolution are more inhomogeneous still (`phase_blended_rv_floor`). For ice
+under non-equilibrium microphysics, the truncated-Gaussian shape is a weaker
+model and the floor accounts for more of the variability.
 """
 @inline cloud_condensate_relative_variance(cf, rv_floor) =
     (one(cf) + truncated_gaussian_relative_variance(cf)) * (one(cf) + rv_floor) -
     one(cf)
+
+"""
+    rv_floor_scale_factor(Δx_h)
+
+Dimensionless resolution taper `S(Δx_h) ∈ [0, 1]` [-] multiplying the
+large-scale unresolved in-cloud relative-variance floors at horizontal grid
+scale `Δx_h` [m], from `horizontal_filter_scale`,
+
+    S(Δx_h) = (1 + (L_0 / Δx_h)^(3/2))^(-4/9),
+
+with mesoscale turnover scale `L_0 = (0.06 km⁻¹)⁻¹ ≈ 16.7 km` from Boutle et
+al. (2014, Eq. 4). In the cloud-resolving and LES limit (`Δx_h ≪ L_0`),
+`S(Δx_h) ∼ (Δx_h / L_0)^(2/3) → 0` (`−5/3` inertial-range variance scaling, so
+the unresolved floor vanishes as mesoscale in-cloud variability becomes
+resolved); at coarse GCM scales (`Δx_h ≫ L_0`) and in single-column
+configurations (`Δx_h = Inf`), `S(Δx_h) → 1`.
+
+Only `L_0` and the small-scale slope follow Boutle et al. (2014): their
+variance keeps growing as `∝ Δx_h^0.15` beyond `L_0`, whereas the exponent
+`−4/9` levels `S` off at `1`, so the floors keep the values calibrated at
+coarse resolution. The scale is the grid spacing `Δx_h` rather than their
+cloudy length `Δx_h cf`, because the truncated-Gaussian relative variance
+already depends on `cf`.
+"""
+@inline function rv_floor_scale_factor(Δx_h::FT) where {FT}
+    r = inv(FT(6e-5) * Δx_h)  # L_0 / Δx_h; Inf at Δx_h = 0, 0 at Δx_h = Inf
+    return (one(FT) + r * sqrt(r))^FT(-4 / 9)
+end
+
+"""
+    phase_blended_rv_floor(q_liq, q_ice, rv_floor_liq, rv_floor_ice)
+
+Phase-weighted unresolved in-cloud relative-variance floor [-], interpolated
+linearly in the ice cloud-condensate mass fraction `q_ice / (q_liq + q_ice)`
+(with negative condensate clipped to `0`) between the liquid floor
+`rv_floor_liq` (`cloud_liquid_relative_variance_floor`) and the ice floor
+`rv_floor_ice` (`cloud_ice_relative_variance_floor`). Returns
+`rv_floor_liq` when total condensate vanishes.
+"""
+@inline function phase_blended_rv_floor(q_liq, q_ice, rv_floor_liq, rv_floor_ice)
+    FT = typeof(rv_floor_liq)
+    q_l = max(zero(FT), q_liq)
+    q_i = max(zero(FT), q_ice)
+    f_ice = q_i / max(q_l + q_i, floatmin(FT))
+    return (one(FT) - f_ice) * rv_floor_liq + f_ice * rv_floor_ice
+end
 
 """
     cloud_optical_depth_factor(
@@ -171,9 +212,10 @@ The components are
     cover of the updrafts enters `χ` through the same weighting as the cloud
     fraction `cf`. Under non-equilibrium microphysics, the cover is the
     truncated-Gaussian cover against the updraft vapor deficit and `1/ν_j` is
-    its `cloud_condensate_relative_variance(cf_j, rv_floor)`; under the binary
-    cover of equilibrium microphysics, the updraft is homogeneous apart from
-    `rv_floor` (`_updraft_relative_variance`).
+    its `cloud_condensate_relative_variance(cf_j, rv_floor_j)` with the
+    updraft's own phase-blended floor `rv_floor_j`; under the binary cover of
+    equilibrium microphysics, the updraft is homogeneous apart from
+    `rv_floor_j` (`_updraft_relative_variance`).
 
 For a single grid-mean domain (`a_env = 1` and vanishing updraft sums),
 `χ = exp(ψ(ν) − ln ν)` depends only on `cf`. Returns `1` where the cell has
@@ -228,36 +270,42 @@ the updraft is homogeneous apart from `rv_floor`.
 
 """
     _updraft_cloud_moments_j!(
-        ᶜcf_upʲ, Y, p, j, thermo_params, microphysics_model, rv_floor,
+        ᶜcf_upʲ, ᶜrv_upʲ, Y, p, j, thermo_params, microphysics_model,
+        rv_floor_liq, rv_floor_ice,
     )
 
 Lazy contributions of updraft `j` to the cloudy-updraft sums of
 `cloud_optical_depth_factor`: its cloudy area `a_j` [-], condensate
 `a_j q_j` [kg/kg], second moment `a_j q_j² (1 + 1/ν_j)` [kg²/kg²], and
 log-condensate `a_j (ln q_j + ψ(ν_j) − ln ν_j)` [-], the last `0` where the
-updraft is clear, with the Gamma shape `ν_j` from its cover
-(`_updraft_relative_variance`). The cover of the updraft is written to
-`ᶜcf_upʲ` (`_updraft_cloud_condensate_and_area!`), and the lazy fields read
-it.
+updraft is clear, with the Gamma shape `ν_j` from its cover and phase-blended
+floor (`_updraft_relative_variance`, `phase_blended_rv_floor`). The cover and
+relative variance of the updraft are materialized into `ᶜcf_upʲ`
+(`_updraft_cloud_condensate_and_area!`) and `ᶜrv_upʲ`, and the lazy fields read
+them without repeating the draft thermodynamic state across broadcasts.
 """
 function _updraft_cloud_moments_j!(
-    ᶜcf_upʲ, Y, p, j, thermo_params, microphysics_model, rv_floor,
+    ᶜcf_upʲ, ᶜrv_upʲ, Y, p, j, thermo_params, microphysics_model,
+    rv_floor_liq, rv_floor_ice,
 )
     FT = eltype(p.params)
     ᶜqʲ, ᶜaʲ = _updraft_cloud_condensate_and_area!(
         ᶜcf_upʲ, Y, p, j, thermo_params, microphysics_model,
     )
-    ᶜrvʲ = @. lazy(
-        _updraft_relative_variance(ᶜcf_upʲ, rv_floor, microphysics_model),
+    ᶜq_liqʲ, ᶜq_iceʲ = _updraft_cloud_condensate(Y, p, j, microphysics_model)
+    @. ᶜrv_upʲ = _updraft_relative_variance(
+        ᶜcf_upʲ,
+        phase_blended_rv_floor(ᶜq_liqʲ, ᶜq_iceʲ, rv_floor_liq, rv_floor_ice),
+        microphysics_model,
     )
     ᶜaqʲ = @. lazy(ᶜaʲ * ᶜqʲ)
-    ᶜaq2ʲ = @. lazy(ᶜaʲ * ᶜqʲ * ᶜqʲ * (one(FT) + ᶜrvʲ))
+    ᶜaq2ʲ = @. lazy(ᶜaʲ * ᶜqʲ * ᶜqʲ * (one(FT) + ᶜrv_upʲ))
     ᶜalnqʲ = @. lazy(
         ifelse(
             ᶜaʲ > zero(FT),
             ᶜaʲ * (
                 log(max(ᶜqʲ, floatmin(FT))) +
-                log_gamma_effective_thickness(inv(ᶜrvʲ))
+                log_gamma_effective_thickness(inv(ᶜrv_upʲ))
             ),
             zero(FT),
         ),
@@ -267,22 +315,22 @@ end
 
 """
     _updraft_cloud_moments!(
-        ᶜa_up, ᶜaq_up, ᶜaq2_up, ᶜalnq_up, ᶜcf_upʲ, Y, p, thermo_params,
-        rv_floor, turbconv_model,
+        ᶜa_up, ᶜaq_up, ᶜaq2_up, ᶜalnq_up, ᶜcf_upʲ, ᶜrv_upʲ, Y, p, thermo_params,
+        rv_floor_liq, rv_floor_ice, turbconv_model,
     )
 
 Sums over the mass-flux updrafts of the moments of
 `_updraft_cloud_moments_j!`, `(a_up, aq_up, aq2_up, alnq_up)`, accumulated
 one updraft at a time into the four fields of the same names, with `ᶜcf_upʲ`
-holding the cover of the current updraft; returns the four fields. Without
-`PrognosticEDMFX`, returns four zeros and leaves the fields untouched.
-Accumulating keeps every broadcast at the size of one updraft's moment,
-whatever the number of updrafts, so the GPU kernels stay within their
-parameter limit.
+and `ᶜrv_upʲ` holding the cover and relative variance of the current updraft;
+returns the four fields. Without `PrognosticEDMFX`, returns four zeros and
+leaves the fields untouched. Accumulating keeps every broadcast at the size of
+one updraft's moment, whatever the number of updrafts, so the GPU kernels stay
+within their parameter limit.
 """
 function _updraft_cloud_moments!(
-    ᶜa_up, ᶜaq_up, ᶜaq2_up, ᶜalnq_up, ᶜcf_upʲ, Y, p, thermo_params,
-    rv_floor, turbconv_model,
+    ᶜa_up, ᶜaq_up, ᶜaq2_up, ᶜalnq_up, ᶜcf_upʲ, ᶜrv_upʲ, Y, p, thermo_params,
+    rv_floor_liq, rv_floor_ice, turbconv_model,
 )
     FT = eltype(p.params)
     z = zero(FT)
@@ -290,8 +338,8 @@ function _updraft_cloud_moments!(
 end
 
 function _updraft_cloud_moments!(
-    ᶜa_up, ᶜaq_up, ᶜaq2_up, ᶜalnq_up, ᶜcf_upʲ, Y, p, thermo_params,
-    rv_floor, ::PrognosticEDMFX{N},
+    ᶜa_up, ᶜaq_up, ᶜaq2_up, ᶜalnq_up, ᶜcf_upʲ, ᶜrv_upʲ, Y, p, thermo_params,
+    rv_floor_liq, rv_floor_ice, ::PrognosticEDMFX{N},
 ) where {N}
     FT = eltype(p.params)
     microphysics_model = p.atmos.microphysics_model
@@ -301,7 +349,8 @@ function _updraft_cloud_moments!(
     @. ᶜalnq_up = zero(FT)
     for j in 1:N
         ᶜaʲ, ᶜaqʲ, ᶜaq2ʲ, ᶜalnqʲ = _updraft_cloud_moments_j!(
-            ᶜcf_upʲ, Y, p, j, thermo_params, microphysics_model, rv_floor,
+            ᶜcf_upʲ, ᶜrv_upʲ, Y, p, j, thermo_params, microphysics_model,
+            rv_floor_liq, rv_floor_ice,
         )
         @. ᶜa_up += ᶜaʲ
         @. ᶜaq_up += ᶜaqʲ
@@ -321,14 +370,16 @@ and ice water paths, from the current cloud fraction and condensate; return
 without interactive clouds, idealized clouds, non-quadrature cloud models, or
 `cloud_inhomogeneity_in_sw_radiation: false`, which leaves the shortwave water
 paths unscaled (`χ = 1`) for comparison runs. Under `PrognosticEDMFX`, writes
-`p.scratch.ᶜtemp_scalar` to `ᶜtemp_scalar_5`.
+`p.scratch.ᶜtemp_scalar` to `ᶜtemp_scalar_6`.
 
 Dispatches on the cloud model: `QuadratureCloud` uses the truncated-Gaussian
 closure (`cloud_optical_depth_factor`), whose subgrid PDF also sets the cloud
 fraction; every other cloud model (`GridScaleCloud`, `MLCloud`) has no
 in-cloud distribution and gets `χ = 1`. Under `PrognosticEDMFX`, the
 environment and the cloudy updrafts enter as separate components, as in the
-cloud cover.
+cloud cover, each with its own phase-blended unresolved relative-variance floor
+(`phase_blended_rv_floor`) tapered with horizontal grid spacing
+(`rv_floor_scale_factor`).
 """
 function set_sw_cloud_optical_depth_factor!(Y, p)
     hasproperty(p.radiation, :ᶜsw_cloud_optical_depth_factor) || return nothing
@@ -349,7 +400,9 @@ function set_sw_cloud_optical_depth_factor!(
     ᶜχ, Y, p, ::QuadratureCloud, turbconv_model,
 )
     FT = eltype(p.params)
-    rv_floor = FT(CAP.cloud_condensate_relative_variance_floor(p.params))
+    scale = rv_floor_scale_factor(FT(horizontal_filter_scale(axes(ᶜχ))))
+    rv_floor_liq = scale * FT(CAP.cloud_liquid_relative_variance_floor(p.params))
+    rv_floor_ice = scale * FT(CAP.cloud_ice_relative_variance_floor(p.params))
     thermo_params = CAP.thermodynamics_params(p.params)
     microphysics_model = p.atmos.microphysics_model
     (; ᶜcloud_fraction) = p.precomputed
@@ -362,11 +415,12 @@ function set_sw_cloud_optical_depth_factor!(
         p.scratch.ᶜtemp_scalar_4,
         p.scratch.ᶜtemp_scalar_5,
         p.scratch.ᶜtemp_scalar,
-        Y, p, thermo_params, rv_floor, turbconv_model,
+        p.scratch.ᶜtemp_scalar_6,
+        Y, p, thermo_params, rv_floor_liq, rv_floor_ice, turbconv_model,
     )
     @. ᶜχ = cloud_optical_depth_factor(
         ᶜcloud_fraction, ᶜa⁰, ᶜq_lcl + ᶜq_icl, ᶜa_up, ᶜaq_up, ᶜaq2_up,
-        ᶜalnq_up, rv_floor,
+        ᶜalnq_up, phase_blended_rv_floor(ᶜq_lcl, ᶜq_icl, rv_floor_liq, rv_floor_ice),
     )
     return nothing
 end
