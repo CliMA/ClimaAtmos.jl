@@ -67,10 +67,12 @@ function temporary_quantities(Y, atmos)
         coupled_1m_compact = has_coupled_1m_gpu_workspaces ?
                              _build_coupled_1m_compact_workspace(ρ_data) : nothing,
         # Staging arrays of the level-synchronous 1M EDMFX sweep with SGS
-        # quadrature, which also uses `coupled_1m_compact`.
+        # quadrature, which also uses `coupled_1m_compact`. The sweep runs only
+        # with fall speeds that vanish in empty cells.
         coupled_1m_worklist = has_coupled_1m_gpu_workspaces &&
                               (atmos.turbconv_model isa PrognosticEDMFX) &&
-                              !not_quadrature(atmos.sgs_quadrature) ?
+                              !not_quadrature(atmos.sgs_quadrature) &&
+                              has_zero_empty_fall_speeds(atmos.water) ?
                               build_coupled_1m_worklist_workspace(ρ_data) : nothing,
         # `ᶠp` in orographic gravity wave drag
         ᶠtemp_scalar = Fields.Field(FT, face_space),

@@ -584,7 +584,7 @@ function _build_synthetic_0m_edmfx_state(
         ᶜρ_dq_tot_dt = zeros(cspace),
         ᶜρ_de_tot_dt = zeros(cspace),
         ᶜprecip_evap = broadcast(
-            _ -> (; ρ_evap_rai = zero(FT), ρ_evap_sno = zero(FT)),
+            x -> (; ρ_evap_rai = zero(x), ρ_evap_sno = zero(x)),
             zeros(cspace),
         ),
         col_integrated_precip_evap_rai = zeros(sfc_space),
@@ -3436,7 +3436,7 @@ type = "float"
 
                 dt = FT(120)
                 # The level-synchronous worklist sweep runs with SGS quadrature.
-                function worklist_sweep(Y_init)
+                function worklist_sweep(Y_init; kwargs...)
                     Y_wl = deepcopy(Y_init)
                     ρ_data = Fields.field_values(Y_wl.c.ρ)
                     wl = CA.build_coupled_1m_worklist_workspace(ρ_data)
@@ -3445,7 +3445,9 @@ type = "float"
                         CA._build_coupled_1m_compact_workspace(ρ_data),
                         wl,
                     )
-                    CA.step_coupled_microphysics_sedimentation!(Y_wl, p_wl, dt)
+                    CA.step_coupled_microphysics_sedimentation!(
+                        Y_wl, p_wl, dt; kwargs...,
+                    )
                     return (Y_wl, p_wl, wl)
                 end
                 if with_sgs
@@ -3588,6 +3590,17 @@ type = "float"
                 if with_sgs
                     (Y_dense_w, p_dense_w, _) = worklist_sweep(Y_dense_init)
                     test_worklist_agrees(Y_dense_w, p_dense_w, Y_dense_p, p_dense_p)
+                    # With the updraft parameters of `step_column_physics!`.
+                    skip = (; skip_updraft_cloud_formation = true)
+                    Y_skip_p = deepcopy(Y_dense_init)
+                    p_skip_p = _with_compact(p_plain_base, nothing)
+                    CA.step_coupled_microphysics_sedimentation!(
+                        Y_skip_p, p_skip_p, dt; skip...,
+                    )
+                    (Y_skip_w, p_skip_w, wl_skip) =
+                        worklist_sweep(Y_dense_init; skip...)
+                    @test all(>(0), worklist_entry_totals(wl_skip))
+                    test_worklist_agrees(Y_skip_w, p_skip_w, Y_skip_p, p_skip_p)
                 end
 
                 # Negative stored updraft condensate must be projected to 0 and
@@ -4210,19 +4223,29 @@ type = "float"
                 @. Yb.c.ρq_tot += Yb.c.ρq_rai + Yb.c.ρq_sno
                 seed_updraft_with_rain!(Yb, pb)
                 ρ_data = Fields.field_values(Yb.c.ρ)
-                worklist = CA.build_coupled_1m_worklist_workspace(ρ_data)
-                (Y_col, p_col) = (deepcopy(Yb), with_workspaces(pb, nothing))
-                (Y_wl, p_wl) = (
-                    deepcopy(Yb),
-                    with_workspaces(
-                        pb, CA._build_coupled_1m_compact_workspace(ρ_data), worklist,
-                    ),
-                )
-                CA.step_coupled_microphysics_sedimentation!(Y_col, p_col, FT(180))
-                CA.step_coupled_microphysics_sedimentation!(Y_wl, p_wl, FT(180))
-                @test all(>(0), worklist_entry_totals(worklist))
-                test_worklist_agrees(Y_wl, p_wl, Y_col, p_col)
-                @test any(<(zero(FT)), _arr(p_wl.precomputed.surface_rain_flux))
+                # `step_column_physics!` skips the cloud formation of the
+                # updraft.
+                for skip_updraft_cloud_formation in (false, true)
+                    worklist = CA.build_coupled_1m_worklist_workspace(ρ_data)
+                    (Y_col, p_col) = (deepcopy(Yb), with_workspaces(pb, nothing))
+                    (Y_wl, p_wl) = (
+                        deepcopy(Yb),
+                        with_workspaces(
+                            pb,
+                            CA._build_coupled_1m_compact_workspace(ρ_data),
+                            worklist,
+                        ),
+                    )
+                    CA.step_coupled_microphysics_sedimentation!(
+                        Y_col, p_col, FT(180); skip_updraft_cloud_formation,
+                    )
+                    CA.step_coupled_microphysics_sedimentation!(
+                        Y_wl, p_wl, FT(180); skip_updraft_cloud_formation,
+                    )
+                    @test all(>(0), worklist_entry_totals(worklist))
+                    test_worklist_agrees(Y_wl, p_wl, Y_col, p_col)
+                    @test any(<(zero(FT)), _arr(p_wl.precomputed.surface_rain_flux))
+                end
             end
 
             for with_edmfx in (false, true)
