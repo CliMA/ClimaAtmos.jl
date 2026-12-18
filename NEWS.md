@@ -31,7 +31,10 @@ main
   `edmf_pds_downdraft_fraction` of the updraft mass flux). Flux-form grid
   tendencies conserve column mass, water and energy to round-off. Keys
   `edmf_pds_*` (validated only in mode 2); diagnostics `prpdssfc`, `pdsevap`,
-  `pdsddmf`, `zpdslfs`, `pdsmf`, `pdsevap3d`. Off by default.
+  `pdsddmf`, `zpdslfs`, `pdsmf`, `pdsevap3d`. Off by default; the PDS cache is
+  allocated only in mode 2. Recommended (tested in 1° coupled 1M forecasts):
+  the shaft settings above with `edmf_updraft_precip_shaft = 2` and the
+  `edmf_pds_*` keys at their defaults.
 
 0.43.3
 ------

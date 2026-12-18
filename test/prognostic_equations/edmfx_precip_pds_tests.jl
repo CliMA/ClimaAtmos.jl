@@ -20,7 +20,7 @@ Tests of the precipitating shaft + diagnostic downdraft (PDS,
   window; the updraft side identical to the shaft; momentum untouched;
   limits `γ = 0` (no downdraft: sub-cloud evaporation only) and `λ = 1`
   (more evaporation); the PDS keys are inert (bit-identical) in modes 0 and
-  1;
+  1, where the PDS cache is not allocated;
 - the diagnostics, and their errors when the PDS is off.
 =#
 using Test
@@ -334,6 +334,22 @@ end
     c = run_case(; mode = 0.0, pds_keys = false)
     d = run_case(; mode = 0.0)
     @test parent(c.Yₜ) == parent(d.Yₜ)
+    # The PDS cache only in mode 2; the shaft cache in modes 1 and 2.
+    pds_fields(p) = filter(
+        n -> occursin("pds_", string(n)),
+        collect(propertynames(p.precomputed)),
+    )
+    @test !CA.updraft_precip_pds_on(a.p.atmos, a.p.params)
+    @test isempty(pds_fields(a.p)) && isempty(pds_fields(b.p))
+    @test hasproperty(a.p.precomputed, :shaft_W)
+    @test isempty(pds_fields(c.p))
+    @test !hasproperty(c.p.precomputed, :shaft_W)
+    e = run_case()
+    @test CA.updraft_precip_pds_on(e.p.atmos, e.p.params)
+    @test all(
+        n -> hasproperty(e.p.precomputed, n),
+        (:ᶜpds_lv, :ᶠpds_out, :ᶜpds_st, :pds_col, :pds_E, :shaft_W),
+    )
 end
 
 function check_pds(FT_name, rtol; w = 2, kw...)

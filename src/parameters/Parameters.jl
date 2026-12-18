@@ -264,7 +264,10 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     the cloud base without a downdraft that evaporates into grid-mean air
     [-]; `edmf_pds_area_factor` `κ_p > 0` (1), `edmf_pds_area_min`,
     `edmf_pds_area_max` (`0 < a_min ≤ a_max ≤ 1`; 0.01, 0.3): shaft area
-    `a_p = clamp(κ_p a_u(z_cb), a_min, a_max)` [-].
+    `a_p = clamp(κ_p a_u(z_cb), a_min, a_max)` [-]. Recommended (tested in 1°
+    coupled 1M forecasts): the shaft settings above with
+    `edmf_updraft_precip_shaft = 2` and the `edmf_pds_*` keys at their
+    defaults.
 """
 @params struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     max_surface_area::FT

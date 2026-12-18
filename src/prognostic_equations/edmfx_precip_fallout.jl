@@ -53,11 +53,12 @@ import CloudMicrophysics.Microphysics1M as CM1
 #
 # Explicit, outside the Jacobian (in the remaining tendency). Off: the tendency
 # returns on the host before any broadcast, and the shaft cache is not
-# allocated (`updraft_precip_shaft_quantities`).
+# allocated (`updraft_precip_shaft_quantities`; the PDS cache only in mode 2).
 #
 # Recommended (the settings tested in 1° coupled 1M forecasts; not the
 # defaults, which keep everything off): `τ_fo = 300 s`, `β = 0`, shaft `1`
-# and `edmf_updraft_precip_shaft_min_depth = 4000 m`.
+# and `edmf_updraft_precip_shaft_min_depth = 4000 m`; for the PDS the same
+# with shaft `2` and the `edmf_pds_*` keys at their defaults.
 
 """
     updraft_precip_fallout_rate(p)
@@ -406,6 +407,17 @@ updraft_precip_shaft_on(atmos, params) =
     CAP.edmf_updraft_precip_shaft(params) > 0
 
 """
+    updraft_precip_pds_on(atmos, params)
+
+Whether the PDS runs (`edmfx_updraft_precip_pds_tendency!`): the shaft is on
+(`updraft_precip_shaft_on`) in mode `edmf_updraft_precip_shaft = 2`. Decides
+at build time whether the PDS cache (`pds_quantities`) is allocated.
+"""
+updraft_precip_pds_on(atmos, params) =
+    updraft_precip_shaft_on(atmos, params) &&
+    CAP.edmf_updraft_precip_shaft(params) == 2
+
+"""
     updraft_precip_shaft_quantities(Y, atmos, params)
 
 2D cache fields of the shaft, allocated only when it is on
@@ -417,7 +429,8 @@ once written), `shaft_Td`, `shaft_Φd`, `shaft_Kd`, `shaft_ztop`, the depth
 weight `shaft_g` (`shaft_depth_weight`), the column integrals `shaft_W`,
 `shaft_R`, `shaft_S` [kg m⁻² s⁻¹] and `shaft_H` [W m⁻²], the deposit energy
 `shaft_Ed` [W m⁻²] and the bottom area factor `shaft_ΔA` (`J/Δz` on the
-bottom face), and the PDS fields (`pds_quantities`).
+bottom face), and, only in mode 2 (`updraft_precip_pds_on`), the PDS fields
+(`pds_quantities`).
 """
 updraft_precip_shaft_quantities(Y, atmos, ::Nothing) = (;)
 function updraft_precip_shaft_quantities(Y, atmos, params)
@@ -443,8 +456,8 @@ function updraft_precip_shaft_quantities(Y, atmos, params)
         shaft_H = c2(),
         shaft_Ed = c2(),
         shaft_ΔA = c2(),
-        # Precipitating shaft + downdraft (PDS; written only in mode 2).
-        pds_quantities(Y)...,
+        # Precipitating shaft + downdraft (PDS; allocated only in mode 2).
+        (updraft_precip_pds_on(atmos, params) ? pds_quantities(Y) : (;))...,
     )
 end
 
@@ -697,9 +710,10 @@ end
 """
     pds_quantities(Y)
 
-Cache fields of the PDS (zero until it runs): the materialized per-level
-inputs `ᶜpds_lv::NTuple{6}` (`r`, `s` [kg m⁻³ s⁻¹], `M_u` [kg m⁻² s⁻¹], level
-flags, `I_sub` at `z_d` [kg m⁻²], `a_p`), the face outputs of the sweep
+Cache fields of the PDS (allocated only in mode 2, `updraft_precip_pds_on`;
+zero until it runs): the materialized per-level inputs `ᶜpds_lv::NTuple{6}`
+(`r`, `s` [kg m⁻³ s⁻¹], `M_u` [kg m⁻² s⁻¹], level flags, `I_sub` at `z_d`
+[kg m⁻²], `a_p`), the face outputs of the sweep
 `ᶠpds_out::NTuple{7}` (`P_r`, `P_s` [kg m⁻² s⁻¹], `G` [W m⁻²], downdraft `M`
 [kg m⁻² s⁻¹], `h_d` [J kg⁻¹], `q_d` [kg kg⁻¹], cumulative entrainment `C`
 [kg m⁻² s⁻¹]), the materialized grid state `ᶜpds_st::NTuple{3}` (`q_v`, `q_n`
@@ -1092,6 +1106,10 @@ function edmfx_updraft_precip_pds_tendency!(Yₜ, Y, p, k)
     sgsʲ = Y.c.sgsʲs.:(1)
     sgsʲₜ = Yₜ.c.sgsʲs.:(1)
     o = zero(FT)
+    hasproperty(pc, :pds_E) || error(
+        "the PDS cache is not allocated: build the cache with the parameters \
+         (`precomputed_quantities(Y, atmos, params)`)",
+    )
 
     # Release (the shaft's) and the updraft loss.
     set_updraft_precip_shaft_levels!(Y, p)
