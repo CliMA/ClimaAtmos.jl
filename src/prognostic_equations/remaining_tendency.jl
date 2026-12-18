@@ -127,6 +127,8 @@ Accumulates contributions from:
   - Idealized Held-Suarez forcing (when `radiation_mode isa HeldSuarezForcing`).
   - Single-column Coriolis forcing, prescribed large-scale advection, subsidence,
     and external forcings (see `external_forcing_tendency!`).
+  - Updraft precipitation fallout and precipitation shaft
+    (`edmfx_precip_fallout.jl`).
   - Radiation and chemistry.
   - Non-orographic and orographic gravity-wave drag.
   - Surface temperature evolution, horizontal Smagorinsky-Lilly and the
