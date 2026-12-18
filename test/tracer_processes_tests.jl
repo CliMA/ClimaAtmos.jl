@@ -11,28 +11,6 @@ import ClimaCore.MatrixFields: @name
 
 include("test_helpers.jl")
 
-@testset "Sedimentation velocity names" begin
-    @test CA.sedimentation_velocity_name(@name(ρq_lcl)) == @name(ᶜwₗ)
-    @test CA.sedimentation_velocity_name(@name(ρq_icl)) == @name(ᶜwᵢ)
-    @test CA.sedimentation_velocity_name(@name(ρq_rai)) == @name(ᶜwᵣ)
-    @test CA.sedimentation_velocity_name(@name(ρq_sno)) == @name(ᶜwₛ)
-    @test CA.sedimentation_velocity_name(@name(ρn_lcl)) == @name(ᶜwₙₗ)
-    @test CA.sedimentation_velocity_name(@name(ρn_rai)) == @name(ᶜwₙᵣ)
-    # P3 rime quantities sediment with the ice velocity
-    @test CA.sedimentation_velocity_name(@name(ρq_rim)) == @name(ᶜwᵢ)
-    @test CA.sedimentation_velocity_name(@name(ρb_rim)) == @name(ᶜwᵢ)
-    # non-sedimenting tracers
-    @test isnothing(CA.sedimentation_velocity_name(@name(ρq_tot)))
-    @test isnothing(CA.sedimentation_velocity_name(@name(ρq_gas_A)))
-
-    @test CA.sgs_sedimentation_velocity_name(@name(q_lcl)) ==
-          @name(ᶜwₗʲs.:(1))
-    @test CA.sgs_sedimentation_velocity_name(@name(n_rai)) ==
-          @name(ᶜwₙᵣʲs.:(1))
-    @test isnothing(CA.sgs_sedimentation_velocity_name(@name(q_tot)))
-    @test isnothing(CA.sgs_sedimentation_velocity_name(@name(q_gas_A)))
-end
-
 @testset "Condensate phase properties" begin
     @test CA.condensate_phase(@name(ρq_lcl)) == TD.Liquid()
     @test CA.condensate_phase(@name(ρq_rai)) == TD.Liquid()
@@ -44,10 +22,6 @@ end
     # number concentrations and non-condensates have no phase
     @test isnothing(CA.condensate_phase(@name(ρn_lcl)))
     @test isnothing(CA.condensate_phase(@name(ρq_tot)))
-
-    @test CA.internal_energy_function(TD.Liquid()) ==
-          TD.internal_energy_liquid
-    @test CA.internal_energy_function(TD.Ice()) == TD.internal_energy_ice
 
     FT = Float32
     params = CA.ClimaAtmosParameters(FT)
@@ -76,10 +50,7 @@ end
     @test CA.sedimenting_tracer_names(Y_dry) == ()
     @test CA.sedimenting_mass_names(Y_dry) == ()
     @test CA.microphysics_tracer_names(Y_dry) == ()
-    @test CA.diffused_gs_scalar_names(Y_dry) == (@name(ρe_tot),)
     @test CA.advected_gs_scalar_names(Y_dry) == (@name(ρ), @name(ρe_tot))
-    @test CA.sedimenting_sgs_tracer_names(Y_dry) == ()
-    @test CA.advected_sgs_scalar_names(Y_dry) == ()
 
     # 1M moist state with a passive chemistry tracer and prognostic EDMF
     sgs_type = NamedTuple{
@@ -118,36 +89,14 @@ end
         @name(ρq_rai),
         @name(ρq_sno),
     )
-    @test CA.diffused_gs_scalar_names(Y_1m) ==
-          (@name(ρe_tot), CA.microphysics_tracer_names(Y_1m)...)
     @test CA.advected_gs_scalar_names(Y_1m) ==
           (@name(ρ), @name(ρe_tot), @name(ρq_tot))
 
-    @test CA.sedimenting_sgs_tracer_names(Y_1m) ==
-          (@name(q_lcl), @name(q_icl), @name(q_rai), @name(q_sno))
-    @test CA.sedimenting_sgs_mass_names(Y_1m) ==
-          (@name(q_lcl), @name(q_icl), @name(q_rai), @name(q_sno))
     @test CA.passive_sgs_tracer_names(Y_1m) == (@name(q_gas_A),)
-    @test CA.advected_sgs_scalar_names(Y_1m) == (
-        @name(q_lcl),
-        @name(q_icl),
-        @name(q_rai),
-        @name(q_sno),
-        @name(q_tot),
-        @name(mse),
-        @name(q_gas_A),
-    )
 
-    # every sedimenting tracer must have a velocity, every sedimenting mass
-    # must have a phase
-    for name in CA.sedimenting_tracer_names(Y_1m)
-        @test !isnothing(CA.sedimentation_velocity_name(name))
-    end
+    # every sedimenting mass must have a phase
     for name in CA.sedimenting_mass_names(Y_1m)
         @test !isnothing(CA.condensate_phase(name))
-    end
-    for name in CA.sedimenting_sgs_tracer_names(Y_1m)
-        @test !isnothing(CA.sgs_sedimentation_velocity_name(name))
     end
 end
 

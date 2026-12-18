@@ -191,27 +191,48 @@ excess truncated at ``S > 0`` with ``f_c = \Phi(z)`` and inverse Mills ratio
 variance ``v = 1 - z r - r^2``, so its relative variance is ``v / m^2``. It
 tends to ``1`` in sparse clouds and to ``0`` in overcast layers. Overcast
 stratocumulus, however, has a relative standard deviation of liquid water path
-of about 0.4–0.8 [Oreopoulos2005](@cite). An unresolved, independent, unit-mean
-inhomogeneity of relative variance ``\sigma_f^2``
-(`cloud_condensate_relative_variance_floor`, default 0.25) therefore multiplies
-the truncated-Gaussian condensate, giving
+of about 0.4–0.8 [Oreopoulos2005](@cite), and ice and convective anvil clouds at
+coarse resolution are more inhomogeneous still. An unresolved, independent,
+unit-mean inhomogeneity of scale- and phase-dependent relative variance
+``\sigma_f^2`` (`phase_blended_rv_floor`, `rv_floor_scale_factor`) therefore
+multiplies the truncated-Gaussian condensate,
+
+```math
+\sigma_f^2(q_l, q_i, \Delta x_h) =
+S(\Delta x_h) \, \big((1 - f_i) \, \sigma_{f,l}^2 + f_i \, \sigma_{f,i}^2\big) ,
+\qquad f_i = \frac{q_i}{q_l + q_i} ,
+\qquad S(\Delta x_h) = \left(1 + \left(\frac{L_0}{\Delta x_h}\right)^{3/2}\right)^{-4/9} ,
+```
+
+with large-scale asymptotic floors ``\sigma_{f,l}^2`` set by
+`cloud_liquid_relative_variance_floor` (default 0.20) and ``\sigma_{f,i}^2`` by
+`cloud_ice_relative_variance_floor` (default 0.54), horizontal grid spacing
+``\Delta x_h`` (`horizontal_filter_scale`), and mesoscale turnover scale
+``L_0 = (0.06\text{ km}^{-1})^{-1} \approx 16.7\text{ km}`` [Boutle2014](@cite)
+(so ``S \sim (\Delta x_h / L_0)^{2/3} \to 0`` as mesoscale variability becomes
+resolved at ``\Delta x_h \ll L_0``, while ``S \to 1`` for ``\Delta x_h \gg L_0``
+and in single-column configurations), giving
 
 ```math
 \frac{1}{\nu} = \left(1 + \frac{v}{m^2}\right) \left(1 + \sigma_f^2\right) - 1 .
 ```
 
-``\chi`` then increases monotonically with ``f_c``, from about 0.43 in sparse
-clouds through 0.58 at ``f_c = 0.5`` to 0.84 in overcast layers (0.59, 0.73,
-and 0.96 for ``\sigma_f^2 = 0``).
+At coarse GCM resolution (``S \approx 1``), ``\chi`` increases monotonically
+with ``f_c``: from about 0.45 in sparse clouds through 0.60 at ``f_c = 0.5`` to
+0.86 in overcast layers for pure liquid (0.29, 0.42, and 0.70 for pure ice;
+0.59, 0.73, and 0.96 as ``\sigma_f^2 \to 0``).
 
 Under `PrognosticEDMFX`, the cloud cover combines the truncated-Gaussian cloud
-of the environment with binary cloudy updrafts (see
+of the environment with cloudy updrafts (see
 [PROPHET: Closures](prophet_closures.md#Variances-and-cloud-fraction)), and
 ``\chi`` treats the cell's cloud as the same mixture. The environment
 contributes cloudy area ``a_0 f_{c,0}`` with in-cloud mean
 ``q_{c,0} / f_{c,0}`` and the Gamma shape above; each cloudy updraft ``j``
-contributes area ``a_j`` with its own condensate ``q_{c,j}`` and relative
-variance ``\sigma_f^2``. ``\chi`` is the larger of two estimates that coincide
+contributes cloudy area ``a_j`` with its own in-cloud condensate ``q_{c,j}`` and
+relative variance (from its partial cover under non-equilibrium microphysics, or
+``\sigma_{f,j}^2`` under binary equilibrium cover), with ``\sigma_f^2``
+evaluated from each component's own liquid and ice cloud condensate. ``\chi`` is
+the larger of two estimates that coincide
 for a single component. One is the geometric mean of the mixture, exact for the
 effective-thickness approximation because ``\mathrm{E}[\ln \tau]`` and
 ``\mathrm{E}[\tau]`` are area-weighted sums over the components. The other is
@@ -238,12 +259,11 @@ derived.
 Retrievals find comparable or larger in-cloud variability in broken cumulus,
 over land, and in ice and convective clouds [Oreopoulos2005](@cite), and the
 truncated-Gaussian part comes from the same subgrid distribution that sets the
-cloud fraction in every regime. The default ``\sigma_f^2`` is set from overcast
-stratocumulus and is therefore likely too small for ice and convective clouds
-at coarse resolution, where the inhomogeneity also grows with the grid spacing.
-Ice condensate under non-equilibrium microphysics departs from saturation
-equilibrium, so for ice, the truncated-Gaussian shape is a weaker model and the
-floor accounts for more of the variability.
+cloud fraction in every regime. The separate ice floor ``\sigma_{f,i}^2``
+accounts for the greater horizontal variability of ice and convective anvil
+clouds at coarse resolution and for the departure of non-equilibrium ice
+condensate from saturation equilibrium, where the truncated-Gaussian shape is a
+less accurate model.
 
 The effective-thickness approximation is derived for shortwave reflectance,
 and ``\chi`` is applied to the shortwave solve only. Longwave emissivity,

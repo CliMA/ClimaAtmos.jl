@@ -80,17 +80,12 @@ function get_bench_items(
     Y,
     p,
     t,
-    ᶠuₕ³,
     thermo_params,
     jac_alg,
     jac_cache,
 )
-    (; topography_flag, diffusion_flag, sgs_mass_flux_flag) =
-        jac_cache.derivative_flags
+    (; topography_flag) = jac_cache.derivative_flags
     (; matrix) = jac_cache
-    eddy_diffs =
-        CA.use_derivative(diffusion_flag) ?
-        CA.eddy_diffusivity_coefficients!(Y, p) : nothing
     # Matches the flag passed by `set_covariance_cache_and_cloud_fraction!`.
     store_θ_li =
         CA.uses_covariances(p.atmos) &&
@@ -101,82 +96,8 @@ function get_bench_items(
             () -> CA.implicit_tendency!(Yₜ, Y, p, t),
         ),
         (
-            "  implicit_vertical_transport_tendency!",
-            () -> CA.implicit_vertical_transport_tendency!(
-                Yₜ,
-                Y,
-                p,
-                CA.microphysics_column_fields(
-                    p,
-                    p.atmos.microphysics_model,
-                    p.atmos.turbconv_model,
-                ),
-            ),
-        ),
-        (
-            "  vertical_advection_of_water_tendency!",
-            () -> CA.vertical_advection_of_water_tendency!(Yₜ, Y, p, t),
-        ),
-        (
-            "  microphysics_tendency!",
-            () -> CA.microphysics_tendency!(
-                Yₜ,
-                Y,
-                p,
-                t,
-                p.atmos.microphysics_model,
-                p.atmos.turbconv_model,
-            ),
-        ),
-        (
-            "  edmfx_sgs_vertical_advection_tendency!",
-            () -> CA.edmfx_sgs_vertical_advection_tendency!(
-                Yₜ,
-                Y,
-                p,
-                t,
-                p.atmos.turbconv_model,
-            ),
-        ),
-        (
-            "  edmfx_sgs_diffusive_flux_tendency!",
-            () -> CA.edmfx_sgs_diffusive_flux_tendency!(
-                Yₜ,
-                Y,
-                p,
-                t,
-                p.atmos.turbconv_model,
-            ),
-        ),
-        (
-            "  edmfx_entr_and_mass_flux_tendency!",
-            () -> CA.edmfx_entr_and_mass_flux_tendency!(
-                Yₜ,
-                Y,
-                p,
-                t,
-                p.atmos.turbconv_model,
-            ),
-        ),
-        (
-            "  edmfx_boundary_condition_tendency!",
-            () -> CA.edmfx_boundary_condition_tendency!(
-                Yₜ,
-                Y,
-                p,
-                t,
-                p.atmos.turbconv_model,
-            ),
-        ),
-        (
-            "  implicit_u₃_and_updraft_tendency!",
-            () -> CA.implicit_u₃_and_updraft_tendency!(
-                Yₜ,
-                Y,
-                p,
-                t,
-                p.atmos.turbconv_model,
-            ),
+            "  implicit_vertical_advection_tendency!",
+            () -> CA.implicit_vertical_advection_tendency!(Yₜ, Y, p, t),
         ),
         (
             "set_implicit_precomputed_quantities! (total)",
@@ -184,7 +105,7 @@ function get_bench_items(
         ),
         (
             "  set_prognostic_edmf_nonequilibrium_quantities!",
-            () -> CA.set_prognostic_edmf_nonequilibrium_quantities!(Y, p, ᶠuₕ³),
+            () -> CA.set_prognostic_edmf_nonequilibrium_quantities!(Y, p),
         ),
         (
             "  set_prognostic_edmf_precomputed_quantities_draft!",
@@ -197,14 +118,6 @@ function get_bench_items(
                 p,
                 p.atmos.microphysics_model,
                 p.atmos.turbconv_model,
-            ),
-        ),
-        (
-            "  set_precipitation_surface_fluxes!",
-            () -> CA.set_precipitation_surface_fluxes!(
-                Y,
-                p,
-                p.atmos.microphysics_model,
             ),
         ),
         (
@@ -236,15 +149,6 @@ function get_bench_items(
         ("    set_precip_fraction!", () -> CA.set_precip_fraction!(Y, p)),
         ("  set_face_diffusivities!", () -> CA.set_face_diffusivities!(Y, p)),
         (
-            "  set_microphysics_tendency_cache!",
-            () -> CA.set_microphysics_tendency_cache!(
-                Y,
-                p,
-                p.atmos.microphysics_model,
-                p.atmos.turbconv_model,
-            ),
-        ),
-        (
             "remaining_tendency! (total)",
             () -> CA.remaining_tendency!(Yₜ, Yₜ_lim, Y, p, t),
         ),
@@ -265,10 +169,6 @@ function get_bench_items(
             () -> CA.viscous_sponge_tendency!(Yₜ, Y, p),
         ),
         (
-            "  surface_flux_tendency!",
-            () -> CA.surface_flux_tendency!(Yₜ, Y, p, t),
-        ),
-        (
             "initialize_implicit_stage_problem!",
             () -> CA.initialize_implicit_stage_problem!(Y, p, p.dt),
         ),
@@ -284,33 +184,6 @@ function get_bench_items(
                 p,
                 p.dt,
                 topography_flag,
-                sgs_mass_flux_flag,
-            ),
-        ),
-        (
-            "  update_sedimentation_jacobian!",
-            () -> CA.update_sedimentation_jacobian!(matrix, Y, p, p.dt),
-        ),
-        (
-            "  update_diffusion_and_sgs_mass_flux_jacobian!",
-            () -> CA.update_diffusion_and_sgs_mass_flux_jacobian!(
-                matrix,
-                Y,
-                p,
-                p.dt,
-                diffusion_flag,
-                sgs_mass_flux_flag,
-                eddy_diffs,
-            ),
-        ),
-        (
-            "  update_sgs_advection_jacobian!",
-            () -> CA.update_sgs_advection_jacobian!(
-                matrix,
-                Y,
-                p,
-                p.dt,
-                diffusion_flag,
             ),
         ),
     ]
@@ -380,7 +253,6 @@ function compute_refs(state, jac_alg, jac_cache)
         ᶜq′q′ = snap(p.precomputed.ᶜq′q′),
         ᶜcorr_Tq = snap(p.precomputed.ᶜcorr_Tq),
         ᶜα = snap(p.precomputed.ᶜα),
-        ᶜmp_tendency⁰ = snap(p.precomputed.ᶜmp_tendency⁰),
         rain_flux = snap(p.precomputed.surface_rain_flux),
         snow_flux = snap(p.precomputed.surface_snow_flux),
     )
@@ -409,7 +281,6 @@ function report_equivalence(ref, new)
         ("ᶜq′q′", ref.ᶜq′q′, new.ᶜq′q′),
         ("ᶜcorr_Tq", ref.ᶜcorr_Tq, new.ᶜcorr_Tq),
         ("ᶜα", ref.ᶜα, new.ᶜα),
-        ("ᶜmp_tendency⁰", ref.ᶜmp_tendency⁰, new.ᶜmp_tendency⁰),
         ("surface_rain_flux", ref.rain_flux, new.rain_flux),
         ("surface_snow_flux", ref.snow_flux, new.snow_flux),
     )
@@ -490,7 +361,6 @@ function main()
     state = case_setup()
     (; Y, Yₜ, p, t) = state
     @assert eltype(Y) == BENCH_FT
-    ᶠuₕ³ = p.scratch.ᶠtemp_CT3
     thermo_params = CA.CAP.thermodynamics_params(p.params)
     jac_alg = CA.ManualSparseJacobian()
     jac_cache = CA.jacobian_cache(jac_alg, Y, p.atmos)
@@ -527,7 +397,6 @@ function main()
         Y,
         p,
         t,
-        ᶠuₕ³,
         thermo_params,
         jac_alg,
         jac_cache,

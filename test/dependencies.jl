@@ -54,7 +54,6 @@ known_dependencies = Set([
     "ClimaUtilities",
     "CloudMicrophysics",
     "Dates",
-    "ForwardDiff", # for automatic differentiation in the implicit solver
     "Insolation",
     "Interpolations",
     "JLD2", # for loading Flux models in the ClimaAtmosFlux extension
@@ -68,8 +67,6 @@ known_dependencies = Set([
     "RRTMGP",
     # Random is used to reset seed for random number generator used for cloudy RRTMGP runs to enable bit-wise reproducibility for tests
     "Random",
-    # SparseMatrixColorings is used to generate the column coloring of the AutoSparseJacobian
-    "SparseMatrixColorings",
     "StaticArrays",
     # Statistics is used to call 'mean' on ClimaCore Fields
     "Statistics",

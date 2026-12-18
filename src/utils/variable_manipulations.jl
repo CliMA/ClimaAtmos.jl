@@ -19,7 +19,8 @@ subdomain whose density-area product `ρa` may vanish. It blends the SGS quotien
     χ = w (ρaχ / ρa) + (1 - w) (ρχ / ρ),   w = sgs_weight_function(ρa / ρ, a_half),
 
 and falls back to the grid-mean value outright when `ρa < eps(typeof(ρ))`, where
-even a zero weight would leave a `0 / 0` (and autodiff would produce `NaN`s).
+even a zero weight would leave `0 × (ρaχ / ρa)`, which is `NaN` when `ρa` is
+zero or so small that the quotient overflows.
 The blend keeps the result finite as the subdomain area fraction goes to zero,
 at the price of breaking the domain decomposition (the SGS subdomains no longer
 sum exactly to the grid mean) where the area fraction is small.
@@ -39,7 +40,7 @@ sum exactly to the grid mean) where the area fraction is small.
 
 The specific quantity `χ` [units of `χ` per kg].
 
-See also `sgs_weight_function` and `env_relaxation_feedback`.
+See also `sgs_weight_function`.
 """
 specific(ρχ, ρ) = ρχ / ρ
 
@@ -51,40 +52,10 @@ function specific(ρaχ, ρa, ρχ, ρ, turbconv_model)
            specific(ρaχ, ρa, ρχ, ρ, sgs_weight_function(ρa / ρ, turbconv_model.a_half))
 end
 function specific(ρaχ, ρa, ρχ, ρ, weight::Number)
-    # If ρa is exactly zero, the weight is zero, making the first term NaN (0 * … / 0).
-    # For negligible ρa the weight is also zero, and autodiff can still produce NaNs.
-    # The ifelse handles both cases explicitly by returning the grid-mean value when ρa < eps.
+    # For ρa below eps the first term is NaN (0 * ρaχ / ρa, with ρa zero or the
+    # quotient overflowing), so the grid-mean value is returned instead.
     return ρa < eps(typeof(ρ)) ? ρχ / ρ : weight * ρaχ / ρa + (1 - weight) * ρχ / ρ
 end
-
-"""
-    specific_nonneg(ρχ, ρ)
-
-Return the non-negative specific quantity `max(specific(ρχ, ρ), 0)`.
-"""
-@inline specific_nonneg(ρχ, ρ) = max(specific(ρχ, ρ), zero(ρ))
-
-"""
-    env_relaxation_feedback(ρaʲ, ρa⁰, ρ, turbconv_model)
-
-Return the magnitude of `-∂χ⁰/∂χʲ` for an environment value diagnosed by
-`specific` from the domain decomposition,
-
-    χ⁰ = w · (ρχ - Σⱼ ρaʲ χʲ) / ρa⁰ + (1 - w) · ρχ / ρ,
-
-differentiated at fixed grid-mean `ρχ` and fixed `ρaʲ`:
-
-    ∂χ⁰/∂χʲ = -w · ρaʲ / ρa⁰,
-
-with `w = sgs_weight_function(ρa⁰/ρ, a_half)` and the same `ρa⁰ < eps` fallback
-branch as `specific` (where the derivative is zero). This is the exact
-derivative of `specific`'s regularized quotient, so the gating keeps the
-result finite as `ρa⁰ → 0`. Used by the entrainment-relaxation diagonals of
-the implicit Jacobian in `manual_sparse_jacobian.jl`.
-"""
-@inline env_relaxation_feedback(ρaʲ, ρa⁰, ρ, turbconv_model) =
-    ρa⁰ < eps(typeof(ρ)) ? zero(ρ) :
-    sgs_weight_function(ρa⁰ / ρ, turbconv_model.a_half) * ρaʲ / ρa⁰
 
 """
     is_ρ_weighted_name(name)
@@ -285,8 +256,8 @@ Properties:
 
   - `w(a) = 0` for `a ≤ 0`.
   - `w(a) = 1` for `a ≥ min(1, 42 a_half)`; the `42 a_half` cutoff short-circuits
-    the sigmoid where it is indistinguishable from 1 and where autodiff of the
-    closed form generates `NaN`s.
+    the sigmoid, which evaluates to exactly 1 there in `Float32` and `Float64`,
+    skipping its transcendental functions.
   - `w(a_half) = 1/2`.
   - `w` is continuously differentiable with vanishing derivatives at `a = 0` and
     `a = 1`, so the blend introduces no kinks.
@@ -310,9 +281,9 @@ derivatives.
 The weight `w(a)` [-].
 """
 function sgs_weight_function(a, a_half)
-    if a < 0
+    if a <= 0
         zero(a)
-    elseif a > min(1, 42 * a_half) # autodiff generates NaNs when a is large
+    elseif a > min(1, 42 * a_half) # the closed form is exactly 1 here
         one(a)
     else
         # (`a_half` in the type of `a`, so that the weight has the type of `a`)

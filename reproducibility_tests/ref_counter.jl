@@ -1,4 +1,4 @@
-496
+499
 
 # **README**
 #
@@ -32,6 +32,27 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+499
+- Blend the unresolved in-cloud relative-variance floor of the shortwave
+  effective-thickness factor between liquid
+  (`cloud_liquid_relative_variance_floor`, default `0.20`, was `0.25`) and
+  ice (`cloud_ice_relative_variance_floor`, new parameter,
+  default `0.54`) by cloud-condensate mass fraction in the environment and in
+  each updraft, tapered with horizontal grid spacing (`rv_floor_scale_factor`).
+  Changes the output of jobs with `QuadratureCloud` and interactive clouds in
+  all-sky radiation.
+
+498
+- Post-ARK Lie-split column physics (`step_column_physics!`), wave-core-only ARK Jacobian,
+  Zalesak vertical FCT transport, relative two-stream EDMFX, and top-down coupled
+  microphysics/sedimentation sweep.
+
+497
+- With 1M/2M microphysics, the final cloud-fraction update dispatches on the
+  cloud model, so the quadrature closure no longer overwrites the
+  `GridScaleCloud` and `MLCloud` cloud fractions. Changes the output of jobs
+  with those cloud models and 1M/2M microphysics.
+
 496
 - Update RRTMGP to v1.3.0
 

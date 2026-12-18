@@ -17,7 +17,6 @@ function ClimaAtmosParameters(config::AtmosConfig)
     return ClimaAtmosParameters(
         config.toml_dict;
         microphysics_model = get_microphysics_model(pa),
-        implicit_microphysics = get(pa, "implicit_microphysics", true),
         precipitation_evaporation_0m = get_precipitation_evaporation_0m(pa),
         has_non_orographic_gw = get(pa, "non_orographic_gravity_wave", false) != false,
         has_orographic_gw =
@@ -96,11 +95,12 @@ end
 Build the `AtmosNumerics` group from the numerics config keys.
 
 Reads the upwinding schemes (`grid_mean_upwinding` and `edmfx_upwinding`, each
-converted to a `Symbol`), the `apply_sem_quasimonotone_limiter`,
-`test_dycore_consistency`, and `reproducible_restart` switches, `implicit_diffusion`
-(which selects `Implicit` or `Explicit` diffusion), and the hyperdiffusion model from
-`get_hyperdiffusion_model`. `vanleer_limiter` upwinding falls back to `:none` with a
-warning on ClimaCore versions older than 0.14.22.
+converted to a `Symbol`), the column-physics substep `dt_physics_substep` and
+optional microphysics substep `dt_microphysics_substep` (converted to seconds
+by `time_to_seconds`), the `apply_sem_quasimonotone_limiter`,
+`test_dycore_consistency`, and `reproducible_restart` switches, the
+`column_water_repair` switch, and the hyperdiffusion model from
+`get_hyperdiffusion_model`.
 `vertical_water_borrowing_species` is parsed separately, by
 `vertical_water_borrowing_species_from_config`.
 """
@@ -110,23 +110,36 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
 
     grid_mean_upwinding = Symbol(parsed_args["grid_mean_upwinding"])
     edmfx_upwinding = Symbol(parsed_args["edmfx_upwinding"])
+    raw_dt_phys = parsed_args["dt_physics_substep"]
+    !isnothing(raw_dt_phys) || error(
+        "`dt_physics_substep` must be a positive duration or number of " *
+        "seconds (got `nothing`); use `Inf` for one substep per time step",
+    )
+    dt_physics_substep =
+        raw_dt_phys isa Real ? FT(raw_dt_phys) : FT(time_to_seconds(raw_dt_phys))
+    raw_dt_micro = parsed_args["dt_microphysics_substep"]
+    dt_microphysics_substep =
+        isnothing(raw_dt_micro) ? nothing :
+        raw_dt_micro isa Real ? FT(raw_dt_micro) :
+        FT(time_to_seconds(raw_dt_micro))
 
     limiter =
         parsed_args["apply_sem_quasimonotone_limiter"] ? QuasiMonotoneLimiter() : nothing
 
-    diff_mode = parsed_args["implicit_diffusion"] ? Implicit() : Explicit()
-
     hyperdiff = get_hyperdiffusion_model(parsed_args, FT)
+    column_water_repair = parsed_args["column_water_repair"]::Bool
 
     numerics = AtmosNumerics(;
         grid_mean_upwinding,
         edmfx_upwinding,
+        dt_physics_substep,
+        dt_microphysics_substep,
         limiter,
         test_dycore_consistency,
         reproducible_restart,
-        diff_mode,
         hyperdiff,
         vertical_water_borrowing_species,
+        column_water_repair,
     )
     @info "numerics $(summary(numerics))"
 
@@ -360,55 +373,6 @@ function get_steady_state_velocity(params, Y, topo, initial_condition, mesh_warp
             steady_state_velocity.(topo, params, Fields.coordinate_field(Y.f), z_top)
     end
     return (; ᶜu, ᶠu)
-end
-
-"""
-    jacobian_from_parsed_args(parsed_args)
-
-Build the `JacobianAlgorithm` selected by the config keys `use_dense_jacobian`
-(`AutoDenseJacobian`) and `use_auto_jacobian` (`AutoSparseJacobian`, with
-`padding_bands_per_block` from `auto_jacobian_padding_bands`), falling back to
-`ManualSparseJacobian`. The sparse algorithms take `approximate_solve_iters` from
-`approximate_linear_solve_iters`.
-"""
-function jacobian_from_parsed_args(parsed_args)
-    approximate_solve_iters = parsed_args["approximate_linear_solve_iters"]
-    if parsed_args["use_dense_jacobian"]
-        return AutoDenseJacobian()
-    elseif parsed_args["use_auto_jacobian"]
-        return AutoSparseJacobian(;
-            approximate_solve_iters,
-            padding_bands_per_block = parsed_args["auto_jacobian_padding_bands"],
-        )
-    else
-        return ManualSparseJacobian(; approximate_solve_iters)
-    end
-end
-
-"""
-    ode_configuration(::Type{FT}, args) where {FT}
-
-Build the ODE algorithm from the config keys in `args`, forwarding `ode_algo`,
-`update_jacobian_every`, `max_newton_iters_ode`, the Krylov settings
-(`use_krylov_method`, `use_dynamic_krylov_rtol`, `eisenstat_walker_forcing_alpha`,
-`krylov_rtol`, `jvp_step_adjustment`), and the Newton tolerance settings
-(`use_newton_rtol`, `newton_rtol`) to the typed `ode_configuration` method in
-`simulation/integrator.jl`.
-"""
-function ode_configuration(::Type{FT}, args) where {FT}
-    return ode_configuration(
-        FT,
-        args["ode_algo"],
-        args["update_jacobian_every"],
-        args["max_newton_iters_ode"],
-        args["use_krylov_method"],
-        args["use_dynamic_krylov_rtol"],
-        args["eisenstat_walker_forcing_alpha"],
-        args["krylov_rtol"],
-        args["use_newton_rtol"],
-        args["newton_rtol"],
-        args["jvp_step_adjustment"],
-    )
 end
 
 """
@@ -716,11 +680,7 @@ function get_simulation(config::AtmosConfig)
         start_date = parse_date(pa["start_date"]),
         t_start = pa["t_start"],
         t_end = pa["t_end"],
-        ode_config = ode_configuration(FT, pa),
-        jacobian = jacobian_from_parsed_args(pa),
-        debug_jacobian = pa["debug_jacobian"],
-        update_cache_every = pa["update_cache_every"],
-        update_constrain_state_every = pa["update_constrain_state_every"],
+        ode_config = ode_configuration(pa["ode_algo"]),
         job_id,
         output_dir = pa["output_dir"],
         output_dir_style = pa["output_dir_style"],

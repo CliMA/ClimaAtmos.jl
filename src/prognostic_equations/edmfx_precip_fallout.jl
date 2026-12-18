@@ -51,9 +51,12 @@ import CloudMicrophysics.Microphysics1M as CM1
 #     with in-shaft melting and evaporation and a diagnostic downdraft (PDS;
 #     see the PDS section at the end of the file).
 #
-# Explicit, outside the Jacobian (in the remaining tendency). Off: the tendency
-# returns on the host before any broadcast, and the shaft cache is not
-# allocated (`updraft_precip_shaft_quantities`; the PDS cache only in mode 2).
+# Explicit, in the remaining tendency of the ARK stages, so it acts on the
+# updraft rain and snow left by the post-ARK column physics of the previous
+# step (`step_column_physics!`, where the updraft microphysics forms them).
+# Off: the tendency returns on the host before any broadcast, and the shaft
+# cache is not allocated (`updraft_precip_shaft_quantities`; the PDS cache
+# only in mode 2).
 #
 # Recommended (the settings tested in 1° coupled 1M forecasts; not the
 # defaults, which keep everything off): `τ_fo = 300 s`, `β = 0`, shaft `1`

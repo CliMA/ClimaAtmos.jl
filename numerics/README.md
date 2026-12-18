@@ -37,8 +37,8 @@ warning gate fails), NOTE (a metric is outside a reported bound), PASS.
   commits, when there is one. It has no figures of the experiments.
 - **The report of an experiment** (`<experiment>/numerics_report.pdf`) starts the same
   way and then has a section per analysis, with its figures: whole-case stability;
-  the convergence of every variable (error at the production step, order, with 10
-  Newton iterations, and Float32 against Float64); the reference run's means and
+  the convergence of every variable (error at the production step, order, and
+  Float32 against Float64); the reference run's means and
   timing-insensitive features; oscillation and robustness of steps from a spun-up
   state; the atmosphere at rest, with the error of a
   run that failed; and the largest changes against the baseline. Every metric is in
@@ -111,8 +111,9 @@ variability of the case, and that difference hides the time-step error. Over a s
 window from the same state, perturbations have no time to grow, so the difference
 between two step sizes is the time-stepping error itself.
 
-- The state of the reference run is taken at every time of `start_times` (in the
-  developed phase of the case).
+- Start states are spun up at `spinup_dt` (5 s, rather than `reference_dt = 0.5 s`, so
+  rigid-lid columns damp high-frequency vertical acoustic modes before the short windows)
+  and taken at every time of `start_times` (in the developed phase of the case).
 - From each state, a fresh simulation (its own caches and callbacks, initialized at the
   start time) integrates exactly `window` seconds at every step of `ladder`
   (1, 2, 5, 15, 30, 60, 120 and 240 s), at the production step, and at the reference
@@ -131,28 +132,27 @@ between two step sizes is the time-stepping error itself.
   draft has no area. The weights are fixed for each start state, so every step size is
   measured in the same norm. The scale of a water species is at least 10⁻⁴ of that of
   total water, so that a species that is nearly absent (ice in a warm case) is measured
-  against total water rather than its own traces. Each metric is the largest over the start states.
-- With `newton_iterations` (10), the ladder and production windows are repeated with
-  that many Newton iterations instead of the default (2), from the same states. The
-  convergence figure shows both; `v.newton_err`, the difference between the two at the
-  production step, is the error of the inexact implicit solve.
+  against total water rather than its own traces; the scale of grid-mean vertical velocity
+  (`f.u₃.1`) is floored at `1e-2` m/s so tiny column expansion velocities do not inflate
+  relative errors. Each metric is the largest over the start states.
+- Minimum grid-mean water specific humidities (`convergence.min_q_tot`,
+  `convergence.min_q_vap`, and for non-equilibrium microphysics `convergence.min_condensate`,
+  in kg/kg) are recorded across all completed convergence window runs.
 - With `float32_check`, the production window is repeated in Float32.
 
-Keys listed in `refine_with_dt` are set to the step when they exist in the branch's
-default configuration and are skipped otherwise. A branch that adds a sub-step, for
-example a physics sub-step, then refines it together with `dt` without any change to the
-suite.
+Keys listed in `refine_with_dt` are refined with the step when they exist in the branch's
+default configuration and are skipped otherwise; substep keys other than `dt` are capped
+at their configured or default maximum (`min(dt, default)`), so production and coarser
+steps keep their configured substeps while finer steps refine them together with `dt`.
 
 For a variable `v`:
 
 | Metric | Definition |
 |---|---|
 | `v.err_production` | relative error at the production step |
-| `v.order` | the order `p` of a least-squares fit of `log(error)` to `log(C (dtᵖ − dt_refᵖ))` over the ladder steps up to `order_max_dt` (60 s; the larger steps are plotted but not fitted); undefined (shown as —) with fewer than three finite, nonzero errors. The errors are measured against the reference step `dt_ref`, so they are smaller than the true errors `C dtᵖ` by the factor `1 − (dt_ref/dt)ᵖ` (one half at 1 s for `p = 1`); a plain slope of `log(error)` against `log(dt)` would overestimate the order. Where the errors do not decrease with the step, or decrease too little for the fit to have a best `p` in (0, 6], the order is that slope |
+| `v.order` | the order `p` of a least-squares fit of `log(error)` to `log(C (dtᵖ − dt_refᵖ))` over the ladder steps up to `order_max_dt` (60 s; the larger steps are plotted but not fitted), ignoring errors below twice the round-off noise floor (`1e-11`); undefined (shown as —) with fewer than three usable errors. The errors are measured against the reference step `dt_ref`, so they are smaller than the true errors `C dtᵖ` by the factor `1 − (dt_ref/dt)ᵖ` (one half at 1 s for `p = 1`); a plain slope of `log(error)` against `log(dt)` would overestimate the order. Where the errors do not decrease with the step, or decrease too little for the fit to have a best `p` in (0, 6], the order is that slope |
 | `v.order_points` | number of steps used for `v.order` |
 | `v.float32_err` | Float32 against Float64 at the production step |
-| `v.err_production_newton<n>`, `v.order_newton<n>` | the same with `newton_iterations` Newton iterations |
-| `v.newton_err` | default against `newton_iterations` Newton iterations at the production step |
 
 Run-level metrics: `reference.completed` and `window.dt<dt>.completed` (the window runs
 of every start state), and, from runs of the whole case at the production step and at
@@ -192,7 +192,9 @@ and an error message, and the other still runs:
   entry multiplied by `1 + a u` (`u` uniform in [-1, 1], `a = robustness_amplitude`),
   which keeps the sign of every component. `robustness.finite_fraction` must be 1;
   `robustness.max_rel_dry_mass_change` is the largest relative change of dry-air mass
-  `∫(ρ − ρq_tot) dV` in one step. Precipitation and surface water fluxes change the
+  `∫(ρ − ρq_tot) dV` in one step; for moist cases, `robustness.min_q_tot`,
+  `robustness.min_q_vap`, and `robustness.min_condensate` record the minimum grid-mean
+  water specific humidities (kg/kg) across the completed perturbed steps. Precipitation and surface water fluxes change the
   total mass `∫ρ dV` but not the dry-air mass. The prescribed large-scale moisture
   forcing of the forced cases (advective drying and subsidence), a tendency of `ρq_tot`
   alone, does change it, by about 10⁻⁶ per step in RICO, well below the bound of 10⁻⁵.

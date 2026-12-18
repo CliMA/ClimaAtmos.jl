@@ -78,7 +78,6 @@ function precip_config(τ, shaft; FT = "Float64", β = 0.0, D_min = 0.0)
             "edmfx_sgs_mass_flux" => true,
             "edmfx_sgs_diffusive_flux" => true,
             "edmfx_nh_pressure" => true,
-            "implicit_diffusion" => true,
             "prognostic_tke" => true,
             "microphysics_model" => "1M",
             "z_max" => 16400.0,

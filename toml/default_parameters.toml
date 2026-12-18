@@ -86,6 +86,10 @@ type = "float"
 
 # microphysics
 
+[microphysics_max_latent_heating_rate]
+value = inf
+type = "float"
+
 [precipitation_timescale]
 value = 1200
 type = "float"

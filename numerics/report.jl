@@ -18,8 +18,7 @@ const LEGEND =
 const AREAS = [
     "runs" => r"(^|\.)completed$",
     "stability" => r"^stable_max_dt$",
-    "Newton" => r"newton",
-    "convergence" => r"\.(err_production|order)$",
+    "convergence" => r"\.(err_production|order)$|^convergence\.",
     "Float32" => r"float32_err$",
     "reference run" => r"^reference_run\.",
     "oscillation" => r"^oscillation\.",
@@ -64,9 +63,11 @@ show_value(metric, x) = occursin(".timing.", metric) ? hours(x) : fmt(x)
 
 `(value - base) / |base|` formatted as a percentage, or `""` when not defined.
 """
-relative_change(value, base) =
-    isnumber(value) && isnumber(base) && base != 0 ?
-    @sprintf("%+.1f%%", 100 * (value - base) / abs(base)) : ""
+function relative_change(value, base)
+    (isnumber(value) && isnumber(base) && base != 0) || return ""
+    pct = 100 * (value - base) / abs(base)
+    return abs(pct) >= 1e5 ? @sprintf("%+.1e%%", pct) : @sprintf("%+.1f%%", pct)
+end
 
 """
     changes(gate_results)
@@ -397,39 +398,52 @@ function convergence_section(io, c, m, b, status_of, keys_matching)
     isempty(failed) || print(io, " Failed at ", join(failed, ", "), " s.")
     println(io, "\n")
 
-    n = get(c, "newton_iterations", nothing)
     heading(io,
-        status_of(k -> occursin(r"\.(err_production|order|float32_err)$|newton", k)),
+        status_of(
+            k ->
+                occursin(r"\.(err_production|order|float32_err)$|^convergence\.", k),
+        ),
         "Time-step convergence")
+    spinup_dt = get(c, "spinup_dt", nothing)
+    ref_dt = get(c, "reference_dt", nothing)
+    spinup_note =
+        isnumber(spinup_dt) && isnumber(ref_dt) && spinup_dt != ref_dt ?
+        " (spun up at dt = $(fmt(spinup_dt)) s)" : ""
     println(io, "Relative RMS error after ", fmt(get(c, "window", nothing)), " s at dt = ",
         fmt(get(c, "production_dt", nothing)), " s, against dt = ",
-        fmt(get(c, "reference_dt", nothing)), " s; worst of ",
+        fmt(ref_dt), " s; worst of ",
         length(get(c, "start_times", [])),
-        " start states. Order: p of a fit of C (dtᵖ − dt_refᵖ) to the errors over dt ",
+        " start states", spinup_note,
+        ". Order: p of a fit of C (dtᵖ − dt_refᵖ) to the errors over dt ",
         isnumber(get(c, "order_max_dt", nothing)) ? "≤ $(fmt(c["order_max_dt"])) s" :
         "of the ladder", ". Levels are weighted by layer thickness, and those of ",
         "draft variables also by the draft's ρa.\n")
     vars =
         [replace(k, ".err_production" => "") for k in keys_matching(r"\.err_production$")]
     isempty(vars) && return nothing
-    has_newton = !isnothing(n) && any(v -> isnumber(m("$v.newton_err")), vars)
     has_f32 = any(v -> isnumber(m("$v.float32_err")), vars)
     print(io, "| | variable | error | order |")
-    has_newton && print(io, " error, $n Newton | order, $n Newton | 2 vs $n Newton |")
     has_f32 && print(io, " Float32 |")
-    println(io, "\n|---|---|---|---|", has_newton ? "---|---|---|" : "",
-        has_f32 ? "---|" : "")
+    println(io, "\n|---|---|---|---|", has_f32 ? "---|" : "")
     for v in vars
         print(io, "| ", flag_of(status_of(k -> startswith(k, "$v."))), " | `", v, "` | ",
             against(m("$v.err_production"), b("$v.err_production")), " | ",
             fmt(m("$v.order")), " |")
-        has_newton &&
-            print(io, " ", fmt(m("$v.err_production_newton$n")), " | ",
-                fmt(m("$v.order_newton$n")), " | ", fmt(m("$v.newton_err")), " |")
         has_f32 && print(io, " ", fmt(m("$v.float32_err")), " |")
         println(io)
     end
     println(io)
+    if isnumber(m("convergence.min_q_tot"))
+        wparts = [
+            "min q_tot " * fmt(m("convergence.min_q_tot")),
+            "min q_vap " * fmt(m("convergence.min_q_vap")),
+        ]
+        isnumber(m("convergence.min_condensate")) &&
+            push!(wparts, "min condensate " * fmt(m("convergence.min_condensate")))
+        println(io, "**Water non-negativity (kg/kg):** ",
+            suffix_flag(status_of(k -> startswith(k, "convergence.min_"))),
+            join(wparts, "; "), ".\n")
+    end
 end
 
 # The label of a table cell or line: blank unless something failed.
@@ -502,13 +516,22 @@ function step_map_section(io, s, m, b, status_of, keys_matching)
         end
     end
     if isnumber(m("robustness.finite_fraction"))
+        wparts = String[]
+        isnumber(m("robustness.min_q_tot")) &&
+            push!(wparts, "min q_tot " * fmt(m("robustness.min_q_tot")))
+        isnumber(m("robustness.min_q_vap")) &&
+            push!(wparts, "min q_vap " * fmt(m("robustness.min_q_vap")))
+        isnumber(m("robustness.min_condensate")) &&
+            push!(wparts, "min condensate " * fmt(m("robustness.min_condensate")))
+        water_str =
+            isempty(wparts) ? "" : "; water minima [kg/kg]: " * join(wparts, ", ")
         println(io, "**Robustness:** ",
             suffix_flag(status_of(k -> startswith(k, "robustness."))),
             "fraction of perturbed steps that stay finite ",
             fmt(m("robustness.finite_fraction")),
             "; largest relative change of dry-air mass ",
             against(m("robustness.max_rel_dry_mass_change"),
-                b("robustness.max_rel_dry_mass_change")), ".\n")
+                b("robustness.max_rel_dry_mass_change")), water_str, ".\n")
     end
 end
 

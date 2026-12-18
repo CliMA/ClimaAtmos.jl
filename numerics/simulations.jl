@@ -39,24 +39,29 @@ function case_config(config_files, overrides)
     return merge!(cfg, Dict{String, Any}(string(k) => v for (k, v) in overrides))
 end
 
-const SCHEMA_KEYS = Set{String}()
-function schema_keys()
-    isempty(SCHEMA_KEYS) && union!(SCHEMA_KEYS, keys(CA.default_config_dict()))
-    return SCHEMA_KEYS
+const DEFAULT_CONFIG = Dict{String, Any}()
+function default_config()
+    isempty(DEFAULT_CONFIG) && merge!(DEFAULT_CONFIG, CA.default_config_dict())
+    return DEFAULT_CONFIG
 end
 
 """
     with_dt(cfg, dt, keys)
 
-`cfg` with every key of `keys` that exists in this branch's configuration schema set to
-`dt`. Returns the configuration and the keys that were set.
+`cfg` with every key of `keys` that exists in this branch's configuration schema
+refined to `dt`, capping substep keys (`key != "dt"`) at their configured or
+default maximum (and leaving `nothing` unchanged). Returns the configuration and
+the keys that were set.
 """
 function with_dt(cfg, dt, keys)
+    defaults = default_config()
     cfg = copy(cfg)
     set = String[]
     for k in keys
-        k in schema_keys() || continue
-        cfg[k] = NM.seconds_string(dt)
+        haskey(defaults, k) || continue
+        val = NM.refined_dt_value(k, dt, get(cfg, k, defaults[k]))
+        isnothing(val) && continue
+        cfg[k] = val
         push!(set, k)
     end
     return cfg, set
@@ -435,7 +440,8 @@ stability over the whole case.
   - The case runs at `reference_dt` from the start: its means over the last hours
     (`averaging_window`) and its time series are compared with the baseline's, since a
     change to the numerics should leave the nearly converged solution nearly unchanged.
-    Its state is taken at every time of `start_times`.
+    Start states are taken at every time of `start_times`, spun up at `spinup_dt`
+    (defaulting to `reference_dt`, in which case they are taken from the reference run).
   - From each state, fresh simulations integrate exactly `window` seconds at every
     step of `ladder`, at `reference_dt`, and at `production_dt`. The error of every
     prognostic variable is the RMS over its entries of the difference from the
@@ -443,8 +449,6 @@ stability over the whole case.
     short window, perturbations have no time to grow chaotically, so the difference is
     the time-stepping error. The observed order is fitted over the ladder steps up to
     `order_max_dt` (all of them without it); the larger steps are still run and plotted.
-  - With `newton_iterations`, the ladder and production windows are repeated with that
-    many Newton iterations, to separate the error of the inexact implicit solve.
   - With `float32_check`, the production window is repeated in Float32 (`float32_err`).
   - The case runs to its `t_end` at the production step and at every larger ladder
     step (`stable_max_dt`).
@@ -456,14 +460,13 @@ function convergence_analysis(spec, analysis, out_dir)
     base = without_diagnostics(case_config(spec["config_files"], spec["overrides"]))
     ladder = Float64.(analysis["ladder"])
     dt_ref = Float64(analysis["reference_dt"])
+    dt_spinup = Float64(get(analysis, "spinup_dt", dt_ref))
     dt_prod = Float64(analysis["production_dt"])
     window = Float64(analysis["window"])
     start_times = NM.parse_seconds.(analysis["start_times"])
     refine_keys = analysis["refine_with_dt"]
     order_max_dt = Float64(get(analysis, "order_max_dt", Inf))
     float32 = get(analysis, "float32_check", false)
-    newton = get(analysis, "newton_iterations", nothing)
-    "max_newton_iters_ode" in schema_keys() || (newton = nothing)
     runs_dir = joinpath(out_dir, "runs")
     tag(dt) = "dt" * NM.dt_tag(dt)
     metrics = Dict{String, Any}()
@@ -494,11 +497,12 @@ function convergence_analysis(spec, analysis, out_dir)
     metrics["production.completed"] = completed_full[dt_prod]
     metrics["stable_max_dt"] = NM.stable_max_dt(stability_dts, completed_full)
 
-    # The whole case at the reference step: statistics, and the start states.
+    # The whole case at the reference step: statistics, and (when `spinup_dt == dt_ref`)
+    # the start states.
     ref_cfg, refined_keys = with_dt(base, dt_ref, refine_keys)
     reference = reference_run(
         ref_cfg,
-        start_times,
+        dt_spinup == dt_ref ? start_times : Float64[],
         analysis["statistics"],
         [get(analysis, "features", []); get(analysis, "extra_features", [])],
         NM.parse_seconds.(spec["averaging_window"]);
@@ -519,8 +523,23 @@ function convergence_analysis(spec, analysis, out_dir)
         group = f["kind"] in NM.TIME_FEATURES ? "timing" : "feature"
         metrics["reference_run.$group.$fname"] = f["value"]
     end
-    states, names, levels = reference.states, reference.names, reference.levels
-    dz = reference.dz
+    names, levels, dz = reference.names, reference.levels, reference.dz
+    if dt_spinup == dt_ref
+        states = reference.states
+    else
+        spinup_start = time()
+        spinup_cfg, _ = with_dt(base, dt_spinup, refine_keys)
+        states, (sp_names, _) = spun_up_states(
+            spinup_cfg,
+            start_times;
+            job_id = "$(name)_convergence_spinup",
+            output_dir = joinpath(runs_dir, "convergence_spinup"),
+        )
+        sp_names == names || error("Spin-up state layout differs from reference run.")
+        spinup_wall = time() - spinup_start
+        runs["convergence_spinup"] = Dict("status" => "completed", "wall" => spinup_wall)
+        @info "Numerics suite: $(name)_convergence_spinup completed in $(round(spinup_wall; digits = 1)) s, $(peak_memory())"
+    end
     groups = NM.variable_groups(names)
 
     # Windows from every start state.
@@ -530,11 +549,6 @@ function convergence_analysis(spec, analysis, out_dir)
         variants = [("", Dict{String, Any}())]
         float32 && dt == dt_prod &&
             push!(variants, ("_float32", Dict{String, Any}("FLOAT_TYPE" => "Float32")))
-        !isnothing(newton) && dt != dt_ref &&
-            push!(
-                variants,
-                ("_newton$newton", Dict{String, Any}("max_newton_iters_ode" => newton)),
-            )
         for (suffix, changes) in variants
             cfg, _ = with_dt(base, dt, refine_keys)
             merge!(cfg, changes)
@@ -557,6 +571,10 @@ function convergence_analysis(spec, analysis, out_dir)
     for dt in ladder
         metrics["window.$(tag(dt)).completed"] = window_completed(dt)
     end
+    window_states = [final(i, dt) for i in eachindex(start_times) for dt in dts]
+    for (k, v) in NM.water_minima(groups, window_states...)
+        metrics["convergence.$k"] = v
+    end
 
     # Errors of every variable for every start state, then the largest over states.
     # The entries are weighted by layer thickness, and those of draft variables by the
@@ -571,10 +589,11 @@ function convergence_analysis(spec, analysis, out_dir)
         (y, weights[i]) for (i, t) in enumerate(start_times) for
         y in (states[t], final(i, dt_ref)) if !isnothing(y)
     ]
-    scales = NM.floor_water_scales(
-        NM.variable_scales(groups, first.(scaled)...; weights = last.(scaled)),
+    scales = NM.floor_vertical_velocity_scale(
+        NM.floor_water_scales(
+            NM.variable_scales(groups, first.(scaled)...; weights = last.(scaled)),
+        ),
     )
-    nsuffix = isnothing(newton) ? nothing : "_newton$newton"
     by_start = map(eachindex(start_times)) do i
         ref = final(i, dt_ref)
         err(y, r = ref) =
@@ -585,29 +604,25 @@ function convergence_analysis(spec, analysis, out_dir)
             precision = float32 ?
                         err(final(i, dt_prod, "_float32"), final(i, dt_prod)) :
                         nothing,
-            ladder_newton = isnothing(newton) ? nothing :
-                            [err(final(i, dt, nsuffix)) for dt in ladder],
-            production_newton = isnothing(newton) ? nothing :
-                                err(final(i, dt_prod, nsuffix)),
-            # the error of the default implicit solve against a nearly exact one
-            newton = isnothing(newton) ? nothing :
-                     err(final(i, dt_prod), final(i, dt_prod, nsuffix)),
         )
     end
     worst(f) = maximum(f(b) for b in by_start)
     data = Dict{String, Any}(
-        "ladder" => ladder, "reference_dt" => dt_ref, "production_dt" => dt_prod,
+        "ladder" => ladder, "reference_dt" => dt_ref, "spinup_dt" => dt_spinup,
+        "production_dt" => dt_prod,
         "window" => window, "start_times" => start_times,
         "refined_keys" => refined_keys, "runs" => runs, "stats" => Dict{String, Any}(),
-        "newton_iterations" => newton, "reference_run" => reference.stats,
+        "reference_run" => reference.stats,
         "order_max_dt" => get(analysis, "order_max_dt", nothing),
         "reference_features" => reference.features,
         "averaging_window" => NM.parse_seconds.(spec["averaging_window"]),
     )
+    order_noise = 1e-11
     fit = ladder .<= order_max_dt
     for var in sort(collect(keys(first(by_start).production)))
         errors = [worst(b -> b.ladder[k][var]) for k in eachindex(ladder)]
-        order, npoints = NM.observed_order(ladder[fit], errors[fit]; dt_ref)
+        order, npoints =
+            NM.observed_order(ladder[fit], errors[fit]; dt_ref, noise = order_noise)
         metrics["$var.err_production"] = worst(b -> b.production[var])
         metrics["$var.order"] = order
         metrics["$var.order_points"] = npoints
@@ -618,15 +633,6 @@ function convergence_analysis(spec, analysis, out_dir)
             "errors_by_start" =>
                 [[b.ladder[k][var] for k in eachindex(ladder)] for b in by_start],
         )
-        if !isnothing(newton)
-            errors_newton = [worst(b -> b.ladder_newton[k][var]) for k in eachindex(ladder)]
-            metrics["$var.err_production_newton$newton"] =
-                worst(b -> b.production_newton[var])
-            metrics["$var.order_newton$newton"] =
-                first(NM.observed_order(ladder[fit], errors_newton[fit]; dt_ref))
-            metrics["$var.newton_err"] = worst(b -> b.newton[var])
-            stat["errors_newton"] = errors_newton
-        end
         data["stats"][var] = stat
     end
     return metrics, data
@@ -847,8 +853,10 @@ function step_map_analysis(spec, analysis, production_dt, out_dir)
         rng = Random.MersenneTwister(1)
         amp = analysis["robustness_amplitude"]
         nsamples = analysis["robustness_samples"]
+        groups = NM.variable_groups(names)
         finite = 0
         max_dm = 0.0
+        robust_states = Vector{Float64}[]
         for k in 1:nsamples
             y = y0 .* (1 .+ amp .* (2 .* rand(rng, n) .- 1))
             r = window_run(cfg_at(production_dt), y, spinup, production_dt;
@@ -858,9 +866,13 @@ function step_map_analysis(spec, analysis, production_dt, out_dir)
             m0, m1 = r.mass
             finite += 1
             max_dm = max(max_dm, abs(m1 - m0) / m0)
+            push!(robust_states, r.y)
         end
         metrics["robustness.finite_fraction"] = finite / nsamples
         metrics["robustness.max_rel_dry_mass_change"] = finite > 0 ? max_dm : NaN
+        for (k, v) in NM.water_minima(groups, robust_states...)
+            metrics["robustness.$k"] = v
+        end
     end
     return metrics, data
 end

@@ -117,13 +117,6 @@ function convergence_figure(name, c, b, file)
             CM.lines!(ax, ladder[ok], err[i0] .* ladder[ok] ./ ladder[i0];
                 color = :gray, linestyle = :dot, label = "order 1")
         end
-        if haskey(st, "errors_newton")
-            en = asvector(st["errors_newton"])
-            nok = isfinite.(en) .& (en .> 0)
-            any(nok) && CM.scatterlines!(ax, ladder[nok], en[nok]; color = COLORS[3],
-                marker = :utriangle,
-                label = "$(c["newton_iterations"]) Newton iterations")
-        end
         CM.vlines!(ax, [asfloat(c["production_dt"])]; color = :gray80)
         i == 1 && CM.axislegend(ax; position = :lt, framevisible = false, labelsize = 9)
     end

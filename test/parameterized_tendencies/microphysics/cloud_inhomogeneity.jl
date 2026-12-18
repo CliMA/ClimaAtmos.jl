@@ -5,7 +5,17 @@ paths passed to radiation.
 =#
 
 using Test
+import ClimaComms
+ClimaComms.@import_required_backends
 import ClimaAtmos as CA
+import ClimaAtmos.Parameters as CAP
+
+include(joinpath(@__DIR__, "..", "..", "test_helpers.jl"))
+
+function _measure_inhomogeneity_allocs(f!, args...)
+    f!(args...)
+    return @allocated f!(args...)
+end
 
 @testset "Cloud inhomogeneity: $FT" for FT in (Float32, Float64)
     γ_E = FT(Base.MathConstants.eulergamma)
@@ -159,5 +169,99 @@ import ClimaAtmos as CA
             a_up * cf_up, a_env, zero(FT), [a_up * cf_up], [q_up], rv_floor;
             rvs = [rv_up],
         ) ≈ exp(L(1 / rv_up)) rtol = FT(1e-4)
+    end
+
+    @testset "Phase-blended and scale-aware relative-variance floor" begin
+        rv_liq, rv_ice = FT(0.20), FT(0.54)
+        @test @inferred(
+            CA.phase_blended_rv_floor(FT(2e-4), zero(FT), rv_liq, rv_ice)
+        ) === rv_liq
+        @test CA.phase_blended_rv_floor(zero(FT), FT(2e-4), rv_liq, rv_ice) ===
+              rv_ice
+        @test CA.phase_blended_rv_floor(FT(3e-4), FT(1e-4), rv_liq, rv_ice) ≈
+              FT(0.75) * rv_liq + FT(0.25) * rv_ice rtol = 10 * eps(FT)
+        # Vanishing or negative condensate is clipped without NaN.
+        @test CA.phase_blended_rv_floor(zero(FT), zero(FT), rv_liq, rv_ice) ===
+              rv_liq
+        @test CA.phase_blended_rv_floor(FT(-1e-5), FT(2e-4), rv_liq, rv_ice) ===
+              rv_ice
+
+        # Horizontal grid-scale taper S(Δx_h) ∈ [0, 1].
+        @test @inferred(CA.rv_floor_scale_factor(FT(100e3))) isa FT
+        @test CA.rv_floor_scale_factor(zero(FT)) === zero(FT)
+        @test CA.rv_floor_scale_factor(FT(Inf)) === one(FT)
+        L_0 = inv(FT(6e-5))
+        @test CA.rv_floor_scale_factor(L_0) ≈ FT(0.5)^FT(4 / 9) rtol =
+            10 * eps(FT)
+        # Kolmogorov -5/3 variance slope (∝ Δx_h^(2/3)) at Δx_h ≪ L_0.
+        @test CA.rv_floor_scale_factor(FT(200)) /
+              CA.rv_floor_scale_factor(FT(100)) ≈ FT(2)^FT(2 / 3) rtol =
+            FT(1e-3)
+    end
+end
+
+@testset "set_sw_cloud_optical_depth_factor! phase and scale blending" begin
+    # Grid-mean QuadratureCloud on a 3D GCM-scale sphere: phase-blended,
+    # scale-tapered floor and 0 allocations.
+    for FT in (Float32, Float64)
+        (; cent_space) = get_spherical_extruded_spaces(; FT)
+        params = CA.ClimaAtmosParameters(FT)
+        scale = CA.rv_floor_scale_factor(
+            FT(CA.horizontal_filter_scale(cent_space)),
+        )
+        @test FT(0.99) < scale < one(FT)
+        rv_liq = scale * FT(CAP.cloud_liquid_relative_variance_floor(params))
+        rv_ice = scale * FT(CAP.cloud_ice_relative_variance_floor(params))
+
+        ᶜz = Fields.coordinate_field(cent_space).z
+        z_top = maximum(Array(parent(ᶜz)))
+        ᶜρ = fill(FT(1), cent_space)
+        ᶜρq_lcl = @. ᶜρ * FT(3e-4) * max(zero(FT), one(FT) - ᶜz / z_top)
+        ᶜρq_icl = @. ᶜρ * FT(5e-4) * (ᶜz / z_top)
+        ᶜcf = @. FT(0.3) + FT(0.5) * (ᶜz / z_top)
+        ᶜχ = ones(cent_space)
+
+        Y_gm = (; c = (; ρ = ᶜρ, ρq_lcl = ᶜρq_lcl, ρq_icl = ᶜρq_icl))
+        z_f = zeros(cent_space)
+        p_gm = (;
+            params,
+            atmos = (;
+                cloud_model = CA.QuadratureCloud(),
+                turbconv_model = nothing,
+                microphysics_model = CA.NonEquilibriumMicrophysics1M(),
+            ),
+            precomputed = (;
+                ᶜcloud_fraction = ᶜcf,
+                ᶜT = fill(FT(260), cent_space),
+                ᶜq_tot_nonneg = fill(FT(1e-3), cent_space),
+                ᶜq_liq = ᶜρq_lcl,
+                ᶜq_ice = ᶜρq_icl,
+            ),
+            radiation = (; ᶜsw_cloud_optical_depth_factor = ᶜχ),
+            scratch = (;
+                ᶜtemp_scalar = copy(z_f),
+                ᶜtemp_scalar_2 = copy(z_f),
+                ᶜtemp_scalar_3 = copy(z_f),
+                ᶜtemp_scalar_4 = copy(z_f),
+                ᶜtemp_scalar_5 = copy(z_f),
+                ᶜtemp_scalar_6 = copy(z_f),
+            ),
+        )
+        CA.set_sw_cloud_optical_depth_factor!(Y_gm, p_gm)
+        @test _measure_inhomogeneity_allocs(
+            CA.set_sw_cloud_optical_depth_factor!, Y_gm, p_gm,
+        ) == 0
+        ᶜexpected_gm = similar(ᶜχ)
+        @. ᶜexpected_gm = CA.cloud_optical_depth_factor(
+            ᶜcf,
+            one(FT),
+            ᶜρq_lcl + ᶜρq_icl,
+            zero(FT),
+            zero(FT),
+            zero(FT),
+            zero(FT),
+            CA.phase_blended_rv_floor(ᶜρq_lcl, ᶜρq_icl, rv_liq, rv_ice),
+        )
+        @test Array(parent(ᶜχ)) ≈ Array(parent(ᶜexpected_gm)) rtol = 10 * eps(FT)
     end
 end
