@@ -313,6 +313,20 @@ end
     # Shaft off: the shaft diagnostics error.
     @test_throws ErrorException CAD.compute_prshaft(sim_fo.Y, sim_fo.p, 0.0)
     @test_throws ErrorException CAD.compute_zshaftd(sim_fo.Y, sim_fo.p, 0.0)
+
+    # Cold deposit level (the reduce reads the grid temperature): the snow is
+    # deposited as snow at z_d, and the melting residual sits at z_m = z_d.
+    @. pc.ᶜT = pc.ᶜT - 40
+    Yₜ = tendency(Y, p)
+    ᶜz, z_d, S = Fields.coordinate_field(Y.c).z, scalar(pc.shaft_zd), scalar(pc.shaft_S)
+    T_f = TD.Parameters.T_freeze(CAP.thermodynamics_params(p.params))
+    @test scalar(pc.shaft_zm) == z_d && scalar(pc.shaft_Td) < T_f && S > 0
+    Δz_d = colint(@. ifelse(ᶜz == z_d, 1.0, 0.0))
+    ∂ρq_s_d = column(Yₜ.c.ρq_sno)[findfirst(==(z_d), column(ᶜz))]
+    @test isapprox(∂ρq_s_d * Δz_d, S; rtol = 1e-10)
+    @test abs(colint(Yₜ.c.ρe_tot)) <= 1e-12 * colint(@. abs(Yₜ.c.ρe_tot))
+    ∂W = colint(Yₜ.c.ρq_sno) + colint(Yₜ.c.ρq_rai) - colint(Yₜ.c.ρq_tot)
+    @test abs(∂W) <= 1e-12 * S
 end
 
 @testset "shaft on a Float32 TRMM column" begin
