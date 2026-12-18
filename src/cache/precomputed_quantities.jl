@@ -230,7 +230,7 @@ function implicit_precomputed_quantities(Y, atmos)
 end
 
 """
-    precomputed_quantities(Y, atmos)
+    precomputed_quantities(Y, atmos, params = nothing)
 
 Allocate all precomputed quantities, i.e., the contents of `p.precomputed`.
 
@@ -238,7 +238,10 @@ This includes the quantities treated implicitly (updated before each tendency
 evaluation; see `implicit_precomputed_quantities`) and the quantities treated
 explicitly (updated only before explicit tendency evaluations). Which fields
 are allocated depends on the model configuration: microphysics scheme,
-turbulence-convection model, SGS quadrature, COSP, and LES closures.
+turbulence-convection model, SGS quadrature, COSP, and LES closures. The
+parameters `params` (`ClimaAtmosParameters`; `nothing` skips them) switch on
+the cache of opt-in parameterizations that are enabled by a parameter value,
+such as the updraft precipitation shaft (`updraft_precip_shaft_quantities`).
 
 # Returns
 
@@ -246,7 +249,7 @@ A `NamedTuple` of fields keyed by quantity name.
 
 TODO: Reduce the number of cached values by computing them on the fly.
 """
-function precomputed_quantities(Y, atmos)
+function precomputed_quantities(Y, atmos, params = nothing)
     FT = eltype(Y)
     # TEMPORARY: 2M and 2M+P3 microphysics are broken under the
     # CloudMicrophysics 0.37 compat bump (missing required `q_tot` arg in - block
@@ -537,11 +540,9 @@ function precomputed_quantities(Y, atmos)
         ) : (;)
 
     # Updraft precipitation shaft (`edmfx_updraft_precip_shaft_tendency!`):
-    # 2D column fields, written only when the shaft is on.
-    precip_shaft_quantities =
-        atmos.turbconv_model isa PrognosticEDMFX &&
-        atmos.microphysics_model isa NonEquilibriumMicrophysics1M ?
-        updraft_precip_shaft_quantities(Y) : (;)
+    # 2D column fields, allocated only when the shaft is on
+    # (`updraft_precip_shaft_on`).
+    precip_shaft_quantities = updraft_precip_shaft_quantities(Y, atmos, params)
 
     edonly_quantities =
         atmos.turbconv_model isa EDOnlyEDMFX ?

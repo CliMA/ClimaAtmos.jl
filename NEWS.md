@@ -16,7 +16,11 @@ main
   energy to round-off. `edmf_updraft_precip_shaft_min_depth` ramps the shaft off
   for updrafts shallower than the given depth (plus 1 km). New diagnostics
   `edmfprecipfo`, `prshaft` and `zshaftd`. All keys default to off, and the
-  default path is unchanged.
+  default path is unchanged; the shaft cache is allocated only when the shaft
+  is on. Recommended (tested in 1° coupled 1M forecasts):
+  `edmf_updraft_precip_fallout_timescale = 300`,
+  `edmf_updraft_precip_fallout_velocity_weight = 0`,
+  `edmf_updraft_precip_shaft = 1`, `edmf_updraft_precip_shaft_min_depth = 4000`.
 
 0.43.3
 ------

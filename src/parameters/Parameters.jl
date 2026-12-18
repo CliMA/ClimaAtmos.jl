@@ -245,6 +245,11 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     shaft: the release ramps with the updraft depth from 0 at `D_min` to 1 at
     `D_min + 1 km`, so shallow updrafts keep their precipitation; `0`
     (default) is no gate [m].
+    Recommended (tested in 1° coupled 1M forecasts; the defaults stay off):
+    `edmf_updraft_precip_fallout_timescale = 300`,
+    `edmf_updraft_precip_fallout_velocity_weight = 0`,
+    `edmf_updraft_precip_shaft = 1`,
+    `edmf_updraft_precip_shaft_min_depth = 4000`.
 """
 @params struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     max_surface_area::FT
