@@ -957,7 +957,8 @@ only when the shaft is on (``\tau_{fo} > 0`` and `edmf_updraft_precip_shaft`
 
 **Recommended settings.** All four keys default to off, and the defaults are
 not changed. The settings tested in 1° coupled 1M weather forecasts (5-day
-forecasts scored against ERA5) are:
+forecasts scored against ERA5; on main 7fe7536d1, before the post-ARK
+column-physics split) are:
 
 | Key                                           | Recommended | Default |
 |:--------------------------------------------- |:----------- |:------- |

@@ -991,6 +991,14 @@ add_diagnostic_variable!(
 ###
 # Updraft precipitation fallout and shaft (`edmfx_precip_fallout.jl`; 1M with
 # `edmf_updraft_precip_fallout_timescale > 0`)
+#
+# The shaft diagnostics below read caches written by the last call of
+# `additional_tendency!`, normally the last ARK stage of the step. When
+# tendency diagnostics are output, `_additional_wrap!` (`tendency_diagnostics.jl`)
+# calls it again on the output state and rewrites these caches, so the shaft
+# diagnostics show that state or the last stage depending on whether they are
+# computed after or before the tendency diagnostics (both are within the same
+# step).
 ###
 function compute_edmfprecipfo(state, cache, time)
     k = updraft_precip_fallout_rate(cache)
