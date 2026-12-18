@@ -340,7 +340,7 @@ function build_cache(
         n_imp_stages,
     )
 
-    precomputed = precomputed_quantities(Y, atmos)
+    precomputed = precomputed_quantities(Y, atmos, params)
     precomputing_arguments = (;
         atmos,
         core,

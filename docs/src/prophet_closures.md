@@ -951,7 +951,32 @@ precipitation. The shaft is instantaneous and does not evaporate on the way
 down; it has no downdraft.
 
 The diagnostics `edmfprecipfo` (fallout per unit volume), `prshaft` (``W``) and
-`zshaftd` (``z_d``) monitor both pieces.
+`zshaftd` (``z_d``) monitor both pieces. The shaft cache fields are allocated
+only when the shaft is on (``\tau_{fo} > 0`` and `edmf_updraft_precip_shaft`
+``\ge 1``).
+
+**Recommended settings.** All four keys default to off, and the defaults are
+not changed. The settings tested in 1° coupled 1M weather forecasts (5-day
+forecasts scored against ERA5) are:
+
+| Key                                           | Recommended | Default |
+|:----------------------------------------------|:------------|:--------|
+| `edmf_updraft_precip_fallout_timescale`       | `300` s     | `0`     |
+| `edmf_updraft_precip_fallout_velocity_weight` | `0`         | `1`     |
+| `edmf_updraft_precip_shaft`                   | `1`         | `0`     |
+| `edmf_updraft_precip_shaft_min_depth`         | `4000` m    | `0`     |
+
+With ``\beta = 0`` the rain and snow leave the updraft whatever its velocity
+(the lateral exit of a tilted or finite plume, as in mass-flux schemes);
+the depth gate keeps the shaft to deep updrafts (fully on above 5 km depth).
+This is not the instantaneous precipitation removal of 0M microphysics: the
+updraft still forms its rain and snow with the 1M processes (autoconversion
+and accretion, not a condensate threshold), they leave it on the 300 s time
+scale while its cloud condensate stays in it and detrains, and the shaft
+delivers them as prognostic rain and snow just below the cloud base, where they
+fall, evaporate and melt with the 1M grid-mean microphysics (0M removes the
+water from the column with no evaporation or melting). Grid-scale and
+environment precipitation are unchanged, and shallow updrafts keep theirs.
 
 **Precipitating shaft and downdraft (PDS).** With `edmf_updraft_precip_shaft`
 ``= 2`` the release is that of the shaft (same rates, masks and depth gate), but

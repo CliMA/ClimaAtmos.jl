@@ -23,7 +23,8 @@ Shaft (shaft 1):
   column, no cloud, cloud base at the first level, interrupted warm layer,
   the three cloud-base conditions);
 - parameter validation and the build-time check;
-- off paths: `τ = 0` (any shaft) and `τ > 0, shaft = 0`;
+- off paths: `τ = 0` (any shaft) and `τ > 0, shaft = 0`, neither of which
+  allocates the shaft cache;
 - on a 1M TRMM_LBA column (Float64 and Float32): release only at or above the
   cloud base; environment unchanged at the release levels; deposit of `W` at
   `z_d` (as rain where warm); the melting-level residual at `z_m`; column
@@ -496,7 +497,9 @@ end
     Yₜ = zero(Y)
     @test isnothing(shaft_tendency!(Yₜ, Y, p))
     @test all(iszero, parent(Yₜ))
-    @test all(iszero, parent(p.precomputed.shaft_W))
+    # The shaft cache is allocated only when the shaft is on.
+    @test !CA.updraft_precip_shaft_on(p.atmos, p.params)
+    @test !any(n -> startswith(string(n), "shaft_"), propertynames(p.precomputed))
     # τ > 0, shaft = 0: the same-level release (grid tendencies exactly 0).
     (; Y, p) = generate_test_simulation(precip_config(300.0, 0.0))
     Y = shaft_updraft!(copy(Y), p)
@@ -506,7 +509,15 @@ end
         @test all(iszero, parent(getproperty(Yₜ.c, name)))
     end
     @test any(!iszero, parent(Yₜ.c.sgsʲs.:(1).ρa))
-    @test all(iszero, parent(p.precomputed.shaft_W))
+    @test !CA.updraft_precip_shaft_on(p.atmos, p.params)
+    @test !any(n -> startswith(string(n), "shaft_"), propertynames(p.precomputed))
+    # On: allocated by the cache build; never without the parameters.
+    (; Y, p) = generate_test_simulation(precip_config(300.0, 1.0))
+    @test CA.updraft_precip_shaft_on(p.atmos, p.params)
+    @test hasproperty(p.precomputed, :shaft_col)
+    @test hasproperty(p.precomputed, :shaft_W)
+    @test !hasproperty(CA.precomputed_quantities(Y, p.atmos), :shaft_W)
+    @test hasproperty(CA.precomputed_quantities(Y, p.atmos, p.params), :shaft_W)
 end
 
 function check_shaft_column(FT_name, rtol)

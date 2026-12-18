@@ -52,7 +52,12 @@ import CloudMicrophysics.Microphysics1M as CM1
 #     see the PDS section at the end of the file).
 #
 # Explicit, outside the Jacobian (in the remaining tendency). Off: the tendency
-# returns on the host before any broadcast.
+# returns on the host before any broadcast, and the shaft cache is not
+# allocated (`updraft_precip_shaft_quantities`).
+#
+# Recommended (the settings tested in 1° coupled 1M forecasts; not the
+# defaults, which keep everything off): `τ_fo = 300 s`, `β = 0`, shaft `1`
+# and `edmf_updraft_precip_shaft_min_depth = 4000 m`.
 
 """
     updraft_precip_fallout_rate(p)
@@ -385,10 +390,28 @@ the column has no cloud base.
 end
 
 """
-    updraft_precip_shaft_quantities(Y)
+    updraft_precip_shaft_on(atmos, params)
 
-2D cache fields of the shaft (prognostic EDMF with 1M microphysics; zero
-until the shaft runs): the reduce output `shaft_col::NTuple{7}` and its split
+Whether the shaft runs (`edmfx_updraft_precip_shaft_tendency!`):
+`PrognosticEDMFX` with 1M microphysics,
+`edmf_updraft_precip_fallout_timescale > 0` and
+`edmf_updraft_precip_shaft ≥ 1`, the same condition under which
+`edmfx_updraft_precip_fallout_tendency!` takes the shaft branch. Decides at
+build time whether the shaft cache is allocated.
+"""
+updraft_precip_shaft_on(atmos, params) =
+    atmos.turbconv_model isa PrognosticEDMFX &&
+    atmos.microphysics_model isa NonEquilibriumMicrophysics1M &&
+    CAP.edmf_updraft_precip_fallout_timescale(params) > 0 &&
+    CAP.edmf_updraft_precip_shaft(params) > 0
+
+"""
+    updraft_precip_shaft_quantities(Y, atmos, params)
+
+2D cache fields of the shaft, allocated only when it is on
+(`updraft_precip_shaft_on`; else, and for `params = nothing`, an empty
+`NamedTuple`, so a run with the shaft off carries no shaft fields; zero until
+the shaft runs): the reduce output `shaft_col::NTuple{7}` and its split
 `shaft_zcb`, `shaft_zd`, `shaft_zm` (`Inf` where the column has no cloud base
 once written), `shaft_Td`, `shaft_Φd`, `shaft_Kd`, `shaft_ztop`, the depth
 weight `shaft_g` (`shaft_depth_weight`), the column integrals `shaft_W`,
@@ -396,7 +419,9 @@ weight `shaft_g` (`shaft_depth_weight`), the column integrals `shaft_W`,
 `shaft_Ed` [W m⁻²] and the bottom area factor `shaft_ΔA` (`J/Δz` on the
 bottom face), and the PDS fields (`pds_quantities`).
 """
-function updraft_precip_shaft_quantities(Y)
+updraft_precip_shaft_quantities(Y, atmos, ::Nothing) = (;)
+function updraft_precip_shaft_quantities(Y, atmos, params)
+    updraft_precip_shaft_on(atmos, params) || return (;)
     FT = Spaces.undertype(axes(Y.c))
     level = Fields.level(Y.c.ρ, 1)
     c2() = (f = similar(level); fill!(parent(f), 0); f)
@@ -525,6 +550,10 @@ function edmfx_updraft_precip_shaft_tendency!(Yₜ, Y, p, k)
     sgsʲ = Y.c.sgsʲs.:(1)
     sgsʲₜ = Yₜ.c.sgsʲs.:(1)
     o = zero(FT)
+    hasproperty(pc, :shaft_col) || error(
+        "the updraft precipitation shaft cache is not allocated: build the \
+         cache with the parameters (`precomputed_quantities(Y, atmos, params)`)",
+    )
 
     set_updraft_precip_shaft_levels!(Y, p)
     (ᶜf_r, ᶜf_s) = ᶜupdraft_precip_shaft_rates(Y, p, k)
