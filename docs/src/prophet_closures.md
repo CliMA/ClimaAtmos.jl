@@ -995,9 +995,9 @@ cell, computes the in-shaft rain and snow densities from the 1M terminal
 velocities, melts snow at the 1M melting rate, and evaporates and sublimates
 at the 1M rates of the in-shaft densities. A saturated downdraft
 [Tiedtke1989](@cite) starts once per column at the level ``z_s`` of minimum
-grid moist static energy in the low window ``[z_{cb}, \max(z_{cb}, z_{sfc} + D_s)]``
-(downdraft air comes from the lowest kilometre or two, [Torri2016](@cite)),
-where wet-bulb air loaded with the shaft precipitation is negatively buoyant.
+grid moist static energy in the low window ``[z_{cb}, \max(z_{cb}, z_{sfc} + D_s)]``,
+since downdraft air comes from the lowest kilometre or two [Torri2016](@cite),
+and where wet-bulb air loaded with the shaft precipitation is negatively buoyant.
 Its mass flux is limited by the precipitation that keeps it saturated,
 
 ```math
