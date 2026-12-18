@@ -74,11 +74,15 @@ function override_default_config(::Nothing)
 end
 
 # Keys that bypass scalar coercion: `named String | nothing` unions
-# (hyperdiff has a String default but accepts `~` to disable) and structured
-# values (`diagnostics` is a list of dicts).
+# (hyperdiff has a String default but accepts `~` to disable), duration keys
+# that accept both unit strings and bare numeric seconds (`dt_physics_substep`,
+# `dt_microphysics_substep`, which also accepts `~`), and structured values
+# (`diagnostics` is a list of dicts).
 const EXCEPTED_KEYS = Set([
     "hyperdiff",
     "diagnostics",
+    "dt_physics_substep",
+    "dt_microphysics_substep",
 ])
 
 # Keys that take one value per column of a multi-column run, as a list
@@ -164,24 +168,9 @@ function override_default_config(config_dict::AbstractDict;)
         msg = "The configuration passed to ClimaAtmos contains unused keys: $(join(unused_keys, ", "))"
         config["strict_config"] ? error(msg) : @warn msg
     end
-
     config == default_config && @info "Using default configuration"
 
     return config
-end
-
-"""
-    non_default_config_entries(config, defaults = default_config_dict())
-
-Return a `Dict` with the entries of `config` whose values differ from `defaults`.
-"""
-function non_default_config_entries(config, defaults = default_config_dict())
-    non_defaults = Dict()
-    for k in keys(config)
-        defaults[k] == config[k] && continue
-        non_defaults[k] = config[k]
-    end
-    return non_defaults
 end
 
 """

@@ -32,7 +32,9 @@ on:
         type: string
         default: >-
           ["infrastructure", "diagnostics", "dynamics", "dynamics_edmfx",
-          "parameterizations", "restarts", "era5"]
+          "dynamics_split_vt", "dynamics_split_vt_scalars",
+          "dynamics_split_col", "dynamics_split_e2e",
+          "dynamics_split_e2e_extra", "parameterizations", "restarts", "era5"]
       develop-caller:
         description: >-
           Test the `main` branch of `CliMA/ClimaAtmos.jl` with the
@@ -66,9 +68,9 @@ jobs:
         test_group: ${{ fromJSON(inputs.test-groups) }}
     env:
       TEST_GROUP: ${{ matrix.test_group }}
-      # EDMFX simulation tests are compile-bound, coverage instrumentation
-      # increases their wall time
-      COVERAGE: ${{ inputs.coverage && matrix.test_group != 'dynamics_edmfx' }}
+      # EDMFX and split simulation tests are compile-bound; coverage
+      # instrumentation increases their wall time.
+      COVERAGE: ${{ inputs.coverage && matrix.test_group != 'dynamics_edmfx' && !startsWith(matrix.test_group, 'dynamics_split') }}
       # `Pkg.develop` of the caller adds it to [deps] when ClimaAtmos does not
       # depend on it directly, which the dependency checks would report.
       CLIMAATMOS_SKIP_DEPS_TESTS: ${{ inputs.develop-caller }}

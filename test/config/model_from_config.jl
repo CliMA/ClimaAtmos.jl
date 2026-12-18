@@ -208,24 +208,19 @@ end
         @test CA.is_smagorinsky_UVW_coupled(model) == uvw_coupled
     end
 
-    # `check_case_consistency` pairs implicit vertical diffusion only with a
-    # vertically-acting closure. The horizontal-only `UV` closure has no
-    # vertical Jacobian block, so it must be rejected, while `UVW`, `W`, and
-    # `UV_W` are accepted.
+    # Every closure axes option passes `check_case_consistency` on its own.
     consistency(smag) = CA.check_case_consistency(
         CA.AtmosConfig(
             Dict(
                 "config" => "box",
                 "smagorinsky_lilly" => smag,
-                "implicit_diffusion" => true,
                 "turbconv" => nothing,
                 "vert_diff" => nothing,
             );
-            job_id = "smag_$(smag)_imp_diff",
+            job_id = "smag_$(smag)_consistency",
         ).parsed_args,
     )
-    @test_throws AssertionError consistency("UV")
-    for smag in ("UVW", "W", "UV_W")
+    for smag in ("UV", "UVW", "W", "UV_W")
         @test consistency(smag) === nothing
     end
 end
@@ -249,6 +244,52 @@ end
     @test_throws "cannot be combined" consistency(; amd_les = true)
     # A horizontal-only Smagorinsky closure leaves the vertical to `vert_diff`.
     @test consistency(; smagorinsky_lilly = "UV") === nothing
+
+    # `PrognosticEDMFX` cannot be combined with a vertically acting Smagorinsky closure.
+    edmf_smag(smag) = CA.check_case_consistency(
+        CA.AtmosConfig(
+            Dict{String, Any}(
+                "config" => "box",
+                "turbconv" => "prognostic_edmfx",
+                "smagorinsky_lilly" => smag,
+            );
+            job_id = "edmf_smag_$(smag)",
+        ).parsed_args,
+    )
+    @test_throws "cannot be combined" edmf_smag("UVW")
+    @test_throws "cannot be combined" edmf_smag("UV_W")
+    @test_throws "cannot be combined" edmf_smag("W")
+    @test edmf_smag("UV") === nothing
+    @test_throws "cannot be combined" CA.AtmosModel(
+        CA.ColumnGrid(Float64; z_elem = 4);
+        turbconv_model = CA.PrognosticEDMFX{1, true}(0.05),
+        smagorinsky_lilly = CA.SmagorinskyLilly(; axes = :UVW),
+    )
+    @test CA.AtmosModel(
+        CA.ColumnGrid(Float64; z_elem = 4);
+        turbconv_model = CA.PrognosticEDMFX{1, true}(0.05),
+        smagorinsky_lilly = CA.SmagorinskyLilly(; axes = :UV),
+    ) isa CA.AtmosModel
+
+    check_constrain(extra) = CA.check_case_consistency(
+        CA.AtmosConfig(
+            merge(Dict{String, Any}("config" => "column"), extra);
+            job_id = "constrain_check",
+        ).parsed_args,
+    )
+
+    # Explicit Runge-Kutta (`ERKAlgorithmName`) is only supported with
+    # `prescribed_flow`.
+    @test_throws "explicit Runge-Kutta" check_constrain(
+        Dict("ode_algo" => "SSP33ShuOsher"),
+    )
+    @test check_constrain(
+        Dict(
+            "initial_condition" => "ShipwayHill2012",
+            "microphysics_model" => "1M",
+            "ode_algo" => "SSP33ShuOsher",
+        ),
+    ) === nothing
 end
 
 @testset "Orographic gravity wave config" begin

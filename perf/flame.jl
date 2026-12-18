@@ -41,19 +41,17 @@ ProfileCanvas.html_file(joinpath(output_dir, "flame.html"), results)
 #####
 
 allocs_limit = Dict()
-allocs_limit["flame_baroclinic_wave_moist_gpu"] = 1_311_728
-allocs_limit["flame_default"] = 14_240
-allocs_limit["flame_default_1m"] = 64_112
-allocs_limit["flame_diagnostics"] = 10_482_624
+allocs_limit["flame_baroclinic_wave_moist_gpu"] = 150_000
+allocs_limit["flame_default"] = 4_500
+allocs_limit["flame_default_1m"] = 10_100
+allocs_limit["flame_diagnostics"] = 1_250_000
 allocs_limit["flame_aquaplanet_diagedmf"] = 11_644_128
-allocs_limit["flame_aquaplanet_progedmf"] = 124_320
-allocs_limit["flame_aquaplanet_progedmf_1m"] = 138_152
-allocs_limit["flame_aquaplanet_progedmf_dense_autodiff"] = 195_224
-allocs_limit["flame_aquaplanet_progedmf_sparse_autodiff"] = 102_808
-allocs_limit["flame_diffusion"] = 14_240
+allocs_limit["flame_aquaplanet_progedmf"] = 106_000
+allocs_limit["flame_aquaplanet_progedmf_1m"] = 111_000
+allocs_limit["flame_diffusion"] = 4_500
 allocs_limit["flame_threaded"] = 2047_736
-allocs_limit["flame_callbacks"] = 268_392
-allocs_limit["flame_gravity_wave"] = 14_832
+allocs_limit["flame_callbacks"] = 256_000
+allocs_limit["flame_gravity_wave"] = 5_000
 # Ideally, we would like to track all the allocations, but this becomes too
 # expensive there is too many of them. Here, we set the default sample rate to
 # 1, but lower it to a smaller value when we expect the job to produce lots of
@@ -90,9 +88,10 @@ else
 end
 
 
-## old allocation profiler (TODO: remove this)
-allocs = @allocated CTS.step!(integrator)
-@timev CTS.step!(integrator)
+## Single timed step for both allocation count and wall time
+timed = @timed CTS.step!(integrator)
+allocs = timed.bytes
+@info "step timing ($job_id)" time_s = timed.time gctime_s = timed.gctime bytes = allocs
 @info "`allocs ($job_id)`: $(allocs)"
 
 if allocs < allocs_limit[job_id] * buffer

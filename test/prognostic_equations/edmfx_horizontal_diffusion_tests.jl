@@ -470,8 +470,6 @@ end
     config = CA.AtmosConfig(
         bomex_edmfx_config_dict(;
             config = "column",
-            implicit_diffusion = true,
-            approximate_linear_solve_iters = 2,
             dt = "120secs",
             t_end = "30mins",
             z_elem = 30,

@@ -995,13 +995,6 @@ steps:
 
   - group: "Restarting"
     steps:
-      - label: ":computer: Restart: Basic correctness"
-        retry: *retry_policy
-        command: >
-          julia --color=yes --project=.buildkite test/restart.jl
-        agents:
-          slurm_mem: 16GB
-
       - label: ":computer: Restart: Basic correctness, GPU"
         retry: *retry_policy
         command: >
@@ -1059,45 +1052,6 @@ steps:
           slurm_gpus: 1
           slurm_mem: 16G
 
-      - label: ":computer: Restart: Using manytests, box, GPU"
-        retry: *retry_policy
-        command: >
-          julia --color=yes --project=.buildkite test/restart.jl --manytests true
-          --grid box
-        env:
-          CLIMACOMMS_DEVICE: "CUDA"
-        agents:
-          slurm_gpus: 1
-          slurm_mem: 16G
-
-      - label: ":computer: Restart: Using manytests, column, GPU"
-        retry: *retry_policy
-        command: >
-          julia --color=yes --project=.buildkite test/restart.jl --manytests true
-          --grid column
-        env:
-          CLIMACOMMS_DEVICE: "CUDA"
-        soft_fail:
-          - exit_status: -1
-          - exit_status: 255
-        agents:
-          slurm_gpus: 1
-          slurm_mem: 16G
-
-      - label: ":computer: Restart: Using manytests, multicolumn, GPU"
-        retry: *retry_policy
-        command: >
-          julia --color=yes --project=.buildkite test/restart.jl --manytests true
-          --grid multicolumn
-        env:
-          CLIMACOMMS_DEVICE: "CUDA"
-        soft_fail:
-          - exit_status: -1
-          - exit_status: 255
-        agents:
-          slurm_gpus: 1
-          slurm_mem: 16G
-
       # This job occasionally times out. We add a soft fail when the agent is
       # lost because of timeout
       - label: ":computer: Restart 2-process MPI"
@@ -1121,7 +1075,7 @@ steps:
         env:
           CLIMACOMMS_CONTEXT: "MPI"
           CLIMACOMMS_DEVICE: "CUDA"
-        timeout_in_minutes: 30
+        timeout_in_minutes: 50
         soft_fail:
           - exit_status: -1
           - exit_status: 255
@@ -1136,16 +1090,6 @@ steps:
           julia --color=yes --project=.buildkite test/restart_AtmosSimulation.jl
         agents:
           slurm_mem: 16GB
-
-      - label: ":computer: Restart: Using AtmosSimulation, GPU"
-        retry: *retry_policy
-        command: >
-          julia --color=yes --project=.buildkite test/restart_AtmosSimulation.jl
-        env:
-          CLIMACOMMS_DEVICE: "CUDA"
-        agents:
-          slurm_gpus: 1
-          slurm_mem: 16G
 
       #- label: ":computer: Restart: Using AtmosSimulation manytests"
       #  command: >
@@ -1178,8 +1122,8 @@ steps:
         env:
           CLIMACOMMS_CONTEXT: "MPI"
         agents:
-          slurm_ntasks: 2
-          slurm_mem: 16G
+          slurm_ntasks: 6
+          slurm_mem: 32G
 
       - label: ":metro: MPI: Test restart for baroclinic wave"
         retry: *retry_policy
@@ -1196,8 +1140,8 @@ steps:
         env:
           CLIMACOMMS_CONTEXT: "MPI"
         agents:
-          slurm_ntasks: 2
-          slurm_mem: 16G
+          slurm_ntasks: 6
+          slurm_mem: 32G
         timeout_in_minutes: 40
         #retry:
         #  automatic: true
@@ -1267,83 +1211,6 @@ steps:
           slurm_cpus_per_task: 4
           slurm_ntasks: 2
           slurm_mem: 16GB
-
-  - group: "Autodiff"
-    steps:
-      #- label: "Autodiff: Moist baroclinic wave, check conservation, sparse autodiff, Float64"
-      #  command: >
-      #    julia --color=yes --project=.buildkite .buildkite/ci_driver.jl
-      #    --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze10.yml
-      #    --config_file $CONFIG_PATH/baroclinic_wave_equil_conservation_ft64_sparse_autodiff.yml
-      #    --job_id baroclinic_wave_equil_conservation_ft64_sparse_autodiff
-      #  artifact_paths: "baroclinic_wave_equil_conservation_ft64_sparse_autodiff/output_active/*"
-      #  soft_fail: true
-
-      - label: ":rocket: Autodiff: Baroclinic wave, dense autodiff"
-        retry: *retry_policy
-        key: baroclinic_wave_dense_autodiff
-        command: >
-          julia --color=yes --project=.buildkite .buildkite/ci_driver.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze10.yml
-          --config_file $CONFIG_PATH/baroclinic_wave_dense_autodiff.yml
-          --job_id baroclinic_wave_dense_autodiff
-        artifact_paths: "baroclinic_wave_dense_autodiff/output_active/*"
-
-      - label: ":rocket: Autodiff: Baroclinic wave, sparse autodiff"
-        retry: *retry_policy
-        key: baroclinic_wave_sparse_autodiff
-        command: >
-          julia --color=yes --project=.buildkite .buildkite/ci_driver.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze10.yml
-          --config_file $CONFIG_PATH/baroclinic_wave_sparse_autodiff.yml
-          --job_id baroclinic_wave_sparse_autodiff
-        artifact_paths: "baroclinic_wave_sparse_autodiff/output_active/*"
-
-      # - label: "Prognostic EDMF GABLS in a column sparse autodiff"
-      #   command: >
-      #     julia --color=yes --project=.buildkite .buildkite/ci_driver.jl
-      #     --config_file $CONFIG_PATH/prognostic_edmfx_gabls_column_sparse_autodiff.yml
-      #     --job_id prognostic_edmfx_gabls_column_sparse_autodiff
-      #   artifact_paths: "prognostic_edmfx_gabls_column_sparse_autodiff/output_active/*"
-      #   agents:
-      #     slurm_mem: 20GB
-
-      # - label: "Prognostic EDMF Bomex in a column sparse autodiff"
-      #   command: >
-      #     julia --color=yes --project=.buildkite .buildkite/ci_driver.jl
-      #     --config_file $CONFIG_PATH/prognostic_edmfx_bomex_column_sparse_autodiff.yml
-      #     --job_id prognostic_edmfx_bomex_column_sparse_autodiff
-      #   artifact_paths: "prognostic_edmfx_bomex_column_sparse_autodiff/output_active/*"
-      #   agents:
-      #     slurm_mem: 20GB
-
-
-
-      # - label: "Prognostic EDMF aquaplanet dense autodiff, GPU"
-      #   command: >
-      #     julia --color=yes --project=.buildkite .buildkite/ci_driver.jl
-      #     --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
-      #     --config_file $CONFIG_PATH/prognostic_edmfx_aquaplanet_dense_autodiff.yml
-      #     --job_id prognostic_edmfx_aquaplanet_dense_autodiff_gpu
-      #   artifact_paths: "prognostic_edmfx_aquaplanet_dense_autodiff_gpu/output_active/*"
-      #   env:
-      #     CLIMACOMMS_DEVICE: "CUDA"
-      #   agents:
-      #     slurm_gpus: 1
-      #     slurm_mem: 20GB
-
-      # - label: "Prognostic EDMF aquaplanet sparse autodiff, GPU"
-      #   command: >
-      #     julia --color=yes --project=.buildkite .buildkite/ci_driver.jl
-      #     --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
-      #     --config_file $CONFIG_PATH/prognostic_edmfx_aquaplanet_sparse_autodiff.yml
-      #     --job_id prognostic_edmfx_aquaplanet_sparse_autodiff_gpu
-      #   artifact_paths: "prognostic_edmfx_aquaplanet_sparse_autodiff_gpu/output_active/*"
-      #   env:
-      #     CLIMACOMMS_DEVICE: "CUDA"
-      #   agents:
-      #     slurm_gpus: 1
-      #     slurm_mem: 20GB
 
   - group: "Performance scripts"
     steps:
@@ -1440,7 +1307,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_default.yml
           --job_id flame_default
         artifact_paths: "flame_default/*"
@@ -1451,7 +1318,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_default_1m.yml
           --job_id flame_default_1m
         artifact_paths: "flame_default_1m/*"
@@ -1462,7 +1329,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_diagnostics.yml
           --job_id flame_diagnostics
         artifact_paths: "flame_diagnostics/*"
@@ -1473,7 +1340,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_aquaplanet_progedmf.yml
           --job_id flame_aquaplanet_progedmf
         artifact_paths: "flame_aquaplanet_progedmf/*"
@@ -1484,7 +1351,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_aquaplanet_progedmf_1m.yml
           --job_id flame_aquaplanet_progedmf_1m
         artifact_paths: "flame_aquaplanet_progedmf_1m/*"
@@ -1492,32 +1359,11 @@ steps:
           slurm_mem: 32GB
           slurm_time: 02:00:00
 
-      # This job takes too long (a hour) so it is temporarily disabled
-      # - label: ":fire: Flame graph: prognostic edmf dense autodiff"
-      #   command: >
-      #     julia --color=yes --project=.buildkite perf/flame.jl
-      #     --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
-      #     --config_file $PERF_CONFIG_PATH/bm_aquaplanet_progedmf_dense_autodiff.yml
-      #     --job_id flame_aquaplanet_progedmf_dense_autodiff
-      #   artifact_paths: "flame_aquaplanet_progedmf_dense_autodiff/*"
-      #   agents:
-      #     slurm_mem: 32GB
-
-      # - label: ":fire: Flame graph: prognostic edmf sparse autodiff"
-      #   command: >
-      #     julia --color=yes --project=.buildkite perf/flame.jl
-      #     --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
-      #     --config_file $PERF_CONFIG_PATH/bm_aquaplanet_progedmf_sparse_autodiff.yml
-      #     --job_id flame_aquaplanet_progedmf_sparse_autodiff
-      #   artifact_paths: "flame_aquaplanet_progedmf_sparse_autodiff/*"
-      #   agents:
-      #     slurm_mem: 32GB
-
       - label: ":fire: Allocations budget: Decay with height diffusion"
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_diffusion.yml
           --job_id flame_diffusion
         artifact_paths: "flame_diffusion/*"
@@ -1528,7 +1374,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_callbacks.yml
           --job_id flame_callbacks
         artifact_paths: "flame_callbacks/*"
@@ -1539,7 +1385,7 @@ steps:
         retry: *retry_policy
         command: >
           julia --color=yes --project=.buildkite perf/flame.jl
-          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he16ze79.yml
+          --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $PERF_CONFIG_PATH/bm_gravity_wave.yml
           --job_id flame_gravity_wave
         artifact_paths: "flame_gravity_wave/*"

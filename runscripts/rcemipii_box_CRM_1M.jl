@@ -81,7 +81,6 @@ model = CA.AtmosModel(
     microphysics_model = CA.NonEquilibriumMicrophysics1M(),
     terminal_velocity_snow = CA.FixedTerminalVelocity(),
     cloud_model = CA.GridScaleCloud(),
-    microphysics_tendency_timestepping = CA.Explicit(),
     tracer_nonnegativity_method = CA.TracerNonnegativityMethod("elementwise_constraint"),
 
     # AtmosRadiation
@@ -101,9 +100,7 @@ model = CA.AtmosModel(
 
 ## Discretization
 import ClimaTimeSteppers as CTS
-newtons_method =
-    CTS.NewtonsMethod(; max_iters = 1, update_j = CTS.UpdateEvery(CTS.NewNewtonIteration))
-ode_config = CTS.IMEXAlgorithm(CTS.ARS343(), newtons_method)
+ode_config = CTS.IMEXAlgorithm(CTS.ARS343(), CA.wave_core_newtons_method())
 
 ## Output diagnostics
 diagnostics = [
@@ -140,8 +137,6 @@ simulation = CA.AtmosSimulation(model;
     callback_kwargs = (; dt_rad = "1hours"),
     # Diagnostics
     diagnostics = CA.DiagnosticsConfig(; default = false, additional = diagnostics),
-    # Numerics
-    jacobian = CA.ManualSparseJacobian(; approximate_solve_iters = 2),  # TODO: Fix implicit diffusion for LES
     # Misc
     checkpoint_frequency = "1days",
     log_to_file = true,

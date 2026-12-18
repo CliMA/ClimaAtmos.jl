@@ -23,6 +23,15 @@ import .NumericsMetrics as NM
         @test NM.parse_seconds(NM.seconds_string(0.625)) == 0.625
         @test NM.dt_tag(120.0) == "120"
         @test NM.dt_tag(7.5) == "7.5"
+        # Substep refinement caps substep keys at their configured/default maximum,
+        # while `"dt"` always takes the requested step.
+        @test NM.refined_dt_value("dt", 240, "60secs") == "240secs"
+        @test NM.refined_dt_value("dt_physics_substep", 30, "90secs") == "30secs"
+        @test NM.refined_dt_value("dt_physics_substep", 120, "90secs") == "90secs"
+        @test NM.refined_dt_value("dt_microphysics_substep", 120, "180secs") == "120secs"
+        @test NM.refined_dt_value("dt_microphysics_substep", 240, "180secs") == "180secs"
+        @test NM.refined_dt_value("dt_physics_substep", 240, "Inf") == "240secs"
+        @test isnothing(NM.refined_dt_value("dt_microphysics_substep", 60, nothing))
     end
 
     @testset "Experiment definitions" begin
@@ -77,6 +86,12 @@ import .NumericsMetrics as NM
                     for t in NM.parse_seconds.(a["start_times"])
                         @test isinteger(t / a["production_dt"])
                         @test t + a["window"] <= t_end
+                    end
+                    if haskey(a, "spinup_dt")
+                        @test a["spinup_dt"] > 0
+                        for t in NM.parse_seconds.(a["start_times"])
+                            @test isinteger(t / a["spinup_dt"])
+                        end
                     end
                 end
                 # The steps from the spun-up state end within the case.
@@ -290,14 +305,57 @@ import .NumericsMetrics as NM
         @test_throws ErrorException NM.rest_state_metrics(w[1:2, :], ta[1:2, :])
     end
 
-    @testset "Water scales" begin
+    @testset "Water and vertical-velocity scales" begin
         scales = Dict("c.ρq_tot" => 1e-2, "c.ρq_icl" => 1e-20, "c.ρq_lcl" => 1e-4,
-            "c.sgsʲs.1.q_tot" => 1e-2, "c.sgsʲs.1.q_icl" => 0.0, "c.ρ" => 1.0)
+            "c.sgsʲs.1.q_tot" => 1e-2, "c.sgsʲs.1.q_icl" => 0.0, "c.ρ" => 1.0,
+            "f.u₃.1" => 3e-5, "f.sgsʲs.1.u₃.1" => 0.0)
         f = NM.floor_water_scales(scales)
         @test f["c.ρq_icl"] ≈ 1e-6
         @test f["c.ρq_lcl"] == 1e-4
         @test f["c.sgsʲs.1.q_icl"] ≈ 1e-6
         @test f["c.ρq_tot"] == 1e-2 && f["c.ρ"] == 1.0
+        fv = NM.floor_vertical_velocity_scale(f)
+        @test fv["f.u₃.1"] == 1e-2
+        @test fv["f.sgsʲs.1.u₃.1"] == 0.0
+        @test NM.floor_vertical_velocity_scale(Dict("f.u₃.1" => 0.5))["f.u₃.1"] == 0.5
+    end
+
+    @testset "Water non-negativity minima" begin
+        # Dry column: no water metrics emitted
+        dry_groups = NM.variable_groups(["c.ρ", "c.ρ", "c.ρe_tot", "c.ρe_tot"])
+        @test isempty(NM.water_minima(dry_groups, [1.0, 1.0, 2.0, 2.0]))
+
+        # 0M column (c.ρq_tot only, no prognostic condensates)
+        eq_groups = NM.variable_groups(["c.ρ", "c.ρ", "c.ρq_tot", "c.ρq_tot"])
+        m0 = NM.water_minima(eq_groups, [1.0, 0.5, 0.01, -1e-6])
+        @test m0["min_q_tot"] ≈ -2e-6
+        @test m0["min_q_vap"] ≈ -2e-6
+        @test !haskey(m0, "min_condensate")
+
+        # 1M column across multiple states (including `nothing` failed run)
+        m1_groups = NM.variable_groups([
+            "c.ρ", "c.ρ",
+            "c.ρq_tot", "c.ρq_tot",
+            "c.ρq_lcl", "c.ρq_lcl",
+            "c.ρq_rai", "c.ρq_rai",
+        ])
+        y1 = [1.0, 0.5, 0.01, 0.002, 0.002, 0.0015, 0.001, 0.001]
+        # Level 2 in y1 has q_tot = 0.004, q_lcl = 0.003, q_rai = 0.002 -> q_vap = -0.001
+        y2 = [1.0, 0.5, 0.005, 0.003, -1e-5, 0.0, 0.0, 0.0]
+        m1 = NM.water_minima(m1_groups, y1, nothing, y2)
+        @test m1["min_q_tot"] ≈ 0.004
+        @test m1["min_q_vap"] ≈ -0.001
+        @test m1["min_condensate"] ≈ -1e-5
+
+        # All failed (`nothing`) or non-finite entries -> NaN
+        m_none = NM.water_minima(m1_groups, nothing)
+        @test isnan(m_none["min_q_tot"]) &&
+              isnan(m_none["min_q_vap"]) &&
+              isnan(m_none["min_condensate"])
+        y_nan = copy(y2);
+        y_nan[5] = NaN
+        m_nan = NM.water_minima(m1_groups, y_nan)
+        @test isnan(m_nan["min_condensate"]) && isnan(m_nan["min_q_vap"])
     end
 
     @testset "Lag-1 autocorrelation" begin
@@ -484,6 +542,40 @@ import .NumericsMetrics as NM
         @test occursin("### Against the baseline", report)
         @test occursin("| WORSE | `c/ta.err_production` |", report)
         @test occursin("+400.0%", report) # ta.err_production against its baseline
+        @test NM.relative_change(1.0, 1e-8) == "+1.0e+10%"
+        # Floating-point noise below the suite's abs_tol floors is neither WORSE nor BETTER
+        suite_gates = NM.load_suite()["gates"]
+        noise_results = NM.evaluate_gates(
+            suite_gates,
+            Dict(
+                "rico/c.ρq_icl.err_production" => 1.7e-26,
+                "rico/c.ρq_icl.float32_err" => 1.0e-24,
+                "rest_state/dry_3h.adjustment_max_abs_w" => 1.0e-14,
+            ),
+            Dict(
+                "rico/c.ρq_icl.err_production" => 5.4e-110,
+                "rico/c.ρq_icl.float32_err" => 1.0e-30,
+                "rest_state/dry_3h.adjustment_max_abs_w" => 1.0e-16,
+            ),
+        )
+        @test all(r -> r.status == :pass, noise_results)
+        @test all(c -> c.verdict == :same, NM.changes(noise_results))
+        # Water non-negativity gates pass at zero/roundoff and warn on real negativity
+        water_gates = NM.evaluate_gates(
+            suite_gates,
+            Dict(
+                "bomex/convergence.min_q_tot" => 1e-4,
+                "bomex/convergence.min_q_vap" => -1e-16,
+                "bomex/convergence.min_condensate" => -1e-6,
+                "bomex/robustness.min_q_vap" => -5e-6,
+            ),
+            nothing,
+        )
+        wg = Dict(r.metric => r.status for r in water_gates)
+        @test wg["bomex/convergence.min_q_tot"] == :pass
+        @test wg["bomex/convergence.min_q_vap"] == :pass
+        @test wg["bomex/convergence.min_condensate"] == :fail
+        @test wg["bomex/robustness.min_q_vap"] == :fail
         # failed gates, one line per gate
         @test occursin("- **FAIL** ", report)
         @test occursin("`c/reference.completed`", report)
@@ -499,6 +591,22 @@ import .NumericsMetrics as NM
         exp["metrics"]["oscillation.fraction_negative"] = 0.0
         exp["metrics"]["oscillation.min_autocorr"] = -0.499
         exp["metrics"]["oscillation.components"] = 670
+        exp["metrics"]["convergence.min_q_tot"] = 1.2e-4
+        exp["metrics"]["convergence.min_q_vap"] = 1.0e-4
+        exp["metrics"]["convergence.min_condensate"] = 0.0
+        exp["metrics"]["robustness.finite_fraction"] = 1.0
+        exp["metrics"]["robustness.max_rel_dry_mass_change"] = 1.0e-7
+        exp["metrics"]["robustness.min_q_tot"] = 1.1e-4
+        exp["metrics"]["robustness.min_q_vap"] = 9.0e-5
+        exp["metrics"]["robustness.min_condensate"] = 0.0
+        exp["data"]["convergence"] = Dict{String, Any}(
+            "ladder" => [1.0, 2.0, 5.0],
+            "reference_dt" => 0.5,
+            "spinup_dt" => 5.0,
+            "production_dt" => 120.0,
+            "window" => 240.0,
+            "start_times" => [3600.0, 10800.0],
+        )
         exp["data"]["step_map"] = Dict{String, Any}(
             "oscillation" => [
                 Dict("variable" => "f.u₃.1", "level" => 42, "r" => -0.499),
@@ -508,6 +616,9 @@ import .NumericsMetrics as NM
         report = NM.report_markdown(results; current = osc, baseline = nothing,
             baseline_label = "none")
         @test occursin("| -0.499 (`f.u₃.1` L42) |", report)
+        @test occursin("spun up at dt = 5 s", report)
+        @test occursin("**Water non-negativity (kg/kg):**", report)
+        @test occursin("water minima [kg/kg]:", report)
         @test occursin("### Steps from the spun-up state", report)
         @test occursin("| `c.ρ` | 3 | -0.2 |", report)
     end
