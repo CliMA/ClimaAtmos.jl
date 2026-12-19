@@ -43,6 +43,7 @@ import ClimaUtilities
 import ClimaCore: ColumnSolvers, Domains, Grids, Spaces, Topologies
 import ClimaDiagnostics
 import RRTMGP
+import RootSolvers as RS
 
 include(joinpath("parameters", "Parameters.jl"))
 import .Parameters as CAP

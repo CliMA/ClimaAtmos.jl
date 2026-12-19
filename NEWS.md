@@ -3,6 +3,16 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- [#5066](https://github.com/CliMA/ClimaAtmos.jl/pull/5066)
+  ![][badge-💥breaking] ![][badge-🔥behavioralΔ] Replaced undamped fixed-point
+  EDMFX updraft `u₃¹` Picard updates (for `edmfx_updraft_picard_rounds >= 2`)
+  with a gate-free two-point bracketed rational-secant solver backed by
+  `RootSolvers.NewtonsMethodAD`, using paired mass-rate tracking,
+  sign-preserving bracket shrinking, and a conservative empty-cell floor, and
+  removed the fixed-point update path (no separate solver config key).
+  Eliminates inflow-blocked two-cycles across sharp cloud-top inversions;
+  default `PrognosticEDMFX` results change accordingly. Added `RootSolvers`
+  (`compat = "1.1"`) as a direct dependency.
 
 0.44.0
 ------

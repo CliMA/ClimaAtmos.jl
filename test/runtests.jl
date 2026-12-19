@@ -119,6 +119,7 @@ end
 # ============================================================================
 if TEST_GROUP in ("dynamics_edmfx", "all")
     @safetestset "EDMFX updraft reference density" begin @time include("prognostic_equations/updraft_reference_density_tests.jl") end
+    @safetestset "EDMFX updraft Picard solver" begin @time include("prognostic_equations/updraft_picard_solver_tests.jl") end
     @safetestset "EDMFX horizontal diffusive flux" begin @time include("prognostic_equations/edmfx_horizontal_diffusion_tests.jl") end
     @safetestset "Vertical water borrowing limiter" begin @time include("prognostic_equations/vertical_water_borrowing_tests.jl") end
     @safetestset "Enforce physical constraints" begin @time include("prognostic_equations/enforce_physical_constraints_tests.jl") end
