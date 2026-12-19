@@ -3,6 +3,11 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] Add an output viewer to the Buildkite
+  pipeline. A step after the simulation jobs packs the NetCDF output of a pull
+  request build into a web page that Buildkite serves as artifacts of the step,
+  and compares it with the reference of `main` and with the previous push
+  (`.buildkite/output_viewer/`).
 
 0.44.0
 ------

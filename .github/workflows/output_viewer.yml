@@ -1,0 +1,44 @@
+name: Output viewer
+
+# The tests of the output viewer in .buildkite/output_viewer, when its files change, or the
+# reproducibility helpers that it reads to find the reference of main.
+on:
+  pull_request:
+    paths:
+      - ".buildkite/output_viewer/**"
+      - "reproducibility_tests/reproducibility_utils.jl"
+      - ".github/workflows/output_viewer.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: .buildkite/output_viewer
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1.13'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Julia tests
+        run: |
+          julia --project=test -e 'using Pkg; Pkg.instantiate()'
+          julia --project=test test/runtests.jl
+      - name: Page tests
+        run: node --test test/site.test.mjs
+      - name: Browser test
+        run: |
+          CHROME="$(command -v google-chrome || command -v chromium)"
+          test -n "$CHROME" || { echo "no Chromium browser on the runner"; exit 1; }
+          CHROME="$CHROME" node --test test/page.e2e.mjs

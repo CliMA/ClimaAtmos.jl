@@ -1,0 +1,19 @@
+# The environment of the tests of the output viewer, lighter than the `.buildkite` environment of
+# ClimaAtmos and with its compat bounds; .github/workflows/output_viewer.yml uses it. ArgParse and
+# OrderedCollections are for reproducibility_tests/reproducibility_utils.jl, which a test reads.
+[deps]
+ArgParse = "c7e460c6-2fb9-53a9-8c5b-16f535851c63"
+CRC32c = "8bf52ea8-c179-5cab-976a-9e18b702a9bc"
+Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
+Downloads = "f43a241f-c20a-4ad4-852c-f6b1247861c6"
+JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
+NCDatasets = "85f8d34a-cbdd-5861-8df4-14fed0d494ab"
+OrderedCollections = "bac558e1-5e72-5ebc-8fee-abe8a469f55d"
+Tar = "a4e569a6-e804-4fa4-b0f3-eef7a1d5b13e"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[compat]
+ArgParse = "1"
+JSON = "1.6"
+NCDatasets = "0.14.2"
+OrderedCollections = "1.6, 2.0"
