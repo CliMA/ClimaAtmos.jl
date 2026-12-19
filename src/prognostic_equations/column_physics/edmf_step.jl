@@ -453,8 +453,9 @@ end
 #     after Picard finishes.
 #   - `ᶠtemp_UVW.:3`: `ᶠJF_gm` (Init -> RhoaFlux); reused as `inter.ᶠA0_qv`
 #     after Picard finishes.
-#   - `ᶠtemp_UVWxUVW.:2..:5`: `inter.(ᶠA1_qv, ᶠA0_ql, ᶠA0_qi, ᶠA0_tmp)` in the
-#     scalar phase.
+#   - `ᶠtemp_UVWxUVW.:2..:5,:7..:8`: rational-secant `(ᶠu_A, ᶠu_B, ᶠr_A, ᶠr_B,
+#     ᶠm_A, ᶠm_B)` (Picard only); `:2..:5` are reused as
+#     `inter.(ᶠA1_qv, ᶠA0_ql, ᶠA0_qi, ᶠA0_tmp)` in the scalar phase.
 #   - `ᶠtemp_UVWxUVW.:6`: `ᶠc1` (local to RhoaFlux).
 #   - `ᶠtemp_CT3`: `ᶠuₕ³` (Init -> RhoaFlux).
 #   - `temp_data`: `ᶜK1` (Init -> Energy).
@@ -705,6 +706,14 @@ end
         )
     end
 
+    sec_u3 = (;
+        ᶠu_A = p.scratch.ᶠtemp_UVWxUVW.components.data.:2,
+        ᶠu_B = p.scratch.ᶠtemp_UVWxUVW.components.data.:3,
+        ᶠr_A = p.scratch.ᶠtemp_UVWxUVW.components.data.:4,
+        ᶠr_B = p.scratch.ᶠtemp_UVWxUVW.components.data.:5,
+        ᶠm_A = p.scratch.ᶠtemp_UVWxUVW.components.data.:7,
+        ᶠm_B = p.scratch.ᶠtemp_UVWxUVW.components.data.:8,
+    )
     n_picard = Int(opts.n_picard)
     for picard in 0:n_picard
         u3_sweep_kernel = _EDMFU3SweepKernel{
@@ -727,15 +736,41 @@ end
             opts.has_nh_drag,
             picard == 0,
         )
-        _launch_column_kernel!(
-            u3_sweep_kernel,
-            mask,
-            state_u3,
-            geom_u3_vel,
-            edmf_u3_vel,
-            ᶠu3_work,
-            lvl1_u3_vel,
-        )
+        if picard == 0 || n_picard < 2
+            _launch_column_kernel!(
+                u3_sweep_kernel,
+                mask,
+                state_u3,
+                geom_u3_vel,
+                edmf_u3_vel,
+                ᶠu3_work,
+                lvl1_u3_vel,
+            )
+        elseif picard == 1
+            _launch_column_kernel!(
+                _EDMFU3SecantSweepKernel{
+                    true, typeof(turbconv_params), typeof(rayleigh_sponge), FT,
+                }(
+                    u3_sweep_kernel,
+                    false,
+                ),
+                mask,
+                state_u3, geom_u3_vel, edmf_u3_vel, ᶠu3_work, lvl1_u3_vel,
+                sec_u3, ᶜJ, scratch.ρa1_in, scratch.ε_tot, geom.ᶠuₕ³,
+            )
+        else
+            _launch_column_kernel!(
+                _EDMFU3SecantSweepKernel{
+                    false, typeof(turbconv_params), typeof(rayleigh_sponge), FT,
+                }(
+                    u3_sweep_kernel,
+                    picard >= 3,
+                ),
+                mask,
+                state_u3, geom_u3_vel, edmf_u3_vel, ᶠu3_work, lvl1_u3_vel,
+                sec_u3, ᶜJ, scratch.ρa1_in, scratch.ε_tot, geom.ᶠuₕ³,
+            )
+        end
         rhoa_flux_kernel = _EDMFRhoaFluxKernel{
             AdvanceGM,
             typeof(turbconv_params),

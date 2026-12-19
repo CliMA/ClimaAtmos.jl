@@ -228,6 +228,41 @@ capping the physical vertical speed at ``w_{\max} = 50\ \mathrm{m\,s^{-1}}``
 before advancing ``\kappa_{v,f}^1`` to the next face, and setting ``u_3^1 = 0``
 on boundaries.
 
+Across sharp cloud-top inversions, where an updraft entering an empty or nearly
+empty capping cell turns negatively buoyant (``\rho_{\mathrm{diff}}^1`` rises
+sharply with ``u_3^1``), repeated plain quadratic sweeps can lock onto a
+two-cycle. For `edmfx_updraft_picard_rounds >= 2`, rounds `0` and `1` run the
+plain quadratic scan and seed two face-stored iterates ``(u_A, r_A, m_A)`` and
+``(u_B, r_B, m_B)`` in `ᶠtemp_UVWxUVW` (`:2..:5`, `:7..:8`), where
+``r = \rho_{\mathrm{diff}}^1`` in the upper cell ``k = f + 1/2`` and
+``m = J_k (\hat{\rho}^1_{\mathrm{in},k} / \Delta t + \max(0, \hat{\rho}^1_k)\max(0, \varepsilon_{\mathrm{tot},k}))``
+is the paired non-upward cell mass supply rate. From round `2` onward,
+`_pack_u3_secant_coeffs` orders the pair to ``u_1 < u_2`` (keeping ``m_2``
+paired with ``u_2``) and marks faces eligible when ``F'_f > \mathrm{tiny}``
+(``F'_f = \langle J \rho^1 \rangle_f g_f^{33} \hat{\rho}^1_{k-1} / \rho^1_{k-1}``),
+``c_{\mathrm{base},2} > c_{\mathrm{base},1}`` (negative buoyancy feedback), and
+``u_1 + u_{h,0} \ge 0`` (``u_{h,0} = u_{h,f}^3 / g_f^{33}``). Whenever the
+ordered pair strictly brackets a root of the face quadratic
+(``h(u_1) < 0 < h(u_2)``), `_rational_secant_root` interpolates
+``c_{\mathrm{base},f}(u)`` linearly in the shifted inflow fraction
+``\theta(u) = (u + u_{h,0}) / (u_s + u + u_{h,0})`` (with ``u_s = m_2 / F'_f``),
+rescales to ``t = (u - u_1) / (u_2 - u_1) \in [0, 1]``, and solves the
+resulting strictly convex cubic using `RootSolvers.NewtonsMethodAD` initialized
+from the quadratic upper bound (falling back to the plain quadratic root where
+no bracket exists). Rounds `3` and above update the stored pair in place via
+sign-preserving bracket shrinking (`_update_u3_secant_history`, rolling
+``A \leftarrow B, B \leftarrow \mathrm{new}`` outside the bracket). When a
+bracket straddles the conservative empty-cell threshold
+``u_{\mathrm{emp}} = \max(0, \delta u - u_{h,0})`` for `_updraft_cell_is_empty`
+(with ``\delta u = m_{\mathrm{def}} / F'_f`` and
+``m_{\mathrm{def}} = \max(0, \epsilon^2 J_k \rho_k / \Delta t - J_k \hat{\rho}^1_{\mathrm{in},k} / \Delta t)``,
+omitting non-negative downward inflow and the surface source), the trial is
+floored at
+``\min\bigl(u_2, \max(2 \delta u - u_{h,0}, \mathrm{nextfloat}(u_{\mathrm{emp}}))\bigr)``
+so only the inflow deficit is doubled over sloped terrain. Two Picard rounds
+resolve stratocumulus two-cycles; `edmfx_updraft_picard_rounds >= 3` is
+recommended to avoid slow deep-convective under-convergence.
+
 ### Subgrid-scale fluxes onto the grid mean
 
 Vertically, when `edmfx_sgs_mass_flux` is active (with a single draft, a prognostic flow, and an IMEX or Rosenbrock
