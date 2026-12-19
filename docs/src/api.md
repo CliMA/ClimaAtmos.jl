@@ -393,6 +393,7 @@ See the [Implicit Solver](implicit_solver.md) page for the algorithms.
 ClimaAtmos.Jacobian
 ClimaAtmos.JacobianAlgorithm
 ClimaAtmos.ManualSparseJacobian
+ClimaAtmos.BlockTridiagonalJacobian
 ```
 
 ## Diagnostics

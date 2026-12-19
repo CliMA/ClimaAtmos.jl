@@ -3,6 +3,12 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-🔥behavioralΔ] ![][badge-✨feature/enhancement] Made
+  `BlockTridiagonalJacobian` the default implicit wave-core solver. It couples
+  vertical advection to acoustic and gravity waves to stabilize columns with
+  large vertical Courant numbers. Select `jacobian_algorithm: "manual_sparse"`
+  for the previous solver or when using a Rosenbrock method. PR
+  [#5071](https://github.com/CliMA/ClimaAtmos.jl/pull/5071).
 - ![][badge-✨feature/enhancement] ![][badge-🔥behavioralΔ] Split turbulence
   and convection from microphysics and sedimentation in `step_column_physics!`
   with Strang splitting by default for moist `PrognosticEDMFX` models

@@ -364,6 +364,125 @@ end
     end
 end
 
+@testset "3D χ ≡ 1 preservation for wave-core water species (ARS343 & SSP333)" begin
+    ctx = ClimaComms.SingletonCommsContext()
+    FT = Float64
+    L = FT(1e4)
+    z_max = FT(1.6e4)
+    grid = CA.BoxGrid(
+        FT;
+        context = ctx,
+        x_elem = 2,
+        y_elem = 2,
+        x_max = L,
+        y_max = L,
+        z_elem = 12,
+        z_max,
+        nh_poly = 3,
+        z_mesh = _stretched_z_mesh(FT, 12, z_max),
+        periodic_x = true,
+        periodic_y = true,
+    )
+    params = CA.ClimaAtmosParameters(FT)
+    numerics = CA.AtmosNumerics(;
+        grid_mean_upwinding = :vanleer_limiter,
+        hyperdiff = nothing,
+    )
+    model = CA.AtmosModel(
+        grid;
+        params,
+        numerics,
+        microphysics_model = CA.NonEquilibriumMicrophysics1M(),
+        advection_test = true,
+        disable_surface_flux_tendency = true,
+    )
+    q0 = FT(1e-3)
+    qc0 = FT(2e-4)
+    for (alg_label, use_ssprk) in (("ARS343", false), ("SSP333", true))
+        mktempdir() do tmpdir
+            stage_err_qt = Ref(FT(0))
+            stage_err_ql = Ref(FT(0))
+            pre_dss_jump_e = Ref(FT(NaN))
+            hook! = function (Y, p, t, Δt, ic)
+                dc = CA.dynamics_cache(ic)
+                CA.foreach_b_imp_stage(dc) do _i, _w, T_imp_i
+                    r = _host_arr(T_imp_i.c.ρ)
+                    stage_err_qt[] = max(
+                        stage_err_qt[],
+                        maximum(abs, _host_arr(T_imp_i.c.ρq_tot) ./ q0 .- r),
+                    )
+                    stage_err_ql[] = max(
+                        stage_err_ql[],
+                        maximum(abs, _host_arr(T_imp_i.c.ρq_lcl) ./ qc0 .- r),
+                    )
+                end
+                CA.step_vertical_scalar_transport!(Y, p, Δt, ic)
+                # On a flat grid, the extra post-ARK energy DSS is skipped.
+                Y_dss = copy(Y)
+                CA.dss!(Y_dss, p, t)
+                pre_dss_jump_e[] =
+                    maximum(abs, _host_arr(Y.c.ρe_tot) .- _host_arr(Y_dss.c.ρe_tot)) /
+                    maximum(abs, _host_arr(Y.c.ρe_tot))
+            end
+            integrator = if use_ssprk
+                _make_ssprk_integrator(
+                    model,
+                    CTS.SSP333(),
+                    FT(20),
+                    FT(20);
+                    post_step_hook! = hook!,
+                )
+            else
+                sim = CA.AtmosSimulation(
+                    model;
+                    dt = FT(20),
+                    t_end = FT(20),
+                    ode_config = _imex_alg(CTS.ARS343()),
+                    output_dir = joinpath(tmpdir, "chi1_3d_$alg_label"),
+                    default_callbacks = false,
+                    post_step_hook! = hook!,
+                )
+                sim.integrator
+            end
+            Y = integrator.u
+            p = integrator.p
+            cc = Fields.coordinate_field(Y.c)
+            cf = Fields.coordinate_field(Y.f)
+            @. Y.c.uₕ = Geometry.Covariant12Vector(
+                Geometry.UVVector(
+                    FT(2.0) * sin(FT(2π) * cc.x / L),
+                    FT(1.5) * cos(FT(2π) * cc.y / L),
+                ),
+            )
+            @. Y.f.u₃ = Geometry.Covariant3Vector(
+                Geometry.WVector(
+                    FT(4.0) * sin(FT(π) * cf.z / z_max) *
+                    cos(FT(2π) * cf.x / L),
+                ),
+            )
+            @. Y.c.ρq_tot = q0 * Y.c.ρ
+            @. Y.c.ρq_lcl = qc0 * Y.c.ρ
+            for cname in (:ρq_icl, :ρq_rai, :ρq_sno)
+                fill!(getproperty(Y.c, cname), zero(FT))
+            end
+            CA.dss!(Y, p, integrator.t)
+            CA.set_precomputed_quantities!(Y, p, integrator.t)
+            CTS.step!(integrator)
+
+            ρ_after = _host_arr(Y.c.ρ)
+            qt_after = _host_arr(Y.c.ρq_tot)
+            ql_after = _host_arr(Y.c.ρq_lcl)
+            @test pre_dss_jump_e[] <= FT(1e-13)
+            @test stage_err_qt[] <= FT(1e-13)
+            @test stage_err_ql[] <= FT(1e-13)
+            @test maximum(abs, (qt_after ./ ρ_after) ./ q0 .- one(FT)) <= FT(1e-13)
+            @test maximum(abs, (ql_after ./ ρ_after) ./ qc0 .- one(FT)) <= FT(1e-13)
+            @test maximum(abs, (ql_after ./ qt_after) ./ (qc0 / q0) .- one(FT)) <=
+                  FT(1e-13)
+        end
+    end
+end
+
 @testset "Positivity, monotonicity, C ∈ [0.02, 20], 3D undershoots, q_vap bounds" begin
     FT = Float64
     ctx = ClimaComms.SingletonCommsContext()
@@ -390,6 +509,7 @@ end
     model = CA.AtmosModel(
         grid;
         params,
+        numerics = CA.AtmosNumerics(; jacobian_algorithm = :manual_sparse),
         microphysics_model = CA.NonEquilibriumMicrophysics1M(),
         chemistry_model = CA.GasPhaseChem(),
         advection_test = true,
@@ -640,6 +760,7 @@ end
                     Y_unlim = copy(Y)
                     num_3rd = CA.AtmosNumerics(;
                         grid_mean_upwinding = :third_order,
+                        jacobian_algorithm = :manual_sparse,
                     )
                     model_3rd = CA.AtmosModel(
                         grid;
@@ -946,6 +1067,7 @@ end
     model = CA.AtmosModel(
         grid;
         params,
+        numerics = CA.AtmosNumerics(; jacobian_algorithm = :manual_sparse),
         microphysics_model = CA.NonEquilibriumMicrophysics2M(),
         turbconv_model = CA.EDOnlyEDMFX(),
         edmfx_model = CA.EDMFXModel(;
@@ -1133,6 +1255,7 @@ end
         model = CA.AtmosModel(
             grid;
             params,
+            numerics = CA.AtmosNumerics(; jacobian_algorithm = :manual_sparse),
             microphysics_model = CA.NonEquilibriumMicrophysics1M(),
             advection_test = true,
             disable_surface_flux_tendency = true,
@@ -1225,6 +1348,7 @@ end
                             p.atmos;
                             numerics = CA.AtmosNumerics(;
                                 grid_mean_upwinding = upw,
+                                jacobian_algorithm = :manual_sparse,
                             ),
                         ),
                     )

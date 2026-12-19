@@ -36,47 +36,89 @@ end
     return nothing
 end
 
-"""
-    record_implicit_stage_entry_energy!(Y, p)
+@inline _restores_pressure_work(::ManualSparseJacobian) = false
+@inline _restores_pressure_work(::BlockTridiagonalJacobian) = true
 
-Record the stage-entry face specific internal-plus-kinetic energy
-`ê_i = ᶠinterp(e_{tot,i} - Φ)` on implicit stages with `a_imp[i, i] != 0`.
+# One Jacobi step for backward-Euler donor advection of the face ratio p/ρ.
+# The weights are nonnegative and sum to one, including for Courant > 1.
+@inline function _upstream_work(x, below, above, u, τ)
+    c = τ * _ct3_scalar(u)
+    donor = ifelse(c >= zero(c), below, above)
+    return muladd(abs(c) / (one(c) + abs(c)), donor - x, x)
+end
 
-`_VerticalTransportEnergyAndDensityKernel` (and the DSS fallback
-`_reconstruct_pre_transport_energy!`) removes the stage energy transport as
-`ᶠF̃_i ê_i`. That is the transport the stage applies with its single Newton
-iteration and the `ManualSparseJacobian` evaluated at the stage-entry state,
-whose `ρe_tot` row is linear in the velocity at fixed `ê_i` (water tracers
-cancel their exact stage tendencies directly).
-"""
-@inline function record_implicit_stage_entry_energy!(Y, p)
-    isnothing(post_step_integrator_cache(p)) && return nothing
-    stage_bufs = p.precomputed.ᶠstage_entry_χ_e
-    k_imp = advance_post_step_stage_index!(p)
-    imp_map = post_step_context(p).imp_stage_map
-    stage_i = (1 <= k_imp <= length(imp_map)) ? imp_map[k_imp] : 0
-    if 1 <= stage_i <= length(stage_bufs)
-        _write_stage_entry_χ_e!(stage_bufs[stage_i], Y, p.core.ᶜΦ)
-        p.precomputed.stage_entry_χ_e_mask[] |= UInt16(1) << (stage_i - 1)
+# The projected stage mass flux includes the upwind density increment.
+# Pair it with an advected p/ρ, so a moving composition jump does not create
+# pressure work at constant pressure. Three sweeps include terms through
+# cubic order in the stage Courant number. The boundary velocities vanish.
+function _write_work_potential!(entry, Y, p, τ)
+    Jc = Fields.local_geometry_field(Y.c).J
+    Jf = Fields.local_geometry_field(Y.f).J
+    ᶜp = p.precomputed.ᶜp
+    ᶜΦ = p.core.ᶜΦ
+    u = p.precomputed.ᶠu³
+    x = p.scratch.ᶠtemp_scalar_2
+    @. x = specific(ᶠinterp(ᶜp), ᶠinterp(Y.c.ρ * Jc) / Jf)
+    if iszero(τ)
+        @. entry = x + ᶠinterp(ᶜΦ)
+    else
+        tmp = p.scratch.ᶠtemp_scalar
+        below = Operators.BottomBiasedC2F(; bottom = Operators.SetValue(zero(τ)))
+        above = Operators.TopBiasedC2F(; top = Operators.SetValue(zero(τ)))
+        @. entry = _upstream_work(x, below(ᶜbottom_bias(x)), above(ᶜtop_bias(x)), u, τ)
+        @. tmp =
+            _upstream_work(x, below(ᶜbottom_bias(entry)), above(ᶜtop_bias(entry)), u, τ)
+        @. entry =
+            _upstream_work(x, below(ᶜbottom_bias(tmp)), above(ᶜtop_bias(tmp)), u, τ) +
+            ᶠinterp(ᶜΦ)
     end
     return nothing
 end
 
-"""
-    maybe_record_explicit_imp_stage_energy!(Yₜ, Y, p)
+@inline function _write_stage_quantity!(entry, Y, p, τ)
+    if _restores_pressure_work(p.atmos.numerics.jacobian_algorithm)
+        _write_work_potential!(entry, Y, p, τ)
+    else
+        _write_stage_entry_χ_e!(entry, Y, p.core.ᶜΦ)
+    end
+    return nothing
+end
 
-Record `ê_i = ᶠinterp(e_{tot,i} - Φ)` when `implicit_tendency!` evaluates an
-explicit-diagonal IMEX stage (`a_imp[i, i] == 0`, identified by
-`Yₜ === integrator_cache.T_imp[i]`).
-"""
+@inline function _record_stage_energy!(Y, p, i, τ = zero(eltype(Y)))
+    _write_stage_quantity!(p.precomputed.ᶠstage_entry_χ_e[i], Y, p, τ)
+    p.precomputed.stage_entry_χ_e_mask[] |= UInt16(1) << (i - 1)
+    return nothing
+end
+
+@inline function _record_current_implicit_stage!(Y, p)
+    post_step = post_step_context(p)
+    k = post_step.stage_imp_idx
+    1 <= k <= length(post_step.imp_stage_map) || return nothing
+    i = post_step.imp_stage_map[k]
+    n = length(p.precomputed.ᶠstage_entry_χ_e)
+    mask = p.precomputed.stage_entry_χ_e_mask[]
+    if 1 <= i <= n && !_has_recorded_stage_entry(mask, n, i)
+        _record_stage_energy!(Y, p, i, eltype(Y)(post_step.stage_dtγ))
+    end
+    return nothing
+end
+
+# Advance once per implicit stage. Pressure and velocity are available only
+# after the first implicit cache refresh; later Newton iterates keep that entry.
+@inline function record_implicit_stage_entry_energy!(Y, p)
+    isnothing(post_step_integrator_cache(p)) && return nothing
+    advance_post_step_stage_index!(p)
+    if !_restores_pressure_work(p.atmos.numerics.jacobian_algorithm)
+        _record_current_implicit_stage!(Y, p)
+    end
+    return nothing
+end
+
+# For explicit-diagonal stages, CTS writes directly into the stage tendency.
 @inline function maybe_record_explicit_imp_stage_energy!(Yₜ, Y, p)
-    explicit_stages = post_step_context(p).explicit_imp_stages.rc
-    isempty(explicit_stages) && return nothing
-    stage_bufs = p.precomputed.ᶠstage_entry_χ_e
-    for (i, T_imp_i) in explicit_stages
-        if Yₜ === T_imp_i && 1 <= i <= length(stage_bufs)
-            _write_stage_entry_χ_e!(stage_bufs[i], Y, p.core.ᶜΦ)
-            p.precomputed.stage_entry_χ_e_mask[] |= UInt16(1) << (i - 1)
+    for (i, T_imp_i) in post_step_context(p).explicit_imp_stages.rc
+        if Yₜ === T_imp_i && 1 <= i <= length(p.precomputed.ᶠstage_entry_χ_e)
+            _record_stage_energy!(Y, p, i)
         end
     end
     return nothing
@@ -248,8 +290,10 @@ Fused parallel column kernel that accumulates `ᶜD_raw = Σ_i w_i T_imp[i].c.ρ
 mass-projects each active `b_imp` stage's density tendency against `ρ^{n+1}`
 (sharing one top-down `sum_Jρ` column reduction), integrates the stage mass
 fluxes top-down via `Operators.column_accumulate!`, and reconstructs
-`(ρχ_e)⁰ = (ρe_tot)^{n+1} - ρ^{n+1} Φ + Δt ᶜadvdivᵥ(Σ_i w_i ᶠF̃_i ê_i)` in
-place without an intermediate global face-flux buffer.
+`(ρχ_e)⁰ = ρe - ρ Φ + Δt ᶜadvdivᵥ(Σ_i w_i ᶠF̃_i ê_i)` in place. The
+signed coefficient `Δt` is positive to remove manual scalar transport
+and negative to restore the block solver's work flux after subtracting the
+full stage energy increment.
 """
 struct _VerticalTransportEnergyAndDensityKernel{FT, N}
     Δt::FT
@@ -321,19 +365,18 @@ end
 end
 
 """
-    _SubtractStageWaterTendencyKernel{FT, N}
+    _SubtractStageScalarTendencyKernel{FT, N}
 
 Fused parallel column kernel subtracting `Δt * Σ_i w_i T_imp[i].c.ρχ` from
-every centrally advected water field (`ρq_tot` and condensate masses) in one
-launch.
+water fields and, for the block solver, total energy in one launch.
 """
-struct _SubtractStageWaterTendencyKernel{FT, N}
+struct _SubtractStageScalarTendencyKernel{FT, N}
     neg_coeffs::NTuple{N, FT}
-    _SubtractStageWaterTendencyKernel{FT, N}(neg_coeffs::NTuple{N, FT}) where {FT, N} =
+    _SubtractStageScalarTendencyKernel{FT, N}(neg_coeffs::NTuple{N, FT}) where {FT, N} =
         new{FT, N}(neg_coeffs)
 end
 
-@inline function (op::_SubtractStageWaterTendencyKernel{FT, N})(
+@inline function (op::_SubtractStageScalarTendencyKernel{FT, N})(
     dest_cols::Tuple{Vararg{Any, M}},
     stage_cols_per_field::Tuple{Vararg{Any, M}},
 ) where {FT, N, M}
@@ -424,7 +467,7 @@ function _reconstruct_pre_transport_energy!(
     # energy, as when `step_vertical_scalar_transport!` is invoked directly on
     # synthetic `T_imp` buffers outside `CTS.step!`.
     if _needs_stage_entry_fallback(mask, length(stage_bufs), integrator_cache)
-        _write_stage_entry_χ_e!(ᶠê_fallback, Y, p.core.ᶜΦ)
+        _write_stage_quantity!(ᶠê_fallback, Y, p, zero(FT))
     end
     acc = _StageEnergyFluxAccumulator(
         ᶠF_χe_accum,
@@ -800,7 +843,11 @@ Steps:
     tracers), and recover
     `(ρχ_e)⁰ = (ρe_tot)^{n+1} - ρ^{n+1} Φ + Δt ᶜadvdivᵥ(Σ_i b_imp[i] ᶠF̃_i ê_i)`
     from the stage-paired face energies `ê_i` and mass-projected stage fluxes
-    `ᶠF̃_i`.
+    `ᶠF̃_i` (under `BlockTridiagonalJacobian`, instead subtract
+    `Δt * Σ_i b_imp[i] T_imp[i].c.ρe_tot` in full and retain
+    `-Δt ᶜadvdivᵥ(Σ_i b_imp[i] ᶠF̃_i h_i)` with the stage work potential
+    `h_i = ᶠinterp(Φ) + (ᶠp / ᶠρ)_adv`. Standalone callers without stage
+    records must supply current pressure in `p.precomputed.ᶜp`).
  3. Integrate `ᶠF̃` (`ᶜadvdivᵥ(ᶠF̃) = -(D - α ρ^{n+1})` with zero boundary
     fluxes) via `ColumnSolvers.integrate_column_mass_flux!`, then advance
     grid-mean scalars via `ColumnSolvers.implicit_vertical_transport!` with
@@ -855,8 +902,11 @@ function step_vertical_scalar_transport!(
     ᶜJ = Fields.local_geometry_field(Y.c).J
     space_mask = Spaces.get_mask(axes(Y.c))
 
-    # Recover `(ρχ)⁰` and `(ρχ_e)⁰` in `Y.c`, and accumulate `ᶜD_raw` into
-    # `p.scratch.ᶜtemp_scalar_2`.
+    restore_work =
+        !is_rosenbrock && _restores_pressure_work(p.atmos.numerics.jacobian_algorithm)
+
+    # Remove the stage transports and accumulate the density tendency. The
+    # block solver restores work using each projected stage mass flux.
     if is_rosenbrock
         _reconstruct_rosenbrock_transport!(
             Y,
@@ -867,7 +917,6 @@ function step_vertical_scalar_transport!(
             space_mask,
         )
     else
-        cond_names = sedimenting_mass_names(Y)
         b_imp = integrator_cache.tableau.b_imp
         T_imp = integrator_cache.T_imp
         stage_inds = _implicit_stage_indices(T_imp, CTS.get_val_S(b_imp))
@@ -876,25 +925,31 @@ function step_vertical_scalar_transport!(
             !isempty(stage_inds) &&
             !(_has_explicit_b_imp_stage(integrator_cache) && do_dss(axes(Y.c)))
 
+        # Add the divergence to undo manual advection, or subtract it to
+        # restore work after removing the full block-solver energy tendency.
+        flux_dt = restore_work ? -Δt_ft : Δt_ft
+        water_names = _vertical_transport_water_names(Y)
+        subtract_names = restore_work ? (@name(ρe_tot), water_names...) : water_names
         if can_fuse_stages
             N_st = length(stage_inds)
             ws = ntuple(s -> FT(b_imp[stage_inds[s]]), Val(N_st))
             D_stages = ntuple(s -> T_imp[stage_inds[s]].c.ρ, Val(N_st))
-            water_names = _vertical_transport_water_names(Y)
-            if !isempty(water_names)
+            if !isempty(subtract_names)
                 neg_cs = ntuple(s -> -(Δt_ft * ws[s]), Val(N_st))
-                dest_water =
-                    unrolled_map(n -> MatrixFields.get_field(Y.c, n), water_names)
-                src_water = unrolled_map(water_names) do n
+                dest_fields = unrolled_map(
+                    n -> MatrixFields.get_field(Y.c, n),
+                    subtract_names,
+                )
+                src_fields = unrolled_map(subtract_names) do n
                     ntuple(
                         s -> MatrixFields.get_field(T_imp[stage_inds[s]].c, n),
                         Val(N_st),
                     )
                 end
                 DataLayouts.foreach_column(
-                    _SubtractStageWaterTendencyKernel{FT, N_st}(neg_cs),
-                    dest_water,
-                    src_water;
+                    _SubtractStageScalarTendencyKernel{FT, N_st}(neg_cs),
+                    dest_fields,
+                    src_fields;
                     mask = space_mask,
                 )
             end
@@ -906,7 +961,7 @@ function step_vertical_scalar_transport!(
                 length(stage_bufs),
                 integrator_cache,
             )
-                _write_stage_entry_χ_e!(ᶠê_fallback, Y, p.core.ᶜΦ)
+                _write_stage_quantity!(ᶠê_fallback, Y, p, zero(FT))
             end
             ê_stages = ntuple(
                 s -> _stage_entry_χ_e(
@@ -918,7 +973,7 @@ function step_vertical_scalar_transport!(
                 Val(N_st),
             )
             DataLayouts.foreach_column(
-                _VerticalTransportEnergyAndDensityKernel{FT, N_st}(Δt_ft, ws),
+                _VerticalTransportEnergyAndDensityKernel{FT, N_st}(flux_dt, ws),
                 Y.c.ρe_tot,
                 Y.c.ρ,
                 p.core.ᶜΦ,
@@ -928,45 +983,34 @@ function step_vertical_scalar_transport!(
                 ê_stages;
                 mask = space_mask,
             )
-            p.precomputed.stage_entry_χ_e_mask[] = UInt16(0)
         else
-            if MatrixFields.has_field(Y.c, @name(ρq_tot))
-                _subtract_stage_tendency!(
-                    Y.c.ρq_tot,
-                    p,
-                    Δt_ft,
-                    integrator_cache,
-                    @name(ρq_tot),
-                    ᶜaccum,
-                )
-            end
-            unrolled_foreach(cond_names) do cname
-                ᶜρqc = MatrixFields.get_field(Y.c, cname)
-                _subtract_stage_tendency!(
-                    ᶜρqc,
-                    p,
-                    Δt_ft,
-                    integrator_cache,
-                    cname,
-                    ᶜaccum,
-                )
+            unrolled_foreach(subtract_names) do name
+                dest = MatrixFields.get_field(Y.c, name)
+                _subtract_stage_tendency!(dest, p, Δt_ft, integrator_cache, name, ᶜaccum)
             end
             _reconstruct_pre_transport_energy!(
-                Y,
-                p,
-                Δt_ft,
-                integrator_cache,
-                ᶜaccum,
-                p.scratch.ᶠtemp_CT3,
+                Y, p, flux_dt, integrator_cache, ᶜaccum, p.scratch.ᶠtemp_CT3,
             )
-            p.precomputed.stage_entry_χ_e_mask[] = UInt16(0)
             _accumulate_stage_tendency!(ᶜaccum, p, integrator_cache, @name(ρ))
         end
     end
 
-    ᶜD_raw = ᶜaccum
     ᶠF̃ = p.scratch.ᶠF̃
-    ColumnSolvers.integrate_column_mass_flux!(ᶠF̃, ᶜD_raw, Y.c.ρ)
+    ColumnSolvers.integrate_column_mass_flux!(ᶠF̃, ᶜaccum, Y.c.ρ)
+    if restore_work && do_dss(axes(Y.c)) && has_topography(axes(Y.c))
+        # Project once over terrain: p/ρ and u³ can differ at duplicate nodes.
+        # On flat grids both are already continuous. CPU DSS allocates on a
+        # strided component view; reuse the density accumulator after mass-flux
+        # integration and avoid two copies on GPU.
+        if ClimaComms.device(Y.c) isa ClimaComms.AbstractCPUDevice
+            copyto!(ᶜaccum, Y.c.ρe_tot)
+            _weighted_dss_scalar!(ᶜaccum, p)
+            copyto!(Y.c.ρe_tot, ᶜaccum)
+        else
+            _weighted_dss_scalar!(Y.c.ρe_tot, p)
+        end
+    end
+    p.precomputed.stage_entry_χ_e_mask[] = UInt16(0)
 
     if skip_edmf_scalars
         DataLayouts.foreach_column(

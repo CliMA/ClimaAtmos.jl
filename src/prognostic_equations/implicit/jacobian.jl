@@ -1,19 +1,22 @@
 """
     JacobianAlgorithm
 
-Strategy for computing the matrix ``∂R/∂Y``, where ``R(Y)`` denotes the
-residual of an implicit step with the state ``Y``. The one implementation is
-[`ManualSparseJacobian`](@ref), whose sparse blocks come from analytically
-derived tendency derivatives.
+Strategy for approximating and solving with the matrix ``∂R/∂Y``, where ``R(Y)``
+denotes the residual of an implicit step with the state ``Y``. The
+implementations are [`BlockTridiagonalJacobian`](@ref) (default), which couples
+tridiagonal upwind vertical-advection scalar diagonals with the acoustic-gravity
+blocks inside an interleaved `B×B` block-tridiagonal column solve, and
+[`ManualSparseJacobian`](@ref), whose sparse blocks come from analytically derived
+tendency derivatives solved via `BlockArrowheadSolve` with `-I` scalar diagonals.
 
 An implementation defines 3 methods:
 
   - `jacobian_cache(alg::JacobianAlgorithm, Y, atmos)`: allocate the cache used
     to store and invert the Jacobian.
   - `update_jacobian!(alg::JacobianAlgorithm, cache, Y, p, dtγ, t)`: update the
-    cached entries of ``∂R/∂Y = dtγ⋅∂Yₜ/∂Y − I``.
+    approximation ``W ≈ ∂R/∂Y = dtγ⋅∂Yₜ/∂Y − I``.
   - `invert_jacobian!(alg::JacobianAlgorithm, cache, ΔY, R)`: solve
-    ``(∂R/∂Y)⋅ΔY = R`` for ``ΔY``.
+    ``W⋅ΔY = R`` for ``ΔY``.
 
 See [Implicit Solver](@ref) for additional background information.
 """
@@ -55,7 +58,9 @@ NVTX.@annotate LinearAlgebra.ldiv!(
     first_column_block_arrays(alg, Y, p, dtγ, t)
 
 Return a `Dict` that maps pairs of scalar field names `(row_name, col_name)` to
-the corresponding blocks of ``∂R/∂Y``, evaluated in the first column of `Y`.
+the stored wave-core blocks evaluated in the first column of `Y`. For
+`BlockTridiagonalJacobian`, these are the acoustic blocks before transport
+assembly and condensate elimination: the scalar diagonals are still `-I`.
 Only the blocks stored by the sparsity structure are included; band-matrix
 blocks are converted to dense arrays, while constant blocks (such as `-I`) are
 returned as-is. Used to compare the Jacobian with finite differences in tests.
