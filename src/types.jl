@@ -1715,7 +1715,7 @@ struct HardMinimumBlending <: AbstractScaleBlendingMethod end
 Base.broadcastable(x::AbstractScaleBlendingMethod) = tuple(x)
 
 """
-    AtmosNumerics{GM_UP, ED_UP, DT, DTM, LIM, HD, VWB, CWR}
+    AtmosNumerics{GM_UP, ED_UP, DT, DTM, LIM, HD, VWB, CWR, JAC}
 
 Numerical options of an `AtmosModel`: upwinding schemes, the column-physics
 substep, limiter, hyperdiffusion, and debugging switches.
@@ -1757,8 +1757,11 @@ symbols or strings.
   - `column_water_repair`: `Val{true}` (default) or `Val{false}` controlling
     `repair_column_water_conservatively!` and post-FCT downward nonnegativity
     borrowing in EDMF two-stream scalar commits.
+  - `jacobian_algorithm`: [`JacobianAlgorithm`](@ref) for the wave-core implicit
+    solver; [`BlockTridiagonalJacobian`](@ref) (default) or
+    [`ManualSparseJacobian`](@ref).
 """
-struct AtmosNumerics{GM_UP, ED_UP, DT, DTM, LIM, HD, VWB, CWR <: ValTF}
+struct AtmosNumerics{GM_UP, ED_UP, DT, DTM, LIM, HD, VWB, CWR <: ValTF, JAC}
     # Upwinding schemes of the grid mean and of the EDMF drafts
     grid_mean_upwinding::GM_UP
     edmfx_upwinding::ED_UP
@@ -1780,6 +1783,9 @@ struct AtmosNumerics{GM_UP, ED_UP, DT, DTM, LIM, HD, VWB, CWR <: ValTF}
     # Enable conservative downward column water and EDMF FCT nonnegativity
     # repair (`Val{true}` or `Val{false}`)
     column_water_repair::CWR
+    # Implicit wave-core Jacobian algorithm (`ManualSparseJacobian` or
+    # `BlockTridiagonalJacobian`)
+    jacobian_algorithm::JAC
 end
 Base.broadcastable(x::AtmosNumerics) = tuple(x)
 
@@ -1795,6 +1801,7 @@ Base.broadcastable(x::AtmosNumerics) = tuple(x)
         hyperdiff = Hyperdiffusion{Float32}(...),
         vertical_water_borrowing_species = nothing,
         column_water_repair = true,
+        jacobian_algorithm = :block_tridiagonal,
     )
 
 Create an `AtmosNumerics`, converting the upwinding options and
@@ -1840,6 +1847,9 @@ Create an `AtmosNumerics`, converting the upwinding options and
     `prandtl_number = 1.0`. Pass `nothing` to disable hyperdiffusion.
   - `column_water_repair = true`: Enable conservative downward column water and
     EDMF FCT nonnegativity repair (`Bool` or `Val{true}`/`Val{false}`).
+  - `jacobian_algorithm = :block_tridiagonal`: Implicit wave-core Jacobian algorithm
+    (`:block_tridiagonal`, `:manual_sparse`, a matching `String`, or a
+    [`JacobianAlgorithm`](@ref) instance).
 
 An unrecognized keyword, such as a misspelled option, raises a `MethodError`.
 
@@ -1865,12 +1875,25 @@ function AtmosNumerics(;
     ),
     vertical_water_borrowing_species = nothing,
     column_water_repair::Union{Bool, ValTF} = true,
+    jacobian_algorithm = :block_tridiagonal,
 )
     # Helper to convert symbols/strings to Val types, or keep Val types as-is
     parse_upwinding(x::Union{Symbol, String}) = Val(Symbol(x))
     parse_upwinding(x::Val) = x
     parse_val_tf(x::Bool) = Val(x)
     parse_val_tf(x::ValTF) = x
+    function parse_jacobian(x)
+        x isa JacobianAlgorithm && return x
+        if x isa Union{Symbol, String}
+            s = Symbol(x)
+            s === :manual_sparse && return ManualSparseJacobian()
+            s === :block_tridiagonal && return BlockTridiagonalJacobian()
+        end
+        error(
+            "`jacobian_algorithm` must be `:manual_sparse`, `:block_tridiagonal`, " *
+            "or a `JacobianAlgorithm`; got `$x`.",
+        )
+    end
     parse_upwinding(grid_mean_upwinding) in
     (Val(:first_order), Val(:third_order), Val(:vanleer_limiter)) ||
         error("`grid_mean_upwinding` must be `first_order`, `third_order`, or \
@@ -1900,6 +1923,7 @@ function AtmosNumerics(;
         hyperdiff,
         vertical_water_borrowing_species,
         parse_val_tf(column_water_repair),
+        parse_jacobian(jacobian_algorithm),
     )
 end
 

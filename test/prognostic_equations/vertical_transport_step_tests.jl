@@ -390,6 +390,7 @@ end
     model = CA.AtmosModel(
         grid;
         params,
+        numerics = CA.AtmosNumerics(; jacobian_algorithm = :manual_sparse),
         microphysics_model = CA.NonEquilibriumMicrophysics1M(),
         chemistry_model = CA.GasPhaseChem(),
         advection_test = true,
@@ -640,6 +641,7 @@ end
                     Y_unlim = copy(Y)
                     num_3rd = CA.AtmosNumerics(;
                         grid_mean_upwinding = :third_order,
+                        jacobian_algorithm = :manual_sparse,
                     )
                     model_3rd = CA.AtmosModel(
                         grid;
@@ -946,6 +948,7 @@ end
     model = CA.AtmosModel(
         grid;
         params,
+        numerics = CA.AtmosNumerics(; jacobian_algorithm = :manual_sparse),
         microphysics_model = CA.NonEquilibriumMicrophysics2M(),
         turbconv_model = CA.EDOnlyEDMFX(),
         edmfx_model = CA.EDMFXModel(;
@@ -1133,6 +1136,7 @@ end
         model = CA.AtmosModel(
             grid;
             params,
+            numerics = CA.AtmosNumerics(; jacobian_algorithm = :manual_sparse),
             microphysics_model = CA.NonEquilibriumMicrophysics1M(),
             advection_test = true,
             disable_surface_flux_tendency = true,
@@ -1225,6 +1229,7 @@ end
                             p.atmos;
                             numerics = CA.AtmosNumerics(;
                                 grid_mean_upwinding = upw,
+                                jacobian_algorithm = :manual_sparse,
                             ),
                         ),
                     )

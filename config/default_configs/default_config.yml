@@ -186,6 +186,9 @@ tracer_nonnegativity_method:
 column_water_repair:
   help: "Enable conservative downward column-local water and EDMF FCT nonnegativity repair during post-ARK column physics (`repair_column_water_conservatively!` and EDMF FCT borrowing) [`true` (default), `false`]. Borrows strictly downward from the nearest donor cells below (`donor < receiver`), conserving dry-air density `ρ_d`, `∫ ρq_tot dz`, and `∫ ρe_tot dz` while leaving levels above any deficit untouched; deficits at the bottom cell (`k = 1`) or with no positive donor below remain unrepaired and are tracked in `uwdef`."
   value: true
+jacobian_algorithm:
+  help: "Implicit wave-core Jacobian algorithm [`block_tridiagonal` (default), `manual_sparse`]. `block_tridiagonal` uses `BlockTridiagonalJacobian`, coupling tridiagonal upwind vertical-advection M-matrix scalar diagonals directly with `f.u₃` in an interleaved `B×B` block-tridiagonal solve (`B = 3` dry, `B = 4` moist, with batched `SVector` condensate elimination and diagonal-`P_χ` Schur complement) for high-`CFL_z` stability without advection-acoustic splitting error. `manual_sparse` uses `ManualSparseJacobian` (`BlockArrowheadSolve` with `-I` scalar diagonals; required for `RosenbrockAlgorithm`)."
+  value: "block_tridiagonal"
 bubble:
   help: "Enable bubble correction for more accurate surface areas"
   value: false

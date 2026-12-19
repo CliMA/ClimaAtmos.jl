@@ -3754,9 +3754,13 @@ end
             ᶜD_ρ = @. -(ᶜdiff(ext_f(ᶠF̃, ᶠlg)) / ᶜJ)
             @. Y_ext.c.ρ += FT(120) * ᶜD_ρ
             @test maximum(abs, Array(parent(Y_ext.c.ρ)) .- ρ0_arr) > FT(1e-2)
-            mock_T_imp = (
-                (; c = (; ρ = ᶜD_ρ, ρq_tot = zero(Y_ext.c.ρq_tot))),
-            )
+            mock_T_imp = ((;
+                c = (;
+                    ρ = ᶜD_ρ,
+                    ρe_tot = zero(Y_ext.c.ρe_tot),
+                    ρq_tot = zero(Y_ext.c.ρq_tot),
+                ),
+            ),)
             mock_cache = (;
                 tableau = (;
                     a_imp = CTS.SparseCoeffs(FT[1;;]),

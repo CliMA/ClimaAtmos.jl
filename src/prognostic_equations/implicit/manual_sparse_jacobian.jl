@@ -230,6 +230,21 @@ function jacobian_solver_algorithm(Y)
     )
 end
 
+# Both solvers start from the same acoustic and gravity couplings. Only the
+# arrowhead solver attaches a FieldMatrixWithSolver to this matrix.
+function _wave_core_matrix(Y)
+    derivative_flags = _derivative_flags(Y)
+    (; topography_flag) = derivative_flags
+    FT = Spaces.undertype(axes(Y.c))
+
+    process_block_pairs = advection_jacobian_blocks(Y, topography_flag)
+    block_pairs = (
+        process_block_pairs...,
+        fallback_identity_blocks(process_block_pairs, Y, FT)...,
+    )
+    return MatrixFields.FieldMatrix(block_pairs...), derivative_flags
+end
+
 """
     jacobian_cache(alg::ManualSparseJacobian, Y, atmos)
 
@@ -246,16 +261,7 @@ The nonzero blocks come from `advection_jacobian_blocks` and are completed with
 `update_jacobian!` passes back to `update_advection_jacobian!`).
 """
 function jacobian_cache(alg::ManualSparseJacobian, Y, atmos)
-    derivative_flags = _derivative_flags(Y)
-    (; topography_flag) = derivative_flags
-    FT = Spaces.undertype(axes(Y.c))
-
-    process_block_pairs = advection_jacobian_blocks(Y, topography_flag)
-    block_pairs = (
-        process_block_pairs...,
-        fallback_identity_blocks(process_block_pairs, Y, FT)...,
-    )
-    matrix = MatrixFields.FieldMatrix(block_pairs...)
+    matrix, derivative_flags = _wave_core_matrix(Y)
     full_alg = jacobian_solver_algorithm(Y)
 
     return (;

@@ -68,6 +68,7 @@ if TEST_GROUP in ("dynamics", "all")
     @safetestset "Prognostic equations" begin @time include("prognostic_equations.jl") end
     @safetestset "Advection operators" begin @time include("prognostic_equations/advection_tests.jl") end
     @safetestset "Moist wave-core Jacobian" begin @time include("prognostic_equations/moist_jacobian_tests.jl") end
+    @safetestset "Block-tridiagonal Jacobian" begin @time include("prognostic_equations/block_tridiagonal_jacobian_tests.jl") end
     @safetestset "Pure wave-core implicit solver" begin @time include("prognostic_equations/pure_wave_core_tests.jl") end
     @safetestset "Hyperdiffusion" begin @time include("prognostic_equations/hyperdiffusion_tests.jl") end
     @safetestset "Tendency computations" begin @time include("prognostic_equations/tendency_tests.jl") end
