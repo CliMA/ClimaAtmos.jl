@@ -1,4 +1,4 @@
-500
+501
 
 # **README**
 #
@@ -32,6 +32,15 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+501
+- `PrognosticEDMFX`: replace the undamped fixed-point updraft `u₃¹` update with
+  a gate-free two-point bracketed rational-secant solver solved with
+  `RootSolvers.NewtonsMethodAD` from Picard round 2 onward (for
+  `edmfx_updraft_picard_rounds >= 2`). Changes the output of `PrognosticEDMFX`
+  jobs (`prognostic_edmfx_aquaplanet`, `prognostic_edmfx_dycoms_rf02_column`,
+  `prognostic_edmfx_rico_column`, `prognostic_edmfx_trmm_column`). (2026-12-19,
+  PR #5066, https://buildkite.com/clima/climaatmos-ci/builds/33464)
+
 500
 - 0M: falling snow melts into rain where the wet-bulb temperature is above
   freezing. Changes the output of 0M jobs with snow.
