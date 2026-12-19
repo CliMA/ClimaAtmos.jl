@@ -188,10 +188,10 @@ post-step sequence in `post_step_physics.jl`:
         The updraft microphysics sweep skips these processes. Cloud ice melt
         and liquid–snow and ice–rain collisions remain in the sweep to share
         its melt-energy bound. With a finite `max_latent_heating_rate`, the
-        sweep handles all updraft microphysical sources together so the limit
-        applies to their combined heating. Centered updraft transport also
-        leaves all sources in the sweep because the active-set solve requires
-        a monotone transport matrix.
+        solve couples cloud formation only, and the sweep handles the other
+        sources together so the limit applies to their combined heating. The
+        same holds for centered updraft transport, because the active set of
+        the threshold autoconversion requires a monotone transport matrix.
 
         Between substeps, the state constraints are applied
         (`enforce_physical_constraints!`) and thermodynamics, the slab surface
@@ -200,6 +200,7 @@ post-step sequence in `post_step_physics.jl`:
         start-of-step values across substeps, and surface precipitation,
         momentum stress, moisture, and enthalpy fluxes are averaged across
         substeps (time-weighted for precipitation).
+
       + For all other turbulence configurations, runs a single pass over ``\Delta t``:
         `step_vertical_diffusion_and_surface!` ``\to`` `step_prognostic_tke!`
         ``\to`` `_step_slab_ocean_turbulent!` ``\to``
@@ -209,6 +210,7 @@ post-step sequence in `post_step_physics.jl`:
         `step_coupled_microphysics_sedimentation!` ``\to``
         `_step_slab_ocean_precipitation!` ``\to``
         `repair_column_water_conservatively!`.
+
       + Across both paths, `refresh_pre_microphysics_thermo!` and
         `refresh_closures_between_substeps!` reuse the DSSed horizontal-gradient
         invariants of the geometric SGS variance stored by

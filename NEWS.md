@@ -31,8 +31,8 @@ main
   sequential Lie splitting. With CloudMicrophysics 0.53 and first-order
   updraft transport, the 1-moment solver couples cloud formation,
   autoconversion, same-phase accretion, freezing, and precipitation–vapor
-  exchange to transport. The sweep handles all sources when a finite
-  latent-heating cap is set. PR
+  exchange to transport. With centered updraft transport or a finite
+  latent-heating cap, it couples cloud formation only. PR
   [#5064](https://github.com/CliMA/ClimaAtmos.jl/pull/5064).
 
 0.44.0

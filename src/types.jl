@@ -2100,16 +2100,32 @@ function EDMFXModel(;
     )
 end
 
-# The active-set solve requires the monotone first-order transport matrix.
-# Scratch allocation depends only on the model types, not parameter values.
-couples_updraft_conversion(atmos) =
-    atmos.turbconv_model isa PrognosticEDMFX &&
-    atmos.microphysics_model isa NonEquilibriumMicrophysics1M &&
-    atmos.numerics.edmfx_upwinding === Val(:first_order)
+"""
+    couples_updraft_condensation(atmos)
 
-# A finite temperature-change limit must act on all sources in one cell solve.
+Whether the implicit EDMF updraft solve of `step_edmf_and_env_turbulence!` can
+include the 1-moment cloud sources: `PrognosticEDMFX` with
+`NonEquilibriumMicrophysics1M`. The answer follows from the model types, so it
+also decides the allocation of the scratch fields of that solve.
+"""
+couples_updraft_condensation(atmos) =
+    atmos.turbconv_model isa PrognosticEDMFX &&
+    atmos.microphysics_model isa NonEquilibriumMicrophysics1M
+
+"""
+    couples_updraft_conversion(atmos, params)
+
+Whether the coupled updraft solve includes, besides the formation of cloud
+liquid and ice (`couples_updraft_condensation`), autoconversion, same-phase
+accretion, cloud liquid freezing, and precipitation-vapor exchange. The
+active set of the threshold autoconversion requires the monotone matrix of
+first-order updraft upwinding. A finite `max_latent_heating_rate` limits the
+combined heating of the sources of one cell step, which keeps them in the
+updraft microphysics sweep.
+"""
 couples_updraft_conversion(atmos, params) =
-    couples_updraft_conversion(atmos) &&
+    couples_updraft_condensation(atmos) &&
+    atmos.numerics.edmfx_upwinding === Val(:first_order) &&
     isinf(CAP.microphysics_1m_params(params).max_latent_heating_rate)
 
 # Grouped structs to reduce AtmosModel type parameters

@@ -360,26 +360,29 @@ end
 
 const UpdraftConversionCoefficients = MS.CloudConversionCoefficients
 
-# Limit freezing to the space left for cloud ice after the rain transfer.
+# Frozen cloud liquid `dq_freeze_k` of the liquid pass, limited to the space
+# left for cloud ice after the rain transfer `dq_rai_k`.
 @inline function clamped_freezing_inflow(
     q_tot_arg_k::FT,
     ql_ref_k::FT,
     qi_ref_k::FT,
-    dq_r1_k::FT,
-    dq_li_k::FT,
+    dq_rai_k::FT,
+    dq_freeze_k::FT,
 ) where {FT}
     z = zero(FT)
-    qte_k = max(z, q_tot_arg_k - dq_r1_k)
+    qte_k = max(z, q_tot_arg_k - dq_rai_k)
     ql_tr = clamp(ql_ref_k, z, qte_k)
     q_ice_cap = max(z, qte_k - ql_tr)
     qi_pre = clamp(qi_ref_k, z, q_ice_cap)
-    qi_tr = clamp(qi_pre + max(z, dq_li_k), z, q_ice_cap)
+    qi_tr = clamp(qi_pre + max(z, dq_freeze_k), z, q_ice_cap)
     return max(z, qi_tr - qi_pre)
 end
 
-# Reconstruct the transported parcel at fixed pressure and moist static
-# energy. The ice pass uses the rain and freezing increments of the liquid
-# pass. Cells with negligible draft mass have zero source coefficients.
+# Coefficients of the coupled cloud source at one cell, from the transported
+# parcel at fixed pressure and moist static energy. The ice pass passes the
+# rain increment `dq_rai_k` of the liquid pass and its frozen cloud liquid
+# `Δq_in` (the result of `clamped_freezing_inflow`); the liquid pass passes
+# zero for both. Cells with negligible draft mass have zero coefficients.
 @inline function updraft_1m_cloud_conversion_cell(
     ::Val{IsLiq},
     mp,
@@ -393,22 +396,17 @@ end
     qr1_k::FT,
     qs1_k::FT,
     w1_k::FT,
-    dq_r1_k::FT,
-    dq_li_k::FT,
+    dq_rai_k::FT,
+    Δq_in::FT,
     Φ_k::FT,
     p_k::FT,
     Δt::FT,
 )::UpdraftConversionCoefficients{FT} where {IsLiq, FT}
     z = zero(FT)
-    dq_r = IsLiq ? z : dq_r1_k
-    Δq_in =
-        IsLiq ? z : clamped_freezing_inflow(
-            q_tot_arg_k, ql_ref_k, qi_ref_k, dq_r, dq_li_k,
-        )
-    qte_k = max(z, q_tot_arg_k - dq_r)
+    qte_k = max(z, q_tot_arg_k - dq_rai_k)
     ql_tr = clamp(ql_ref_k, z, qte_k)
     qi_tr = clamp(qi_ref_k, z, max(z, qte_k - ql_tr)) + Δq_in
-    qr_k = max(z, max(z, qr1_k) + dq_r)
+    qr_k = max(z, max(z, qr1_k) + dq_rai_k)
     qs_k = max(z, qs1_k)
     (; micro, thermo) = updraft_1m_cell_state(
         tps, T_min_sgs, mse1_k, Φ_k, p_k, qte_k, ql_tr, qi_tr, qr_k, qs_k, w1_k,
@@ -639,15 +637,6 @@ Operators.return_space(
     Operators.check_faces(ᶠF1) &&
     Operators.check_centers(ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1_new, ᶜJ, ᶜχ1_in, ᶜχ0_in, ᶜr, ᶜq) &&
     Fields.shared_space(ᶜJ)
-Operators.return_space(
-    ::_EDMFUpdraftRHSF2C{<:Any, true, true}, ᶠF1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1_new, ᶜJ,
-    ᶜχ1_in, ᶜχ0_in, ᶜex, ᶜr, ᶜq,
-) =
-    Operators.check_faces(ᶠF1) &&
-    Operators.check_centers(
-        ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1_new, ᶜJ, ᶜχ1_in, ᶜχ0_in, ᶜex, ᶜr, ᶜq,
-    ) &&
-    Fields.shared_space(ᶜJ)
 Operators.return_eltype(
     ::_EDMFUpdraftRHSF2C, ᶠF1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1_new, ᶜJ, ᶜχ1_in, ᶜχ0_in, extra...,
 ) = eltype(ᶜχ1_in)
@@ -678,13 +667,6 @@ Operators.stencil_interior_width(
     (-Operators.half, Operators.half),
     (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0),
 )
-Operators.stencil_interior_width(
-    ::_EDMFUpdraftRHSF2C{<:Any, true, true}, ᶠF1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1_new, ᶜJ,
-    ᶜχ1_in, ᶜχ0_in, ᶜex, ᶜr, ᶜq,
-) = (
-    (-Operators.half, Operators.half),
-    (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0),
-)
 Operators.reads_without_branching(::_EDMFUpdraftRHSF2C) = true
 Operators.reads_neighbors(
     ::_EDMFUpdraftRHSF2C{<:Any, false, false}, ᶠF1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1_new, ᶜJ,
@@ -714,14 +696,6 @@ Operators.reads_neighbors(
     Val(true),
     Val(false), Val(false), Val(false), Val(false), Val(false), Val(false), Val(false),
     Val(false), Val(false),
-)
-Operators.reads_neighbors(
-    ::_EDMFUpdraftRHSF2C{<:Any, true, true}, ᶠF1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1_new, ᶜJ,
-    ᶜχ1_in, ᶜχ0_in, ᶜex, ᶜr, ᶜq,
-) = (
-    Val(true),
-    Val(false), Val(false), Val(false), Val(false), Val(false), Val(false), Val(false),
-    Val(false), Val(false), Val(false),
 )
 Base.@propagate_inbounds Operators.stencil_value(
     op::_EDMFUpdraftRHSF2C, space, idx, args...,
@@ -775,9 +749,8 @@ Base.@propagate_inbounds function Operators.stencil_interior(
         src_k = src_k + Operators.column_value(extra[1], space, idx)
     end
     if HasRelax
-        r_idx = HasExtra ? 2 : 1
-        r_rel_k = Operators.column_value(extra[r_idx], space, idx)
-        q_eq_k = Operators.column_value(extra[r_idx + 1], space, idx)
+        r_rel_k = Operators.column_value(extra[1], space, idx)
+        q_eq_k = Operators.column_value(extra[2], space, idx)
         src_k = src_k + r_rel_k * q_eq_k
     end
 

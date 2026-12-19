@@ -468,7 +468,8 @@ substep advances the PROPHET column state before the shared post-ARK steps:
     set stabilizes. Other options linearize the rate in the donor (`q_thr = 0`).
     The sweep skips the coupled processes in the updraft. Their increments
     appear in the `:turb` tendency diagnostics. With centered transport or a
-    finite latent-heating cap the sweep handles all microphysics instead. Both
+    finite latent-heating cap, the solve includes cloud formation only, and the
+    sweep handles the other sources. Both
     `refresh_pre_microphysics_thermo!` and `refresh_closures_between_substeps!`
     reuse the start-of-step DSSed horizontal-gradient invariants stored by
     `set_precomputed_quantities!` in `step_post_ark_physics!`.

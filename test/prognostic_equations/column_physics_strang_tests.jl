@@ -6,6 +6,7 @@ import ClimaAtmos.Parameters as CAP
 import ClimaCore: Fields, Geometry, Spaces
 import CloudMicrophysics.Microphysics1M as CM1
 import CloudMicrophysics.MicrophysicsNonEq as CMNe
+import CloudMicrophysics.MicrophysicsSolvers as MS
 import CloudMicrophysics.Parameters as CMP
 import StaticArrays as SA
 import Thermodynamics as TD
@@ -82,17 +83,18 @@ function test_cloud_active_set!(Y, p)
     parent(ᶜconv) .= z
     parent(ᶜuvwx) .= z
     ᶜflip .= true
+    # Rows without condensation have the threshold sink alone, so their
+    # inactive source vanishes. Row 4 relaxes at unit rate toward `2 q_thr`.
     ᶜconv.r_acnv .= o
     ᶜconv.q_thr .= q_thr
-    ᶜconv.r_tot .= o
-    ᶜconv.q_eq_eff .= q_thr
-    parent(ᶜconv.k_c)[4] = o
-    parent(ᶜconv.q_eq_c)[4] = 2 * q_thr
-    parent(ᶜconv.r_tot)[4] = FT(3)
-    parent(ᶜconv.q_eq_eff)[4] = 4 * q_thr / 3
-    ᶜuvw.components.data.:1 .= ᶜconv.r_tot
-    ᶜuvw.components.data.:2 .= ᶜconv.q_eq_eff
-    ᶜuvw.components.data.:3 .= ᶜρχ
+    ᶜconv.rate .= o
+    ᶜconv.source .= q_thr
+    parent(ᶜconv.rate)[4] = FT(3)
+    parent(ᶜconv.source)[4] = 4 * q_thr
+    parent(ᶜconv.rate_inactive)[4] = o
+    parent(ᶜconv.source_inactive)[4] = 2 * q_thr
+    (; ᶜΔρχ, ᶜχ1_entry) = CA.conversion_scratch(ᶜuvw)
+    ᶜχ1_entry .= ᶜρχ
     geom = (; ᶜJ, ᶠlg = Fields.local_geometry_field(Y.f))
     scratch = (; ρa1_in = ᶜJ, ρa0_in = ᶜJ, ε_tot = ᶜzero, V1 = ᶠzero, F1_full = ᶠF1)
     ctrl = (;
@@ -101,56 +103,40 @@ function test_cloud_active_set!(Y, p)
     kernel = CA._EDMFCloudPass2UpdraftKernel{true, CA._FirstOrderUpwind, FT}(z, o, false)
     CA._launch_column_kernel!(
         kernel, Spaces.get_mask(axes(Y.c)), ᶜχ1, ᶜρχ, ᶜJ, ᶜJ, geom, ᶠzero,
-        scratch, ᶜuvw, ᶜuvwx, ctrl,
+        scratch, ᶜuvw, ᶜuvwx, ctrl, (),
     )
     @test parent(ᶜχ1)[1:4] ≈ q_thr .* FT[0, 0.875, 0.9921875, 1.125]
     @test all(iszero, parent(ᶜχ1)[5:end])
     @test parent(ᶜflip) == (parent(ᶜχ1) .< q_thr)
-    Δρχ = parent(ᶜuvwx.components.data.:6)
+    Δρχ = parent(ᶜΔρχ)
     @test Δρχ[4] ≈ FT(0.625) * q_thr
     @test all(iszero, Δρχ[1:3]) && all(iszero, Δρχ[5:end])
+    # The rain increment is the autoconversion of the active cell.
+    (; ᶜdq_rai, ᶜdq_freeze) = CA.conversion_increments(ᶜuvwx)
+    @test parent(ᶜdq_rai)[4] ≈ FT(0.125) * q_thr
+    @test all(iszero, parent(ᶜdq_rai)[1:3]) && all(iszero, parent(ᶜdq_freeze))
 end
 
 @testset "Strang column splitting and coupled 1M updraft conversion" begin
-    @testset "Sweep parameters without cloud formation and conversion" begin
+    @testset "Processes of the coupled updraft solve" begin
         for FT in (Float32, Float64)
             params = CA.ClimaAtmosParameters(FT)
-            cmp = CAP.microphysics_1m_params(params)
-            stripped = CA.without_cloud_formation_and_conversion(cmp)
-            for name in (
-                :cloud_liquid_formation,
-                :cloud_ice_formation,
-                :rain_autoconversion,
-                :snow_autoconversion,
-                :cloud_liquid_rain_accretion,
-                :cloud_ice_snow_accretion,
-                :cloud_liquid_freezing,
-                :snow_deposition_sublimation,
-                :rain_condensation_evaporation,
-            )
-                @test isnothing(getfield(stripped.processes, name))
-                @test isnothing(getfield(stripped.process_params, name))
-            end
-            for name in (
-                :cloud_liquid_snow_accretion,
-                :cloud_ice_rain_accretion,
-                :cloud_ice_melt,
-                :rain_snow_accretion,
-                :snow_melt,
-            )
-                @test !isnothing(getfield(stripped.processes, name))
-                @test getfield(stripped.process_params, name) ===
-                      getfield(cmp.process_params, name)
-            end
             atmos = (;
                 turbconv_model = CA.PrognosticEDMFX{1, true}(FT(0.05)),
                 microphysics_model = CA.NonEquilibriumMicrophysics1M(),
                 numerics = CA.AtmosNumerics(),
             )
+            @test CA.couples_updraft_condensation(atmos)
             @test CA.couples_updraft_conversion(atmos, params)
+            # Centered transport and a finite heating cap keep cloud formation
+            # in the solve and leave the other sources to the sweep.
             centered =
                 merge(atmos, (; numerics = CA.AtmosNumerics(; edmfx_upwinding = :none)))
+            @test CA.couples_updraft_condensation(centered)
             @test !CA.couples_updraft_conversion(centered, params)
+            equil = merge(atmos, (; microphysics_model = CA.EquilibriumMicrophysics0M()))
+            @test !CA.couples_updraft_condensation(equil)
+            @test !CA.couples_updraft_conversion(equil, params)
             overrides = Dict(
                 "microphysics_max_latent_heating_rate" =>
                     Dict("value" => 0.01, "type" => "float"),
@@ -160,48 +146,12 @@ end
                 microphysics_model = atmos.microphysics_model,
             )
             @test !CA.couples_updraft_conversion(atmos, capped)
-            @test stripped.terminal_velocity == cmp.terminal_velocity
         end
     end
 
-    @testset "Cloud active set and precipitation handoff ($FT)" for FT in (Float32, Float64)
+    @testset "Precipitation handoff and freezing inflow ($FT)" for FT in (Float32, Float64)
         z = zero(FT)
         tol = FT == Float64 ? FT(1e-12) : FT(1e-5)
-        Δt = FT(90)
-        Γ = FT(2.4)
-        # Active set: when accretion brings `q` below `q_thr`,
-        # `recompute_active_set` removes the autoconversion, and `q` stays
-        # below `q_thr`.
-        q0_act = FT(3.6e-4)
-        q_thr_act = FT(3.2e-4)
-        r_acnv_act = FT(1 / 210)
-        r_accr_act = FT(0.02)
-        r_tot = r_acnv_act + r_accr_act
-        q_eq_eff = r_acnv_act * q_thr_act / r_tot
-        q_pre =
-            (q0_act + Δt * r_tot * q_eq_eff) /
-            (one(FT) + Δt * r_tot)
-        @test q_pre < q_thr_act
-        v_act = merge(
-            CA.UpdraftConversionCoefficients{FT}(
-                ntuple(_ -> z, fieldcount(CA.UpdraftConversionCoefficients{FT})),
-            ),
-            (;
-                r_tot,
-                q_eq_eff,
-                r_acnv = r_acnv_act,
-                q_thr = q_thr_act,
-                r_precip_same = r_accr_act,
-                q_0 = q0_act,
-                Γ_cm = Γ,
-            ),
-        )
-        @test v_act isa CA.UpdraftConversionCoefficients{FT}
-        upd_act = CA.recompute_active_set(v_act, true, z, Δt, true)
-        q_post_act = (q0_act + Δt * upd_act[1] * upd_act[2]) /
-                     (one(FT) + Δt * upd_act[1])
-        @test q_post_act <= q_pre + tol
-        @test q_post_act < q_thr_act
 
         # Precipitation handoff conserves grid-mean water when `ρq < ρa * q`
         # or `ρq < 0`. Preserve deficits for conservative downward repair.
@@ -282,7 +232,7 @@ end
                 ql_k, qi_k, z, qs_k, FT(2.0), z, dq_li_in, Φ_k, p_k, Δt,
             )
             qi_pre = clamp(qi_k, z, max(z, q_tot_ice - ql_k))
-            q_sol = (qi_pre + Δt * v.r_tot * v.q_eq_eff) / (1.0 + Δt * v.r_tot)
+            q_sol = (qi_pre + Δt * v.source) / (1.0 + Δt * v.rate)
             real = CA.realize_ice_conversion_cell(
                 v, false, q_sol, ql_k, q_tot_ice, z, Δt,
             )
@@ -309,7 +259,7 @@ end
             ql_w, z, FT(1e-4), z, FT(2.0), z, z, Φ_warm, p_warm, Δt,
         )
         @test v_w2.r_acnv != v_w0.r_acnv || v_w2.q_thr != v_w0.q_thr
-        q_w = (v_w2.q_0 + Δt * v_w2.r_tot * v_w2.q_eq_eff) / (1.0 + Δt * v_w2.r_tot)
+        q_w = (v_w2.q_0 + Δt * v_w2.source) / (1.0 + Δt * v_w2.rate)
         real_w = CA.realize_liquid_conversion_cell(
             v_w2, false, q_w, Δt,
         )
@@ -381,7 +331,7 @@ end
             Val(true), cmp, tps, T_min, 0.05 * ρ_p, mse_p, qt_p,
             ql_p, z, qr_p, z, w_p, z, z, Φ_p, p_p, Δt_sm,
         )
-        q_sm = (v_sm.q_0 + Δt_sm * v_sm.r_tot * v_sm.q_eq_eff) / (1.0 + Δt_sm * v_sm.r_tot)
+        q_sm = (v_sm.q_0 + Δt_sm * v_sm.source) / (1.0 + Δt_sm * v_sm.rate)
         real_sm = CA.realize_liquid_conversion_cell(
             v_sm, false, q_sm, Δt_sm,
         )
@@ -392,18 +342,18 @@ end
         # Each pair gives the number of completed turbulence substeps and
         # the duration of the microphysics call at that boundary [s].
         for FT in (Float32, Float64),
-            (strang, stride, expected) in (
-                (true, 2, [(0, 90), (2, 135), (3, 45)]),
-                (false, 2, [(2, 180), (3, 90)]),
-                (true, 3, [(0, 135), (3, 135)]),
-                (false, 3, [(3, 270)]),
+            (splitting, stride, expected) in (
+                (CA.StrangColumnSplitting(), 2, [(0, 90), (2, 135), (3, 45)]),
+                (CA.LieColumnSplitting(), 2, [(2, 180), (3, 90)]),
+                (CA.StrangColumnSplitting(), 3, [(0, 135), (3, 135)]),
+                (CA.LieColumnSplitting(), 3, [(3, 270)]),
             )
 
             Δt = FT(270)
             elapsed = zero(FT)
             calls = Tuple{Int, FT}[]
             for m in 0:3
-                call = CA.column_microphysics_call(strang, m, 3, stride, Δt, elapsed)
+                call = CA.column_microphysics_call(splitting, m, 3, stride, Δt, elapsed)
                 isnothing(call) && continue
                 duration, weight = call
                 @test duration isa FT
@@ -495,7 +445,7 @@ end
             CA.set_precomputed_quantities!(Y_m, p_m, zero(FT))
             @test all(iszero, parent(up.q_rai))
             @test all(iszero, parent(Y_m.c.ρq_rai))
-            rates = parent(p_m.scratch.ᶜedmf_conv_buf.r_tot)
+            rates = parent(p_m.scratch.ᶜedmf_conv_buf.rate)
             fill!(rates, FT(NaN))
             CA.step_column_physics!(Y_m, p_m, one(FT), one(FT))
             @test any(isfinite, rates)
@@ -522,9 +472,8 @@ end
             @test Base.broadcasted(
                 CA.realize_ice_conversion_cell, ᶜconv, ᶜflip, ᶜx, ᶜx, ᶜx, ᶜx, FT(20),
             ).f === CA.realize_ice_conversion_cell
-            @test Base.broadcasted(
-                CA.recompute_active_set, ᶜconv, ᶜflip, ᶜx, FT(20), false,
-            ).f === CA.recompute_active_set
+            @test Base.broadcasted(MS.has_cloud_conversion, ᶜconv).f ===
+                  MS.has_cloud_conversion
             parent(Y_a.c.sgsʲs.:(1).ρa) .= parent(Y_a.c.ρ) .* FT(0.08)
             parent(Y_a.c.sgsʲs.:(1).q_lcl)[3:7] .= FT(8e-4)
             parent(Y_a.c.sgsʲs.:(1).q_icl)[8:13] .= FT(4e-4)
@@ -586,9 +535,8 @@ end
         @test v_wbf.δ_eff < v_nosno.δ_eff
         # Compare the liquid response at fixed pressure with the cloud rate
         # evaluated using the fixed-density saturation derivative.
-        χ_wbf = (ql_k + Δt * v_wbf.r_tot * v_wbf.q_eq_eff) / (one(FT) + Δt * v_wbf.r_tot)
-        χ_nosno =
-            (ql_k + Δt * v_nosno.r_tot * v_nosno.q_eq_eff) / (one(FT) + Δt * v_nosno.r_tot)
+        χ_wbf = (ql_k + Δt * v_wbf.source) / (one(FT) + Δt * v_wbf.rate)
+        χ_nosno = (ql_k + Δt * v_nosno.source) / (one(FT) + Δt * v_nosno.rate)
         @test 0 <= χ_wbf < χ_nosno
         τ_l = FT(
             CMNe.τ_vap_to_q_lcl(
@@ -599,7 +547,6 @@ end
             ),
         )
         r_other = v_wbf.r_precip_same + v_wbf.r_cloud_other
-        r_s = v_wbf.r_acnv + r_other
         ρ_actual = TD.air_density(tps, T_cold, p_k, qt_cold + qs_k, ql_k, qi_k + qs_k)
         q_sl = TD.q_vap_saturation(tps, T_cold, ρ_actual, TD.Liquid())
         L = TD.latent_heat_vapor(tps, T_cold)
@@ -608,10 +555,15 @@ end
         Γ_rate = CMNe.gamma_helper(L, cp, CMNe.dqcld_dT(q_sl, L, R_v, T_cold))
         Γ = one(FT) + L / cp * q_sl * L / (R_v * T_cold^2)
         @test v_wbf.Γ_cm ≈ Γ
-        @test v_wbf.r_tot - v_wbf.k_c * (Δt * r_s) - r_s <= Γ / (Γ_rate * τ_l) + 1e-12
-        # The active set keeps the sink of the deposition on snow.
-        upd_wbf = CA.recompute_active_set(v_wbf, true, z, Δt, true)
-        @test upd_wbf[1] >= v_wbf.k_c * (one(FT) + Δt * r_other)
+        # The relaxation rate after eliminating the vapor excess, and the
+        # bound of the sink of the deposition on snow, which the inactive
+        # source keeps.
+        c_c_Γ = Γ / (Γ_rate * τ_l)
+        k_c = c_c_Γ / (one(FT) + Δt * (Γ * v_wbf.c_p + v_wbf.wbf_rate))
+        @test v_wbf.rate - v_wbf.rate_inactive ≈ (one(FT) + Δt * k_c) * v_wbf.r_acnv
+        @test v_wbf.rate_inactive >=
+              (k_c * (one(FT) + Δt * r_other) + r_other) * (1 - 1e-10)
+        @test v_wbf.rate_inactive <= c_c_Γ * (one(FT) + Δt * r_other) + r_other + 1e-12
         # Above freezing, the rate of the deposition on snow is zero.
         T_warm = FT(280.0)
         ρ_warm = TD.air_density(tps, T_warm, FT(85000), FT(1.2e-2), z, z)
@@ -678,7 +630,7 @@ end
         Δt = FT(10)
         uvw = Geometry.UVWVector(zero(FT), zero(FT), zero(FT))
         kernel = CA._EDMFPostCloudPrecipitationDensityKernel{
-            false, CA._FirstOrderUpwind, CA._EnvThirdOrderFCT, Val{true}, FT,
+            false, true, CA._FirstOrderUpwind, CA._EnvThirdOrderFCT, Val{true}, FT,
         }(
             Δt, Val(true),
         )
@@ -692,7 +644,7 @@ end
             ρql_2,
             ρqi_2,
             ρqr_2,
-            dq_r1_2,
+            dq_rai_2,
             A0_qt_top,
         )
             ᶜρ = fill(FT(1), cspace)
@@ -743,7 +695,7 @@ end
             )
             ᶜuvwx = Fields.Field(typeof(uvw * uvw'), cspace)
             fill!(parent(ᶜuvwx), zero(FT))
-            parent(ᶜuvwx.components.data.:1)[2] = dq_r1_2
+            parent(CA.conversion_increments(ᶜuvwx).ᶜdq_rai)[2] = dq_rai_2
             lvl1 = (;
                 ᶜJ_1 = Fields.level(ᶜJ, 1),
                 sfc_mf_src = Fields.level(zeros(cspace), 1),
@@ -755,7 +707,7 @@ end
             return (; state, w_before)
         end
 
-        # 1. Net precipitation production (`dq_r1 > 0`): `ᶠr_qv` must limit the
+        # 1. Net precipitation production (`dq_rai > 0`): `ᶠr_qv` must limit the
         #    outflowing vapor flux using the post-conversion `ᶜρqt` so grid-mean
         #    vapor stays non-negative and total water is conserved.
         (; state, w_before) = run_post_cloud(;
@@ -767,7 +719,7 @@ end
             ρql_2 = FT(5e-4),
             ρqi_2 = FT(0),
             ρqr_2 = FT(0),
-            dq_r1_2 = FT(5e-3),
+            dq_rai_2 = FT(5e-3),
             A0_qt_top = FT(6e-3),
         )
         ρqv_2 =
@@ -777,7 +729,7 @@ end
         @test ρqv_2 >= -1e-15
         @test abs(sum(state.ᶜρqt) - w_before) < 1e-14 * w_before
 
-        # 2. Net precipitation evaporation (`dq_r1 < 0`): evaporated rain
+        # 2. Net precipitation evaporation (`dq_rai < 0`): evaporated rain
         #    expands `ᶜqt1`/`ᶜρqt` before condensate budget rescaling so cloud
         #    ice grown from that vapor is not clipped to the pre-evaporation
         #    budget.
@@ -790,7 +742,7 @@ end
             ρql_2 = FT(0),
             ρqi_2 = FT(1.2e-4),
             ρqr_2 = FT(5e-5),
-            dq_r1_2 = FT(-4e-4),
+            dq_rai_2 = FT(-4e-4),
             A0_qt_top = FT(0),
         )
         @test parent(state.ᶜqi1)[2] ≈ FT(1.2e-3) rtol = 1e-12

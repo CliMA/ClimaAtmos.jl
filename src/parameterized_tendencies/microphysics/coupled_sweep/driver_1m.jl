@@ -1,21 +1,3 @@
-# Keep all ice-to-liquid transfers in the sweep so they share its melt budget.
-# A collision and its companion precipitation transfer must stay together.
-without_cloud_formation_and_conversion(mp::CMP.Microphysics1MParams) =
-    CMP.without_processes(
-        mp,
-        Val((
-            :cloud_liquid_formation,
-            :cloud_ice_formation,
-            :rain_autoconversion,
-            :snow_autoconversion,
-            :cloud_liquid_rain_accretion,
-            :cloud_ice_snow_accretion,
-            :cloud_liquid_freezing,
-            :snow_deposition_sublimation,
-            :rain_condensation_evaporation,
-        )),
-    )
-
 # Cache fields of the precipitation fraction and of the SGS quadrature that the
 # cell step of the grid mean or the environment reads, matching the flags
 # `HasPrecipFrac` and `HasSGS` of the sweep. `with_sgs_moments` adds
@@ -260,8 +242,11 @@ end
 Build the 1-moment `Coupled1MColumnSweep` of the configuration (`HasUpdraft`
 set for `PrognosticEDMFX`) and run it over the columns of `Y`. The static flags
 of the sweep follow from the types of the cache and the model, so the sweep
-type is inferred. When the EDMFX solve handles cloud conversion, the
-updraft step takes the parameters of `without_cloud_formation_and_conversion`.
+type is inferred. With `options.skip_coupled_updraft_sources`, the updraft
+step takes the parameters without the processes of the coupled EDMF solve:
+`MS.without_cloud_conversion` where `couples_updraft_conversion` holds, and
+`MS.without_cloud_formation` otherwise. Melting and the collisions across
+phases stay in the sweep in either case, where they share its melt budget.
 """
 function _step_coupled_microphysics_sedimentation!(
     Y,
@@ -273,14 +258,16 @@ function _step_coupled_microphysics_sedimentation!(
 )
     cmp = CAP.microphysics_1m_params(p.params)
     # Each branch passes updraft parameters of one concrete type, so that the
-    # sweep type is inferred.
-    if options.skip_updraft_conversion && couples_updraft_conversion(p.atmos, p.params)
-        mp_no_conversion = without_cloud_formation_and_conversion(cmp)
-        _launch_coupled_1m_sweep!(
-            Y, p, dt, turbconv_model, cmp, mp_no_conversion,
-        )
-    else
+    # sweep type is inferred. The masks are the complements of the parameters
+    # that `_run_edmf_twostream_sweeps!` passes to the coupled solve.
+    if !(options.skip_coupled_updraft_sources && couples_updraft_condensation(p.atmos))
         _launch_coupled_1m_sweep!(Y, p, dt, turbconv_model, cmp, cmp)
+    elseif couples_updraft_conversion(p.atmos, p.params)
+        mp_up = MS.without_cloud_conversion(cmp)
+        _launch_coupled_1m_sweep!(Y, p, dt, turbconv_model, cmp, mp_up)
+    else
+        mp_up = MS.without_cloud_formation(cmp)
+        _launch_coupled_1m_sweep!(Y, p, dt, turbconv_model, cmp, mp_up)
     end
     return nothing
 end
