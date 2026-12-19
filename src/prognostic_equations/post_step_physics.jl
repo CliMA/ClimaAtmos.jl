@@ -66,6 +66,10 @@ the post-step operators holds one; a hand-built cache constructs it with
     gating stage-cache trimming in `set_precomputed_quantities!`.
   - `stage_imp_idx`: Running index of implicit stages within the current step,
     reset to `0` at initialization and at each `post_ark_step!` call.
+  - `stage_dtγ`: Implicit duration `Δt a_imp[i, i]` [s] of the current
+    implicit stage, stored by `initialize_implicit_stage_problem!` for the
+    work potential of `write_work_potential!` and reset to `0.0` with the
+    stage counter.
   - `last_dt`: Realized step length [s] stored by `post_ark_step!` for
     `finish_post_ark_step!` to normalize `RealizedIncrements`, then reset to
     `0.0` at the end of the step so checkpointed caches match freshly built
@@ -94,6 +98,7 @@ the post-step operators holds one; a hand-built cache constructs it with
 mutable struct PostStepPhysicsContext{H, YT}
     in_stage_loop::Bool
     stage_imp_idx::Int
+    stage_dtγ::Float64
     last_dt::Float64
     const cache_box::IntegratorCacheBox
     const stage_state_ref::StageStateRefBox{YT}
@@ -113,6 +118,7 @@ function PostStepPhysicsContext(;
     return PostStepPhysicsContext{typeof(hook!), YT}(
         false,
         0,
+        0.0,
         0.0,
         IntegratorCacheBox(nothing),
         StageStateRefBox{YT}(nothing),
@@ -165,6 +171,7 @@ Reset the implicit-stage counter of the post-step context of `p` to `0`.
 """
 @inline function reset_post_step_stage_index!(p)
     post_step_context(p).stage_imp_idx = 0
+    post_step_context(p).stage_dtγ = 0.0
     return nothing
 end
 
@@ -317,7 +324,7 @@ return `integrator`. Called once after `ClimaTimeSteppers.init`.
 function bind_post_step_integrator!(integrator)
     post_step = post_step_context(integrator.p)
     dyn_cache = dynamics_cache(integrator)
-    post_step.stage_imp_idx = 0
+    reset_post_step_stage_index!(integrator.p)
     post_step.cache_box.rc = dyn_cache
     _bind_post_step_stage_refs!(post_step, dyn_cache, _dynamics_alg(integrator))
     post_step.in_stage_loop = true
@@ -460,7 +467,7 @@ NVTX.@annotate function finish_post_ark_step!(Y, p, t)
     FT = eltype(p.params)
     finish_realized_increments!(Y, p, FT(post_step.last_dt))
     post_step.last_dt = 0.0
-    p.precomputed.stage_entry_χ_e_mask[] = UInt16(0)
+    p.precomputed.stage_face_quantity_mask[] = UInt16(0)
     set_end_of_step_precomputed_quantities!(Y, p, t)
     post_step.in_stage_loop = true
     return nothing
@@ -469,15 +476,47 @@ end
 """
     initialize_implicit_stage_problem!(Y, p, dtγ)
 
-Record the post-DSS stage-entry specific internal-plus-kinetic energy `ê` from
-`Y` for the post-ARK vertical energy transport step, without mutating `Y`, and
-return `nothing`.
+Advance the stage counter and store the signed stage duration `dtγ` [s].
+For [`ManualSparseJacobian`](@ref), record the entry face energy here:
+its energy row is linear in velocity at fixed specific energy.
+[`BlockTridiagonalJacobian`](@ref) stages record their work potential in
+`refresh_implicit_stage_cache!`, once the pressure and velocity of the stage
+state are set. Leaves `Y` unchanged and returns `nothing`.
 
 Registered as the `initialize_imp!` hook of `ClimaODEFunction` so it runs once
 at the start of each implicit stage after the pre-implicit DSS (accepting the
 post-hook `dss!`/`constrain_state!`/`cache_imp!` pass in `ClimaTimeSteppers`).
 """
 function initialize_implicit_stage_problem!(Y, p, dtγ)
-    record_implicit_stage_entry_energy!(Y, p)
+    isnothing(post_step_integrator_cache(p)) && return nothing
+    post_step_context(p).stage_dtγ = Float64(dtγ)
+    advance_post_step_stage_index!(p)
+    if !restores_pressure_work(p.atmos.numerics.jacobian_algorithm)
+        record_current_implicit_stage!(Y, p)
+    end
+    return nothing
+end
+
+"""
+    refresh_implicit_stage_cache!(Y, p, t)
+
+`cache_imp!` hook of `ClimaODEFunction`: run
+`set_implicit_precomputed_quantities!` and, for
+[`BlockTridiagonalJacobian`](@ref), record the work potential of the current
+implicit stage (`record_current_implicit_stage!`) when `Y` is the integrator's
+stage state. Returns `nothing`.
+
+`ClimaTimeSteppers` calls the hook after `initialize_imp!` and the DSS of the
+stage-entry state, and can call it again on the solved stage state; the stage
+mask keeps the first record. Recording here keeps it out of
+`update_jacobian!`, which also runs on single-column views
+(`first_column_block_arrays`).
+"""
+function refresh_implicit_stage_cache!(Y, p, t)
+    set_implicit_precomputed_quantities!(Y, p, t)
+    if restores_pressure_work(p.atmos.numerics.jacobian_algorithm) &&
+       is_stage_cache_update(Y, p)
+        record_current_implicit_stage!(Y, p)
+    end
     return nothing
 end

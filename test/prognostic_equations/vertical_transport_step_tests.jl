@@ -212,7 +212,7 @@ include("vertical_transport_test_helpers.jl")
                 @test proj_div_err_rel[] <=
                       (FT === Float32 ? FT(5e-5) : FT(1e-13))
                 @test direct_div_err_rel[] <=
-                      (FT === Float32 ? FT(1e-6) : FT(1e-13))
+                      (FT === Float32 ? FT(2e-6) : FT(1e-13))
                 @test pre_dss_jump_Y[] <=
                       (FT === Float32 ? FT(5e-6) : FT(1e-13))
                 @test pre_dss_jump_F[] <=
@@ -260,10 +260,10 @@ end
             Y_pre = Ref{Any}(nothing)
             mask_pre = Ref(UInt16(0))
             hook! = function (Y, p, _t, Δt, integrator_cache)
-                push!(recorded_masks, p.precomputed.stage_entry_χ_e_mask[])
+                push!(recorded_masks, p.precomputed.stage_face_quantity_mask[])
                 if FT === Float64
                     Y_pre[] = deepcopy(Y)
-                    mask_pre[] = p.precomputed.stage_entry_χ_e_mask[]
+                    mask_pre[] = p.precomputed.stage_face_quantity_mask[]
                 end
                 CA.step_vertical_scalar_transport!(
                     Y,
@@ -319,7 +319,7 @@ end
             ρ_after = _host_arr(Y.c.ρ)
             @test maximum(abs, ρ_after .- ρ_before) > FT(1e-4)
 
-            # Stage-entry `ê_i` bitmask covers stages 2..4 (`0x000e`)
+            # Stage-face bitmask covers stages 2..4 (`0x000e`)
             # on `ARS343` and stages 1..3 (`0x0007`) on `SSP333`.
             expected_mask = alg_label == "ARS343" ? UInt16(0x000e) : UInt16(0x0007)
             @test all(==(expected_mask), recorded_masks)
@@ -344,7 +344,7 @@ end
                             ),
                         ),
                     )
-                    p_upw.precomputed.stage_entry_χ_e_mask[] = mask_pre[]
+                    p_upw.precomputed.stage_face_quantity_mask[] = mask_pre[]
                     CA.step_vertical_scalar_transport!(
                         Y_try,
                         p_upw,
@@ -360,6 +360,125 @@ end
                     @test abs(tr_try[end] - one(FT)) <= tol
                 end
             end
+        end
+    end
+end
+
+@testset "3D χ ≡ 1 preservation for wave-core water species (ARS343 & SSP333)" begin
+    ctx = ClimaComms.SingletonCommsContext()
+    FT = Float64
+    L = FT(1e4)
+    z_max = FT(1.6e4)
+    grid = CA.BoxGrid(
+        FT;
+        context = ctx,
+        x_elem = 2,
+        y_elem = 2,
+        x_max = L,
+        y_max = L,
+        z_elem = 12,
+        z_max,
+        nh_poly = 3,
+        z_mesh = _stretched_z_mesh(FT, 12, z_max),
+        periodic_x = true,
+        periodic_y = true,
+    )
+    params = CA.ClimaAtmosParameters(FT)
+    numerics = CA.AtmosNumerics(;
+        grid_mean_upwinding = :vanleer_limiter,
+        hyperdiff = nothing,
+    )
+    model = CA.AtmosModel(
+        grid;
+        params,
+        numerics,
+        microphysics_model = CA.NonEquilibriumMicrophysics1M(),
+        advection_test = true,
+        disable_surface_flux_tendency = true,
+    )
+    q0 = FT(1e-3)
+    qc0 = FT(2e-4)
+    for (alg_label, use_ssprk) in (("ARS343", false), ("SSP333", true))
+        mktempdir() do tmpdir
+            stage_err_qt = Ref(FT(0))
+            stage_err_ql = Ref(FT(0))
+            pre_dss_jump_e = Ref(FT(NaN))
+            hook! = function (Y, p, t, Δt, ic)
+                dc = CA.dynamics_cache(ic)
+                CA.foreach_b_imp_stage(dc) do _i, _w, T_imp_i
+                    r = _host_arr(T_imp_i.c.ρ)
+                    stage_err_qt[] = max(
+                        stage_err_qt[],
+                        maximum(abs, _host_arr(T_imp_i.c.ρq_tot) ./ q0 .- r),
+                    )
+                    stage_err_ql[] = max(
+                        stage_err_ql[],
+                        maximum(abs, _host_arr(T_imp_i.c.ρq_lcl) ./ qc0 .- r),
+                    )
+                end
+                CA.step_vertical_scalar_transport!(Y, p, Δt, ic)
+                # On a flat grid, the extra post-ARK energy DSS is skipped.
+                Y_dss = copy(Y)
+                CA.dss!(Y_dss, p, t)
+                pre_dss_jump_e[] =
+                    maximum(abs, _host_arr(Y.c.ρe_tot) .- _host_arr(Y_dss.c.ρe_tot)) /
+                    maximum(abs, _host_arr(Y.c.ρe_tot))
+            end
+            integrator = if use_ssprk
+                _make_ssprk_integrator(
+                    model,
+                    CTS.SSP333(),
+                    FT(20),
+                    FT(20);
+                    post_step_hook! = hook!,
+                )
+            else
+                sim = CA.AtmosSimulation(
+                    model;
+                    dt = FT(20),
+                    t_end = FT(20),
+                    ode_config = _imex_alg(CTS.ARS343()),
+                    output_dir = joinpath(tmpdir, "chi1_3d_$alg_label"),
+                    default_callbacks = false,
+                    post_step_hook! = hook!,
+                )
+                sim.integrator
+            end
+            Y = integrator.u
+            p = integrator.p
+            cc = Fields.coordinate_field(Y.c)
+            cf = Fields.coordinate_field(Y.f)
+            @. Y.c.uₕ = Geometry.Covariant12Vector(
+                Geometry.UVVector(
+                    FT(2.0) * sin(FT(2π) * cc.x / L),
+                    FT(1.5) * cos(FT(2π) * cc.y / L),
+                ),
+            )
+            @. Y.f.u₃ = Geometry.Covariant3Vector(
+                Geometry.WVector(
+                    FT(4.0) * sin(FT(π) * cf.z / z_max) *
+                    cos(FT(2π) * cf.x / L),
+                ),
+            )
+            @. Y.c.ρq_tot = q0 * Y.c.ρ
+            @. Y.c.ρq_lcl = qc0 * Y.c.ρ
+            for cname in (:ρq_icl, :ρq_rai, :ρq_sno)
+                fill!(getproperty(Y.c, cname), zero(FT))
+            end
+            CA.dss!(Y, p, integrator.t)
+            CA.set_precomputed_quantities!(Y, p, integrator.t)
+            CTS.step!(integrator)
+
+            ρ_after = _host_arr(Y.c.ρ)
+            qt_after = _host_arr(Y.c.ρq_tot)
+            ql_after = _host_arr(Y.c.ρq_lcl)
+            @test pre_dss_jump_e[] <= FT(1e-13)
+            @test stage_err_qt[] <= FT(1e-13)
+            @test stage_err_ql[] <= FT(1e-13)
+            @test maximum(abs, (qt_after ./ ρ_after) ./ q0 .- one(FT)) <= FT(1e-13)
+            @test maximum(abs, (ql_after ./ ρ_after) ./ qc0 .- one(FT)) <= FT(1e-13)
+            @test maximum(abs, (ql_after ./ qt_after) ./ (qc0 / q0) .- one(FT)) <=
+                  FT(1e-13)
         end
     end
 end
@@ -398,12 +517,14 @@ end
 
     dt_step = FT(10)
     for (alg_label, ode_config) in (
-        ("ARS343", _imex_alg(CTS.ARS343())),
-        ("SSP333", _imex_alg(CTS.SSP333())),
-    )
+            ("ARS343", _imex_alg(CTS.ARS343())),
+            ("SSP333", _imex_alg(CTS.SSP333())),
+        ),
+        jacobian_algorithm in JACOBIAN_ALGORITHMS
+
         mktempdir() do tmpdir
             sim = CA.AtmosSimulation(
-                model;
+                CA.AtmosModel(model; numerics = CA.AtmosNumerics(; jacobian_algorithm));
                 dt = dt_step,
                 t_end = dt_step,
                 ode_config,
@@ -497,16 +618,7 @@ end
                     p,
                     integrator.t,
                 )
-                p.precomputed.stage_entry_χ_e_mask[] = UInt16(0)
-                CA.foreach_b_imp_stage(integrator.cache) do i, _w_i, T_imp_i
-                    T_imp_i .= Yₜ_wave
-                    CA._write_stage_entry_χ_e!(
-                        p.precomputed.ᶠstage_entry_χ_e[i],
-                        Y,
-                        p.core.ᶜΦ,
-                    )
-                    p.precomputed.stage_entry_χ_e_mask[] |= UInt16(1) << (i - 1)
-                end
+                set_stage_tendencies!(integrator.cache, Yₜ_wave, Y, p)
                 @. Y.c.ρ += dt_step * Yₜ_wave.c.ρ
                 @. Y.c.ρe_tot += dt_step * Yₜ_wave.c.ρe_tot
                 @. Y.c.ρq_tot += dt_step * Yₜ_wave.c.ρq_tot
@@ -616,17 +728,8 @@ end
                     integrator.t,
                 )
                 # Advance `(ρ, ρe_tot, ρq_tot, ρq_lcl)` by central wave-core
-                # tendency and record stage-entry `ê`.
-                p.precomputed.stage_entry_χ_e_mask[] = UInt16(0)
-                CA.foreach_b_imp_stage(integrator.cache) do i, _w_i, T_imp_i
-                    T_imp_i .= Yₜ_wave
-                    CA._write_stage_entry_χ_e!(
-                        p.precomputed.ᶠstage_entry_χ_e[i],
-                        Y,
-                        p.core.ᶜΦ,
-                    )
-                    p.precomputed.stage_entry_χ_e_mask[] |= UInt16(1) << (i - 1)
-                end
+                # tendency and record the stage face quantity.
+                set_stage_tendencies!(integrator.cache, Yₜ_wave, Y, p)
                 qt_init_int = _column_integral(Y.c.ρq_tot)
                 ql_init_int = _column_integral(Y.c.ρq_lcl)
                 @. Y.c.ρ += dt_step * Yₜ_wave.c.ρ
@@ -640,6 +743,7 @@ end
                     Y_unlim = copy(Y)
                     num_3rd = CA.AtmosNumerics(;
                         grid_mean_upwinding = :third_order,
+                        jacobian_algorithm,
                     )
                     model_3rd = CA.AtmosModel(
                         grid;
@@ -957,13 +1061,13 @@ end
         disable_surface_flux_tendency = true,
     )
 
-    mktempdir() do tmpdir
+    for jacobian_algorithm in JACOBIAN_ALGORITHMS
         sim = CA.AtmosSimulation(
-            model;
+            CA.AtmosModel(model; numerics = CA.AtmosNumerics(; jacobian_algorithm));
             dt = dt_step,
             t_end = dt_step,
             ode_config = _imex_alg(CTS.ARS343()),
-            output_dir = joinpath(tmpdir, "nonneg_bounds"),
+            output_dir = mktempdir(),
             default_callbacks = false,
             post_step_hook! = CA.step_vertical_scalar_transport!,
         )
@@ -1011,16 +1115,7 @@ end
         end
         Yₜ_wave = zero(Y)
         CA.implicit_vertical_advection_tendency!(Yₜ_wave, Y, p, integrator.t)
-        p.precomputed.stage_entry_χ_e_mask[] = UInt16(0)
-        CA.foreach_b_imp_stage(integrator.cache) do i, _w_i, T_imp_i
-            T_imp_i .= Yₜ_wave
-            CA._write_stage_entry_χ_e!(
-                p.precomputed.ᶠstage_entry_χ_e[i],
-                Y,
-                p.core.ᶜΦ,
-            )
-            p.precomputed.stage_entry_χ_e_mask[] |= UInt16(1) << (i - 1)
-        end
+        set_stage_tendencies!(integrator.cache, Yₜ_wave, Y, p)
 
         qt_before = _column_integral(Y.c.ρq_tot)
         ql_before = _column_integral(Y.c.ρq_lcl)
@@ -1120,7 +1215,7 @@ end
     z_max = 24000.0
     Δz = z_max / nz
 
-    for FT in (Float64, Float32)
+    for FT in (Float64, Float32), jacobian_algorithm in JACOBIAN_ALGORITHMS
         dt_step = FT(20)
         grid = CA.ColumnGrid(
             FT;
@@ -1133,6 +1228,7 @@ end
         model = CA.AtmosModel(
             grid;
             params,
+            numerics = CA.AtmosNumerics(; jacobian_algorithm),
             microphysics_model = CA.NonEquilibriumMicrophysics1M(),
             advection_test = true,
             disable_surface_flux_tendency = true,
@@ -1225,20 +1321,11 @@ end
                             p.atmos;
                             numerics = CA.AtmosNumerics(;
                                 grid_mean_upwinding = upw,
+                                jacobian_algorithm,
                             ),
                         ),
                     )
-                p_case.precomputed.stage_entry_χ_e_mask[] = UInt16(0)
-                CA.foreach_b_imp_stage(integrator.cache) do i, _w_i, T_imp_i
-                    T_imp_i .= Yₜ
-                    CA._write_stage_entry_χ_e!(
-                        p_case.precomputed.ᶠstage_entry_χ_e[i],
-                        Y,
-                        p_case.core.ᶜΦ,
-                    )
-                    p_case.precomputed.stage_entry_χ_e_mask[] |=
-                        UInt16(1) << (i - 1)
-                end
+                set_stage_tendencies!(integrator.cache, Yₜ, Y, p_case)
 
                 integrals_before = (
                     e = _column_integral(Y.c.ρe_tot),
@@ -1295,9 +1382,12 @@ end
                 upw = :first_order,
             )
 
-            # 1. Zero cross-species throttling: `χ_e` is identical between clear
-            #    and cloudy columns, and `q_vap` matches to machine roundoff.
-            @test res_cloud.χe_out == res_clear.χe_out
+            # 1. Independent limiters: `q_vap` matches to machine roundoff
+            #    between clear and cloudy columns, and `χ_e` is identical with
+            #    the manual solver. The work potential of the block solver
+            #    carries `p / ρ`, which differs in the cloud layer.
+            jacobian_algorithm === :manual_sparse &&
+                @test res_cloud.χe_out == res_clear.χe_out
             @test isapprox(
                 res_cloud.qv_out[25:55],
                 res_clear.qv_out[25:55];

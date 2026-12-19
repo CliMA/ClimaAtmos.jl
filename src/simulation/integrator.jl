@@ -29,17 +29,28 @@ end
 """
     get_jacobian(ode_algo, Y, atmos; verbose = false)
 
-Build the `ManualSparseJacobian` `Jacobian` object for an `IMEXAlgorithm` with
-a Newton method or a `RosenbrockAlgorithm`, and return `nothing` for algorithms
-without one (explicit algorithms are `IMEXAlgorithm`s with
-`newtons_method = nothing`). `verbose` logs the derivative flags. Called from
-`args_integrator`.
+Build the `Jacobian` object using `atmos.numerics.jacobian_algorithm` for an
+`IMEXAlgorithm` with a Newton method or a `RosenbrockAlgorithm`, and return
+`nothing` for algorithms without one (explicit algorithms are `IMEXAlgorithm`s
+with `newtons_method = nothing`). For a `RosenbrockAlgorithm`, automatically
+select [`ManualSparseJacobian`](@ref) when `jacobian_algorithm` is
+[`BlockTridiagonalJacobian`](@ref) (the default), since the Rosenbrock
+post-step transport reconstruction assumes `-I` scalar Jacobian diagonals.
+`verbose` logs the derivative flags. Called from `args_integrator`.
 """
 function get_jacobian(ode_algo, Y, atmos; verbose = false)
     is_imex = ode_algo isa CTS.IMEXAlgorithm && !isnothing(ode_algo.newtons_method)
     is_rosenbrock = ode_algo isa CTS.RosenbrockAlgorithm
     (is_imex || is_rosenbrock) || return nothing
-    jac = Jacobian(ManualSparseJacobian(), Y, atmos)
+    alg = atmos.numerics.jacobian_algorithm
+    if is_rosenbrock && alg isa BlockTridiagonalJacobian
+        @info "Using `ManualSparseJacobian` for `RosenbrockAlgorithm` " *
+              "(`BlockTridiagonalJacobian` is only supported with IMEX-ARK " *
+              "algorithms); set `jacobian_algorithm: \"manual_sparse\"` to " *
+              "request it explicitly."
+        alg = ManualSparseJacobian()
+    end
+    jac = Jacobian(alg, Y, atmos)
     if verbose
         flags_str = join(
             ("$k = $(typeof(v).name.name)" for (k, v) in pairs(jac.cache.derivative_flags)),
@@ -53,12 +64,10 @@ end
 """
     wave_core_newtons_method()
 
-The Newton method of the IMEX-ARK stages: one iteration per implicit stage,
-with the Jacobian updated before each iteration, that is, at the start of each
-stage. The stages carry only the
-wave core, whose `ManualSparseJacobian` is exact and solved directly
-(`BlockArrowheadSolve`), so one iteration solves the stage equation; scalar
-transport and column physics are advanced after the ARK step.
+Take one modified Newton step per implicit stage. Refresh the approximate
+wave-core Jacobian at stage entry and solve the reduced linear system
+with [`BlockTridiagonalJacobian`](@ref) by default. The post-ARK step
+reconstructs vertical scalar transport and advances column physics.
 """
 wave_core_newtons_method() = CTS.NewtonsMethod(;
     max_iters = 1,
@@ -202,7 +211,7 @@ function args_integrator(Y, p, tspan, ode_algo, callback,
                 jac_prototype = get_jacobian(ode_algo, Y, atmos; verbose),
                 Wfact = update_jacobian!,
             )
-            cache_imp! = set_implicit_precomputed_quantities!
+            cache_imp! = refresh_implicit_stage_cache!
         else
             # `prescribed_flow` is an experimental case where the flow is prescribed,
             # so implicit tendencies are treated explicitly to avoid treatment of sound waves

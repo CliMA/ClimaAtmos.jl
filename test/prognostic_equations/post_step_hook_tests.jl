@@ -408,7 +408,7 @@ end
         @test ps_ssp.last_dt == 0.0
         @test ps_ssp.stage_imp_idx == 0
         @test ps_ssp.in_stage_loop == true
-        @test p_ssp.precomputed.stage_entry_χ_e_mask[] == UInt16(0)
+        @test p_ssp.precomputed.stage_face_quantity_mask[] == UInt16(0)
     end
 end
 

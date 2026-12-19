@@ -3,6 +3,12 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- [#5071](https://github.com/CliMA/ClimaAtmos.jl/pull/5071)
+  ![][badge-🔥behavioralΔ] ![][badge-✨feature/enhancement] Made
+  `BlockTridiagonalJacobian` the default implicit wave-core solver. It couples
+  vertical advection to acoustic and gravity waves to stabilize columns with
+  large vertical Courant numbers. Select `jacobian_algorithm: "manual_sparse"`
+  for the previous solver (Rosenbrock methods select it automatically).
 - [#5066](https://github.com/CliMA/ClimaAtmos.jl/pull/5066)
   ![][badge-🔥behavioralΔ] Replaced undamped fixed-point EDMFX updraft `u₃¹`
   Picard updates (for `edmfx_updraft_picard_rounds >= 2`) with a gate-free

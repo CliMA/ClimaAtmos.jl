@@ -281,6 +281,7 @@ end
             "use_sgs_quadrature" => true,
             "sgs_distribution" => "mean",
             "vert_diff" => "DecayWithHeightDiffusion",
+            "jacobian_algorithm" => "manual_sparse",
             "output_default_diagnostics" => false,
         );
         job_id = "wave_core_fd_0m",
@@ -390,6 +391,7 @@ end
             "prognostic_tke" => true,
             "edmfx_sgs_mass_flux" => true,
             "edmfx_sgs_diffusive_flux" => true,
+            "jacobian_algorithm" => "manual_sparse",
             "output_default_diagnostics" => false,
         );
         job_id = "wave_core_fd_1m_edmf",

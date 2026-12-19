@@ -1,4 +1,4 @@
-502
+503
 
 # **README**
 #
@@ -32,6 +32,14 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+503
+- Make `BlockTridiagonalJacobian` the default implicit wave-core solver: the
+  stage solve couples first-order upwind vertical advection of density,
+  energy, and water to the acoustic-gravity blocks, and the post-ARK transport
+  step restores pressure work from the stage work potential. Changes the
+  output of every job that uses an implicit solver. (2026-12-20, PR #5071,
+  https://buildkite.com/clima/climaatmos-ci/builds/33479)
+
 502
 - 2026-12-19 (PR #5064): Enable Strang splitting of turbulence-convection and
   microphysics-sedimentation (`column_physics_splitting: "strang"`) by default
