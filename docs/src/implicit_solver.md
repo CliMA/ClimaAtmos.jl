@@ -35,38 +35,32 @@ coefficient of the tableau. Everything below carries over with ``\Delta t``
 replaced by ``\Delta t \gamma_i``; in the code this product is the argument
 `dtγ`.
 
-The root is found with Newton's method. Because ``Y_{prev}`` does not depend on
-``Y``, the derivative of the residual is
+The residual derivative is
 
 ```math
 R'(Y) = \Delta t \, \frac{\partial T_{imp}}{\partial Y} - I .
 ```
 
-Starting from ``Y[0] = Y_{prev}``, each Newton iteration evaluates the residual
-and its derivative, solves the linear system
+`wave_core_newtons_method` takes one modified Newton step from the stage-entry
+state ``Y[0] = Y_{prev}``. It builds an approximation ``W \approx R'(Y[0])``
+and computes
 
 ```math
-R'(Y[k]) \, \Delta Y[k] = R(Y[k]) ,
+W \, \Delta Y = R(Y[0]), \qquad Y[1] = Y[0] - \Delta Y .
 ```
 
-and updates ``Y[k+1] = Y[k] - \Delta Y[k]``. The update follows from the
-linearization ``R(Y - \Delta Y) \approx R(Y) - R'(Y) \Delta Y``, set to zero.
-
-A single iteration is taken, so ``Y[1]`` is the solution of the implicit step.
-The Jacobian is updated at the start of each stage and the linear system is
-solved directly (`wave_core_newtons_method`). The stage equation holds only the
-wave core, whose Jacobian is exact, so one iteration with a stage-entry
-Jacobian solves it, and the stage-entry Jacobian is what the post-ARK transport
-step undoes (see below).
+The minus sign follows from ``R(Y - \Delta Y) \approx R(Y) - W\Delta Y``.
+The column solver solves the reduced linear system directly. The resulting
+stage state need not be a root of the nonlinear residual.
 
 The ARK implicit stage solves only the vertical acoustic-gravity wave core
 (`implicit_tendency!`): resolved continuity, central energy transport plus
 pressure work, central water transport, Exner pressure gradient, buoyancy, and
-Rayleigh sponge damping. `initialize_implicit_stage_problem!` (`initialize_imp!`) records the stage-entry
-`e_tot - Φ` on faces before each implicit solve
-(`record_implicit_stage_entry_energy!`), and `implicit_tendency!` records it on
-stages whose implicit tendency is evaluated explicitly; after the full ARK step
-completes, the `ClimaTimeSteppers.LieTrotterGodunov` split step invokes
+Rayleigh sponge damping. `initialize_implicit_stage_problem!` advances the
+stage index. For the default block solver, `refresh_implicit_stage_cache!`
+records the stage data for energy reconstruction after updating pressure and
+velocity. `implicit_tendency!` records the data for explicit-diagonal stages.
+After the ARK step, `ClimaTimeSteppers.LieTrotterGodunov` invokes
 `post_ark_step!` (`step_post_ark_physics!`) over the realized step ``\Delta t``,
 followed by `OperatorSplitFunction`'s end-of-step `dss!`, `constrain_state!`,
 and `finish_post_ark_step!` (`set_end_of_step_precomputed_quantities!`). See
@@ -74,30 +68,15 @@ and `finish_post_ark_step!` (`set_end_of_step_precomputed_quantities!`). See
 
 ## Post-ARK Lie-split column physics
 
-Upwind and flux-limited vertical scalar transport is omitted from the ARK Newton
-residual so that [`ManualSparseJacobian`](@ref ClimaAtmos.ManualSparseJacobian)
-stays central, linear in velocity, and exact under `BlockArrowheadSolve` in a
-single Newton iteration (`wave_core_newtons_method`). Placing upwind fluxes only
-in the residual breaks Jacobian consistency and loses positivity and stability
-at large vertical Courant numbers, while exact per-stage IMEX upwind solves
-still violate unconditional positivity on higher-order tableaus (`ARS222`,
-`ARS343`, `SSP333`) and make the active-scalar `u₃` Schur complement dense
-(differentiating upwind fluxes with respect to the advected scalar turns the
-scalar diagonal blocks tridiagonal, so their inverses fill in the `u₃` Schur
-complement). A
-single post-ARK column M-matrix and Zalesak FCT solve guarantees unconditional
-positivity and monotonicity for every vertical Courant number ``C_z > 0``.
+The residual uses central fluxes. The default Jacobian approximation uses
+upwind scalar derivatives to damp fast vertical advection within a stage.
+`ManualSparseJacobian` omits those derivatives, leaving the scalar mode
+explicit in the single Newton update.
 
-The central scalar transport of the ARK stages cannot stand on its own either.
-The wave-core Jacobian keeps `-I` on the scalar diagonal, without the scalar
-advection, so the single Newton iteration evaluates that transport at the
-stage-entry state: for the advected scalars each stage is a forward-Euler step
-of central advection, which amplifies every resolved mode at any time step.
-The post-ARK step therefore always removes the stage transport and replaces
-it, and `grid_mean_upwinding` selects only how (`first_order`, `third_order`,
-or `vanleer_limiter`). The EDMF draft equations can use centered advection
-(`edmfx_upwinding: none`) because they solve it with backward Euler, which
-damps every mode.
+Neither stage solve guarantees monotone transport over a complete ARK step.
+The post-ARK step replaces the stage scalar transport using the mass flux
+realized by the dynamics. `grid_mean_upwinding` selects the replacement
+(`first_order`, `third_order`, or `vanleer_limiter`).
 
 Each realized ARK or Rosenbrock step ``\Delta t`` is followed by a Lie-split
 post-step sequence in `post_step_physics.jl`:
@@ -132,12 +111,11 @@ post-step sequence in `post_step_physics.jl`:
     non-draft tracers at ``\rho^0`` as well, and passes ``\tilde{F}`` to the
     column two-stream sweep, which advances draft scalars, grid-mean scalars,
     and non-draft tracers together on every substep at consistent density (see
-    [Discretization and Time Stepping](prophet_numerics.md)). The stage
-    tendencies of ``q_t`` and the condensates are subtracted in full; the stage
-    transport of ``e_{tot} - \Phi`` is rebuilt from the stage mass flux and the
-    face energy recorded at stage entry, which matches the stage transport
-    because the single Newton iteration evaluates `ManualSparseJacobian` at
-    stage entry.
+    [Discretization and Time Stepping](prophet_numerics.md)). The step subtracts the water and condensate tendencies in
+    full. The block solver also subtracts the energy tendency in full and
+    restores pressure work and geopotential transport. The manual solver
+    removes only the advective part using the specific internal plus kinetic
+    energy recorded at stage entry.
 
  2. **Precomputed cache refresh (`set_precomputed_quantities!`).** Updates
     thermodynamics, surface conditions, closures, and face diffusivities of the
@@ -202,11 +180,12 @@ time across the split.
 
 ## Jacobian algorithms
 
-The matrix ``\partial R / \partial Y`` is held in a
+The approximation ``W`` to ``\partial R / \partial Y`` is held in a
 [`ClimaAtmos.Jacobian`](@ref), and the method used to fill it and to solve its
-linear system is a [`ClimaAtmos.JacobianAlgorithm`](@ref), namely
-[`ClimaAtmos.ManualSparseJacobian`](@ref), whose entries are analytically
-derived derivatives. The matrix is refreshed once per stage.
+linear system is a [`ClimaAtmos.JacobianAlgorithm`](@ref): either
+[`ClimaAtmos.BlockTridiagonalJacobian`](@ref) (the default) or
+[`ClimaAtmos.ManualSparseJacobian`](@ref). The matrix is refreshed once per
+stage.
 
 ### Manual differentiation
 
@@ -227,6 +206,91 @@ a cloud-saturated weight ``f \in [0, 1]``, giving
 non-`(uₕ, u₃)` blocks produces an exact Schur complement onto `f.u₃`, solved
 directly with `MatrixFields.BlockArrowheadSolve`.
 
+### Coupled block-tridiagonal Jacobian
+
+`jacobian_algorithm: "block_tridiagonal"` (the default; or
+`AtmosNumerics(; jacobian_algorithm = :block_tridiagonal)`) uses
+[`ClimaAtmos.BlockTridiagonalJacobian`](@ref), which replaces the `-I` scalar
+diagonals of [`ClimaAtmos.ManualSparseJacobian`](@ref) with
+``-P_t = -(I - \Delta t\gamma A_{ss}^{\mathrm{upw}})`` — tridiagonal
+first-order upwind flux-form blocks. Density uses ``P_\rho``. Total energy,
+total water, and sedimenting condensates share ``P_\chi``. Applying the
+same transport operator to energy and water preserves linear combinations
+such as energy minus a constant reference energy times water mass.
+Pressure derivatives remain in the vertical momentum row. Rosenbrock
+methods require `jacobian_algorithm: "manual_sparse"` because their flux
+reconstruction assumes scalar diagonals of `-I`.
+
+Eliminating the scalar blocks first would introduce their dense inverses
+into the vertical velocity equation. Instead, the solver groups each cell
+with its upper face:
+
+```math
+x_k = (\rho_k, (\rho e_{\mathrm{tot}})_k, [(\rho q_{\mathrm{tot}})_k,]
+       u_{3,k+1})^T .
+```
+
+Each block row couples only neighboring levels. The lower boundary face is
+eliminated separately using the first two entries of the first velocity
+column. `MatrixFields.single_field_solve!` solves the resulting system with
+``3\times3`` dry or ``4\times4`` moist blocks. ClimaCore selects serial
+elimination or parallel cyclic reduction according to the backend and
+available shared memory.
+
+Sedimenting condensates share a batched solve with ``P_\chi``. To preserve
+tridiagonal sparsity, only the velocity Schur term approximates the inverse:
+
+```math
+\sum_c J_{u,c} P_\chi^{-1} J_{c,u}
+\;\approx\; \sum_c J_{u,c} \operatorname{Diag}(1/\operatorname{diag} P_\chi) J_{c,u} .
+```
+
+This approximation is exact at zero vertical velocity. The right-hand side
+and back substitution use the full tridiagonal inverse.
+
+For positive density and nonnegative stage duration, first-order upwind
+fluxes make each scalar block of ``P_t`` a
+strictly column-diagonally dominant M-matrix in the `ᶜJ`-weighted ``L^1`` norm
+(``d_k \ge 1``, ``l_k, u_k \le 0``, ``\|D P_t^{-1} D^{-1}\|_1 = 1`` with
+``D = \mathrm{Diag}({}^cJ)``) even under strong vertical convergence
+(``\partial_z w \ll 0``) where a central-difference block can suffer zero-pivot
+breakdown or singularity. Because every block of ``A_{ss}^{\mathrm{upw}}`` is a
+zero-boundary-flux discrete divergence, the solve preserves column integrals of
+dry mass, water, and total energy to floating-point precision.
+
+### Energy reconstruction for the block solver
+
+The stage mass flux includes the upwind density increment. Multiplying it
+by the uncorrected entry ratio ``p/\rho`` introduces a pressure-work error
+at a moving moisture jump. The block solver subtracts the full stage energy
+increment and restores the work and geopotential flux
+
+```math
+\sum_i b_i \, \tilde F_i ({}^f\mathrm{interp}(\Phi) + X_i^{(3)}), \qquad
+X_i^{(0)} = \frac{{}^f\mathrm{interp}(p_i)}
+    {{}^f\mathrm{interp}(\rho_i J_c)/J_f} .
+```
+
+Here ``\tilde F_i`` is the mass flux reconstructed from the projected
+stage density tendency. At each face, three Jacobi iterations approximate
+backward-Euler upwind advection of the specific pressure work:
+
+```math
+X_i^{(m+1)} = (1-r_i) X_i^{(0)} + r_i X_{i,\mathrm{up}}^{(m)},\qquad
+r_i = \frac{|C_i|}{1+|C_i|}, \quad C_i = \Delta t\,a_{ii}\, u_i^3 .
+```
+
+The upstream face lies below for positive ``C_i`` and above for negative
+``C_i``. Each iterate is a convex combination, and explicit-diagonal stages
+retain the entry ratio. Three sweeps capture the small-Courant expansion
+through cubic order without a second linear solve. This is a bounded
+transport approximation, not a solution of the pressure evolution equation.
+
+The face flux vanishes at both boundaries, so its divergence conserves
+column energy. Over terrain the entry pressure and contravariant velocity
+can differ between duplicate nodes. One weighted DSS of the reconstructed
+energy restores continuity while preserving the global integral.
+
 ## Where this is implemented
 
 | Concept                       | Source                                                                                                                                                                              |
@@ -236,6 +300,7 @@ directly with `MatrixFields.BlockArrowheadSolve`.
 | Post-ARK split driver         | [src/prognostic_equations/post_step_physics.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/post_step_physics.jl)                                     |
 | Jacobian wrapper and types    | [src/prognostic_equations/implicit/jacobian.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/jacobian.jl)                                     |
 | Manual sparse algorithm       | [src/prognostic_equations/implicit/manual_sparse_jacobian.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/manual_sparse_jacobian.jl)         |
+| Block-tridiagonal Jacobian    | [src/prognostic_equations/implicit/block_tridiagonal_jacobian.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/implicit/block_tridiagonal_jacobian.jl) |
 | Timestepper interface         | [ClimaTimeSteppers.jl](https://clima.github.io/ClimaTimeSteppers.jl/stable/)                                                                                                        |
 
 The tendency split itself is described in

@@ -18,7 +18,7 @@ Monotone vertical scalar transport and column physics execute post-ARK.
 
 Reads `ᶠu³`, `ᶜp`, `ᶜT`, `ᶜq_tot_nonneg`, `ᶜq_liq`, `ᶜq_ice` from
 `p.precomputed`. On explicit-diagonal stages (`a_imp[i, i] == 0`), also records
-the stage-entry specific internal-plus-kinetic energy into
+the face quantity for post-ARK energy reconstruction in
 `p.precomputed.ᶠstage_entry_χ_e[i]` and sets its bit in
 `p.precomputed.stage_entry_χ_e_mask`. Returns `nothing`.
 """

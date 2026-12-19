@@ -431,6 +431,7 @@ end
         dry_model = CA.AtmosModel(
             grid;
             params,
+            numerics = CA.AtmosNumerics(; jacobian_algorithm = :manual_sparse),
             disable_surface_flux_tendency = true,
         )
         ros_dts = FT[]
@@ -526,6 +527,7 @@ end
         moist_model = CA.AtmosModel(
             grid;
             params,
+            numerics = CA.AtmosNumerics(; jacobian_algorithm = :manual_sparse),
             microphysics_model = CA.NonEquilibriumMicrophysics1M(),
             turbconv_model,
             edmfx_model,

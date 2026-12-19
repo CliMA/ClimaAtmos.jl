@@ -66,6 +66,7 @@ the post-step operators holds one; a hand-built cache constructs it with
     gating stage-cache trimming in `set_precomputed_quantities!`.
   - `stage_imp_idx`: Running index of implicit stages within the current step,
     reset to `0` at initialization and at each `post_ark_step!` call.
+  - `stage_dtγ`: Realized diagonal substep [s] for face work prediction.
   - `last_dt`: Realized step length [s] stored by `post_ark_step!` for
     `finish_post_ark_step!` to normalize `RealizedIncrements`, then reset to
     `0.0` at the end of the step so checkpointed caches match freshly built
@@ -94,6 +95,7 @@ the post-step operators holds one; a hand-built cache constructs it with
 mutable struct PostStepPhysicsContext{H, YT}
     in_stage_loop::Bool
     stage_imp_idx::Int
+    stage_dtγ::Float64
     last_dt::Float64
     const cache_box::IntegratorCacheBox
     const stage_state_ref::StageStateRefBox{YT}
@@ -113,6 +115,7 @@ function PostStepPhysicsContext(;
     return PostStepPhysicsContext{typeof(hook!), YT}(
         false,
         0,
+        0.0,
         0.0,
         IntegratorCacheBox(nothing),
         StageStateRefBox{YT}(nothing),
@@ -165,6 +168,7 @@ Reset the implicit-stage counter of the post-step context of `p` to `0`.
 """
 @inline function reset_post_step_stage_index!(p)
     post_step_context(p).stage_imp_idx = 0
+    post_step_context(p).stage_dtγ = 0.0
     return nothing
 end
 
@@ -469,15 +473,28 @@ end
 """
     initialize_implicit_stage_problem!(Y, p, dtγ)
 
-Record the post-DSS stage-entry specific internal-plus-kinetic energy `ê` from
-`Y` for the post-ARK vertical energy transport step, without mutating `Y`, and
-return `nothing`.
+Advance the implicit stage index for post-ARK transport. The manual sparse
+solver records face energy here; the block solver needs the pressure from
+`refresh_implicit_stage_cache!`. Neither operation changes the stage state.
 
 Registered as the `initialize_imp!` hook of `ClimaODEFunction` so it runs once
 at the start of each implicit stage after the pre-implicit DSS (accepting the
 post-hook `dss!`/`constrain_state!`/`cache_imp!` pass in `ClimaTimeSteppers`).
 """
 function initialize_implicit_stage_problem!(Y, p, dtγ)
+    post_step_context(p).stage_dtγ = Float64(dtγ)
     record_implicit_stage_entry_energy!(Y, p)
+    return nothing
+end
+
+# CTS refreshes this cache after stage initialization and can refresh it again
+# during Newton iterations. The stage mask retains only the first evaluation.
+# Keep recording out of Jacobian assembly, which also runs on diagnostic views.
+function refresh_implicit_stage_cache!(Y, p, t)
+    set_implicit_precomputed_quantities!(Y, p, t)
+    if _restores_pressure_work(p.atmos.numerics.jacobian_algorithm) &&
+       is_stage_cache_update(Y, p)
+        _record_current_implicit_stage!(Y, p)
+    end
     return nothing
 end

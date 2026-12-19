@@ -418,9 +418,9 @@ the full post-ARK step sequence and inter-substep refreshes.
 
 ## Jacobian
 
-In the ARK wave-core stage, `ManualSparseJacobian` assigns `-I` diagonal blocks
-to every `sgsʲs` and `ρtke` variable (`implicit_tendency!` leaves them zero),
-so `BlockArrowheadSolve` eliminates only the resolved wave-core blocks.
+Both [wave-core solvers](implicit_solver.md#Jacobian-algorithms) assign `-I`
+diagonal blocks to `sgsʲs` and `ρtke` because `implicit_tendency!` leaves
+those tendencies zero. Only the resolved fields enter the coupled solve.
 
 ## Regularizations and state filters
 

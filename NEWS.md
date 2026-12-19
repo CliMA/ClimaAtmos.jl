@@ -3,6 +3,11 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-🔥behavioralΔ] ![][badge-✨feature/enhancement] Made
+  `BlockTridiagonalJacobian` the default implicit wave-core solver. It couples
+  vertical advection to acoustic and gravity waves to stabilize columns with
+  large vertical Courant numbers. Select `jacobian_algorithm: "manual_sparse"`
+  for the previous solver or when using a Rosenbrock method.
 
 0.44.0
 ------
