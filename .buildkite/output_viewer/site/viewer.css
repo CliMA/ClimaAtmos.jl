@@ -1,0 +1,222 @@
+/* The page is neutral in color, so that the figures have the colors. The theme is light, or dark
+   where the reader's system setting or the theme switch in the header asks for it. */
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --panel: #f6f8fa;
+  --ink: #1f2328;
+  --muted: #59636e;
+  --line: #d1d9e0;
+  --link: #0969da;
+  --accent: #1f77b4;
+  --on-accent: #ffffff;
+  --same: #c5ccd3;
+  --new: #e3b341;
+  --differs: #d62728;
+  --none: #8c959f;
+}
+/* The dark theme, chosen in the header, or by the reader's system while the header says System. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #181818;
+  --panel: #222222;
+  --ink: #e8e8e8;
+  --muted: #a3a3a3;
+  --line: #3a3a3a;
+  --link: #6cb6ff;
+  --accent: #4fa3e0;
+  --on-accent: #111111;
+  --same: #4a4a4a;
+  --new: #d29922;
+  --differs: #f0605d;
+  --none: #7a7a7a;
+}
+:root[data-theme="light"] { color-scheme: light; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #181818;
+    --panel: #222222;
+    --ink: #e8e8e8;
+    --muted: #a3a3a3;
+    --line: #3a3a3a;
+    --link: #6cb6ff;
+    --accent: #4fa3e0;
+    --on-accent: #111111;
+    --same: #4a4a4a;
+    --new: #d29922;
+    --differs: #f0605d;
+    --none: #7a7a7a;
+  }
+}
+
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; overflow-x: clip; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code { font: 0.92em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+button, input, select { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+h1, h2, h3 { font-weight: 600; }
+
+.wrap { max-width: 1480px; margin: 0 auto; padding: 0 16px; }
+.top { border-bottom: 1px solid var(--line); padding: 12px 0; }
+.top .wrap { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; align-items: start; }
+.crumb { margin: 0; color: var(--muted); font-size: 13px; }
+h1 { font-size: 20px; line-height: 1.3; margin: 2px 0; }
+.sub { margin: 0; color: var(--muted); font-size: 13px; }
+.tools { grid-column: 2; grid-row: 1 / span 4; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
+.tools .seg button { font-size: 12px; min-height: 28px; padding: 3px 8px; }
+.copy { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; min-height: 36px; cursor: pointer; }
+.copy:hover { border-color: var(--muted); }
+.links { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+/* The time left to read the data is quiet until the last two minutes. */
+.access-left { color: var(--muted); font-size: 12px; }
+.access-left.low, .access-left.expired { color: var(--differs); }
+.copy.low, .copy.expired { border-color: var(--differs); color: var(--differs); }
+
+/* The loading bar is a thin bar along the top edge with a small label, over the page, so that the
+   layout does not move when it appears. */
+.progress { position: fixed; top: 0; left: 0; right: 0; z-index: 20; pointer-events: none; }
+.progress[hidden] { display: none; }
+.progress .track { height: 3px; overflow: hidden; }
+.progress .fill { height: 100%; width: 0; background: var(--accent); transition: width 0.2s ease-out; }
+.progress.indeterminate .fill { width: 30%; animation: slide 1.1s ease-in-out infinite; }
+@keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+.progress .text { position: fixed; top: 8px; right: 12px; padding: 2px 8px; border-radius: 4px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); font-size: 12px; max-width: min(60vw, 520px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.layout { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 20px; padding-top: 12px; padding-bottom: 48px; }
+
+/* The left column: the simulation section and, inside a simulation, the variable section. */
+.side { position: sticky; top: 8px; align-self: start; height: calc(100vh - 16px); display: flex; flex-direction: column; gap: 10px; }
+.sidepart { display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.sidepart.sims { flex: 1 1 auto; }
+.sidepart.sims.compact { flex: 0 0 auto; max-height: 34vh; }
+.sidepart.vars { flex: 1 1 auto; }
+.sidehead { display: flex; align-items: baseline; gap: 6px; padding: 8px 10px 4px; }
+.sidehead h2 { font-size: 13px; margin: 0; text-transform: none; }
+.sidehead .back { margin-left: auto; font-size: 13px; }
+.sidepart > input[type="search"] { margin: 4px 10px 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font-size: 16px; }
+.check { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; padding: 2px 10px; min-height: 28px; }
+.check input { width: 16px; height: 16px; accent-color: var(--accent); }
+.simlist, .varlist { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 2px 4px 8px; border-top: 1px solid var(--line); margin-top: 4px; }
+.simlist details, .varlist details { margin: 0; }
+.simlist summary, .varlist summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 600; padding: 6px 6px 2px; position: sticky; top: 0; background: var(--bg); }
+.simlist summary .n, .varlist summary .n { font-weight: 400; }
+.sim, .fam { display: grid; grid-template-columns: 12px minmax(0, 1fr); column-gap: 6px; width: 100%; text-align: left; background: none; border: 0; border-radius: 4px; padding: 4px 6px; cursor: pointer; color: var(--ink); text-decoration: none; }
+.sim:hover, .fam:hover, .fam.cursor { background: var(--panel); text-decoration: none; }
+.sim.on, .fam.on { background: var(--panel); box-shadow: inset 2px 0 0 var(--accent); }
+.sim .dot, .fam .dot { margin-top: 6px; }
+.sim .name, .fam .nm { font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; }
+.sim .meta, .fam .sn { grid-column: 2; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--none); vertical-align: baseline; margin-right: 5px; flex: none; }
+.dot.same { background: var(--same); }
+.dot.new { background: var(--new); }
+.dot.differs { background: var(--differs); }
+.chip { display: inline-block; font-size: 12px; padding: 0 6px; border-radius: 8px; border: 1px solid var(--line); color: var(--muted); }
+.chip.passed { color: #1a7f37; border-color: #1a7f37; }
+.chip.failed, .chip.timed_out, .chip.canceled, .chip.expired { color: var(--differs); border-color: var(--differs); }
+
+/* The main column. */
+.view:focus { outline: none; }
+.finding { font-size: 20px; line-height: 1.3; margin: 0 0 12px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin-bottom: 16px; }
+.tile { border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; }
+.tile p { margin: 0; }
+.k { color: var(--muted); font-size: 12px; margin: 0 0 2px; }
+.v { font-size: 22px; line-height: 1.25; }
+.n { color: var(--muted); font-size: 13px; font-weight: 400; }
+.panel { margin: 18px 0; }
+.panel h3 { font-size: 15px; margin: 0 0 4px; }
+.legend { color: var(--muted); font-size: 13px; margin: 0 0 6px; }
+.legend .dot { margin-left: 8px; }
+.note { color: var(--muted); background: var(--panel); border-radius: 6px; padding: 8px 12px; margin: 8px; font-size: 13px; }
+
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th button { background: none; border: 0; padding: 0; color: var(--muted); cursor: pointer; font-weight: 600; min-height: 28px; }
+td a { margin-right: 8px; }
+td.slower { color: var(--differs); }
+td.faster { color: #1a7f37; }
+
+.run { font-size: 20px; margin: 0; overflow-wrap: anywhere; }
+.jobline { color: var(--muted); margin: 2px 0 8px; font-size: 13px; }
+.links { margin: 0 0 10px; color: var(--muted); font-size: 13px; }
+.links summary { cursor: pointer; }
+.links ul { columns: 2 320px; }
+.varpanel { margin-top: 4px; border-top: 1px solid var(--line); padding-top: 10px; }
+.varhead h3 { font-size: 18px; line-height: 1.3; margin: 0 0 8px; }
+.varhead h3 .n { font-size: 14px; }
+.pickers { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 8px; }
+#varbody > p { margin: 4px 0; }
+.cmp.differs { color: var(--differs); }
+.cmp.same { color: var(--muted); }
+.controls { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin: 10px 0 6px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.seg button { background: var(--bg); border: 0; border-left: 1px solid var(--line); padding: 5px 10px; min-height: 32px; cursor: pointer; color: var(--ink); font-size: 13px; }
+.seg button:first-child { border-left: 0; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.seg button .dot { margin-right: 5px; }
+.pick { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; }
+.pick select { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; min-height: 32px; font-size: 14px; color: var(--ink); max-width: 70vw; }
+.pick input[type="range"] { width: min(320px, 50vw); accent-color: var(--accent); }
+.pick output { min-width: 8ch; color: var(--ink); font-variant-numeric: tabular-nums; }
+.plots { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 1200px) {
+  .plots.profile, .plots.section { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+  /* The panels of a map are equal, two by two, so that the map, the profile at a point, the zonal
+     mean and the time series at the point fit on one screen. */
+  .plots.grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.plots.grid2 .plot { height: 340px; min-height: 0; }
+.hintbox { display: flex; align-items: center; justify-content: center; min-height: 340px; border: 1px dashed var(--line); border-radius: 6px; color: var(--muted); padding: 16px; text-align: center; margin-top: 20px; }
+.hintbox[hidden] { display: none; }
+.plotbox { margin: 0; }
+.plotbox[hidden] { display: none; }
+.plotbox figcaption { color: var(--muted); font-size: 13px; margin: 0 0 2px; }
+.plotbox figcaption:empty { display: none; }
+.plot { width: 100%; min-height: 320px; }
+.plot.tall { min-height: 200px; }
+.status { position: fixed; left: 12px; bottom: 8px; margin: 0; color: var(--muted); font-size: 12px; }
+
+@media (max-width: 900px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  .side { position: static; height: auto; }
+  .sidepart.sims, .sidepart.sims.compact { max-height: 40vh; }
+  .sidepart.vars { max-height: 50vh; }
+}
+@media (max-width: 600px) {
+  .stack thead { display: none; }
+  .stack tr { display: grid; padding-block: 8px; border-bottom: 1px solid var(--line); }
+  .stack td { border: 0; padding: 2px 0; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+.top .wrap > :not(.tools) { grid-column: 1; }
+
+/* The baseline switch in the header, warning tags, the problems panel, the probe. */
+.basesel { grid-column: 1; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+.basesel:empty { display: none; }
+.tag { display: inline-block; font-size: 11px; line-height: 1.5; padding: 0 5px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.tag.new { border-color: var(--differs); color: var(--differs); }
+.checks { color: var(--muted); }
+.checks.new { color: var(--differs); }
+.problems.new h3 { color: var(--differs); }
+ul.skipped { margin: 8px 0 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
+.problems ul { margin: 6px 0 0; padding-left: 18px; columns: 2 420px; font-size: 13px; }
+.problems li.new a { font-weight: 600; }
+.order { padding: 2px 10px 4px; }
+.order .seg button { font-size: 12px; min-height: 28px; padding: 3px 8px; }
+.linkbtn { background: none; border: 0; padding: 0 0 0 8px; color: var(--link); cursor: pointer; font-size: 13px; }
+
+/* While the next variable loads, the previous figures stay in place, dimmed. */
+#varbody.stale { opacity: 0.45; transition: opacity 0.15s; pointer-events: none; }
+
+.check.inline { padding: 0; min-height: 32px; }
+
+.bound { width: 9ch; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; min-height: 30px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.bound::placeholder { color: var(--muted); opacity: 0.8; }
+.bound.bad { border-color: var(--differs); }
+button.small { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; min-height: 30px; cursor: pointer; font-size: 13px; }
+button.small:hover { border-color: var(--muted); }

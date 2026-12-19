@@ -1,0 +1,82 @@
+#!/bin/bash
+# A stand-in for buildkite-agent, for test/ci/rehearse.sh, which rehearses ci/output_viewer.sh.
+# The artifacts of the build are the files under $FAKE_STORE, each of job job-<key>, and the files
+# that this job uploaded, which are copied to $FAKE_UPLOADS. It behaves as the real agent 4.1 does
+# in these respects. A search expands the escapes of its --format, rejects a format with a literal
+# newline, is scoped to one job by --step, and exits 1 when it finds nothing, unless
+# --allow-empty-results is given. A download that finds nothing exits 1. An upload pattern that
+# matches nothing exits 1 here as well, which the real agent does not do.
+set -euo pipefail
+
+# Print each artifact of the build as `job id<TAB>size<TAB>path`.
+artifacts() {
+    (cd "$FAKE_STORE" && find . -type f | sed 's#^\./##' | sort | while read -r p; do
+        printf 'job-%s\t%s\t%s\n' "${p%%/*}" "$(wc -c < "$p" | tr -d ' ')" "$p"
+    done)
+    (cd "$FAKE_UPLOADS" && find . -type f | sed 's#^\./##' | sort | while read -r p; do
+        printf '%s\t%s\t%s\n' "$BUILDKITE_JOB_ID" "$(wc -c < "$p" | tr -d ' ')" "$p"
+    done)
+}
+
+search() {
+    local query="$1" format='%p\n' step="" empty=0
+    shift
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --format) format="$2"; shift 2 ;;
+        --step) step="$2"; shift 2 ;;
+        --allow-empty-results) empty=1; shift ;;
+        *) echo "unknown option $1" >&2; exit 2 ;;
+        esac
+    done
+    case "$format" in *$'\n'*) echo "unable to parse format \"$format\"" >&2; exit 1 ;; esac
+    local n=0 job size path out
+    while IFS=$'\t' read -r job size path; do
+        [ -z "$step" ] || [ "$step" = "$job" ] || continue
+        # The query is matched as a bash pattern, in which * also matches a slash.
+        case "$query" in
+        "**") ;;
+        *) [[ "$path" == $query ]] || continue ;;
+        esac
+        out="${format//%j/$job}"
+        out="${out//%i/artifact-$(printf '%s' "$path" | cksum | cut -d ' ' -f 1)}"
+        out="${out//%s/$size}"
+        out="${out//%p/$path}"
+        printf '%b' "$out"
+        n=$((n + 1))
+    done < <(artifacts)
+    [ "$n" -gt 0 ] || [ "$empty" = 1 ] || { echo "no artifacts found for $query" >&2; exit 1; }
+}
+
+case "$1" in
+artifact)
+    case "$2" in
+    search) shift 2; search "$@" ;;
+    download)
+        pattern="$3" dest="$4" n=0
+        cd "$FAKE_STORE"
+        for f in $pattern; do
+            [ -f "$f" ] || continue
+            mkdir -p "$dest/$(dirname "$f")" && cp "$f" "$dest/$f" && n=$((n + 1))
+        done
+        [ "$n" -gt 0 ] || { echo "No artifacts found for downloading" >&2; exit 1; }
+        echo "downloaded $n files for $pattern" ;;
+    upload)
+        shopt -s nullglob
+        IFS=';' read -ra globs <<< "$3"
+        for g in "${globs[@]}"; do
+            # The bash of macOS has no globstar, so a/**/* is every file under a.
+            if [[ "$g" == */\*\*/\* ]]; then
+                files=($(find "${g%/\*\*/\*}" -type f))
+            else
+                files=($g)
+            fi
+            [ "${#files[@]}" -gt 0 ] || { echo "no files matched $g" >&2; exit 1; }
+            for f in "${files[@]}"; do
+                [ -f "$f" ] && mkdir -p "$FAKE_UPLOADS/$(dirname "$f")" && cp "$f" "$FAKE_UPLOADS/$f"
+            done
+        done
+        echo "uploaded $3" ;;
+    esac ;;
+annotate) echo "annotation: ${*: -1}" ;;
+esac

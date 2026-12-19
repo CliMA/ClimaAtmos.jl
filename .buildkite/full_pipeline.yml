@@ -1407,6 +1407,18 @@ steps:
   - wait: ~
     continue_on_failure: true
 
+  # A page that compares the NetCDF output of this build with main and with the previous push of
+  # the pull request; .buildkite/output_viewer/docs/ci.md describes it. It runs after every
+  # simulation job, also when some failed, and its failure does not fail the build.
+  - label: ":mag: Output viewer"
+    key: "output_viewer"
+    retry: *retry_policy
+    command: "bash .buildkite/output_viewer/ci/output_viewer.sh"
+    soft_fail: true
+    agents:
+      slurm_mem: 16G
+      slurm_time: "00:20:00"
+
   - label: ":robot_face: Print new rms tables"
     retry: *retry_policy
     command: "julia --color=yes --project=.buildkite reproducibility_tests/rms_summary.jl"

@@ -82,7 +82,7 @@ jobs:
     permissions:
       pull-requests: write
     steps:
-      - name: Post or update preview link
+      - name: Post or update preview links
         uses: actions/github-script@v9
         with:
           script: |
@@ -90,8 +90,12 @@ jobs:
             const owner = context.repo.owner;
             const repo = context.repo.repo;
             const url = `https://${owner.toLowerCase()}.github.io/${repo}/previews/PR${pr}/`;
+            // The latest Buildkite build of the branch, whose annotation links the output viewer
+            // (.buildkite/output_viewer/docs/ci.md).
+            const branch = encodeURIComponent(context.payload.pull_request.head.ref);
+            const builds = `https://buildkite.com/clima/climaatmos-ci/builds/latest?branch=${branch}`;
             const marker = '<!-- docs-preview-comment -->';
-            const body = `${marker}\n📖 Docs preview for this PR: ${url}`;
+            const body = `${marker}\n📖 Docs preview for this PR: ${url}\n🔍 Latest Buildkite build: ${builds} (its annotation links the output viewer, which compares the simulation output with main)`;
 
             const { data: comments } = await github.rest.issues.listComments({
               owner, repo, issue_number: pr, per_page: 100,
