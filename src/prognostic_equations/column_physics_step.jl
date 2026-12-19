@@ -99,8 +99,8 @@ column_physics_substeps(_, numerics, Δt) = 1
 """
     microphysics_substep_stride(numerics, Δt, n_sub)
 
-Number of column-physics substeps between consecutive coupled
-microphysics-sedimentation calls across `n_sub` substeps of `Δt` [s]: `1` when
+Number of column-physics substeps in a full microphysics interval across
+`n_sub` substeps of `Δt` [s]: `1` when
 `numerics.dt_microphysics_substep` is `nothing`, and otherwise the largest
 integer `stride ∈ 1:n_sub` with `stride * (Δt / n_sub) <= dt_microphysics_substep`
 (clamped to `1` when `dt_microphysics_substep < Δt / n_sub` and to `n_sub` when
@@ -120,12 +120,42 @@ end
 """
     microphysics_substeps(numerics, Δt, n_sub)
 
-Number of coupled microphysics-sedimentation calls taken inside
-`step_column_physics!` over `Δt` [s] across `n_sub` column-physics substeps:
-`cld(n_sub, microphysics_substep_stride(numerics, Δt, n_sub))`.
+Number of microphysics intervals inside `step_column_physics!` over `Δt` [s]
+across `n_sub` column-physics substeps:
+`cld(n_sub, microphysics_substep_stride(numerics, Δt, n_sub))`. This equals the
+number of coupled microphysics-sedimentation calls under `LieColumnSplitting`;
+under `StrangColumnSplitting`, an opening half-step adds one call (`K + 1`).
 """
 microphysics_substeps(numerics, Δt, n_sub::Int) =
     cld(n_sub, microphysics_substep_stride(numerics, Δt, n_sub))
+
+# Duration [s] and step-mean weight of the microphysics call after `m`
+# turbulence substeps (`m = 0` for the opening), or `nothing` between calls.
+# The final Strang call takes the remainder to absorb roundoff in `elapsed`.
+@inline function column_microphysics_call(
+    is_strang, m, n_sub, stride, Δt::FT, elapsed,
+) where {FT}
+    m == 0 && !is_strang && return nothing
+    m != n_sub && m % stride != 0 && return nothing
+    Δt_sub = Δt / FT(n_sub)
+    if !is_strang
+        n_span = m - stride * fld(m - 1, stride)
+        duration = n_span == n_sub ? Δt : Δt_sub * FT(n_span)
+        return (duration, FT(n_span) / FT(n_sub))
+    end
+    interval = Δt_sub * FT(stride)
+    duration = if m == 0
+        (stride == n_sub ? Δt : interval) / 2
+    elseif m == n_sub
+        Δt - elapsed
+    else
+        # Merge the closing half of this interval with the opening half of
+        # the next, which may be shorter than a full interval.
+        next_interval = m + stride < n_sub ? interval : Δt - FT(m ÷ stride) * interval
+        (interval + next_interval) / 2
+    end
+    return (duration, duration / Δt)
+end
 
 # Apply the updraft filter of `PrognosticEDMFX` (`edmfx_model.filter`) to the
 # state the water repair produced.
@@ -301,6 +331,51 @@ function refresh_closures_between_substeps!(Y, p, t)
     return nothing
 end
 
+# One coupled microphysics-sedimentation call over `Δt_micro` [s] and the
+# operators that follow it: the precipitation uptake of the slab ocean, the
+# water repair, and, when `accumulate_precip` is `true`, the step means of the
+# bottom precipitation fluxes with weight `w_micro` (`is_first_micro` starts
+# the sums, `is_last_micro` stores them). `skip_updraft_conversion` matches the
+# coupling flag passed to `step_edmf_and_env_turbulence!` by
+# `step_column_physics!`.
+function step_column_microphysics_and_repair!(
+    Y,
+    p,
+    t,
+    Δt_micro,
+    w_micro,
+    is_first_micro::Bool,
+    is_last_micro::Bool,
+    accumulate_precip::Bool,
+    skip_updraft_conversion::Bool,
+)
+    # Thermodynamics and cloud fraction of the repaired state, which the
+    # microphysics reads, reusing the start-of-step horizontal-gradient
+    # invariants so the substep loop stays column-local.
+    refresh_pre_microphysics_thermo!(Y, p, t; refresh_hgrad = false)
+    # Microphysics and sedimentation: cloud and precipitation sources and
+    # fallout; writes the bottom precipitation fluxes.
+    step_coupled_microphysics_sedimentation!(
+        Y,
+        p,
+        Δt_micro;
+        skip_updraft_conversion,
+        diag_weight = w_micro,
+        diag_reset = is_first_micro,
+    )
+    # Slab ocean: `Y.sfc` takes up the realized precipitation fluxes.
+    _step_slab_ocean_precipitation!(Y, p, Δt_micro)
+    record_realized_increment!(Y, p, :micro)
+    # Post-microphysics water repair: guards against any residual negative
+    # `ρq_tot` or vapor left by microphysics and sedimentation.
+    repair_column_water_conservatively!(Y, p; refresh_kinetic = false)
+    record_realized_increment!(Y, p, :wrepair)
+    accumulate_precip && accumulate_substep_mean_precip_fluxes!(
+        p, w_micro, is_first_micro, is_last_micro,
+    )
+    return nothing
+end
+
 """
     step_column_physics!(
         Y,
@@ -313,8 +388,8 @@ end
     )
 
 Advance column turbulence, convection, microphysics, sedimentation, and slab
-ocean exchange over `Δt` [s] by Lie splitting: each operator acts on the state
-the previous one produced. `t` is the time of the state `Y` that the step
+ocean exchange over `Δt` [s] by operator splitting: each operator acts on the
+state the previous one produced. `t` is the time of the state `Y` that the step
 produces (`t + dt` in `post_ark_step!`) and labels every cache
 refresh of the step, including those between substeps. `ᶠF̃` is the resolved
 vertical mass flux of `step_vertical_scalar_transport!` (`nothing` for the
@@ -334,10 +409,19 @@ refresh.
 
 `PrognosticEDMFX` takes `column_physics_substeps` equal substeps of at most
 `p.atmos.numerics.dt_physics_substep`, refreshing the column-local closures
-between them (`refresh_closures_between_substeps!`). For moist models, coupled
-microphysics and sedimentation run every `microphysics_substep_stride` substeps
-(and on the last substep) over the accumulated interval (`microphysics_substeps`
-calls per step), with time-weighted step means stored in `p.precomputed`
+between them (`refresh_closures_between_substeps!`). For moist models,
+groups of `microphysics_substep_stride` substeps (or fewer in the last group)
+form `K = microphysics_substeps` intervals of durations `h_1, …, h_K`. The schedule
+of the coupled microphysics-sedimentation calls follows
+`p.atmos.numerics.column_physics_splitting`:
+
+  - `LieColumnSplitting`: one call of `h_j` after interval `j` (`K` calls).
+  - `StrangColumnSplitting`: a call of `h_1 / 2` before the first substep, a
+    call of `(h_j + h_{j+1}) / 2` after interval `j < K`, and a call of `h_K / 2`
+    after the last substep (`K + 1` calls).
+
+The step means of the bottom precipitation fluxes, weighted by the call
+durations, are stored in `p.precomputed`
 (`accumulate_substep_mean_precip_fluxes!`) alongside the equal-weighted step
 means of the realized surface stress and standalone surface scalar fluxes
 (`accumulate_substep_mean_surface_fluxes!`). Both
@@ -345,9 +429,9 @@ means of the realized surface stress and standalone surface scalar fluxes
 reuse the start-of-step DSSed horizontal-gradient invariants set by
 `set_precomputed_quantities!` in `step_post_ark_physics!`, keeping
 `step_column_physics!` column-local for all turbulence configurations. All
-other turbulence-convection models take one step. Under `DryModel`, the
-microphysics operators are skipped and the surface precipitation fluxes stay
-zero.
+other turbulence-convection models take one step with one microphysics call.
+Under `DryModel`, the microphysics operators are skipped and the surface
+precipitation fluxes stay zero.
 """
 function step_column_physics!(
     Y,
@@ -367,8 +451,27 @@ function step_column_physics!(
     n_sub = column_physics_substeps(turbconv_model, numerics, Δt_ft)
     stride = microphysics_substep_stride(numerics, Δt_ft, n_sub)
     Δt_sub = Δt_ft / FT(n_sub)
+    is_strang =
+        is_edmf &&
+        is_moist &&
+        numerics.column_physics_splitting isa StrangColumnSplitting
+    couple_updraft_cond = couples_updraft_conversion(p.atmos, p.params)
 
     save_surface_scalar_flux_demand!(p, n_sub)
+    Δt_micro_done = zero(FT)
+    opening = column_microphysics_call(is_strang, 0, n_sub, stride, Δt_ft, Δt_micro_done)
+    if !isnothing(opening)
+        Δt_micro_done, w_micro = opening
+        repair_column_water_conservatively!(Y, p; refresh_kinetic = false)
+        record_realized_increment!(Y, p, :wrepair)
+        _filter_edmf_updrafts!(Y, p, t)
+        step_column_microphysics_and_repair!(
+            Y, p, t, Δt_micro_done, w_micro, true, false, true,
+            couple_updraft_cond,
+        )
+        refresh_closures_between_substeps!(Y, p, t)
+    end
+
     for m in 1:n_sub
         # EDMF two-stream transport (`PrognosticEDMFX`): updraft momentum,
         # area, and scalars, grid-mean scalars and momentum, with surface
@@ -379,7 +482,7 @@ function step_column_physics!(
             t,
             Δt_sub;
             ᶠF̃,
-            couple_updraft_condensation = true,
+            couple_updraft_condensation = couple_updraft_cond,
             advance_gm_flux,
         )
         # Vertical diffusion (all other models): grid-mean momentum and
@@ -405,38 +508,17 @@ function step_column_physics!(
         record_realized_increment!(Y, p, :wrepair)
         _filter_edmf_updrafts!(Y, p, t)
 
-        run_micro = is_moist && (m % stride == 0 || m == n_sub)
-        if run_micro
-            n_span = m - stride * fld(m - 1, stride)
-            w_micro = FT(n_span) / FT(n_sub)
-            Δt_micro = n_span == n_sub ? Δt_ft : Δt_sub * FT(n_span)
-            is_first_micro = m == n_span
-            # Thermodynamics and cloud fraction of the repaired state, which
-            # the microphysics reads, reusing the start-of-step horizontal-
-            # gradient invariants so the substep loop stays column-local.
-            refresh_pre_microphysics_thermo!(Y, p, t; refresh_hgrad = false)
-            # Microphysics and sedimentation: cloud and precipitation sources
-            # and fallout; writes the bottom precipitation fluxes.
-            step_coupled_microphysics_sedimentation!(
-                Y,
-                p,
-                Δt_micro;
-                skip_updraft_cloud_formation = is_edmf,
-                diag_weight = w_micro,
-                diag_reset = is_first_micro,
+        call = column_microphysics_call(is_strang, m, n_sub, stride, Δt_ft, Δt_micro_done)
+        if is_moist && !isnothing(call)
+            Δt_micro, w_micro = call
+            is_first_micro = iszero(Δt_micro_done)
+            is_last_micro = m == n_sub
+            accumulate_precip = is_strang || stride < n_sub
+            Δt_micro_done += Δt_micro
+            step_column_microphysics_and_repair!(
+                Y, p, t, Δt_micro, w_micro, is_first_micro, is_last_micro,
+                accumulate_precip, couple_updraft_cond,
             )
-            # Slab ocean: `Y.sfc` takes up the realized precipitation fluxes.
-            _step_slab_ocean_precipitation!(Y, p, Δt_micro)
-            record_realized_increment!(Y, p, :micro)
-            # Post-microphysics water repair: guards against any residual
-            # negative `ρq_tot` or vapor left by microphysics and sedimentation.
-            repair_column_water_conservatively!(Y, p; refresh_kinetic = false)
-            record_realized_increment!(Y, p, :wrepair)
-            if stride < n_sub
-                accumulate_substep_mean_precip_fluxes!(
-                    p, w_micro, is_first_micro, m == n_sub,
-                )
-            end
         end
 
         accumulate_substep_mean_surface_fluxes!(p, m, n_sub)

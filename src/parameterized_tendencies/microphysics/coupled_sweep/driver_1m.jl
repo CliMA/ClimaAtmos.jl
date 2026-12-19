@@ -1,37 +1,20 @@
-"""
-    _without_cloud_formation(mp)
-
-The 1-moment parameters `mp` with the formation of cloud liquid and cloud ice
-from the vapor disabled. The updraft step of the coupled sweep uses them where
-the EDMF updraft equations have already condensed the updraft
-(`skip_updraft_cloud_formation`).
-"""
-function _without_cloud_formation(mp::CMP.Microphysics1MParams)
-    procs = mp.processes
-    P = typeof(procs)
-    options = NamedTuple{fieldnames(P)}(
-        ntuple(i -> getfield(procs, i), Val(fieldcount(P))),
+# Keep all ice-to-liquid transfers in the sweep so they share its melt budget.
+# A collision and its companion precipitation transfer must stay together.
+without_cloud_formation_and_conversion(mp::CMP.Microphysics1MParams) =
+    CMP.without_processes(
+        mp,
+        Val((
+            :cloud_liquid_formation,
+            :cloud_ice_formation,
+            :rain_autoconversion,
+            :snow_autoconversion,
+            :cloud_liquid_rain_accretion,
+            :cloud_ice_snow_accretion,
+            :cloud_liquid_freezing,
+            :snow_deposition_sublimation,
+            :rain_condensation_evaporation,
+        )),
     )
-    processes = CMP.Microphysics1MOptions(;
-        options...,
-        cloud_liquid_formation = nothing,
-        cloud_ice_formation = nothing,
-    )
-    process_params = merge(
-        mp.process_params,
-        (; cloud_liquid_formation = nothing, cloud_ice_formation = nothing),
-    )
-    return CMP.Microphysics1MParams(;
-        processes,
-        process_params,
-        mp.cloud,
-        mp.precip,
-        mp.air_properties,
-        mp.terminal_velocity,
-        mp.max_latent_heating_rate,
-        mp.temperature_rain_collision_snow,
-    )
-end
 
 # Cache fields of the precipitation fraction and of the SGS quadrature that the
 # cell step of the grid mean or the environment reads, matching the flags
@@ -277,8 +260,8 @@ end
 Build the 1-moment `Coupled1MColumnSweep` of the configuration (`HasUpdraft`
 set for `PrognosticEDMFX`) and run it over the columns of `Y`. The static flags
 of the sweep follow from the types of the cache and the model, so the sweep
-type is inferred. With `options.skip_updraft_cloud_formation`, the EDMFX
-updraft step takes the parameters of `_without_cloud_formation`.
+type is inferred. When the EDMFX solve handles cloud conversion, the
+updraft step takes the parameters of `without_cloud_formation_and_conversion`.
 """
 function _step_coupled_microphysics_sedimentation!(
     Y,
@@ -289,10 +272,13 @@ function _step_coupled_microphysics_sedimentation!(
     options,
 )
     cmp = CAP.microphysics_1m_params(p.params)
-    if options.skip_updraft_cloud_formation &&
-       (turbconv_model isa PrognosticEDMFX)
-        mp_up = _without_cloud_formation(cmp)
-        _launch_coupled_1m_sweep!(Y, p, dt, turbconv_model, cmp, mp_up)
+    # Each branch passes updraft parameters of one concrete type, so that the
+    # sweep type is inferred.
+    if options.skip_updraft_conversion && couples_updraft_conversion(p.atmos, p.params)
+        mp_no_conversion = without_cloud_formation_and_conversion(cmp)
+        _launch_coupled_1m_sweep!(
+            Y, p, dt, turbconv_model, cmp, mp_no_conversion,
+        )
     else
         _launch_coupled_1m_sweep!(Y, p, dt, turbconv_model, cmp, cmp)
     end
