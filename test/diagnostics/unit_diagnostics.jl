@@ -82,9 +82,10 @@ using Dates
 
 import ClimaComms
 ClimaComms.@import_required_backends
+import ClimaAtmos: ClimaAtmos
 import ClimaAtmos as CA
 import ClimaAtmos.Parameters as CAP
-import ClimaCore: Fields, Spaces
+import ClimaCore: Fields, Operators, Spaces
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -524,6 +525,16 @@ VALID_CASES = [
     case("q_gas_A",   :chem_pedmfx),
     case("q_gas_Aup", :chem_pedmfx),
 
+    # Mass-flux-weighted EDMF accumulations
+    # (PrognosticEDMFX; default-off, 0 ULP perturbation when disabled)
+    cases(
+        ("rhoaaup", "mfaup", "mfaentr", "mfadetr", "mfataup"),
+        :m0_pedmfx,
+    )...,
+    cases(("mfahusup", "mfahuslup", "mfahusiup"), (:m0_pedmfx, :m1_pedmfx))...,
+    # 1M convective vs grid-scale surface precipitation & column production
+    cases(("pr1mup", "pr1men", "prprod1mup", "prprod1men"), :m1_pedmfx)...,
+
     # ---------------------------------------------------------------------------
     # microphysics_diagnostics.jl
     # ---------------------------------------------------------------------------
@@ -652,6 +663,24 @@ end
     end
     for name in ("edth", "evuh")
         @testset "$name errors without the horizontal-diffusivity cache" begin
+            @test_throws Exception compute_diag(
+                getdiag(name), Y_0m_pedmfx, p_0m_pedmfx,
+            )
+        end
+    end
+
+    for name in (
+        "rhoaaup", "mfaup", "mfaentr", "mfadetr", "mfataup",
+        "mfahusup", "mfahuslup", "mfahusiup",
+        "pr1mup", "pr1men", "prprod1mup", "prprod1men",
+    )
+        @testset "$name errors on dry model" begin
+            @test_throws Exception compute_diag(getdiag(name), Y_dry, p_dry)
+        end
+    end
+
+    for name in ("pr1mup", "pr1men", "prprod1mup", "prprod1men")
+        @testset "$name errors on 0M microphysics" begin
             @test_throws Exception compute_diag(
                 getdiag(name), Y_0m_pedmfx, p_0m_pedmfx,
             )
@@ -837,5 +866,164 @@ end
         expected = copy(out_c)
         @. expected = ρa_1 * detr_1 * q_1 / ρ_gm
         @test parent(out_c) ≈ parent(expected)
+    end
+end
+
+@noinline function _mf_mat_alloc!(out, bc)
+    Base.materialize!(out, bc)
+    return @allocated Base.materialize!(out, bc)
+end
+
+@noinline function _mf_call_alloc!(f::F, Y, p) where {F}
+    f(Y, p, 0)
+    return @allocated f(Y, p, 0)
+end
+
+@testset "EDMF mass-flux diagnostics: allocs, identities, default-off" begin
+    # Scalar kernel helpers remain Float32/Float64 type-stable.
+    for T in (Float32, Float64)
+        @test @inferred(
+            CA.Diagnostics._sfc_updraft_precip_pair(
+                T(1), T(0.1), T(1e-4), T(4), T(1e-4), T(1),
+            )
+        ) isa T
+        @test @inferred(
+            CA.Diagnostics._sfc_env_precip_pair(
+                T(1), T(0.1), T(3e-4), T(4), T(1e-4), T(4),
+                T(2e-4), T(1), T(1e-4), T(1),
+            )
+        ) isa T
+    end
+
+    out_c = copy(p_1m_pedmfx.precomputed.ᶜT)
+
+    # 1. 0 B CPU allocations for lazy 3D mass-flux-weighted EDMF diagnostics.
+    for name in (
+        "rhoaaup", "mfaup", "mfaentr", "mfadetr", "mfataup",
+        "mfahusup", "mfahuslup", "mfahusiup",
+    )
+        f = getdiag(name).compute
+        bc = f(Y_1m_pedmfx, p_1m_pedmfx, 0)
+        @test _mf_mat_alloc!(out_c, bc) == 0
+    end
+
+    # 2. 0 B CPU allocations for 1M precipitation diagnostics after warmup.
+    for name in ("pr1mup", "pr1men", "prprod1mup", "prprod1men")
+        f = getdiag(name).compute
+        @test _mf_call_alloc!(f, Y_1m_pedmfx, p_1m_pedmfx) == 0
+    end
+
+    # 3. Algebraic identities on :m1_pedmfx and :m0_pedmfx
+    ρa_1 = (Y_1m_pedmfx.c.sgsʲs.:1).ρa
+    @test getdiag("rhoaaup").compute(Y_1m_pedmfx, p_1m_pedmfx, 0) === ρa_1
+    for (mfa_name, raw_name) in (
+        ("mfaup", "waup"),
+        ("mfaentr", "entr"),
+        ("mfadetr", "detr"),
+        ("mfataup", "taup"),
+        ("mfahusup", "husup"),
+        ("mfahuslup", "clwup"),
+        ("mfahusiup", "cliup"),
+    )
+        mfa_val = Array(
+            parent(
+                Base.materialize(
+                    getdiag(mfa_name).compute(Y_1m_pedmfx, p_1m_pedmfx, 0),
+                ),
+            ),
+        )
+        raw_val = Array(
+            parent(
+                Base.materialize(
+                    getdiag(raw_name).compute(Y_1m_pedmfx, p_1m_pedmfx, 0),
+                ),
+            ),
+        )
+        @test mfa_val ≈ Array(parent(ρa_1)) .* raw_val
+    end
+    for (mfa_name, raw_name) in (("mfahuslup", "clwup"), ("mfahusiup", "cliup"))
+        mfa_val = Array(
+            parent(
+                Base.materialize(
+                    getdiag(mfa_name).compute(Y_0m_pedmfx, p_0m_pedmfx, 0),
+                ),
+            ),
+        )
+        raw_val = Array(
+            parent(
+                Base.materialize(
+                    getdiag(raw_name).compute(Y_0m_pedmfx, p_0m_pedmfx, 0),
+                ),
+            ),
+        )
+        @test mfa_val ≈ Array(parent((Y_0m_pedmfx.c.sgsʲs.:1).ρa)) .* raw_val
+    end
+
+    # 4. Non-zero 1M convective vs environment precipitation decomposition
+    (Y_pr, p_pr) = build_state_cache(FT, model_1m_pedmfx; grid = column)
+    @. (Y_pr.c.sgsʲs.:1).ρa = FT(0.1)
+    @. (Y_pr.c.sgsʲs.:1).q_rai = FT(2e-4)
+    @. (Y_pr.c.sgsʲs.:1).q_sno = FT(1e-4)
+    @. (Y_pr.c.sgsʲs.:1).q_lcl = FT(3e-4)
+    @. (Y_pr.c.sgsʲs.:1).q_icl = FT(1e-4)
+    @. Y_pr.c.ρq_rai = FT(5e-4)
+    @. Y_pr.c.ρq_sno = FT(3e-4)
+    @. Y_pr.c.ρq_lcl = FT(6e-4)
+    @. Y_pr.c.ρq_icl = FT(2e-4)
+    CA.set_precomputed_quantities!(
+        Y_pr, p_pr, FT(0); update_precip_velocities = true,
+    )
+
+    pr_up = copy(getdiag("pr1mup").compute(Y_pr, p_pr, 0))
+    pr_en = copy(getdiag("pr1men").compute(Y_pr, p_pr, 0))
+    @test all(<(0), parent(pr_up))
+    @test all(<(0), parent(pr_en))
+    sfc_space = axes(pr_up)
+    _sfc_lev = CA.Diagnostics._sfc_lev
+    int_J = _sfc_lev(Fields.local_geometry_field(Y_pr.c).J, sfc_space)
+    sfc_J = Fields.level(Fields.local_geometry_field(Y_pr.f).J, Fields.half)
+    (; ᶜwᵣ, ᶜwₛ, ᶜwₗ, ᶜwᵢ) = p_pr.precomputed
+    pr_gm_expected = @. -(int_J / sfc_J) * (
+        max(zero(FT), $(_sfc_lev(Y_pr.c.ρq_rai, sfc_space))) * $(_sfc_lev(ᶜwᵣ, sfc_space)) +
+        max(zero(FT), $(_sfc_lev(Y_pr.c.ρq_sno, sfc_space))) * $(_sfc_lev(ᶜwₛ, sfc_space)) +
+        max(zero(FT), $(_sfc_lev(Y_pr.c.ρq_lcl, sfc_space))) * $(_sfc_lev(ᶜwₗ, sfc_space)) +
+        max(zero(FT), $(_sfc_lev(Y_pr.c.ρq_icl, sfc_space))) * $(_sfc_lev(ᶜwᵢ, sfc_space))
+    )
+    @test Array(parent(pr_up) .+ parent(pr_en)) ≈ Array(parent(pr_gm_expected))
+
+    prprod_up = copy(getdiag("prprod1mup").compute(Y_pr, p_pr, 0))
+    prprod_en = copy(getdiag("prprod1men").compute(Y_pr, p_pr, 0))
+    @test all(isfinite, parent(prprod_up))
+    @test all(isfinite, parent(prprod_en))
+
+    # 5. Default-off: the mass-flux diagnostics stay out of defaults, and
+    #    stepping with defaults on matches diagnostics=false at 0 ULP.
+    mf_names = Set((
+        "rhoaaup", "mfaup", "mfaentr", "mfadetr", "mfataup",
+        "mfahusup", "mfahuslup", "mfahusiup",
+        "pr1mup", "pr1men", "prprod1mup", "prprod1men",
+    ))
+    model_mf = CA.AtmosModel(column; model_1m_pedmfx...)
+    defaults_1m = CA.Diagnostics.default_diagnostics(
+        model_mf, 86400 * 10, DateTime(2010, 1, 1), 0;
+        output_writer = CA.Diagnostics.DictWriter(), topography = false,
+    )
+    default_short_names = Set(d.variable.short_name for d in defaults_1m)
+    @test isempty(intersect(mf_names, default_short_names))
+
+    mktempdir() do tmpdir
+        sim_nodef = CA.AtmosSimulation(
+            model_mf; dt = FT(20), t_end = FT(40),
+            output_dir = joinpath(tmpdir, "nodef"), default_callbacks = false,
+            diagnostics = CA.DiagnosticsConfig(; default = false),
+        )
+        sim_def = CA.AtmosSimulation(
+            model_mf; dt = FT(20), t_end = FT(40),
+            output_dir = joinpath(tmpdir, "def"), default_callbacks = false,
+            diagnostics = CA.DiagnosticsConfig(; default = true),
+        )
+        CA.solve_atmos!(sim_nodef)
+        CA.solve_atmos!(sim_def)
+        @test parent(sim_nodef.integrator.u) == parent(sim_def.integrator.u)
     end
 end

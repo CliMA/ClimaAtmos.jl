@@ -23,6 +23,7 @@ import ClimaCore:
     Fields, Geometry, InputOutput, Meshes, Spaces, Operators, Domains, Grids
 import ClimaCore.Utilities: half
 import ClimaCore.MatrixFields: @name
+import CloudMicrophysics.MicrophysicsSolvers as MS
 import Thermodynamics as TD
 
 # compute lazily to reduce allocations
