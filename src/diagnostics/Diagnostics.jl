@@ -97,6 +97,9 @@ import ..ᶜenv_velocity
 import ..ᶜdraft_thermo_tuples
 import ..compute_ᶠu
 import ..ᶜdraft_velocities
+import .._compute_sgs_pilts_diag!
+import .._compute_sgs_ginv_diag!
+import .._compute_sgs_diag_3d!
 
 
 # We need the abbreviations for symbols like curl, grad, and so on

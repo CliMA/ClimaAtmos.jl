@@ -800,6 +800,8 @@ function TurbulenceConvectionParameters(
         entr_subsat_power = FT(2),
         turb_entr_height_scale = FT(0),
         turb_entr_tke_coeff = FT(0),
+        mixing_length_inversion_pr_boost = FT(0),
+        mixing_length_inversion_sharp_ref = FT(4),
         pressure_drag_plume_radius_slope = FT(0),
         pressure_drag_plume_radius_max = FT(0),
     )
@@ -833,6 +835,20 @@ function TurbulenceConvectionParameters(
     # the draft and environment humidities meet.
     entr_subsat_power >= 1 || throw(
         ArgumentError("entr_subsat_power must be at least 1; got $entr_subsat_power"),
+    )
+    c_inv_pr = parameters.mixing_length_inversion_pr_boost
+    (isfinite(c_inv_pr) && c_inv_pr >= zero(FT)) || throw(
+        ArgumentError(
+            "mixing_length_inversion_pr_boost must be finite and " *
+            "non-negative; got $c_inv_pr",
+        ),
+    )
+    Π_sharp_ref = parameters.mixing_length_inversion_sharp_ref
+    (isfinite(Π_sharp_ref) && Π_sharp_ref > zero(FT)) || throw(
+        ArgumentError(
+            "mixing_length_inversion_sharp_ref must be finite and " *
+            "positive; got $Π_sharp_ref",
+        ),
     )
     parameters = to_tuple(parameters)
     # Held in the type, which keeps it out of GPU kernel arguments.
@@ -959,6 +975,13 @@ function SGSQuadratureParameters(
         sgs_fidelity_updraft_warm_ramp_end = FT(273.15),
         sgs_fidelity_updraft_inv_blend = FT(0),
         sgs_fidelity_updraft_min = FT(0.05),
+        sgs_fidelity_updraft_noneq_gate = true,
+        sgs_fidelity_horiz_atten = FT(0),
+        sgs_fidelity_horiz_lts_min = FT(0.045),
+        sgs_fidelity_horiz_lts_width = FT(0.025),
+        sgs_fidelity_horiz_updraft_gate = false,
+        sgs_fidelity_horiz_stratiform_weight = true,
+        sgs_fidelity_horiz_noneq_relax = FT(0),
         # Precipitation-fraction placement of rain and snow over the quadrature:
         # the fraction of the rain and snow on the precipitation shaft
         # (0 = uniform, 1 = all on the shaft). A uniform placement evaporates
@@ -1161,6 +1184,51 @@ function SGSQuadratureParameters(
         ArgumentError(
             "sgs_cloud_sedimentation_cf_floor must lie in (0, 1]; " *
             "got $cf_floor",
+        ),
+    )
+    parameters.sgs_fidelity_updraft_noneq_gate isa Bool || throw(
+        ArgumentError(
+            "sgs_fidelity_updraft_noneq_gate must be a Bool; got " *
+            "$(parameters.sgs_fidelity_updraft_noneq_gate)",
+        ),
+    )
+    c_h = parameters.sgs_fidelity_horiz_atten
+    (isfinite(c_h) && zero(FT) <= c_h <= FT(0.95)) || throw(
+        ArgumentError(
+            "sgs_fidelity_horiz_atten must be finite and in [0, 0.95]; got $c_h",
+        ),
+    )
+    Π_lts0 = parameters.sgs_fidelity_horiz_lts_min
+    (isfinite(Π_lts0) && Π_lts0 >= zero(FT)) || throw(
+        ArgumentError(
+            "sgs_fidelity_horiz_lts_min must be finite and non-negative; " *
+            "got $Π_lts0",
+        ),
+    )
+    ΔΠ_lts0 = parameters.sgs_fidelity_horiz_lts_width
+    (isfinite(ΔΠ_lts0) && ΔΠ_lts0 >= zero(FT)) || throw(
+        ArgumentError(
+            "sgs_fidelity_horiz_lts_width must be finite and non-negative; " *
+            "got $ΔΠ_lts0",
+        ),
+    )
+    parameters.sgs_fidelity_horiz_updraft_gate isa Bool || throw(
+        ArgumentError(
+            "sgs_fidelity_horiz_updraft_gate must be a Bool; got " *
+            "$(parameters.sgs_fidelity_horiz_updraft_gate)",
+        ),
+    )
+    parameters.sgs_fidelity_horiz_stratiform_weight isa Bool || throw(
+        ArgumentError(
+            "sgs_fidelity_horiz_stratiform_weight must be a Bool; got " *
+            "$(parameters.sgs_fidelity_horiz_stratiform_weight)",
+        ),
+    )
+    c_neq = parameters.sgs_fidelity_horiz_noneq_relax
+    (isfinite(c_neq) && zero(FT) <= c_neq <= one(FT)) || throw(
+        ArgumentError(
+            "sgs_fidelity_horiz_noneq_relax must be finite and in [0, 1]; " *
+            "got $c_neq",
         ),
     )
     CAP.SGSQuadratureParameters{FT}(; parameters...)

@@ -1132,3 +1132,13 @@ where `p` is a degree-5 polynomial with the A&S coefficients, and
     q = φ * poly
     return ifelse(z >= zero(FT), one(FT) - q, q)
 end
+"""
+    _sgs_smoothstep5(u)
+
+Quintic C² smoothstep `10 s³ - 15 s⁴ + 6 s⁵` with `s = clamp(u, 0, 1)`.
+Shared by `set_face_diffusivities!` and `cloud_fraction.jl`.
+"""
+@inline function _sgs_smoothstep5(u::FT) where {FT}
+    s = clamp(u, zero(FT), one(FT))
+    return s * s * s * (FT(10) - FT(15) * s + FT(6) * s * s)
+end

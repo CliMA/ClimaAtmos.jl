@@ -527,14 +527,18 @@ NVTX.@annotate function set_face_diffusivities!(Y, p)
     sfc_tke = Fields.level(ᶜtke, 1)
     # A tuple, since broadcasting wraps a bare `Val` in a heap-allocated `Ref` per column.
     val_master = (Val{:master}(),)
+    val_buoy = (Val{:buoy}(),)
+    c_inv = FT(CAP.mixing_length_inversion_pr_boost(turbconv_params))
+    Π_s0 = FT(CAP.mixing_length_inversion_sharp_ref(turbconv_params))
+    ᶠΔz = Fields.Δz_field(axes(Y.f))
 
     DataLayouts.foreach_column(
         ᶠbuoygrad, ᶠK_h, ᶠK_u, ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂qt∂z,
         ᶜcloud_fraction, ᶜstrain_rate_norm, ᶜtke, sfc_tke,
-        ustar, obukhov_length, ᶠΔ_f, ᶠz, z_sfc,
+        ustar, obukhov_length, ᶠΔ_f, ᶠz, z_sfc, ᶠΔz,
     ) do ᶠbuoygrad, ᶠK_h, ᶠK_u, ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂qt∂z,
     ᶜcloud_fraction, ᶜstrain_rate_norm, ᶜtke, sfc_tke,
-    ustar, obukhov_length, ᶠΔ_f, ᶠz, z_sfc
+    ustar, obukhov_length, ᶠΔ_f, ᶠz, z_sfc, ᶠΔz
         @. ᶠbuoygrad = blended_N²(
             ᶠinterp(ᶜbg_coeffs),
             ᶠinterp(ᶜcloud_fraction),
@@ -567,9 +571,55 @@ NVTX.@annotate function set_face_diffusivities!(Y, p)
             ᶠκ,
             get_mixing_length_field(ᶠml, val_master),
         )
-        @. ᶠK_h = eddy_diffusivity(ᶠK_u, ᶠPr)
+        if c_inv > zero_FT
+            ᶠPr_eff = @. lazy(
+                ᶠPr * _inversion_prandtl_multiplier(
+                    c_inv,
+                    Π_s0,
+                    ᶠbuoygrad,
+                    ᶠstrain,
+                    get_mixing_length_field(ᶠml, val_buoy),
+                    ᶠΔz,
+                    ᶠinterp(ᶜcloud_fraction),
+                ),
+            )
+            @. ᶠK_h = eddy_diffusivity(ᶠK_u, ᶠPr_eff)
+        else
+            @. ᶠK_h = eddy_diffusivity(ᶠK_u, ᶠPr)
+        end
     end
     return nothing
+end
+
+"""
+    _inversion_prandtl_multiplier(c_inv, Π_s0, N², srn, l_N, Δz, cf_face)
+
+Cloud-capped unresolved-inversion multiplier `1 + c_inv g_sharp g_ri g_cld`
+for the face turbulent Prandtl number in `set_face_diffusivities!`.
+Returns `1` when `c_inv ≤ 0`, `N² ≤ 0`, or `cf_face ≤ 0`, and approaches `1`
+as `Δz / (l_N Π_s0) → 0`.
+"""
+@inline function _inversion_prandtl_multiplier(
+    c_inv::FT,
+    Π_s0::FT,
+    N²::FT,
+    srn::FT,
+    l_N::FT,
+    Δz::FT,
+    cf_face::FT,
+) where {FT}
+    one_FT = one(FT)
+    z = zero(FT)
+    (c_inv > z && N² > z && cf_face > z) || return one_FT
+    l_N_safe = max(l_N, eps(FT) * max(Δz, one_FT))
+    r_s = Δz / (l_N_safe * Π_s0)
+    inv_rs = inv(max(r_s, floatmin(FT)))
+    g_sharp = one_FT / (one_FT + inv_rs * inv_rs)
+    Ri_g = N² / max(FT(2) * srn, eps(FT))
+    inv_ri = inv(max(Ri_g, floatmin(FT)))
+    g_ri = one_FT / (one_FT + inv_ri * inv_ri)
+    g_cld = _sgs_smoothstep5(cf_face / FT(0.05))
+    return one_FT + c_inv * g_sharp * g_ri * g_cld
 end
 
 """

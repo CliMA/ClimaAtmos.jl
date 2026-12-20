@@ -224,6 +224,10 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
   - `turb_entr_tke_coeff`: Coefficient `c_e` of the TKE-driven turbulent
     entrainment `2 c_e √tke / R`, with `R` from `plume_radius`; `0` (default)
     is off [-].
+  - `mixing_length_inversion_pr_boost`, `mixing_length_inversion_sharp_ref`:
+    Strength `c_inv ≥ 0` (`0` = off) and sharpness scale `Π_sharp,0 > 0`
+    (`Δz / (l_N Π_sharp,0)`) of the cloud-capped unresolved-inversion Prandtl
+    multiplier in `set_face_diffusivities!` [-].
   - `pressure_drag_plume_radius_slope`, `pressure_drag_plume_radius_max`: Slope
     `c_R` [-] and cap `R_max` [m] of the minimum updraft radius
     `min(c_R (z − z_sfc), R_max)` in `plume_radius`; `0` (default) is off.
@@ -276,6 +280,8 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     entr_subsat_power::FT
     turb_entr_height_scale::FT
     turb_entr_tke_coeff::FT
+    mixing_length_inversion_pr_boost::FT
+    mixing_length_inversion_sharp_ref::FT
     pressure_drag_plume_radius_slope::FT
     pressure_drag_plume_radius_max::FT
 end
@@ -407,6 +413,25 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     sets `c_u,strat = c_u` so the coefficient is uniform. `α_min` is a
     provisional floor that keeps the environment condensate from spreading
     uniformly over the cell [-, K].
+  - `sgs_fidelity_updraft_noneq_gate`: Diagnostic switch (`Bool`, default `true`)
+    controlling whether `f_neq` multiplies the updraft fidelity weight `W`.
+  - `sgs_fidelity_horiz_atten`, `sgs_fidelity_horiz_lts_min`,
+    `sgs_fidelity_horiz_lts_width`: Strength `c_h ∈ [0, 0.95]` (`0` = off),
+    lower-tropospheric stability threshold `Π_0 ≥ 0`, and smoothstep ramp width
+    `ΔΠ_0 ≥ 0` (`0` disables the LTS gate) of the anisotropic horizontal
+    variance-fidelity factor `α_eq_eff = α_eq √((1 − f_h) + g_h² f_h)` [-].
+  - `sgs_fidelity_horiz_updraft_gate`: Diagnostic switch (`Bool`, default
+    `false`) multiplying the horizontal-fidelity `gate` by
+    `G_up = clamp(W_up_raw, 0, 1)` where `W_up_raw = Σ a f L / max(Σ a, fmin)`
+    (`0` when updraft variance fidelity is inactive).
+  - `sgs_fidelity_horiz_stratiform_weight`: Diagnostic switch (`Bool`, default
+    `true`) controlling whether `clamp(w_st_share, 0, 1)` enters the
+    horizontal-fidelity `gate`; `false` replaces it with `1` in
+    `_sgs_horiz_fidelity_factor_given_gates` (and `s1fac`) while leaving the
+    raw `wst` diagnostic unchanged.
+  - `sgs_fidelity_horiz_noneq_relax`: Scale-aware strength `c_neq ∈ [0, 1]`
+    (`0` = off) relaxing `f_neq` toward `1` inside the `f_h · G_bl · G_inv`
+    envelope, `f_neq,eff = f_neq + c_neq f_h G_bl G_inv (1 − f_neq)` [-].
   - `cloud_fraction_sigma_abs`: Absolute floor `σ_abs` on the cloud-fraction
     width (`_sgs_augmented_sigma`) and on the updraft cover width
     (`_updraft_cloud_fraction`) [kg/kg].
@@ -515,6 +540,13 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     sgs_fidelity_updraft_warm_ramp_end::FT
     sgs_fidelity_updraft_inv_blend::FT
     sgs_fidelity_updraft_min::FT
+    sgs_fidelity_updraft_noneq_gate::Bool
+    sgs_fidelity_horiz_atten::FT
+    sgs_fidelity_horiz_lts_min::FT
+    sgs_fidelity_horiz_lts_width::FT
+    sgs_fidelity_horiz_updraft_gate::Bool
+    sgs_fidelity_horiz_stratiform_weight::Bool
+    sgs_fidelity_horiz_noneq_relax::FT
     cloud_fraction_sigma_abs::FT
     cloud_fraction_eps_rel::FT
     sgs_cloud_species_constant_timescales::FT
