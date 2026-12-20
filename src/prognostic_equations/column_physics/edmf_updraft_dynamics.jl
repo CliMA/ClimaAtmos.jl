@@ -496,25 +496,73 @@ struct _EDMFRhoaMatrixF2C{TurbParams, FT} <: Operators.FiniteDifferenceOperator
     use_diag_scale::Bool
 end
 Operators.return_space(
-    ::_EDMFRhoaMatrixF2C, ᶠc1, ᶜρa_eff, ᶜJ, ᶜρ1, ᶜentr_dyn, ᶜbuoy_c, ᶜdiag_scale,
+    ::_EDMFRhoaMatrixF2C,
+    ᶠc1,
+    ᶜρa_eff,
+    ᶜJ,
+    ᶜρ1,
+    ᶜentr_dyn,
+    ᶜbuoy_c,
+    ᶜdiag_scale,
+    ᶜdetr_buoy_scale,
+    ᶜdetr_nonbuoy_rate,
 ) =
     Operators.check_faces(ᶠc1) &&
-    Operators.check_centers(ᶜρa_eff, ᶜJ, ᶜρ1, ᶜentr_dyn, ᶜbuoy_c, ᶜdiag_scale) &&
+    Operators.check_centers(
+        ᶜρa_eff,
+        ᶜJ,
+        ᶜρ1,
+        ᶜentr_dyn,
+        ᶜbuoy_c,
+        ᶜdiag_scale,
+        ᶜdetr_buoy_scale,
+        ᶜdetr_nonbuoy_rate,
+    ) &&
     Fields.shared_space(ᶜJ)
 Operators.return_eltype(
-    ::_EDMFRhoaMatrixF2C{<:Any, FT}, ᶠc1, ᶜρa_eff, ᶜJ, ᶜρ1, ᶜentr_dyn, ᶜbuoy_c, ᶜdiag_scale,
+    ::_EDMFRhoaMatrixF2C{<:Any, FT},
+    ᶠc1,
+    ᶜρa_eff,
+    ᶜJ,
+    ᶜρ1,
+    ᶜentr_dyn,
+    ᶜbuoy_c,
+    ᶜdiag_scale,
+    ᶜdetr_buoy_scale,
+    ᶜdetr_nonbuoy_rate,
 ) where {FT} = MatrixFields.TridiagonalMatrixRow{FT}
 Operators.stencil_interior_width(
-    ::_EDMFRhoaMatrixF2C, ᶠc1, ᶜρa_eff, ᶜJ, ᶜρ1, ᶜentr_dyn, ᶜbuoy_c, ᶜdiag_scale,
+    ::_EDMFRhoaMatrixF2C,
+    ᶠc1,
+    ᶜρa_eff,
+    ᶜJ,
+    ᶜρ1,
+    ᶜentr_dyn,
+    ᶜbuoy_c,
+    ᶜdiag_scale,
+    ᶜdetr_buoy_scale,
+    ᶜdetr_nonbuoy_rate,
 ) = (
     (-Operators.half, Operators.half),
     (-1, 1),
-    (0, 0), (0, 0), (0, 0), (0, 0), (0, 0),
+    (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0),
 )
 Operators.reads_without_branching(::_EDMFRhoaMatrixF2C) = true
 Operators.reads_neighbors(
-    ::_EDMFRhoaMatrixF2C, ᶠc1, ᶜρa_eff, ᶜJ, ᶜρ1, ᶜentr_dyn, ᶜbuoy_c, ᶜdiag_scale,
-) = (Val(true), Val(true), Val(false), Val(false), Val(false), Val(false), Val(false))
+    ::_EDMFRhoaMatrixF2C,
+    ᶠc1,
+    ᶜρa_eff,
+    ᶜJ,
+    ᶜρ1,
+    ᶜentr_dyn,
+    ᶜbuoy_c,
+    ᶜdiag_scale,
+    ᶜdetr_buoy_scale,
+    ᶜdetr_nonbuoy_rate,
+) = (
+    Val(true), Val(true), Val(false), Val(false), Val(false), Val(false),
+    Val(false), Val(false), Val(false),
+)
 Base.@propagate_inbounds Operators.stencil_value(
     op::_EDMFRhoaMatrixF2C,
     space,
@@ -526,8 +574,21 @@ Base.@propagate_inbounds Operators.stencil_value(
     ᶜentr_dyn,
     ᶜbuoy_c,
     ᶜdiag_scale,
+    ᶜdetr_buoy_scale,
+    ᶜdetr_nonbuoy_rate,
 ) = Operators.stencil_interior(
-    op, space, idx, ᶠc1, ᶜρa_eff, ᶜJ, ᶜρ1, ᶜentr_dyn, ᶜbuoy_c, ᶜdiag_scale,
+    op,
+    space,
+    idx,
+    ᶠc1,
+    ᶜρa_eff,
+    ᶜJ,
+    ᶜρ1,
+    ᶜentr_dyn,
+    ᶜbuoy_c,
+    ᶜdiag_scale,
+    ᶜdetr_buoy_scale,
+    ᶜdetr_nonbuoy_rate,
 )
 Base.@propagate_inbounds function Operators.stencil_interior(
     op::_EDMFRhoaMatrixF2C{<:Any, FT},
@@ -540,6 +601,8 @@ Base.@propagate_inbounds function Operators.stencil_interior(
     ᶜentr_dyn,
     ᶜbuoy_c,
     ᶜdiag_scale,
+    ᶜdetr_buoy_scale,
+    ᶜdetr_nonbuoy_rate,
 ) where {FT}
     z = zero(FT)
     o = one(FT)
@@ -574,7 +637,13 @@ Base.@propagate_inbounds function Operators.stencil_interior(
         z,
     )
     entr_k = Operators.column_value(ᶜentr_dyn, space, idx)
-    detr_k = L_k * op.detr_buoy_coeff * Operators.column_value(ᶜbuoy_c, space, idx)
+    detr_k =
+        L_k * (
+            op.detr_buoy_coeff *
+            Operators.column_value(ᶜdetr_buoy_scale, space, idx) *
+            Operators.column_value(ᶜbuoy_c, space, idx) +
+            Operators.column_value(ᶜdetr_nonbuoy_rate, space, idx)
+        )
     out_top = max(z, c_top)
     out_bot = max(z, -c_bot)
     u_k = -max(z, -c_top) * inv_J_k

@@ -379,6 +379,8 @@ end
     ᶜρ_ref_excess = edmf_u3.ᶜρ_ref_excess
     ᶜevs = edmf_u3.ᶜevs1
     ᶜenr = edmf_u3.ᶜenr1
+    ᶜdbs = edmf_u3.ᶜdetr_buoy_scale1
+    ᶜdnr = edmf_u3.ᶜdetr_nonbuoy_rate1
     ᶜρa1_in = scratch.ρa1_in
     ᶜε_tot = scratch.ε_tot
     ᶜb_work = scratch.b_work
@@ -447,7 +449,7 @@ end
             _iter == 3,
         )
         ᶜA_rhoa = @. mat_rhoa(
-            ᶠc1, ᶜρa_eff, ᶜJ, ᶜρ1, ᶜentr_dyn, ᶜbuoy_c, ᶜdiag_scale,
+            ᶠc1, ᶜρa_eff, ᶜJ, ᶜρ1, ᶜentr_dyn, ᶜbuoy_c, ᶜdiag_scale, ᶜdbs, ᶜdnr,
         )
         MatrixFields.single_field_solve!(ᶜx_rhoa, ᶜA_rhoa, ᶜr_rhoa)
         if _iter == 1

@@ -83,6 +83,8 @@ end
     z_k,
     bit_k,
     div_mf_k,
+    dbs_k,
+    dnr_k,
 ) where {HasNHDrag, TP, DM, FT}
     z = zero(FT)
     ρa1_k > z || return z
@@ -113,6 +115,8 @@ end
         bit_k,
         div_mf_k,
         op.detr_model,
+        dbs_k,
+        dnr_k,
     )
     return prod_k + FT(0.5) * max(z, detr_k) * ρa1_k * (Δw_k * Δw_k)
 end
@@ -399,7 +403,7 @@ end
     ᶜz = ᶜlg.coordinates.z
     z_sfc_val = @inbounds Fields.field_values(z_sfc)[]
     if HasEDMF
-        (ᶜρa1, ᶠu₃1, ᶜρ1, ᶜρ_diff1, ᶠgradᵥ_ᶜΦ) = edmf_args
+        (ᶜρa1, ᶠu₃1, ᶜρ1, ᶜρ_diff1, ᶠgradᵥ_ᶜΦ, ᶜdbs1, ᶜdnr1) = edmf_args
         env_u3 = _EnvU3Single(op.turbconv_model)
         ᶠu₃0 = @. env_u3(ᶠinterp(ᶜρa1), ᶠu₃1, ᶠinterp(ᶜρ), ᶠu₃)
         ᶜΔw = @. get_physical_w(ᶜinterp(C123(ᶠu₃1 - ᶠu₃0)), ᶜlg)
@@ -431,7 +435,7 @@ end
             op.a_max,
             z_sfc_val,
         )
-        @. ᶜprod += prod_op(ᶜρa1, ᶜρ1, ᶜΔw, ᶜz, ᶜbit, ᶜdiv_mf)
+        @. ᶜprod += prod_op(ᶜρa1, ᶜρ1, ᶜΔw, ᶜz, ᶜbit, ᶜdiv_mf, ᶜdbs1, ᶜdnr1)
     end
 
     ᶠG = if HasDiff
@@ -659,6 +663,8 @@ end
             p.precomputed.ᶜρʲs.:(1),
             p.precomputed.ᶜρ_diffʲs.:(1),
             p.core.ᶠgradᵥ_ᶜΦ,
+            p.precomputed.ᶜdetr_buoy_scaleʲs.:(1),
+            p.precomputed.ᶜdetr_nonbuoy_rateʲs.:(1),
         )
     else
         ()

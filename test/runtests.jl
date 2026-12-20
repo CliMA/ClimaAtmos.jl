@@ -129,6 +129,7 @@ if TEST_GROUP in ("dynamics_edmfx", "all")
     @safetestset "EDMFX tail entrainment" begin @time include("prognostic_equations/edmfx_tail_entrainment_tests.jl") end
     @safetestset "Spec S BL fidelity & inversion barrier" begin @time include("prognostic_equations/sc_struct_s1_s2_tests.jl") end
     @safetestset "Wave-6 Tier-S0 closures" begin @time include("prognostic_equations/wave6_scm_closures_tests.jl") end
+    @safetestset "EDMFX GP entrainment/detrainment and hydrometeor shedding" begin @time include("prognostic_equations/edmfx_gp_entr_detr_tests.jl") end
     @safetestset "EDMFX updraft cloud ice number ceiling" begin @time include("prognostic_equations/edmfx_updraft_ice_number_tests.jl") end
     @safetestset "EDMFX hydrometeor detrainment shedding" begin @time include("prognostic_equations/edmfx_hydrometeor_detr_tests.jl") end
     @safetestset "EDMFX organized lateral inflow entrainment" begin @time include("prognostic_equations/edmfx_organized_entr_tests.jl") end
