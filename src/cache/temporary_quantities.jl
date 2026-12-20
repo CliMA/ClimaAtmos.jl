@@ -46,6 +46,14 @@ function temporary_quantities(Y, atmos)
         temp_precip_rain_level = Fields.level(Fields.Field(FT, center_space), 1),
         temp_precip_snow_level = Fields.level(Fields.Field(FT, center_space), 1),
         temp_precip_energy_level = Fields.level(Fields.Field(FT, center_space), 1),
+        temp_precip_up_level =
+            atmos.microphysics_model isa NonEquilibriumMicrophysics1M &&
+            atmos.turbconv_model isa PrognosticEDMFX ?
+            Fields.level(Fields.Field(FT, center_space), 1) : (),
+        temp_precip_env_level =
+            atmos.microphysics_model isa NonEquilibriumMicrophysics1M &&
+            atmos.turbconv_model isa PrognosticEDMFX ?
+            Fields.level(Fields.Field(FT, center_space), 1) : (),
         # Surface moisture and enthalpy fluxes of the start of a step, which
         # each column-physics substep caps anew.
         temp_sfc_q_demand_level = atmos.turbconv_model isa PrognosticEDMFX ?

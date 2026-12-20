@@ -1947,6 +1947,11 @@ function compute_pr1mup(
     state, cache, _, ::NonEquilibriumMicrophysics1M, ::PrognosticEDMFX,
 )
     out = cache.scratch.ᶠtemp_field_level
+    if hasproperty(cache.precomputed, :has_realized_precip_partition) &&
+       cache.precomputed.has_realized_precip_partition[]
+        @. out = cache.precomputed.surface_updraft_precip_flux
+        return out
+    end
     sfc_space = axes(out)
     int_J = _sfc_lev(Fields.local_geometry_field(state.c).J, sfc_space)
     sfc_J = Fields.level(Fields.local_geometry_field(state.f).J, half)
@@ -2003,6 +2008,11 @@ function compute_pr1men(
     state, cache, _, ::NonEquilibriumMicrophysics1M, ::PrognosticEDMFX,
 )
     out = cache.scratch.ᶠtemp_field_level
+    if hasproperty(cache.precomputed, :has_realized_precip_partition) &&
+       cache.precomputed.has_realized_precip_partition[]
+        @. out = cache.precomputed.surface_env_precip_flux
+        return out
+    end
     sfc_space = axes(out)
     int_J = _sfc_lev(Fields.local_geometry_field(state.c).J, sfc_space)
     sfc_J = Fields.level(Fields.local_geometry_field(state.f).J, half)

@@ -1404,6 +1404,9 @@ end
                 F_e_out_0
             end
             _write_surface!(sfc_col, _surface_fluxes(F_mass_sfc, F_e_sfc, A_bot))
+            HasUpdraft && _write_surface_partition!(
+                sfc_col, F_mass_out_0, F_up_sfc, A_bot,
+            )
         end
     end
 end

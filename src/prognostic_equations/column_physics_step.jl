@@ -254,6 +254,25 @@ function accumulate_substep_mean_precip_fluxes!(p, w, reset::Bool, finalize::Boo
             finalize,
         )
     end
+    if hasproperty(p.precomputed, :surface_updraft_precip_flux)
+        _accumulate_mean!(
+            p.scratch.temp_precip_up_level,
+            p.precomputed.surface_updraft_precip_flux,
+            w_ft,
+            reset,
+            finalize,
+        )
+        _accumulate_mean!(
+            p.scratch.temp_precip_env_level,
+            p.precomputed.surface_env_precip_flux,
+            w_ft,
+            reset,
+            finalize,
+        )
+        if finalize
+            p.precomputed.has_realized_precip_partition[] = true
+        end
+    end
     return nothing
 end
 
@@ -423,8 +442,12 @@ function step_column_microphysics_and_repair!(
     # `ρq_tot` or vapor left by microphysics and sedimentation.
     repair_column_water_conservatively!(Y, p; refresh_kinetic = false)
     record_realized_increment!(Y, p, :wrepair)
-    accumulate_precip &&
+    if accumulate_precip
         accumulate_substep_mean_precip_fluxes!(p, w_micro, is_first, is_last)
+    elseif is_last &&
+           hasproperty(p.precomputed, :has_realized_precip_partition)
+        p.precomputed.has_realized_precip_partition[] = true
+    end
     return nothing
 end
 
