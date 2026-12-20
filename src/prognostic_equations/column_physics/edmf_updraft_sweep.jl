@@ -127,6 +127,59 @@ struct _EDMFU3SweepKernel{TurbParams, Sponge, FT}
     is_first_round::Bool
 end
 
+# Assemble face quadratic coefficients `SA.SVector(a, b, c_base, g33)` for
+# `_EDMFU3SweepKernel` and `_EDMFU3SecantSweepKernel`.
+@inline function _edmf_u3_quad_coeffs(
+    op::_EDMFU3SweepKernel{TurbParams, Sponge, FT},
+    state_u3,
+    geom_vel,
+    edmf_vel,
+    lvl1_vel,
+) where {TurbParams, Sponge, FT}
+    z_sfc = @inbounds Fields.field_values(lvl1_vel.z_sfc)[]
+    inv_Δt = inv(op.Δt)
+    cell_op = _EDMFU3CellOp{TurbParams, FT}(
+        op.turbconv_params,
+        op.a_max,
+        op.a_min,
+        op.α_d,
+        op.c_R,
+        op.R_max,
+        op.scale_height,
+        z_sfc,
+        op.has_nh_drag,
+    )
+    ᶜcell = @. cell_op(
+        state_u3.ᶜρ,
+        edmf_vel.ᶜρ1,
+        state_u3.ᶜρa1,
+        state_u3.ᶜρtke,
+        geom_vel.ᶜz,
+        edmf_vel.ᶜevs1,
+        edmf_vel.ᶜenr1,
+    )
+    quad_op = _EDMFUpdraftU3QuadraticCoeffsC2F{Sponge, FT}(
+        op.rayleigh_sponge, op.α_b, inv_Δt, op.z_max,
+    )
+    return @. quad_op(
+        ᶜcell,
+        edmf_vel.ᶜρ_diff1,
+        state_u3.ᶠu31,
+        geom_vel.ᶠdz,
+        geom_vel.ᶠlg,
+        geom_vel.ᶠgradΦ,
+    )
+end
+
+# Run the upward `u₃¹` scan and store only the velocity component.
+@inline _edmf_u3_scan!(step::F, ᶠu3_work, ᶠq, z) where {F} = Operators.column_accumulate!(
+    step,
+    ᶠu3_work,
+    ᶠq;
+    init = SA.SVector(z, z),
+    transform = _GetComponent{1}(),
+)
+
 @inline function (op::_EDMFU3SweepKernel{TurbParams, Sponge, FT})(
     state_u3,
     geom_vel,
@@ -146,42 +199,120 @@ end
         return nothing
     end
 
-    z_sfc = @inbounds Fields.field_values(lvl1_vel.z_sfc)[]
+    ᶠq = _edmf_u3_quad_coeffs(op, state_u3, geom_vel, edmf_vel, lvl1_vel)
+    _edmf_u3_scan!(_updraft_u3_quadratic_step, ᶠu3_work, ᶠq, z)
+    return nothing
+end
+
+# Upward `u₃¹` sweep kernel for `picard ≥ 1` with two-point rational-secant
+# history `(u, r, m)` stored on faces (`sec`). Specialized on `IsSeed` so round
+# `1` (`IsSeed = true`, saving slot `A` and running the plain quadratic scan)
+# does not pay the register or shared-memory footprint of the secant scan.
+struct _EDMFU3SecantSweepKernel{IsSeed, TurbParams, Sponge, FT}
+    base::_EDMFU3SweepKernel{TurbParams, Sponge, FT}
+    is_shrink::Bool
+end
+
+@inline function (kernel::_EDMFU3SecantSweepKernel{IsSeed, TurbParams, Sponge, FT})(
+    state_u3,
+    geom_vel,
+    edmf_vel,
+    ᶠu3_work,
+    lvl1_vel,
+    sec,
+    ᶜJ,
+    ᶜρa1_in,
+    ᶜε_tot,
+    ᶠuh3,
+) where {IsSeed, TurbParams, Sponge, FT}
+    op = kernel.base
+    z = zero(FT)
+    ε = eps(FT)
+    has_draft = @inbounds(Fields.field_values(lvl1_vel.has_draft)[]) != z
+    has_draft || return nothing
+    ᶠu31 = state_u3.ᶠu31
+    if op.advection_test
+        @. ᶠu3_work = _c3_scalar(ᶠu31)
+        return nothing
+    end
+
     inv_Δt = inv(op.Δt)
     ᶜρ = state_u3.ᶜρ
     ᶜρa1 = state_u3.ᶜρa1
-    ᶜρtke = state_u3.ᶜρtke
     ᶜρ1 = edmf_vel.ᶜρ1
     ᶜρ_diff1 = edmf_vel.ᶜρ_diff1
-    ᶜevs1 = edmf_vel.ᶜevs1
-    ᶜenr1 = edmf_vel.ᶜenr1
-    ᶜz = geom_vel.ᶜz
-    ᶠdz = geom_vel.ᶠdz
-    ᶠlg = geom_vel.ᶠlg
+    ᶠq = _edmf_u3_quad_coeffs(op, state_u3, geom_vel, edmf_vel, lvl1_vel)
+
+    ᶠu_A, ᶠu_B, ᶠr_A, ᶠr_B, ᶠm_A, ᶠm_B = sec
+    top_c2f = Operators.TopBiasedC2F(; top = Operators.SetValue(z))
+    ᶜm0 = @. lazy(ᶜJ * (ᶜρa1_in * inv_Δt))
+    ᶜm_new = @. ᶜm0 + ᶜJ * max(z, ᶜρa1) * max(z, ᶜε_tot)
+    ᶠr_hi = @. top_c2f(ᶜρ_diff1)
+    ᶠm_new = @. top_c2f(ᶜm_new)
+    if IsSeed
+        @. ᶠu_A = ᶠu3_work
+        @. ᶠr_A = ᶠr_hi
+        @. ᶠm_A = ᶠm_new
+        _edmf_u3_scan!(_updraft_u3_quadratic_step, ᶠu3_work, ᶠq, z)
+        return nothing
+    end
+
+    bot_c2f = Operators.BottomBiasedC2F(; bottom = Operators.SetValue(z))
     ᶠgradΦ = geom_vel.ᶠgradΦ
-    cell_op = _EDMFU3CellOp{TurbParams, FT}(
-        op.turbconv_params,
-        op.a_max,
-        op.a_min,
-        op.α_d,
-        op.c_R,
-        op.R_max,
-        op.scale_height,
-        z_sfc,
-        op.has_nh_drag,
+    half_buoy_fac = FT(0.5) * (one(FT) - op.α_b)
+    ᶠhalf_buoy = @. lazy(half_buoy_fac * _c3_scalar(ᶠgradΦ))
+    if !kernel.is_shrink
+        @. ᶠu_B = ᶠu3_work
+        @. ᶠr_B = ᶠr_hi
+        @. ᶠm_B = ᶠm_new
+    else
+        comp1, comp2, comp3 = _GetComponent{1}(), _GetComponent{2}(), _GetComponent{3}()
+        comp4, comp5, comp6 = _GetComponent{4}(), _GetComponent{5}(), _GetComponent{6}()
+        bot_f2c = Operators.BottomBiasedF2C()
+        ᶠK_old = @. lazy(max(comp4(ᶠq), z) * ᶠu3_work * ᶠu3_work / 2)
+        ᶠK_prev = @. bot_c2f(bot_f2c(ᶠK_old))
+        ᶠhist = @. _update_u3_secant_history(
+            ᶠq,
+            ᶠhalf_buoy,
+            ᶠr_hi,
+            ᶠK_prev,
+            ᶠu_A,
+            ᶠu_B,
+            ᶠr_A,
+            ᶠr_B,
+            ᶠm_A,
+            ᶠm_B,
+            ᶠu3_work,
+            ᶠm_new,
+        )
+        @. ᶠu_A = comp1(ᶠhist)
+        @. ᶠu_B = comp2(ᶠhist)
+        @. ᶠr_A = comp3(ᶠhist)
+        @. ᶠr_B = comp4(ᶠhist)
+        @. ᶠm_A = comp5(ᶠhist)
+        @. ᶠm_B = comp6(ᶠhist)
+    end
+
+    ᶜρ1_safe = @. lazy(max(ᶜρ1, ε))
+    ᶜJρ1 = @. ᶜJ * ᶜρ1_safe
+    ᶜa1 = @. max(ᶜρa1, z) / ᶜρ1_safe
+    ᶜm_def = @. max(z, (ε * ε) * ᶜJ * max(ᶜρ, ε) * inv_Δt - ᶜm0)
+    ᶠq_sec = @. _pack_u3_secant_coeffs(
+        ᶠq,
+        ᶠhalf_buoy,
+        ᶠr_hi,
+        ᶠu_A,
+        ᶠu_B,
+        ᶠr_A,
+        ᶠr_B,
+        ᶠm_A,
+        ᶠm_B,
+        ᶠinterp(ᶜJρ1),
+        bot_c2f(ᶜa1),
+        ᶠuh3,
+        top_c2f(ᶜm_def),
     )
-    ᶜcell = @. cell_op(ᶜρ, ᶜρ1, ᶜρa1, ᶜρtke, ᶜz, ᶜevs1, ᶜenr1)
-    quad_op = _EDMFUpdraftU3QuadraticCoeffsC2F{Sponge, FT}(
-        op.rayleigh_sponge, op.α_b, inv_Δt, op.z_max,
-    )
-    ᶠq = @. quad_op(ᶜcell, ᶜρ_diff1, ᶠu31, ᶠdz, ᶠlg, ᶠgradΦ)
-    Operators.column_accumulate!(
-        _updraft_u3_quadratic_step,
-        ᶠu3_work,
-        ᶠq;
-        init = SA.SVector(z, z),
-        transform = _GetComponent{1}(),
-    )
+    _edmf_u3_scan!(_updraft_u3_secant_step, ᶠu3_work, ᶠq_sec, z)
     return nothing
 end
 

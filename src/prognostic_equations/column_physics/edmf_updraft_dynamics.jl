@@ -65,34 +65,47 @@ end
 # Level-parallel operators for the EDMF updraft Picard sweep
 # ----------------------------------------------------------------------------
 
-# Maximum physical updraft vertical speed [m/s] enforced in `_updraft_u3_quadratic_step`.
+# Maximum physical updraft vertical speed [m/s] enforced in the upward
+# `u₃¹` scan steps.
 @inline _edmf_max_updraft_vertical_velocity(::Type{FT}) where {FT} = FT(50)
+
+# Non-negative root of `a x² + b x + c = 0` (`a ≥ 0`, `c ≤ 0`), using the
+# cancellation-free Citardauq form when `b ≥ 0`.
+@inline function _pos_quad_root(a, b, c)
+    FT = typeof(a)
+    z = zero(FT)
+    tiny = floatmin(FT)
+    c_neg = min(z, c)
+    disc = sqrt(max(z, b * b - 4 * a * c_neg))
+    return if b >= z
+        max(z, -2 * c_neg / max(b + disc, tiny))
+    else
+        max(z, (-b + disc) / max(2 * a, tiny))
+    end
+end
+
+# Cap `u₃¹` at the coordinate-invariant vertical speed limit and pack `(u₃¹, Kᵥ)`.
+@inline function _cap_updraft_u3_state(u3_f, g33_f)
+    FT = typeof(u3_f)
+    u3_max = _edmf_max_updraft_vertical_velocity(FT) / sqrt(max(g33_f, floatmin(FT)))
+    u3 = min(u3_max, u3_f)
+    return SA.SVector(u3, g33_f * u3 * u3 / 2)
+end
 
 # Non-associative upward scan step for `Operators.column_accumulate!` solving
 # the implicit updraft velocity quadratic `a u² + b u + c_base - Kᵥ_prev = 0`
 # (`u₃¹ ≥ 0`). `prev = (u₃¹, Kᵥ)` holds the face below's vertical velocity and
 # vertical kinetic energy `Kᵥ = g³³ (u₃¹)² / 2` (which the explicit stage
-# removes from its kinetic-energy gradient). The physical vertical speed
-# `w = √g³³ u₃¹` is capped at `_edmf_max_updraft_vertical_velocity(FT)` (`50 m/s`,
-# `u₃¹ ≤ 50 / √g³³`, coordinate-invariant) before computing `Kᵥ`. Boundary faces
-# have sentinel `g33 < 0` and reset `(u₃¹, Kᵥ) = (0, 0)`.
+# removes from its kinetic-energy gradient). Boundary faces have sentinel
+# `g33 < 0` and reset `(u₃¹, Kᵥ) = (0, 0)`.
 @inline function _updraft_u3_quadratic_step(
     prev::SA.SVector{2, FT},
     coeffs::SA.SVector{4, FT},
 ) where {FT}
     z = zero(FT)
     a_f, b_f, c_base_f, g33_f = coeffs[1], coeffs[2], coeffs[3], coeffs[4]
-    if g33_f < z
-        return SA.SVector(z, z)
-    end
-    # Positive root of `a u² + b u + c = 0` for `c ≤ 0`, avoiding cancellation
-    # in `-b + √disc` when `4 a |c| ≪ b²`.
-    c_neg = min(z, c_base_f - prev[2])
-    disc = max(z, b_f * b_f - 4 * a_f * c_neg)
-    u3_max = _edmf_max_updraft_vertical_velocity(FT) / sqrt(max(g33_f, floatmin(FT)))
-    u3_f = min(u3_max, max(z, -2 * c_neg / (b_f + sqrt(disc))))
-    Kᵥ_f = g33_f * u3_f * u3_f / 2
-    return SA.SVector(u3_f, Kᵥ_f)
+    g33_f < z && return SA.SVector(z, z)
+    return _cap_updraft_u3_state(_pos_quad_root(a_f, b_f, c_base_f - prev[2]), g33_f)
 end
 
 # Pointwise center closure terms `SA.SVector(evs_drag, b_cell)` for the
@@ -242,6 +255,176 @@ Base.@propagate_inbounds function Operators.stencil_interior(
         SA.SVector(z, o, z, -o),
         SA.SVector(a_f, b_f, c_base_f, g33_f),
     )
+end
+
+# ----------------------------------------------------------------------------
+# Two-point bracketed rational-secant updraft Picard step
+# ----------------------------------------------------------------------------
+
+# Solve `a u² + b u + c(u) = 0` on `[u1, u2]` with `c(u)` linear in the shifted
+# inflow fraction `θ(u) = (u + u_h0) / (u_s + u + u_h0)` (`us1 = u_s + u1 +
+# u_h0 ≥ 0`, `c2 > c1`, `h(u1) < 0 < h(u2)`). Setting `t = (u - u1) / du ∈
+# [0, 1]` and multiplying by `w0 + w1 * t` (`w0 = us1 / (us1 + du)`, `w1 =
+# du / (us1 + du)`) yields a convex cubic with no `1 / du` division and no `c1`
+# cancellation (`1 = w0 + w1`). Runs inside the single-lane serial scan of
+# `Operators.column_accumulate!`, so early exit in `find_zero` does not cause
+# warp divergence (narrow exception to SDP 19).
+@inline function _rational_secant_root(a, b, c1, c2, u1, u2, us1)
+    FT = typeof(a)
+    z = zero(FT)
+    o = one(FT)
+    tiny = floatmin(FT)
+    du = max(z, u2 - u1)
+    du <= tiny && return FT(0.5) * (u1 + u2)
+    us1 <= tiny && return clamp(_pos_quad_root(a, b, c2), u1, u2)
+    dc = max(z, c2 - c1)
+    q1 = (a * u1 + b) * u1
+    b1 = 2 * a * u1 + b
+    us2 = us1 + du
+    fin_us2 = isfinite(us2)
+    inv_us2 = ifelse(fin_us2, inv(us2), z)
+    w0 = ifelse(fin_us2, us1 * inv_us2, o)
+    w1 = ifelse(fin_us2, du * inv_us2, z)
+    at = w1 * a * du * du
+    bt = (w1 * b1 + w0 * a * du) * du
+    ct = w1 * (q1 + c2) + w0 * (b1 * du + dc)
+    rhs = max(z, -w0 * (q1 + c1))
+    # Dropping `at * t³ ≥ 0` gives a strict upper bound on `t*` for monotone
+    # Newton convergence from above.
+    t0 = if bt > tiny
+        min(o, _pos_quad_root(bt, ct, -rhs))
+    elseif ct > z
+        min(o, rhs / max(ct, tiny))
+    else
+        o
+    end
+    t0 = ifelse(isfinite(t0), t0, o)
+    sol = RS.find_zero(
+        t -> ((at * t + bt) * t + ct) * t - rhs,
+        RS.NewtonsMethodAD,
+        t0,
+        RS.CompactSolution(),
+        RS.RelativeSolutionTolerance(FT(4) * eps(FT)),
+        10,
+    )
+    return clamp(u1 + clamp(sol.root, z, o) * du, u1, u2)
+end
+
+# Upward scan step for `Operators.column_accumulate!` paired with
+# `_pack_u3_secant_coeffs`. `us1 < 0` marks faces ineligible for rational
+# secant (no donor inflow, `u_2 ≤ u_1`, or `c_2 ≤ c_1`).
+# `column_accumulate!` runs serially on one thread per column, so branching on
+# active faces skips wasted solves without warp divergence (SDP 17 exception).
+@inline function _updraft_u3_secant_step(
+    prev::SA.SVector{2, FT},
+    coeffs::SA.SVector{10, FT},
+) where {FT}
+    z = zero(FT)
+    a_f, b_f, c_base_f, g33_f = coeffs[1], coeffs[2], coeffs[3], coeffs[4]
+    g33_f < z && return SA.SVector(z, z)
+    K_prev = prev[2]
+    us1 = coeffs[9]
+    if us1 >= z
+        u_1, u_2, c_base1, c_base2 = coeffs[5], coeffs[6], coeffs[7], coeffs[8]
+        c1, c2 = c_base1 - K_prev, c_base2 - K_prev
+        h1 = (a_f * u_1 + b_f) * u_1 + c1
+        h2 = (a_f * u_2 + b_f) * u_2 + c2
+        if (h1 < z) & (h2 > z)
+            u3_f = max(_rational_secant_root(a_f, b_f, c1, c2, u_1, u_2, us1), coeffs[10])
+            return _cap_updraft_u3_state(u3_f, g33_f)
+        end
+    end
+    return _cap_updraft_u3_state(_pos_quad_root(a_f, b_f, c_base_f - K_prev), g33_f)
+end
+
+# Sign-preserving bracket shrink for a face's two-point history `(u, r, m)`
+# against the latest iterate `(u_new, r_new, m_new)`. Rolls `A ← B, B ← new`
+# when the prior pair does not bracket `h(u) = 0` or `u_new` lies outside.
+@inline function _update_u3_secant_history(
+    q,
+    half_buoy,
+    r_new,
+    K_prev,
+    u_A,
+    u_B,
+    r_A,
+    r_B,
+    m_A,
+    m_B,
+    u_new,
+    m_new,
+)
+    z = zero(eltype(q))
+    a_f, b_f, c_base_f = q[1], q[2], q[3]
+    swap = u_A > u_B
+    u_1, r_1 = ifelse(swap, u_B, u_A), ifelse(swap, r_B, r_A)
+    u_2, r_2 = ifelse(swap, u_A, u_B), ifelse(swap, r_A, r_B)
+    c_new = c_base_f - K_prev
+    h_1 = (a_f * u_1 + b_f) * u_1 + c_new + half_buoy * (r_1 - r_new)
+    h_2 = (a_f * u_2 + b_f) * u_2 + c_new + half_buoy * (r_2 - r_new)
+    h_new = (a_f * u_new + b_f) * u_new + c_new
+    valid =
+        (u_2 > u_1) & (r_2 > r_1) & (h_1 < z) & (h_2 > z) & (u_new > u_1) & (u_new < u_2)
+    repl_1 = valid & (h_new < z) & (r_new < r_2)
+    repl_2 = valid & (h_new > z) & (r_new > r_1)
+    roll = !(repl_1 | repl_2)
+    repl_A = ifelse(swap, repl_2, repl_1)
+    repl_B = ifelse(swap, repl_1, repl_2)
+    return SA.SVector(
+        ifelse(roll, u_B, ifelse(repl_A, u_new, u_A)),
+        ifelse(roll | repl_B, u_new, u_B),
+        ifelse(roll, r_B, ifelse(repl_A, r_new, r_A)),
+        ifelse(roll | repl_B, r_new, r_B),
+        ifelse(roll, m_B, ifelse(repl_A, m_new, m_A)),
+        ifelse(roll | repl_B, m_new, m_B),
+    )
+end
+
+# Pack `(a, b, c_base, g33, u_1, u_2, c_base1, c_base2, us1, u_floor)` for
+# `_updraft_u3_secant_step`, keeping `m_2` paired with `u_2` and precomputing
+# the conservative `_updraft_cell_is_empty` floor (factor 2 on `δu = m_def / F'`
+# so `-u_h0` is not doubled over sloped terrain). The upper cell receives no
+# inflow through the face for `u ≤ -u_h0`, so `r_1` holds up to that onset and
+# the packed `u_1` is the lower iterate raised to `max(u_1, -u_h0)`.
+@inline function _pack_u3_secant_coeffs(
+    q,
+    half_buoy,
+    r_hi,
+    u_A,
+    u_B,
+    r_A,
+    r_B,
+    m_A,
+    m_B,
+    Jρ1_f,
+    a1_lo,
+    uh3_f,
+    m_def_hi,
+)
+    FT = eltype(q)
+    z = zero(FT)
+    o = one(FT)
+    tiny = floatmin(FT)
+    a_f, b_f, c_base_f, g33_f = q[1], q[2], q[3], q[4]
+    swap = u_A > u_B
+    u_1, r_1 = ifelse(swap, u_B, u_A), ifelse(swap, r_B, r_A)
+    u_2, r_2 = ifelse(swap, u_A, u_B), ifelse(swap, r_A, r_B)
+    m_2 = ifelse(swap, m_A, m_B)
+    c_base1 = c_base_f + half_buoy * (r_1 - r_hi)
+    c_base2 = c_base_f + half_buoy * (r_2 - r_hi)
+    flux_per_u3 = Jρ1_f * max(g33_f, z) * a1_lo
+    uh0 = ifelse(g33_f > tiny, uh3_f.u³ / max(g33_f, tiny), z)
+    has_flux = flux_per_u3 > tiny
+    u_lo = max(u_1, -uh0)
+    eligible = has_flux & (u_2 > u_lo) & (c_base2 > c_base1)
+    us = min(max(m_2, z) / max(flux_per_u3, tiny), sqrt(floatmax(FT)))
+    us1 = ifelse(eligible, us + (u_lo + uh0), -o)
+    δu = m_def_hi / max(flux_per_u3, tiny)
+    u_emp_thr = ifelse(has_flux & (m_def_hi > z), max(z, δu - uh0), -o)
+    cross_empty = (u_emp_thr > z) & (u_lo <= u_emp_thr) & (u_emp_thr < u_2)
+    u_emp_hi = min(u_2, max(FT(2) * δu - uh0, nextfloat(u_emp_thr)))
+    u_floor = ifelse(cross_empty, u_emp_hi, u_lo)
+    return SA.SVector(a_f, b_f, c_base_f, g33_f, u_lo, u_2, c_base1, c_base2, us1, u_floor)
 end
 
 # Draft mass-flux face conductance `c1 = ⟨J ρ¹⟩_f u³¹ / ρ¹_donor` on interior
