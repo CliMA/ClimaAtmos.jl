@@ -689,3 +689,158 @@ end
     )
     return nothing
 end
+
+# Pointwise backward-Euler lateral shedding of excess updraft hydrometeors
+# (`q_lcl`, `q_icl`, `q_rai`, `q_sno`) into the environment at fixed updraft mass,
+# temperature `T¹`, and grid-mean conserved totals (`ρ`, `ρq_tot`, `ρe_tot`, `ρχ`).
+struct _EDMFHydrometeorSheddingOp{TPS, FT}
+    tps::TPS
+    c_cond::FT
+    c_prec::FT
+    T_min_sgs::FT
+    Δt::FT
+end
+
+@inline function (op::_EDMFHydrometeorSheddingOp{<:Any, FT})(
+    ρ::FT,
+    ρa1::FT,
+    mse1::FT,
+    qt1::FT,
+    ρql::FT,
+    ql1::FT,
+    ρqi::FT,
+    qi1::FT,
+    ρqr::FT,
+    qr1::FT,
+    ρqs::FT,
+    qs1::FT,
+    detr::FT,
+    Φ::FT,
+) where {FT}
+    z = zero(FT)
+    o = one(FT)
+    ε = eps(FT)
+    ρa0 = max(ρ - ρa1, ε)
+    inv_ρa0 = inv(ρa0)
+    dt_detr = op.Δt * max(z, detr)
+
+    ql_tot = max(z, ql1) + max(z, qr1)
+    qi_tot = max(z, qi1) + max(z, qs1)
+    qt_nn = max(ql_tot + qi_tot, max(z, qt1))
+    T1 = max(
+        op.T_min_sgs,
+        TD.air_temperature(op.tps, TD.ph(), mse1 - Φ, qt_nn, ql_tot, qi_tot),
+    )
+
+    α_cond = dt_detr * op.c_cond
+    f_cond = α_cond / (o + α_cond)
+    α_prec = dt_detr * op.c_prec
+    f_prec = α_prec / (o + α_prec)
+
+    ql0_pos = max(z, (ρql - ρa1 * ql1) * inv_ρa0)
+    qi0_pos = max(z, (ρqi - ρa1 * qi1) * inv_ρa0)
+    qr0_pos = max(z, (ρqr - ρa1 * qr1) * inv_ρa0)
+    qs0_pos = max(z, (ρqs - ρa1 * qs1) * inv_ρa0)
+
+    Δql = f_cond * max(z, ql1 - ql0_pos)
+    Δqi = f_cond * max(z, qi1 - qi0_pos)
+    Δqr = f_prec * max(z, qr1 - qr0_pos)
+    Δqs = f_prec * max(z, qs1 - qs0_pos)
+
+    ql1_new = ql1 - Δql
+    qi1_new = qi1 - Δqi
+    qr1_new = qr1 - Δqr
+    qs1_new = qs1 - Δqs
+    qt1_new = max(
+        ql1_new + qi1_new + qr1_new + qs1_new,
+        qt1 - (Δql + Δqi + Δqr + Δqs),
+    )
+    mse1_new =
+        mse1 -
+        _hydrometeor_enthalpy_diff(op.tps, T1, Val(false)) * (Δql + Δqr) -
+        _hydrometeor_enthalpy_diff(op.tps, T1, Val(true)) * (Δqi + Δqs)
+    return SA.SVector(ql1_new, qi1_new, qr1_new, qs1_new, qt1_new, mse1_new)
+end
+
+# Level-parallel column kernel applying lateral hydrometeor detrainment shedding
+# after the two-stream cloud and precipitation solves.
+struct _EDMFHydrometeorSheddingKernel{TPS, TurbParams, DetrModel, FT}
+    tps::TPS
+    turbconv_params::TurbParams
+    detr_model::DetrModel
+    c_cond::FT
+    c_prec::FT
+    inv_tau_max::FT
+    T_min_sgs::FT
+    Δt::FT
+end
+
+@inline function (op::_EDMFHydrometeorSheddingKernel{
+    TPS, TurbParams, DetrModel, FT,
+})(
+    state,
+    geom,
+    edmf,
+) where {TPS, TurbParams, DetrModel, FT}
+    z = zero(FT)
+    ᶜρ = state.ᶜρ
+    ᶜρa1 = state.ᶜρa1
+    ᶜmse1 = state.ᶜmse1
+    ᶜqt1 = state.ᶜqt1
+    ᶜρql = state.ᶜρql
+    ᶜql1 = state.ᶜql1
+    ᶜρqi = state.ᶜρqi
+    ᶜqi1 = state.ᶜqi1
+    ᶜρqr = state.ᶜρqr
+    ᶜqr1 = state.ᶜqr1
+    ᶜρqs = state.ᶜρqs
+    ᶜqs1 = state.ᶜqs1
+    ᶠu₃1 = state.ᶠu₃1
+
+    ᶜJ = geom.ᶜJ
+    ᶜΦ = geom.ᶜΦ
+    ᶠlg = geom.ᶠlg
+    ᶠuₕ³ = geom.ᶠuₕ³
+    ᶠgradᵥ_ᶜΦ = geom.ᶠgradᵥ_ᶜΦ
+
+    ᶜρ1 = edmf.ᶜρ1
+    ᶜρ_diff1 = edmf.ᶜρ_diff1
+
+    ᶠset_zero = Operators.SetBoundaryOperator(;
+        bottom = Operators.SetValue(z),
+        top = Operators.SetValue(z),
+    )
+    ᶠw1 = @. get_physical_w(ᶠu₃1, ᶠlg)
+    ᶠvb = @. vertical_buoyancy_acceleration(ᶠinterp(ᶜρ_diff1), ᶠgradᵥ_ᶜΦ, ᶠlg)
+    ᶠbit = @. ᶠset_zero(detr_buoy_inv_time_scale(ᶠw1, ᶠvb, op.inv_tau_max))
+    ᶜbit = @. ᶜinterp(ᶠbit)
+
+    mf_op = _DraftMassFluxC2F()
+    ᶠmf1 = @. mf_op(ᶠuₕ³, ᶠlg, ᶠu₃1, ᶜρ1, ᶜJ, ᶜρa1)
+    ᶜdiff = Operators.FaceDifferenceF2C()
+    ᶜdiv_mf = @. ᶜdiff(ᶠmf1) / ᶜJ
+
+    ᶜdetr = @. compute_detrainment(
+        op.turbconv_params,
+        draft_area(ᶜρa1, ᶜρ1),
+        ᶜρa1,
+        ᶜbit,
+        ᶜdiv_mf,
+        op.detr_model,
+    )
+
+    shed_op = _EDMFHydrometeorSheddingOp{TPS, FT}(
+        op.tps, op.c_cond, op.c_prec, op.T_min_sgs, op.Δt,
+    )
+    ᶜres = @. shed_op(
+        ᶜρ, ᶜρa1, ᶜmse1, ᶜqt1, ᶜρql, ᶜql1, ᶜρqi, ᶜqi1, ᶜρqr, ᶜqr1, ᶜρqs, ᶜqs1,
+        ᶜdetr, ᶜΦ,
+    )
+    @. ᶜql1 = _GetComponent{1}()(ᶜres)
+    @. ᶜqi1 = _GetComponent{2}()(ᶜres)
+    @. ᶜqr1 = _GetComponent{3}()(ᶜres)
+    @. ᶜqs1 = _GetComponent{4}()(ᶜres)
+    @. ᶜqt1 = _GetComponent{5}()(ᶜres)
+    @. ᶜmse1 = _GetComponent{6}()(ᶜres)
+    return nothing
+end

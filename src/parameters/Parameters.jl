@@ -277,6 +277,14 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     Upper cap `N_maxʲ ≥ 0` on `TemperatureDependentIceNumber`'s cloud-ice
     number concentration inside `PrognosticEDMFX` updrafts [1/m³]; `0`
     (default) inherits `cloud_ice_number_max` [-].
+  - `edmf_condensate_detr_coeff`:
+    Non-negative lateral shedding factor `c_detr,cond ≥ 0` on excess updraft
+    cloud liquid and cloud ice (`q_lcl`, `q_icl`) at fixed updraft mass; `0`
+    (default) disables condensate shedding [-].
+  - `edmf_precip_detr_coeff`:
+    Non-negative lateral shedding factor `c_detr,prec ≥ 0` on excess updraft
+    rain and snow (`q_rai`, `q_sno`) at fixed updraft mass; `0`
+    (default) disables precipitation shedding [-].
 """
 @params struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     max_surface_area::FT
@@ -343,6 +351,8 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     edmf_snow_shaft_export_timescale::FT
     edmf_snow_shaft_exposure::FT
     edmf_updraft_cloud_ice_number_max::FT
+    edmf_condensate_detr_coeff::FT
+    edmf_precip_detr_coeff::FT
 end
 
 """

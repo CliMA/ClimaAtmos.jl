@@ -994,6 +994,8 @@ function TurbulenceConvectionParameters(
         # PrognosticEDMFX convective updrafts [1/m³]; 0 inherits
         # cloud_ice_number_max.
         edmf_updraft_cloud_ice_number_max = FT(0),
+        edmf_condensate_detr_coeff = FT(0),
+        edmf_precip_detr_coeff = FT(0),
     )
     provisional_present = filter(collect(keys(provisional_defaults))) do name
         haskey(toml_dict.data, string(name))
@@ -1100,6 +1102,16 @@ function TurbulenceConvectionParameters(
         ArgumentError(
             "edmf_updraft_cloud_ice_number_max must be finite and " *
             "non-negative; got $n_max_up",
+        ),
+    )
+    parameters.edmf_condensate_detr_coeff >= 0 || throw(
+        ArgumentError(
+            "edmf_condensate_detr_coeff must be non-negative; got $(parameters.edmf_condensate_detr_coeff)",
+        ),
+    )
+    parameters.edmf_precip_detr_coeff >= 0 || throw(
+        ArgumentError(
+            "edmf_precip_detr_coeff must be non-negative; got $(parameters.edmf_precip_detr_coeff)",
         ),
     )
     c_inv_pr = parameters.mixing_length_inversion_pr_boost
