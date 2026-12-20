@@ -1,9 +1,9 @@
 # Format of a viewer directory
 
-A viewer directory holds the page and the reduced output of one build, compared with one or more
-baselines.
-`src/Viewer.jl` writes it, and the page reads it by relative address from the server that serves
-it.
+A viewer directory holds the page and the reduced output of one build,
+compared with one or more baselines.
+`src/Viewer.jl` writes it,
+and the page reads it by relative address from the server that serves it.
 The manifests and the descriptions of the simulations have `"version": 1`.
 
 | Path                                  | Content                                                                                  |
@@ -37,12 +37,12 @@ null, except that the `build` of the reference of `main` from the reproducibilit
 |:----------- |:--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `key`       | the name of the simulation, the directory of its output in the artifacts                                                                                                                                        |
 | `data`      | the path of its description, `data/<key>.json`                                                                                                                                                                  |
-| `job_id`    | the job that wrote it                                                                                                                                                                                           |
-| `bytes`     | the size of its description and blob                                                                                                                                                                            |
 | `skipped`   | the number of files and variables left out                                                                                                                                                                      |
 | `variables` | one entry per variable: `id`, `short_name`, `dims`, `crc32c`, `nonfinite`, `violations`, and `diff`, which holds for each baseline key `identical`, `comparable`, `rel`, `nonfinite_base` and `violations_base` |
 
 A simulation whose output could not be read has no variables and a nonzero `skipped`.
+The `jobs` of the manifest name the simulations that each job wrote, and a simulation of a build
+without baselines has no `diff`.
 
 ## data/<key>.json
 
@@ -56,25 +56,35 @@ A simulation whose output could not be read has no variables and a nonzero `skip
 
 A variable description has these fields.
 
-| Field                                      | Content                                                                                                                                    |
-|:------------------------------------------ |:------------------------------------------------------------------------------------------------------------------------------------------ |
-| `id`                                       | the name of its file without `.nc`, such as `ta_1h_average`, followed by `/<variable>` when the file holds more than one variable          |
-| `name`, `short_name`, `long_name`, `units` | from the NetCDF file                                                                                                                       |
-| `reduction`, `period`                      | from the file name, such as `average` and `1h`                                                                                             |
-| `dims`, `size`                             | the dimensions and the size of the full field                                                                                              |
-| `stats`                                    | `min`, `max`, `mean` and `count` over the finite values of the full field                                                                  |
-| `crc32c`                                   | the CRC32C checksum of the bytes of the full field, in the type that the NetCDF file stores                                                |
-| `checks`                                   | `nonfinite`, the number of non-finite values, and for a quantity with physical bounds `bounds`: `lower`, `upper`, `violations` and `worst` |
-| `coords`                                   | a reference into the blob for each coordinate, with `units` and, for time, `since`                                                         |
-| `products`                                 | the reduced arrays, described in the section on products                                                                                   |
-| `span`                                     | the bytes `[start, end)` of the blob that hold the coordinates and the products except the maps                                            |
-| `diff`                                     | for each baseline key, the comparison described in the section on comparisons                                                              |
+| Field                                      | Content                                                                                                                                                                                    |
+|:------------------------------------------ |:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`                                       | the name of its file without `.nc`, such as `ta_1h_average`, followed by `/<variable>` when the file holds more than one variable                                                          |
+| `name`, `short_name`, `long_name`, `units` | from the NetCDF file                                                                                                                                                                       |
+| `reduction`, `period`, `coordinates`       | from the file name, as `ClimaAnalysis.Utils.match_nc_filename` reads it, such as `average`, `1h` and, for output on pressure levels, `pressure`; `coordinates` only where the name has it  |
+| `dims`, `size`                             | the dimensions and the size of the full field                                                                                                                                              |
+| `stats`                                    | `min`, `max`, `mean` and `count` over the finite values of the full field                                                                                                                  |
+| `crc32c`                                   | the CRC32C checksum of the bytes of the full field, in the type that the NetCDF file stores                                                                                                |
+| `checks`                                   | `nonfinite`, the number of non-finite values, and for a quantity with physical bounds `bounds`: `lower`, `upper`, `violations` and `worst`                                                 |
+| `coords`                                   | a reference into the blob for each coordinate, with `units` and, for time, `since`; and `time_bounds`, `column_lat` and `column_lon` where the output has them, as the next paragraphs say |
+| `products`                                 | the reduced arrays, described in the section on products                                                                                                                                   |
+| `span`                                     | the bytes `[start, end)` of the blob that hold the coordinates and the products except the maps                                                                                            |
+| `diff`                                     | for each baseline key, the comparison described in the section on comparisons                                                                                                              |
 
 A reference into the blob has `offset` in bytes, `length` in values, `shape`, and `dtype`, `f32` or
 `f64`.
-In a baseline, a variable identical to the build's, by checksum and by its coordinates byte for
-byte, has `same_as_build: true` and no `coords`, `products` or `span`; the page uses the build's
-arrays for it.
+A compressed array also has `codec`, `shuffle-deflate`, and `bytes`, its size in the blob, and the
+maps have `chunks`, described in the section on the blob.
+
+Time is in seconds since the date `since`.
+An average, a maximum or a minimum is stamped at the start of its window, and its coordinates have
+`time_bounds`, a 2 by n reference in seconds since the same date that holds the start and the end
+of the window of each time; an instant has none.
+Output at a list of columns has `column_lat` and `column_lon`, the position of each column in
+degrees, where the NetCDF file gives them.
+In a baseline, a variable identical to the build's has `same_as_build: true` and no `coords`,
+`products` or `span`, and the page uses the arrays of the build for it.
+A variable is identical when its checksum and its coordinates, byte for byte, are those of the
+variable of the build, and its products have the same sizes.
 
 ### Products
 
@@ -89,6 +99,10 @@ Which products a variable has depends on its dimensions.
 | `section` | a field with one horizontal dimension     | the field itself                                                                                                            |
 | `maps`    | a field on two horizontal dimensions      | the field at every level, at a subset of the times                                                                          |
 
+A last longitude that repeats the meridian of the first, as in a grid from -180 to 180 degrees,
+is left out of the `series` and `zonal` means, so that each meridian counts once; the `maps`
+keep it.
+
 A `columns`, `zonal` or `section` product longer than 120000 values keeps a subset of the times,
 always with the last, and lists the times it keeps in `time_index`, which counts from 0.
 For the maps the limit is 2000000 values; the `series` keeps every time.
@@ -99,9 +113,15 @@ which sets the colors of a map.
 
 The blob holds the arrays as little-endian `Float32` or `Float64` in column-major order, each at an
 offset that is a multiple of 8.
+An array of 4096 bytes or more is compressed where that makes it smaller, with the codec
+`shuffle-deflate`: the bytes of its values are reordered so that the first byte of every value
+comes first, then the second, and so on, and deflated in the zlib format, which the page inflates
+with `DecompressionStream("deflate")`.
 The arrays of one variable are contiguous, in the order coordinates, products, maps.
-The maps of all levels at one time are contiguous, so the page fetches the maps of one time with
-one range request.
+The maps are stored in a chunk for each time, which holds the maps of all levels at that time and
+is compressed on its own.
+`chunks` lists the offset and the size in bytes of each chunk, so the page fetches the maps of one
+time with one range request.
 
 ## Checks
 
@@ -125,12 +145,13 @@ field, in the order maps, section, columns, series, with the same product of the
 A variable whose checksums differ while that product agrees has `rel` 0; the page then says that
 the difference is not in the plotted values.
 
-| Field                               | Content                                                                         |
-|:----------------------------------- |:------------------------------------------------------------------------------- |
-| `identical`                         | whether the checksums of the full fields agree                                  |
-| `comparable`                        | whether the products sample the same points; if not, `why` says how they differ |
-| `product`                           | the product compared                                                            |
-| `maxabs`, `rms`                     | the largest and the root mean square difference, in the units of the variable   |
-| `rel`                               | the largest difference divided by the range of the product over both builds     |
-| `count`                             | the number of points where both builds are finite                               |
-| `nonfinite_base`, `violations_base` | the checks of the baseline variable                                             |
+| Field                               | Content                                                                                                                                                                 |
+|:----------------------------------- |:----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `identical`                         | whether the checksums of the full fields agree                                                                                                                          |
+| `comparable`                        | whether the products sample the same points; if not, `why` says how they differ                                                                                         |
+| `product`                           | the product compared                                                                                                                                                    |
+| `maxabs`, `rms`                     | the largest and the root mean square difference, in the units of the variable                                                                                           |
+| `level_maxabs`                      | for maps with levels, the largest difference at each level over the stored times of the maps, rounded up to four significant digits                                     |
+| `rel`                               | the largest difference divided by the range of the product over both builds, or by the largest magnitude where neither build varies, as a series of one time; at most 1 |
+| `count`                             | the number of points where both builds are finite                                                                                                                       |
+| `nonfinite_base`, `violations_base` | the checks of the baseline variable                                                                                                                                     |

@@ -2,9 +2,10 @@
 // baseline, the selected baseline, and the arrays of the variables, fetched when a view needs
 // them and kept. See docs/format.md for the files.
 
-import { runIndex, decodeVariable, mapBlock, blockOf } from "./blob.js";
-import { runsByKey, variableInfo, runVerdict } from "./compare.js";
+import { runIndex, decodeVariable, mapBlock, blockOf, readBlock, asBuild } from "./blob.js";
+import { runsByKey, cellInfo, runVerdict } from "./compare.js";
 import { fetchBytes, explain } from "./net.js";
+import { meanPressure } from "./pressure.js";
 
 // The maps of one time, all levels, are kept, least recently used first out, while they fit in
 // this many bytes.
@@ -29,6 +30,7 @@ export class Store {
     this.cache = new Map();
     this.maps = new Map();
     this.mapBytes = 0;
+    this.pressures = new Map();
   }
 
   /** The JSON document at `url`, its transfer shown as `label`. */
@@ -38,23 +40,31 @@ export class Store {
   }
 
   /**
-   * Read the manifest of the build and of its baselines. A baseline whose manifest fails to load
-   * is left out, with a note in `baseNote`; a failure of the build's manifest throws.
+   * Read the manifest of the build and of its baselines, the baselines at the same time.
+   *
+   * A baseline whose manifest fails to load is left out, with a note in `baseNote`; a failure of
+   * the build's manifest throws.
    */
   async open() {
     this.manifest = await this.json("manifest.json", "the build manifest");
     this.runs = runsByKey(this.manifest);
     for (const j of this.manifest.jobs) for (const k of j.runs || []) if (!this.jobs.has(k)) this.jobs.set(k, j);
-    const m = this.manifest;
-    const listed = m.baselines || [];
-    for (const b of listed) {
-      b.label = b.label || (b.number ? `build ${b.number}` : b.key);
-      try {
-        this.baseManifests.set(b.key, await this.json(b.path + "manifest.json", `the manifest of ${b.label}`));
-      } catch (e) {
-        this.baseNote = `${b.label} did not load: ${explain(e)}`;
-      }
-    }
+    const listed = this.manifest.baselines || [];
+    const failed = await Promise.all(
+      listed.map(async (b) => {
+        b.label = b.label || (b.number ? `build ${b.number}` : b.key);
+        try {
+          this.baseManifests.set(b.key, await this.json(b.path + "manifest.json", `the manifest of ${b.label}`));
+          return null;
+        } catch (e) {
+          return { label: b.label, why: explain(e) };
+        }
+      }),
+    );
+    // Baselines that failed for the same reason share one sentence.
+    const byReason = new Map();
+    for (const f of failed.filter(Boolean)) byReason.set(f.why, [...(byReason.get(f.why) ?? []), f.label]);
+    this.baseNote = [...byReason].map(([why, labels]) => `${labels.join(" and ")} did not load: ${why}`).join(" ");
     this.baselines = listed.filter((b) => this.baseManifests.has(b.key));
   }
 
@@ -73,14 +83,28 @@ export class Store {
     return this.baselines.find((b) => b.key === this.baseKey)?.label || "the baseline";
   }
 
+  /** The selected baseline in a sentence, such as "main (build 33461)". */
+  get baseName() {
+    const b = this.baselines.find((x) => x.key === this.baseKey);
+    if (!b) return "the baseline";
+    return b.number ? `${b.key === "previous" ? "the previous push" : b.key} (build ${b.number})` : b.label;
+  }
+
+  /** The selected baseline in a few words, such as "main" or "the previous push". */
+  get baseShort() {
+    const b = this.baselines.find((x) => x.key === this.baseKey);
+    if (!b) return "the baseline";
+    return b.number ? (b.key === "previous" ? "the previous push" : b.key) : b.label;
+  }
+
   /** The job that ran simulation `key`. */
   jobOf(key) {
     return this.jobs.get(key);
   }
 
-  /** What the page shows about variable `id` of run `key` against the selected baseline. */
+  /** What the page shows about variable `id` of run `key` against the selected baseline (see cellInfo). */
   info(key, id) {
-    return variableInfo(this.runs.get(key), id, this.baseKey, this.baseRuns.get(key));
+    return cellInfo(this.runs.get(key), id, this.baseKey, this.baseRuns.get(key), Boolean(this.base));
   }
 
   /** The verdict on run `key` against the selected baseline (see runVerdict), computed once. */
@@ -91,9 +115,11 @@ export class Store {
   }
 
   /**
-   * Fetch bytes [a, b) of the blob of `run`. The size of the whole blob, which the server reports
-   * with a range, must be the size recorded in the run's description; otherwise the files changed
-   * after the page read the description, and the offsets would point at other data.
+   * Fetch bytes [a, b) of the blob of `run`.
+   *
+   * The size of the whole blob, which the server reports with a range, must be the size recorded
+   * in the run's description; otherwise the files changed after the page read the description,
+   * and the offsets would point at other data.
    */
   async fetchRange(run, a, b, label, quiet = false) {
     const url = run.dir + run.index.blob;
@@ -121,18 +147,17 @@ export class Store {
   }
 
   /**
-   * Variable `id` of run `key`, loaded once. Its bytes come with a range request; a server that
-   * answers with the whole blob instead has it kept for the other variables of the run.
+   * Variable `id` of run `key`, loaded once.
+   *
+   * Its bytes come with a range request; a server that answers with the whole blob instead has it
+   * kept for the other variables of the run.
    */
   async loadVariable(key, baseline, id) {
     const run = await this.loadRun(key, baseline);
     const meta = run?.index.metas.get(id);
     if (!meta) return null;
     // The viewer directory stores a baseline variable that is identical to the build's only once.
-    if (baseline && meta.same_as_build) {
-      const pv = await this.loadVariable(key, false, id);
-      return pv && { ...pv, meta: { ...pv.meta, ...meta, coords: pv.meta.coords, products: pv.meta.products }, sameAsBuild: true };
-    }
+    if (baseline && meta.same_as_build) return asBuild(await this.loadVariable(key, false, id), meta);
     if (!run.vars.has(id)) {
       const who = baseline ? "baseline " : "";
       const p = (async () => {
@@ -150,8 +175,35 @@ export class Store {
   }
 
   /**
-   * The maps of all levels of variable `v` of run `key` at stored time `si`, fetched with one
-   * range request and kept while they fit in MAP_BUDGET; `quiet` hides the transfer.
+   * The mean pressure of run `key` on its levels `zdim` (see pressure.meanPressure), found once.
+   *
+   * It comes from the run's output pfull on those levels, an average before an instant, and is
+   * null where the run writes none.
+   */
+  meanPressure(key, zdim) {
+    const id = `${key}:${zdim}`;
+    if (!this.pressures.has(id)) {
+      const p = (async () => {
+        const run = await this.loadRun(key, false);
+        const metas = [...(run?.index.metas.values() ?? [])].filter((m) => m.short_name === "pfull" && m.dims.includes(zdim));
+        metas.sort((a, b) => Number(a.reduction !== "average") - Number(b.reduction !== "average"));
+        for (const m of metas) {
+          const profile = meanPressure(await this.loadVariable(key, false, m.id), zdim);
+          if (profile) return profile;
+        }
+        return null;
+      })();
+      this.pressures.set(id, p);
+      p.catch(() => this.pressures.delete(id));
+    }
+    return this.pressures.get(id);
+  }
+
+  /**
+   * The maps of all levels of variable `v` of run `key` at stored time `si`.
+   *
+   * They are fetched with one range request and kept while they fit in MAP_BUDGET; `quiet` hides
+   * the transfer.
    */
   loadMaps(key, baseline, v, si, quiet = false) {
     // A baseline variable identical to the build's has the build's maps.
@@ -164,18 +216,19 @@ export class Store {
       return hit.promise;
     }
     const maps = v.products.maps;
-    const { offset, length } = mapBlock(maps, si);
+    const block = mapBlock(maps, si);
     const promise = (async () => {
       if (maps.data) return blockOf(maps, si);
       const run = await this.loadRun(key, baseline);
-      if (run.whole) return new Float32Array(await run.whole, offset, length);
+      if (run.whole) return readBlock(await run.whole, block);
       const label = `${baseline ? "baseline " : ""}maps of ${v.id}`;
-      const { status, buf } = await this.fetchRange(run, offset, offset + 4 * length, label, quiet);
-      if (status === 206) return new Float32Array(buf);
+      const { status, buf } = await this.fetchRange(run, block.offset, block.offset + block.bytes, label, quiet);
+      if (status === 206) return readBlock(buf, block, block.offset);
       run.whole = Promise.resolve(buf);
-      return new Float32Array(buf, offset, length);
+      return readBlock(buf, block);
     })();
-    const entry = { promise, bytes: 4 * length };
+    // Maps of a variable that is decoded whole are views of it, and take no memory of their own.
+    const entry = { promise, bytes: maps.data ? 0 : 4 * block.length };
     this.maps.set(k, entry);
     this.mapBytes += entry.bytes;
     promise.catch(() => {

@@ -1,6 +1,8 @@
 // Fetching the files of the viewer directory, which Buildkite serves from the artifact host to a
 // page of the same job for ten minutes after it opens (see docs/ci.md).
 
+import { withToken } from "./access.js";
+
 export class HttpError extends Error {
   constructor(status, url) {
     super(`${status} for ${url}`);
@@ -9,13 +11,14 @@ export class HttpError extends Error {
 }
 
 /**
- * Fetch `url` as bytes, reporting to the handle `progress` of a ProgressBar, if given. Returns
- * { status, buf, whole }, `whole` being the size of the whole file that a server reports with
- * the answer to a range request.
+ * Fetch `url` as bytes, reporting to the handle `progress` of a ProgressBar, if given.
+ *
+ * Returns { status, buf, whole }, `whole` being the size of the whole file that a server reports
+ * with the answer to a range request.
  */
 export async function fetchBytes(url, { headers = {}, progress = null } = {}) {
   try {
-    const r = await fetch(url, { credentials: "same-origin", headers });
+    const r = await fetch(withToken(url), { credentials: "same-origin", headers });
     if (r.status === 401 || r.status === 403) dispatchEvent(new Event("access-expired"));
     if (!r.ok) throw new HttpError(r.status, url);
     progress?.size(Number(r.headers.get("Content-Length")) || 0);

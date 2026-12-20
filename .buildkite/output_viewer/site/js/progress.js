@@ -16,8 +16,10 @@ export class ProgressBar {
   }
 
   /**
-   * Show a transfer under `label`. Returns the handle that the transfer reports to: `size(n)`
-   * with its size in bytes when known, `advance(n)` with the bytes received, and `end()`.
+   * Show a transfer under `label`.
+   *
+   * Returns the handle that the transfer reports to: `size(n)` with its size in bytes when known,
+   * `advance(n)` with the bytes received, and `end()`.
    */
   track(label) {
     const id = ++this.seq;

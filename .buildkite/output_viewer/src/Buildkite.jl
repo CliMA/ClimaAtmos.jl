@@ -4,8 +4,9 @@
 Read the builds of a public Buildkite pipeline without a token.
 
 The functions read the JSON documents that the Buildkite web pages load, and the commits and
-statuses of the pull requests from the GitHub API without a token, which allows 60 requests an
-hour. Buildkite does not document these JSON documents, and they can change; a private pipeline
+statuses of the pull requests from the GitHub API without a token, which allows 60 requests
+an hour.
+Buildkite does not document these JSON documents, and they can change; a private pipeline
 answers them with 403.
 """
 module Buildkite
@@ -22,13 +23,25 @@ const GITHUB = ["Accept" => "application/vnd.github+json", AGENT]
 """
     Pipeline(org, slug, repo)
 
-Create a pipeline, such as `Pipeline("clima", "climaatmos-ci", "CliMA/ClimaAtmos.jl")`.
+Create a pipeline, such as `CLIMAATMOS`.
 """
 struct Pipeline
     org::String
     slug::String
     repo::String
 end
+
+"""
+The pipeline of ClimaAtmos, which runs on its pull requests.
+"""
+const CLIMAATMOS = Pipeline("clima", "climaatmos-ci", "CliMA/ClimaAtmos.jl")
+
+"""
+    build_url(p, n)
+
+Return the Buildkite page of build `n` of `p`.
+"""
+build_url(p::Pipeline, n) = "$SITE/$(p.org)/$(p.slug)/builds/$n"
 
 """
     get_json(url; headers = HEADERS)
@@ -48,7 +61,7 @@ Return the document of build `n` of `p`.
 
 The document has the state, branch, commit, message and pull request of the build.
 """
-build(p::Pipeline, n::Integer) = get_json("$SITE/$(p.org)/$(p.slug)/builds/$n.json")
+build(p::Pipeline, n::Integer) = get_json(build_url(p, n) * ".json")
 
 """
     jobs(p, n)
@@ -78,8 +91,8 @@ end
 
 Return the records of the command jobs of build `n` of `p`, without replaced attempts.
 
-`buildkite-agent artifact search` and `download` leave out the attempts that a retry replaced as
-well.
+`buildkite-agent artifact search` and `download` leave out the attempts that a retry
+replaced as well.
 """
 script_jobs(p::Pipeline, n::Integer) = [
     j for j in jobs(p, n) if
@@ -136,18 +149,30 @@ function statuses(p::Pipeline, sha; states = ("success", "failure"))
 end
 
 """
-    latest_main_reference(p; count = 10, min_jobs = 10)
+    merge_base(p, sha)
 
-Return the build that holds the output of the code on `main`, and its pull request.
+Return the newest commit of `main` that commit `sha` of the repository of `p` contains.
+"""
+merge_base(p::Pipeline, sha) =
+    get_json(
+        "https://api.github.com/repos/$(p.repo)/compare/main...$sha";
+        headers = GITHUB,
+    )["merge_base_commit"]["sha"]
+
+"""
+    latest_main_reference(p; at = "main", count = 10, min_jobs = 10)
+
+Return the build that holds the output of the code on `main` at commit `at`, and its pull request.
 
 On `main`, ClimaAtmos skips its simulation jobs and publishes the output of the build of the
-merged pull request as the reference. The result is therefore the newest passed build of `p`,
-with at least `min_jobs` command jobs, of the head commit of a pull request merged into `main`
-among its last `count` commits.
+merged pull request as the reference.
+The result is therefore the newest passed build of `p`, with at least `min_jobs` command
+jobs, of the head commit of a pull request merged into `main` among the `count` commits of
+`main` up to `at`.
 """
-function latest_main_reference(p::Pipeline; count = 10, min_jobs = 10)
+function latest_main_reference(p::Pipeline; at = "main", count = 10, min_jobs = 10)
     api = "https://api.github.com/repos/$(p.repo)"
-    for c in get_json("$api/commits?sha=main&per_page=$count"; headers = GITHUB)
+    for c in get_json("$api/commits?sha=$at&per_page=$count"; headers = GITHUB)
         for pr in get_json("$api/commits/$(c["sha"])/pulls"; headers = GITHUB)
             pr["merged_at"] === nothing && continue
             for n in statuses(p, pr["head"]["sha"]; states = ("success",))
@@ -156,72 +181,69 @@ function latest_main_reference(p::Pipeline; count = 10, min_jobs = 10)
             end
         end
     end
-    error("no full build of $(p.slug) found for the last $count commits of main")
+    error("no full build of $(p.slug) found for the $count commits of main up to $at")
 end
 
 """
-    earlier_commits(p, pr, sha)
+    earlier_heads(p, pr, sha)
 
-Return the commits of pull request `pr` before commit `sha`, newest first, or `nothing`.
+Return the commits that were the head of pull request `pr` before commit `sha`, newest first, or `nothing`.
 
-The commits come from the pull request on GitHub, oldest first, in pages of 100 up to the 250 that
-GitHub lists, so a force push removes the earlier commits. The result is `nothing` if `sha` is not
-among the commits listed.
+The heads are read from GitHub: the commits of the pull request, in pages of 100 up to the 250
+that GitHub lists, and the commits that each force push made the head, from the timeline of the
+pull request, which keeps them after a later force push removes them from the commits.
+See `heads_before`.
 """
-function earlier_commits(p::Pipeline, pr, sha)
+function earlier_heads(p::Pipeline, pr, sha)
     api = "https://api.github.com/repos/$(p.repo)"
-    commits = String[]
+    commits = Any[]
     for page in 1:3
-        url = "$api/pulls/$pr/commits?per_page=100&page=$page"
-        listed = [c["sha"] for c in get_json(url; headers = GITHUB)]
+        listed =
+            get_json("$api/pulls/$pr/commits?per_page=100&page=$page"; headers = GITHUB)
         append!(commits, listed)
-        i = findfirst(==(sha), commits)
-        i === nothing || return reverse(commits[1:(i - 1)])
         length(listed) < 100 && break
     end
-    return nothing
-end
-
-"""
-    parse_time(s)
-
-Return the time of a Buildkite timestamp such as `2026-12-18T19:10:34.977Z`, or `nothing`.
-"""
-parse_time(s) =
-    s === nothing ? nothing :
-    Dates.DateTime(first(s, 23), Dates.dateformat"yyyy-mm-ddTHH:MM:SS.sss")
-
-seconds(a, b) = (a === nothing || b === nothing) ? nothing : Dates.value(b - a) / 1000
-
-"""
-    job_summary(j)
-
-Return the fields of job record `j` that the page shows: id, label, state and run time.
-
-A finished job has the state `passed`, `soft_failed` or `failed`; another state, such as
-`running` or `canceled`, is kept as Buildkite gives it. The run time is in seconds.
-"""
-function job_summary(j)
-    state = j["state"]
-    if state == "finished"
-        state =
-            j["passed"] == true ? "passed" :
-            (j["soft_failed"] == true ? "soft_failed" : "failed")
+    events = Any[]
+    for page in 1:5
+        listed =
+            get_json("$api/issues/$pr/timeline?per_page=100&page=$page"; headers = GITHUB)
+        append!(events, listed)
+        length(listed) < 100 && break
     end
-    started = parse_time(j["started_at"])
-    return Dict{String, Any}(
-        "id" => j["id"],
-        "label" => clean_label(something(j["name"], "")),
-        "state" => state,
-        "run_s" => seconds(started, parse_time(j["finished_at"])),
-    )
+    return heads_before(commits, events, sha)
 end
 
 """
-    clean_label(s)
+    heads_before(commits, events, sha)
 
-Return the step label `s` without its Buildkite emoji codes, such as `:cyclone:`.
+Return the commits that were the head of a pull request before commit `sha`, newest first.
+
+`commits` are the commits of the pull request and `events` the events of its timeline, as the
+GitHub API gives them.
+A commit of the list became the head at its committer date, as a push makes its last commit
+the head, and the commit of a `head_ref_force_pushed` event at the time of the event; a commit
+that became the head more than once counts at the last time.
+The result is `nothing` if `sha` is neither, as for a commit of another pull request.
 """
-clean_label(s) = strip(replace(s, r":[a-z0-9_+\-]+:" => ""))
+function heads_before(commits, events, sha)
+    at = Dict{String, Dates.DateTime}()
+    became(c, t) = (at[c] = max(get(at, c, t), t))
+    for c in commits
+        became(c["sha"], utc(c["commit"]["committer"]["date"]))
+    end
+    for e in events
+        get(e, "event", "") == "head_ref_force_pushed" || continue
+        became(e["commit_id"], utc(e["created_at"]))
+    end
+    haskey(at, sha) || return nothing
+    return [c for (c, t) in sort!(collect(at); by = last, rev = true) if t < at[sha]]
+end
+
+"""
+    utc(s)
+
+Return the time of a GitHub timestamp such as `2026-12-20T04:54:01Z`.
+"""
+utc(s) = Dates.DateTime(first(s, 19), Dates.dateformat"yyyy-mm-ddTHH:MM:SS")
 
 end

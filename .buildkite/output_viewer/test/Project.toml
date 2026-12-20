@@ -4,9 +4,12 @@
 [deps]
 ArgParse = "c7e460c6-2fb9-53a9-8c5b-16f535851c63"
 CRC32c = "8bf52ea8-c179-5cab-976a-9e18b702a9bc"
+ClimaAnalysis = "29b5916a-a76c-4e73-9657-3c8fd22e65e6"
+CodecZlib = "944b1d66-785c-5afd-91f1-9de20f533193"
 Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
 Downloads = "f43a241f-c20a-4ad4-852c-f6b1247861c6"
 JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
+Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
 NCDatasets = "85f8d34a-cbdd-5861-8df4-14fed0d494ab"
 OrderedCollections = "bac558e1-5e72-5ebc-8fee-abe8a469f55d"
 Tar = "a4e569a6-e804-4fa4-b0f3-eef7a1d5b13e"
@@ -14,6 +17,8 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [compat]
 ArgParse = "1"
+ClimaAnalysis = "0.5.25"
+CodecZlib = "0.7"
 JSON = "1.6"
 NCDatasets = "0.14.2"
 OrderedCollections = "1.6, 2.0"

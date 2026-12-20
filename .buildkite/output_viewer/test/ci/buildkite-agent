@@ -1,11 +1,14 @@
 #!/bin/bash
 # A stand-in for buildkite-agent, for test/ci/rehearse.sh, which rehearses ci/output_viewer.sh.
 # The artifacts of the build are the files under $FAKE_STORE, each of job job-<key>, and the files
-# that this job uploaded, which are copied to $FAKE_UPLOADS. It behaves as the real agent 4.1 does
-# in these respects. A search expands the escapes of its --format, rejects a format with a literal
-# newline, is scoped to one job by --step, and exits 1 when it finds nothing, unless
-# --allow-empty-results is given. A download that finds nothing exits 1. An upload pattern that
-# matches nothing exits 1 here as well, which the real agent does not do.
+# that this job uploaded, which are copied to $FAKE_UPLOADS.
+# It behaves as the real agent 4.1 does in these respects.
+# A search expands the escapes of its --format, rejects a format with a literal newline, is scoped
+# to one job by --step, and exits 1 when it finds nothing, unless --allow-empty-results is given.
+# A download that finds nothing exits 1.
+# In an upload, `**` matches zero or more directories, and an upload that matches no file at all
+# exits 1 here, which the real agent does not do.
+# An annotation without a body argument reads its body from stdin.
 set -euo pipefail
 
 # Print each artifact of the build as `job id<TAB>size<TAB>path`.
@@ -64,19 +67,33 @@ artifact)
     upload)
         shopt -s nullglob
         IFS=';' read -ra globs <<< "$3"
+        n=0
         for g in "${globs[@]}"; do
-            # The bash of macOS has no globstar, so a/**/* is every file under a.
-            if [[ "$g" == */\*\*/\* ]]; then
-                files=($(find "${g%/\*\*/\*}" -type f))
+            # The bash of macOS has no globstar, so a/**/<name> is found with find.
+            if [[ "$g" == */\*\*/* ]]; then
+                files=($(find "${g%%/\*\*/*}" -type f -name "${g##*/\*\*/}"))
             else
                 files=($g)
             fi
-            [ "${#files[@]}" -gt 0 ] || { echo "no files matched $g" >&2; exit 1; }
-            for f in "${files[@]}"; do
+            [ "${#files[@]}" -gt 0 ] || echo "no files matched $g"
+            for f in ${files[@]+"${files[@]}"}; do
                 [ -f "$f" ] && mkdir -p "$FAKE_UPLOADS/$(dirname "$f")" && cp "$f" "$FAKE_UPLOADS/$f"
+                n=$((n + 1))
             done
         done
+        [ "$n" -gt 0 ] || { echo "no files matched $3" >&2; exit 1; }
         echo "uploaded $3" ;;
     esac ;;
-annotate) echo "annotation: ${*: -1}" ;;
+annotate)
+    shift
+    body=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --style | --context) shift 2 ;;
+        --*) echo "unknown option $1" >&2; exit 2 ;;
+        *) body="$1"; shift ;;
+        esac
+    done
+    [ -n "$body" ] || body="$(cat)"
+    echo "annotation: $body" ;;
 esac

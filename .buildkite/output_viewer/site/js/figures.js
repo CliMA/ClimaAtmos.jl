@@ -1,58 +1,156 @@
-// Plotly figures, built from decoded variables (see blob.js). Each function takes the options of
-// style.js as its last argument and returns { data, layout, caption } with `auto`, the automatic
-// color range, for a colored field; { empty: reason } for a figure that cannot be drawn; or
-// { hide: true } for a figure that the variable does not need. The caption is the title, which
-// the page shows above the figure. None of them reads or changes the page.
-
-import { plane, line, turn, nanstats, diffstats, subtract, finiteOrNull } from "./kernels.js";
-import { fmt, niceStep, upTo, timeAxis, heightAxis, distanceAxis, dateLabel } from "./format.js";
+// Plotly figures of line plots and of fields over height and time, built from decoded variables
+// (see blob.js); the maps are in maps.js. Each function takes the options of style.js as its last
+// argument, reads nothing of the page, and returns { data, layout, caption }, with:
+// - `shared`, the meaning of each axis that the reader can zoom, such as "time hours", by which a
+//   zoom stays for the next variable (see plots.showPanel);
+// - `auto`, the automatic color range, for a colored field;
+// - `sizer`, the longest caption that the figure can have as the time or the level changes;
+// or { caption, empty: reason } for a figure that cannot be drawn, or { hide: true } for a figure
+// that the variable does not need. The caption is the title, which the page shows above it.
+import { plane, line, transpose, nanstats, diffstats, subtract, finiteOrNull, minusLines, nearestIndex } from "./kernels.js";
+import { fmt, deg, niceStep, timeAxis, heightAxis, levelText, distanceAxis, dateLabel, prettyUnits, whenText, windowed } from "./format.js";
 import { comparable } from "./compare.js";
-import { flatCoast, graticule, gridCells } from "./geo.js";
-import { figureOptions, layout, axisTitle, verticalAxis, verticalScale, valueAxis, quantity, colored, colorbar, logValues } from "./style.js";
+import { sameShape } from "./blob.js";
+import { figureOptions, layout, axisTitle, unitSuffix, verticalAxis, verticalScale, heldValueAxis, quantity, colored, applyColors, colorbar, logValues } from "./style.js";
 
-// The text of a difference that is zero everywhere, in place of a figure of one color.
-const SAME = "This build and the baseline agree here, so the difference is zero everywhere.";
+/**
+ * The hover text of a line: its value on `axis` to six significant digits, followed by `units`.
+ *
+ * In the hover of the figure, one box at the hovered time or height lists each line with this text,
+ * so that no label is turned or overlaps.
+ */
+const lineHover = (axis, units) => `%{${axis}:.6~g}${units ? ` ${units}` : ""}`;
+
+// The right margin of a figure with a color bar, wide enough for its usual tick labels, so that a
+// change of labels, as the level or the time changes, does not change the width of the plot.
+export const COLORBAR_MARGIN = { r: 116 };
+
+/** The key of time axis `t` (see timeAxis) for a kept zoom (see `shared`). */
+const timeKey = (t) => `time ${t.unit}`;
+
+/** The key of vertical axis `z` (see heightAxis) for a kept zoom (see `shared`). */
+const verticalKey = (z) => `${z.label} ${z.unit}`;
+
+/** Layout `lay` with room above the plot for the legend of `data` below the toolbar of Plotly. */
+const withLegend = (lay, data) => (data.filter((tr) => tr.showlegend !== false).length > 1 ? { ...lay, margin: { ...lay.margin, t: 54 } } : lay);
+
+/**
+ * The colored field of a difference `data` that is zero everywhere.
+ *
+ * The field is drawn in the middle color of the colormap, with 0 as the one tick of its color bar,
+ * so that the figure stays in place and a point can still be selected.
+ */
+const zeroDiff = (o, data) => applyColors(o, { data, zmin: -1, zmax: 1, kind: "diff", label: "difference (zero everywhere)", ticks: [[0, "0"]] }, [0, 0]);
 
 /** Times of a product, after any subsampling, in seconds. */
-function productTimes(v, p) {
+export function productTimes(v, p) {
   const t = v.coords.time.values;
   return p.time_index ? p.time_index.map((i) => t[i]) : Array.from(t);
 }
 
+/** Stored time `si` of product `p` of variable `v` in words that follow a noun (see whenText). */
+export const productWhen = (v, p, si) => whenText(v.coords.time, p.time_index ? p.time_index[si] : si, v.meta.reduction);
+
+// The words of an empty colored field, by what it shows.
+const EMPTY = {
+  map: { noBase: "The baseline map did not load.", noneDiff: "Neither build has a finite value on this map.", missing: "The baseline does not have this map.", none: "This field has no finite value at this level." },
+  product: { noBase: "The baseline does not have this product.", noneDiff: "Neither build has a finite value here.", missing: "The baseline does not have this product.", none: "This field has no finite value." },
+};
+
 /**
- * The field of product `name` that a heatmap shows in `mode` ("pr", "base" or "diff"), with its
- * colors. A field has one color range over both builds, so that switching between them compares
- * like with like; a difference has a range symmetric about zero.
+ * The colored field that a heatmap or a map shows in `mode` ("pr", "base" or "diff").
+ *
+ * `pr` and `base` are the arrays on screen of this build and of the baseline, the baseline's null
+ * where it has none on this grid, and `cmp` ({ ok, why }) tells whether they can be compared. A
+ * field has one color range over both builds, so that switching between them compares like with
+ * like; a difference has a range symmetric about zero. `held` extends the range over more than the
+ * arrays on screen, where the reader holds it over times or heights: { ranges: [[min, max], ...] }
+ * for a field, { maxabs } for a difference, or null. `what` ("map" or "product") words an empty
+ * field. Returns the field of style.colored, or { empty }, each with its `label`.
  */
-function field(o, pv, bv, name, mode) {
-  const p = pv.products[name];
-  const b = bv?.products[name];
+export function colorField(o, { pr, base, mode, cmp, held = null, what = "product" }) {
+  const words = EMPTY[what];
   if (mode === "diff") {
-    const c = comparable(pv, bv, name);
-    if (!c.ok) return { empty: c.why };
-    const d = subtract(p.data, b.data);
-    const m = diffstats(p.data, b.data).maxabs;
-    if (!Number.isFinite(m)) return { empty: "Neither build has a finite value here." };
-    if (m === 0) return { empty: SAME };
-    return colored(o, { data: d, zmin: -m, zmax: m, kind: "diff", label: "difference" }, [d], [-m, m]);
+    if (!cmp.ok) return { empty: cmp.why, label: "difference" };
+    if (!base) return { empty: words.noBase, label: "difference" };
+    const data = subtract(pr, base);
+    const m = diffstats(pr, base).maxabs;
+    if (!Number.isFinite(m)) return { empty: words.noneDiff, label: "difference" };
+    const top = Math.max(m, Number.isFinite(held?.maxabs) ? held.maxabs : 0);
+    if (top === 0) return zeroDiff(o, data);
+    return colored(o, { data, zmin: -top, zmax: top, kind: "diff", label: m === 0 ? "difference (zero everywhere)" : "difference" }, [data], [-top, top]);
   }
-  if (mode === "base" && !b) return { empty: "The baseline does not have this product." };
-  const src = mode === "base" ? b : p;
-  const other = b && b.shape.join() === p.shape.join() ? b.data : null;
-  const s1 = nanstats(p.data);
-  const s2 = other ? nanstats(other) : s1;
-  if (!Number.isFinite(s1.min) && !Number.isFinite(s2.min)) return { empty: "This field has no finite value." };
-  const zmin = Math.min(...[s1.min, s2.min].filter(Number.isFinite));
-  const zmax = Math.max(...[s1.max, s2.max].filter(Number.isFinite));
   const label = mode === "base" ? "baseline" : "this build";
-  return colored(o, { data: src.data, zmin, zmax, kind: "field", label }, [p.data, other], [zmin, zmax]);
+  const data = mode === "base" ? base : pr;
+  if (!data) return { empty: words.missing, label };
+  const ranges =
+    held?.ranges ??
+    [pr, base].filter(Boolean).map((a) => {
+      const s = nanstats(a);
+      return [s.min, s.max];
+    });
+  const lo = ranges.map((r) => r[0]).filter(Number.isFinite);
+  const hi = ranges.map((r) => r[1]).filter(Number.isFinite);
+  if (!lo.length) return { empty: words.none, label };
+  const [zmin, zmax] = [Math.min(...lo), Math.max(...hi)];
+  // On a logarithmic scale, a held range reaches the colors through its ends.
+  const ends = held?.ranges ? [Float64Array.from(ranges.flat().filter(Number.isFinite))] : [];
+  return colored(o, { data, zmin, zmax, kind: "field", label }, [pr, base, ...ends], [zmin, zmax]);
 }
 
 /**
- * A heatmap of field `f` of variable `v` over `x` and `y`; `rowsOf` arranges an array of the
- * field as rows over y.
+ * The range of the whole products `p` and `b`, of this build and of a baseline on the same grid,
+ * over which a figure that steps through times holds its colors (see colorField), or null where
+ * its ranges fit each time.
  */
-function heatmap(o, x, y, rowsOf, f, v, extra = {}) {
+function heldOver(o, p, b, cmp, mode) {
+  if (o.hold === "step") return null;
+  if (mode === "diff") return cmp.ok && b ? { maxabs: diffstats(p.data, b.data).maxabs } : null;
+  return {
+    ranges: [p, b].filter(Boolean).map((x) => {
+      const st = nanstats(x.data);
+      return [st.min, st.max];
+    }),
+  };
+}
+
+/** The product `name` of baseline variable `bv` where it has the grid of `pv`'s, or null. */
+function sameProduct(pv, bv, name) {
+  const b = bv?.products[name];
+  return sameShape(b, pv.products[name]) ? b : null;
+}
+
+/** The array of stored time `si` of product `p`, whose last dimension is time, or null. */
+const atTime = (p, si) => {
+  if (!p) return null;
+  const n = p.shape.slice(0, -1).reduce((a, k) => a * k, 1);
+  return p.data.subarray(si * n, (si + 1) * n);
+};
+
+/**
+ * The y coordinates of a heatmap over heights `z`, `ncols` wide, and the hover text of a height.
+ *
+ * On a linear axis the rows are given by their centers. On a logarithmic axis they are given by
+ * the geometric edges between the centers, because Plotly places edges halfway between centers,
+ * which can put the lowest edge at or below zero; the hover then names the center from `text`.
+ */
+function rowsOver(o, z, ncols) {
+  const c = Array.from(z.values);
+  if (o.scale.vertical !== "log" || c.length < 2 || c.some((v) => !(v > 0))) return { y: c, hover: "%{y:.3g}" };
+  const e = c.slice(1).map((v, i) => Math.sqrt(v * c[i]));
+  return {
+    y: [(c[0] * c[0]) / e[0], ...e, (c[c.length - 1] * c[c.length - 1]) / e[e.length - 1]],
+    text: c.map((v) => new Array(ncols).fill(fmt(v))),
+    hover: "%{text}",
+  };
+}
+
+/**
+ * A heatmap of field `f` of variable `v` over `x` and `y`.
+ *
+ * `rowsOf` arranges an array of the field as rows over y.
+ */
+export function heatmap(o, x, y, rowsOf, f, v, extra = {}) {
   const tr = {
     type: "heatmap",
     x,
@@ -66,7 +164,7 @@ function heatmap(o, x, y, rowsOf, f, v, extra = {}) {
     hoverongaps: false,
     ...extra,
   };
-  if (f.original) {
+  if (f.original && !extra.customdata) {
     // The hover shows the values, not their logarithms.
     tr.customdata = rowsOf(f.original);
     tr.hovertemplate = (tr.hovertemplate || "%{x}<br>%{y}<br>%{z:.4g}<extra></extra>").replace("%{z:.4g}", "%{customdata:.4g}");
@@ -75,9 +173,23 @@ function heatmap(o, x, y, rowsOf, f, v, extra = {}) {
 }
 
 /**
- * A time series of this build and the baseline, with their difference below, of the domain mean
- * or of level `zIndex` of a profile. A series with a single output time becomes a comparison of
- * the two values instead.
+ * The heatmap of colored field `f` of variable `pv` over axis `x` ({ values, unit, label, name })
+ * and the heights `z` (see heightAxis); `rowsOf` arranges the array of the field as rows over height.
+ */
+function heightField(o, pv, f, x, z, rowsOf) {
+  const rows = rowsOver(o, z, x.values.length);
+  const hovertemplate = `${x.name} %{x:.4g}${x.unit ? ` ${x.unit}` : ""}<br>${rows.hover} ${z.unit}<br>%{z:.4g} ${prettyUnits(pv.meta.units)}<extra></extra>`;
+  return {
+    data: [heatmap(o, x.values, rows.y, rowsOf, f, pv, { ...(rows.text ? { text: rows.text } : {}), hovertemplate })],
+    layout: layout(o, { margin: COLORBAR_MARGIN, xaxis: axisTitle(x.label), yaxis: verticalAxis(o, z) }),
+  };
+}
+
+/**
+ * A time series of this build and the baseline, of the domain mean or of level `zIndex`.
+ *
+ * The level is one of a profile, and the difference of the two series is drawn below them. A
+ * series with a single output time becomes a comparison of the two values instead.
  */
 export function seriesFigure(pv, bv, { zIndex = null, heading = "" } = {}, opts) {
   const o = figureOptions(opts);
@@ -89,26 +201,38 @@ export function seriesFigure(pv, bv, { zIndex = null, heading = "" } = {}, opts)
   };
   const a = pick(pv);
   const b = bv && bv.products.series ? pick(bv) : null;
+  const none = (xs) => !xs || xs.every((x) => x === null || !Number.isFinite(x));
+  if (none(a) && none(b)) return { caption: heading, empty: "This field has no finite value." };
   if (a.length === 1) {
     const at = dateLabel(pv.coords.time.since, pv.coords.time.values[0]) ?? `${fmt(t.values[0])} ${t.unit}`;
-    return pointFigure(o, pv, a[0], b && b.length === 1 ? b[0] : null, `${heading}, the single output time (${at})`);
+    const single = windowed(pv.coords.time, pv.meta.reduction) ? `${heading}, the single output${whenText(pv.coords.time, 0, pv.meta.reduction)}` : `${heading}, the single output time (${at})`;
+    return pointFigure(o, pv, a[0], b && b.length === 1 ? b[0] : null, single);
   }
   const mode = a.length <= 60 ? "lines+markers" : "lines";
-  const lv = logValues(o, [a, b], quantity(pv));
-  const data = [{ type: "scatter", mode, name: "this build", x: t.values, y: lv.arrays[0], line: { color: c.pr, width: 2 }, marker: { size: 5 } }];
-  const lay = layout(o, { xaxis: axisTitle(`time (${t.unit})`), yaxis: { ...axisTitle(lv.label), ...valueAxis(o, lv.arrays) } });
+  // With the ranges held over all times and heights, the axes of the series at one level span
+  // every level, so that they stay in place while the level changes.
+  const whole = (v) => (zIndex !== null && o.hold === "all" && v?.products.series?.dims.length === 2 ? Array.from(v.products.series.data, finiteOrNull) : null);
+  const [wa, wb] = [whole(pv), whole(bv)];
+  const lv = logValues(o, [a, b, wa, wb], quantity(pv));
+  const units = prettyUnits(pv.meta.units);
+  const hover = lineHover("y", units);
+  const data = [{ type: "scatter", mode, name: "this build", x: t.values, y: lv.arrays[0], line: { color: c.pr, width: 2 }, marker: { size: 5 }, hovertemplate: hover }];
+  const held = wa ? lv.arrays.slice(2) : null;
+  const lay = layout(o, { hovermode: "x unified", xaxis: { ...axisTitle(`time (${t.unit})`), ...unitSuffix(t.unit), hoverformat: ".4~g" }, yaxis: { ...axisTitle(lv.label), ...heldValueAxis(o, lv.arrays.slice(0, 2), held) } });
   if (b) {
     const tb = Array.from(bv.coords.time.values, (x) => x / t.factor);
-    data.push({ type: "scatter", mode, name: "baseline", x: tb, y: lv.arrays[1], line: { color: c.base, width: 1.5, dash: "dash" }, marker: { size: 4, symbol: "circle-open" } });
+    data.push({ type: "scatter", mode, name: "baseline", x: tb, y: lv.arrays[1], line: { color: c.base, width: 1.5, dash: "dash" }, marker: { size: 4, symbol: "circle-open" }, hovertemplate: hover });
     if (comparable(pv, bv, "series").ok) {
-      const d = a.map((x, i) => (x === null || b[i] === null ? null : x - b[i]));
-      data.push({ type: "scatter", mode, name: "difference", x: t.values, y: d, yaxis: "y2", line: { color: c.diff, width: 1.5 }, marker: { size: 4 } });
+      const d = minusLines(a, b);
+      data.push({ type: "scatter", mode, name: "difference", x: t.values, y: d, yaxis: "y2", line: { color: c.diff, width: 1.5 }, marker: { size: 4 }, hovertemplate: hover });
       lay.yaxis.domain = [0.36, 1];
-      lay.yaxis2 = { domain: [0, 0.26], gridcolor: c.grid, zeroline: true, zerolinecolor: c.muted, title: { text: "difference", standoff: 8 }, automargin: true, exponentformat: "power", showexponent: "all" };
+      const linear = { ...o, scale: { ...o.scale, values: "linear" } };
+      const wd = wa && wb && wa.length === wb.length ? [minusLines(wa, wb)] : null;
+      lay.yaxis2 = { domain: [0, 0.26], nticks: 3, gridcolor: c.grid, zeroline: true, zerolinecolor: c.muted, title: { text: "difference", standoff: 8 }, automargin: true, exponentformat: "power", showexponent: "all", spikecolor: c.muted, spikethickness: 1, spikedash: "dot", ...(wd ? heldValueAxis(linear, [d], wd) : {}) };
       lay.xaxis.anchor = "y2";
     }
   }
-  return { caption: heading, data, layout: lay };
+  return { caption: heading, data, layout: withLegend(lay, data), shared: { xaxis: timeKey(t) } };
 }
 
 /** The value of this build and of the baseline at a single output time, side by side. */
@@ -146,7 +270,8 @@ function pointFigure(o, pv, a0, b0, heading) {
       xaxis: log
         ? { ...axisTitle(lv.label), type: "log", range: [Math.log10(lo) - 0.3, Math.log10(hi) + 0.3] }
         : { ...axisTitle(lv.label), type: "linear", range: [lo - pad, hi + pad] },
-      yaxis: { autorange: "reversed", fixedrange: true },
+      // The first row at the top, with room above it for its value.
+      yaxis: { range: [rows.length - 0.5, -0.9], fixedrange: true },
     }),
   };
 }
@@ -155,341 +280,244 @@ function pointFigure(o, pv, a0, b0, heading) {
 export function timeHeightFigure(pv, bv, mode, opts) {
   const o = figureOptions(opts);
   if (pv.coords.time.values.length < 2) return { hide: true };
-  const f = field(o, pv, bv, "series", mode);
-  if (f.empty) return { empty: f.empty };
   const p = pv.products.series;
+  const b = sameProduct(pv, bv, "series");
+  const z = heightAxis(pv.coords[p.dims[0]]);
+  const f = colorField(o, { pr: p.data, base: b?.data ?? null, mode, cmp: comparable(pv, bv, "series") });
+  const caption = `${f.label}, ${z.label} against time`;
+  if (f.empty) return { caption, empty: f.empty };
   const t = timeAxis(pv.coords.time.values);
-  const z = heightAxis(pv.coords[p.dims[0]].values, pv.coords[p.dims[0]].units);
   // Rows over height, columns over time. The rows are turned here rather than with Plotly's
   // `transpose`, which turns the colors but not the values behind the hover text.
-  const tr = heatmap(o, t.values, z.values, (d) => turn(plane(d, p.shape)), f, pv, {
-    hovertemplate: `%{x:.3g} ${t.unit}<br>%{y:.3g} ${z.unit}<br>%{z:.4g}<extra></extra>`,
-  });
-  return {
-    caption: `${f.label}, height against time`,
-    auto: f.auto,
-    data: [tr],
-    layout: layout(o, { xaxis: axisTitle(`time (${t.unit})`), yaxis: verticalAxis(o, z) }),
-  };
+  const time = { values: t.values, unit: t.unit, label: `time (${t.unit})`, name: "time" };
+  return { caption, shared: { xaxis: timeKey(t), yaxis: verticalKey(z) }, auto: f.auto, ...heightField(o, pv, f, time, z, (d) => transpose(plane(d, p.shape))) };
 }
 
-/** A vertical profile at the time with index `ti`, this build against the baseline. */
-export function profileFigure(pv, bv, ti, opts) {
+/**
+ * A vertical profile of this build against the baseline at the time with index `ti`.
+ *
+ * In `mode` "diff", the figure shows their difference instead.
+ */
+export function profileFigure(pv, bv, ti, mode, opts) {
   const o = figureOptions(opts);
   const p = pv.products.series;
   const zc = pv.coords[p.dims[0]];
-  const z = heightAxis(zc.values, zc.units);
-  const t = timeAxis(pv.coords.time.values);
+  const z = heightAxis(zc);
   const at = pv.coords.time.values[ti];
   let xb = null;
   let bz = null;
   const bs = bv?.products.series;
   if (bs && bs.dims.length === 2) {
     // The baseline profile at the output time nearest to this one.
-    const bt = bv.coords.time.values;
-    let bi = 0;
-    for (let i = 1; i < bt.length; i++) if (Math.abs(bt[i] - at) < Math.abs(bt[bi] - at)) bi = i;
-    bz = heightAxis(bv.coords[p.dims[0]].values, zc.units);
+    const bi = nearestIndex(bv.coords.time.values, at);
+    bz = heightAxis(bv.coords[p.dims[0]]);
     xb = line(bs.data, bs.shape, 0, [0, bi]);
   }
-  const lv = logValues(o, [line(p.data, p.shape, 0, [0, ti]), xb], quantity(pv));
-  const data = [{ type: "scatter", mode: "lines", name: "this build", x: lv.arrays[0], y: z.values, line: { color: o.colors.pr, width: 2 } }];
-  if (xb) data.push({ type: "scatter", mode: "lines", name: "baseline", x: lv.arrays[1], y: bz.values, line: { color: o.colors.base, width: 1.5, dash: "dash" } });
-  return {
-    caption: `profile at ${fmt(at / t.factor)} ${t.unit}`,
-    data,
-    layout: layout(o, { xaxis: { ...axisTitle(lv.label), ...valueAxis(o, lv.arrays) }, yaxis: verticalAxis(o, z) }),
-  };
-}
-
-/** A line over the map, such as a coastline or a grid line, which the hover skips. */
-const lineOver = (type, xy, color, width) => ({
-  type,
-  mode: "lines",
-  ...(type === "scatter" ? { x: xy.lon, y: xy.lat } : { lon: xy.lon, lat: xy.lat }),
-  line: { color, width },
-  hoverinfo: "skip",
-  showlegend: false,
-  connectgaps: false,
-});
-
-/** The ring that marks the selected point of a map. */
-const ring = (o) => ({ symbol: "circle-open", size: 12, color: o.colors.ink, line: { width: 2 } });
-
-/**
- * A map at level `li` (an index into the product's levels) and stored time `si`. `planes` holds
- * the map of this build and of the baseline at that level and time ({ pr, base }), `projection`
- * names one of geo.PROJECTIONS, and `probe` ({ i, j }) marks a selected point.
- */
-export function mapFigure(pv, bv, mode, li, si, planes, projection = "flat", probe = null, opts) {
-  const o = figureOptions(opts);
-  const c = o.colors;
-  const p = pv.products.maps;
-  const [xd, yd] = p.dims;
-  const [nx, ny] = p.shape;
-  const bp = bv?.products.maps;
-  const sameGrid = bp && bp.shape.join() === p.shape.join();
-  let data, zmin, zmax, label;
+  const caption = `profile${whenText(pv.coords.time, ti, pv.meta.reduction)}`;
+  const a = line(p.data, p.shape, 0, [0, ti]);
+  // Unless the ranges fit each time, the value axis spans the profiles of every time, so that it
+  // stays in place while the time changes.
+  const hold = o.hold !== "step";
+  const whole = (s) => (hold && s ? Array.from(s.data, finiteOrNull) : null);
   if (mode === "diff") {
-    const cmp = comparable(pv, bv, "maps");
-    if (!cmp.ok) return { empty: cmp.why };
-    if (!planes.base) return { empty: "The baseline map did not load." };
-    data = subtract(planes.pr, planes.base);
-    const m = diffstats(planes.pr, planes.base).maxabs;
-    if (!Number.isFinite(m)) return { empty: "Neither build has a finite value on this map." };
-    if (m === 0) return { empty: SAME };
-    [zmin, zmax, label] = [-m, m, "difference"];
-  } else {
-    if (mode === "base" && !planes.base) return { empty: "The baseline does not have this map." };
-    data = mode === "base" ? planes.base : planes.pr;
-    // One color range per level, over all times of both builds, so that the colors mean the same
-    // while the time changes or the build is switched.
-    const ranges = [p.level_range?.[li] ?? [nanstats(planes.pr).min, nanstats(planes.pr).max]];
-    if (sameGrid && bp.level_range?.[li]) ranges.push(bp.level_range[li]);
-    const lo = ranges.map((r) => r[0]).filter(Number.isFinite);
-    const hi = ranges.map((r) => r[1]).filter(Number.isFinite);
-    if (!lo.length) return { empty: "This field has no finite value at this level." };
-    [zmin, zmax, label] = [Math.min(...lo), Math.max(...hi), mode === "base" ? "baseline" : "this build"];
-  }
-  const kind = mode === "diff" ? "diff" : "field";
-  const f = colored(o, { data, zmin, zmax, label, kind }, kind === "diff" ? [data] : [planes.pr, sameGrid ? planes.base : null], [zmin, zmax]);
-  if (f.empty) return { empty: f.empty };
-
-  const t = timeAxis(pv.coords.time.values);
-  const when = productTimes(pv, p)[si] / t.factor;
-  let where = "";
-  if (p.dims.length === 4) {
-    const zc = pv.coords[p.dims[2]];
-    const z = heightAxis(zc.values, zc.units);
-    where = `, ${fmt(z.values[p.z_index[li]])} ${z.unit}`;
-  }
-  const caption = `${f.label} at ${fmt(when)} ${t.unit}${where}`;
-  const x = Array.from(pv.coords[xd].values);
-  const y = Array.from(pv.coords[yd].values);
-  const geo = xd === "lon" && yd === "lat";
-  const coast = o.map.coastlines && o.map.coast;
-
-  if (!geo || projection === "flat") {
-    const xr = [Math.min(...x), Math.max(...x)];
-    const yr = [Math.min(...y), Math.max(...y)];
-    // Plotly draws axis gridlines under the data, where a map hides them, so the grid of a map is
-    // a line trace over the data, and the axes draw none.
-    const step = geo ? 30 : niceStep(Math.max(xr[1] - xr[0], yr[1] - yr[0]) / 6);
-    const over = [
-      ...(o.map.grid ? [lineOver("scatter", graticule(step, xr, yr), c.over, 0.8)] : []),
-      ...(geo && coast ? [lineOver("scatter", flatCoast(o.map.coast, xr), c.coast, 0.8)] : []),
-      ...(probe ? [{ type: "scatter", mode: "markers", x: [x[probe.i]], y: [y[probe.j]], marker: ring(o), hoverinfo: "skip", showlegend: false }] : []),
-    ];
+    const c = comparable(pv, bv, "series");
+    if (!c.ok || !xb) return { caption: `difference, ${caption}`, empty: c.ok ? "The baseline has no profile to compare with." : c.why };
+    const d = Array.from(a, (x, i) => (Number.isFinite(x) && Number.isFinite(xb[i]) ? x - xb[i] : null));
+    if (d.every((x) => x === null)) return { caption: `difference, ${caption}`, empty: "Neither build has a finite value here." };
+    const [wa, wb] = [whole(p), whole(bs)];
+    const wd = wa && wb && wa.length === wb.length ? [minusLines(wa, wb)] : null;
+    const linear = { ...o, scale: { ...o.scale, values: "linear" } };
     return {
-      caption,
-      auto: f.auto,
-      data: [heatmap(o, x, y, (d) => plane(d, [nx, ny]), f, pv, { hovertemplate: `${xd} %{x:.1f}<br>${yd} %{y:.1f}<br>%{z:.4g}<extra></extra>` }), ...over],
-      layout: layout(o, {
-        xaxis: { ...axisTitle(geo ? "longitude" : xd), ...(geo ? { dtick: 30 } : {}), showgrid: false, range: xr },
-        yaxis: { ...axisTitle(geo ? "latitude" : yd), ...(geo ? { dtick: 30 } : {}), showgrid: false, range: yr },
-      }),
+      caption: `difference, ${caption}`,
+      shared: { yaxis: verticalKey(z) },
+      data: [{ type: "scatter", mode: "lines", name: "difference", x: d, y: z.values, line: { color: o.colors.diff, width: 2 }, hovertemplate: lineHover("x", prettyUnits(pv.meta.units)) }],
+      layout: layout(o, { hovermode: "y unified", xaxis: { ...axisTitle(`difference (${prettyUnits(pv.meta.units)})`), zeroline: true, zerolinecolor: o.colors.muted, ...heldValueAxis(linear, [d], wd, o.colormap.diffBounds) }, yaxis: { ...verticalAxis(o, z), hoverformat: ".4~g" } }),
     };
   }
-
-  // A projected map draws each grid cell as a polygon.
-  if (nx * ny > 40000) return { empty: "This grid has too many cells for a projected map; choose the longitude-latitude grid." };
-  const cells = gridCells(x, y);
-  const z = new Array(nx * ny);
-  const customdata = new Array(nx * ny);
-  for (let k = 0; k < nx * ny; k++) {
-    z[k] = finiteOrNull(f.data[k]);
-    customdata[k] = [...cells.centers[k], data[k]];
-  }
+  const lv = logValues(o, [a, xb, whole(p), whole(bs)], quantity(pv));
+  const hover = lineHover("x", prettyUnits(pv.meta.units));
+  const data = [{ type: "scatter", mode: "lines", name: "this build", x: lv.arrays[0], y: z.values, line: { color: o.colors.pr, width: 2 }, hovertemplate: hover }];
+  if (xb) data.push({ type: "scatter", mode: "lines", name: "baseline", x: lv.arrays[1], y: bz.values, line: { color: o.colors.base, width: 1.5, dash: "dash" }, hovertemplate: hover });
   return {
     caption,
-    auto: f.auto,
-    data: [
-      {
-        type: "choropleth",
-        geojson: cells.geojson,
-        featureidkey: "id",
-        locations: cells.ids,
-        z,
-        customdata,
-        zmin: f.zmin,
-        zmax: f.zmax,
-        colorscale: f.colorscale,
-        reversescale: Boolean(f.reversescale),
-        marker: { line: { width: 0 } },
-        colorbar: colorbar(o, f, pv.meta.units),
-        hovertemplate: "lon %{customdata[0]:.1f}<br>lat %{customdata[1]:.1f}<br>%{customdata[2]:.4g}<extra></extra>",
-      },
-      // Plotly draws its coastlines and grid under the cells, so both are drawn here, over them.
-      ...(coast ? [lineOver("scattergeo", o.map.coast, c.coast, 0.8)] : []),
-      ...(o.map.grid ? [lineOver("scattergeo", graticule(), c.over, 0.8)] : []),
-      ...(probe ? [{ type: "scattergeo", mode: "markers", lon: [x[probe.i]], lat: [y[probe.j]], marker: ring(o), hoverinfo: "skip", showlegend: false }] : []),
-    ],
-    layout: layout(o, {
-      margin: { l: 10, r: 10, t: 30, b: 10 },
-      geo: {
-        projection: { type: projection },
-        showcoastlines: o.map.coastlines && !o.map.coast,
-        coastlinecolor: c.coast,
-        coastlinewidth: 0.8,
-        showland: false,
-        showocean: false,
-        showlakes: false,
-        showframe: projection !== "orthographic",
-        framecolor: c.grid,
-        bgcolor: "rgba(0,0,0,0)",
-        lonaxis: { showgrid: false },
-        lataxis: { showgrid: false },
-      },
-    }),
+    shared: { yaxis: verticalKey(z) },
+    data,
+    layout: withLegend(layout(o, { hovermode: "y unified", xaxis: { ...axisTitle(lv.label), ...heldValueAxis(o, lv.arrays.slice(0, 2), hold ? lv.arrays.slice(2) : null, o.colormap.fieldBounds) }, yaxis: { ...verticalAxis(o, z), hoverformat: ".4~g" } }), data),
   };
 }
 
-/** The zonal mean, latitude against height, at stored time `si` of the product. */
+/**
+ * The zonal mean, latitude against height, or the mean over x of a box, at stored time `si`.
+ *
+ * Its colors are held over all times unless the reader fits them to each time.
+ */
 export function zonalFigure(pv, bv, mode, si, opts) {
   const o = figureOptions(opts);
-  const f = field(o, pv, bv, "zonal", mode);
-  if (f.empty) return { empty: f.empty };
   const p = pv.products.zonal;
+  const b = sameProduct(pv, bv, "zonal");
   const [yd, zd] = p.dims;
-  const z = heightAxis(pv.coords[zd].values, pv.coords[zd].units);
-  const t = timeAxis(pv.coords.time.values);
-  const when = productTimes(pv, p)[si] / t.factor;
-  const hover = `${yd} %{x:.1f}<br>%{y:.3g} ${z.unit}<br>%{z:.4g}<extra></extra>`;
-  return {
-    caption: `${f.label}, zonal mean at ${fmt(when)} ${t.unit}`,
-    auto: f.auto,
-    data: [heatmap(o, Array.from(pv.coords[yd].values), z.values, (d) => plane(d, p.shape, [si]), f, pv, { hovertemplate: hover })],
-    layout: layout(o, { xaxis: axisTitle(yd === "lat" ? "latitude" : yd), yaxis: verticalAxis(o, z) }),
-  };
+  const cmp = comparable(pv, bv, "zonal");
+  const f = colorField(o, { pr: atTime(p, si), base: atTime(b, si), mode, cmp, held: heldOver(o, p, b, cmp, mode) });
+  const caption = `${f.label}, ${yd === "lat" ? "zonal mean" : `mean over ${pv.products.maps.dims[0]}`}${productWhen(pv, p, si)}`;
+  if (f.empty) return { caption, empty: f.empty };
+  const z = heightAxis(pv.coords[zd]);
+  const x = yd === "lat" ? { values: Array.from(pv.coords.lat.values), unit: "°", label: "latitude", name: "lat" } : { ...distanceAxis(pv.coords[yd].values, pv.coords[yd].units, yd), name: yd };
+  return { caption, shared: { xaxis: `map ${x.name} ${x.unit}`, yaxis: verticalKey(z) }, auto: f.auto, ...heightField(o, pv, f, x, z, (d) => plane(d, p.shape.slice(0, 2))) };
 }
 
-/** A section of a simulation with one horizontal dimension, at stored time `si` of the product. */
+/**
+ * A section of a simulation with one horizontal dimension: against height at stored time `si`,
+ * with its colors held over all times unless the reader fits them to each time, or against time.
+ */
 export function sectionFigure(pv, bv, mode, si, opts) {
   const o = figureOptions(opts);
-  const f = field(o, pv, bv, "section", mode);
-  if (f.empty) return { empty: f.empty };
   const p = pv.products.section;
-  const t = timeAxis(pv.coords.time.values);
-  const times = productTimes(pv, p).map((x) => x / t.factor);
+  const b = sameProduct(pv, bv, "section");
+  const cmp = comparable(pv, bv, "section");
   const hd = p.dims[0];
-  const x = distanceAxis(pv.coords[hd].values, pv.coords[hd].units, hd);
+  const x = { ...distanceAxis(pv.coords[hd].values, pv.coords[hd].units, hd), name: hd };
   if (p.dims.length === 3) {
-    const zd = p.dims[1];
-    const z = heightAxis(pv.coords[zd].values, pv.coords[zd].units);
-    const hover = `${hd} %{x:.4g} ${x.unit}<br>%{y:.3g} ${z.unit}<br>%{z:.4g}<extra></extra>`;
-    return {
-      caption: `${f.label} at ${fmt(times[si])} ${t.unit}`,
-      auto: f.auto,
-      data: [heatmap(o, x.values, z.values, (d) => plane(d, p.shape, [si]), f, pv, { hovertemplate: hover })],
-      layout: layout(o, { xaxis: axisTitle(x.label), yaxis: verticalAxis(o, z) }),
-    };
+    const f = colorField(o, { pr: atTime(p, si), base: atTime(b, si), mode, cmp, held: heldOver(o, p, b, cmp, mode) });
+    const caption = `${f.label}${productWhen(pv, p, si)}`;
+    if (f.empty) return { caption, empty: f.empty };
+    const z = heightAxis(pv.coords[p.dims[1]]);
+    return { caption, shared: { xaxis: `${x.name} ${x.unit}`, yaxis: verticalKey(z) }, auto: f.auto, ...heightField(o, pv, f, x, z, (d) => plane(d, p.shape.slice(0, 2))) };
   }
-  const hover = `${hd} %{x:.4g} ${x.unit}<br>%{y:.3g} ${t.unit}<br>%{z:.4g}<extra></extra>`;
+  const f = colorField(o, { pr: p.data, base: b?.data ?? null, mode, cmp });
+  if (f.empty) return { caption: f.label, empty: f.empty };
+  const t = timeAxis(pv.coords.time.values);
+  const times = productTimes(pv, p).map((v) => v / t.factor);
+  const hovertemplate = `${hd} %{x:.4g} ${x.unit}<br>time %{y:.4g} ${t.unit}<br>%{z:.4g} ${prettyUnits(pv.meta.units)}<extra></extra>`;
   return {
     caption: f.label,
+    shared: { xaxis: `${x.name} ${x.unit}`, yaxis: timeKey(t) },
     auto: f.auto,
-    data: [heatmap(o, x.values, times, (d) => plane(d, p.shape), f, pv, { hovertemplate: hover })],
-    layout: layout(o, { xaxis: axisTitle(x.label), yaxis: axisTitle(`time (${t.unit})`) }),
-  };
-}
-
-const RANK = { none: 0, same: 1, new: 2, differs: 3 };
-const SIZE = [[0, "#ffffb2"], [0.25, "#fecc5c"], [0.5, "#fd8d3c"], [0.75, "#f03b20"], [1, "#bd0026"]];
-const LOG_MIN = -8;
-
-/**
- * The overview: one row per simulation and one column per variable short name. A cell that
- * matches the baseline or is new is gray or amber; a cell that differs is shaded by the largest
- * relative difference among its variables, on a logarithmic scale. `infoOf(run, id)` gives
- * { status, rel } of a variable (see variableInfo).
- */
-export function matrixFigure(runs, infoOf, opts) {
-  const o = figureOptions(opts);
-  const c = o.colors;
-  const count = new Map();
-  for (const r of runs) for (const v of r.variables) count.set(v.short_name, (count.get(v.short_name) || 0) + 1);
-  const cols = [...count.keys()].sort((a, b) => count.get(b) - count.get(a) || a.localeCompare(b));
-  const rows = runs.map((r) => r.key);
-  const flat = [];
-  const size = [];
-  const text = [];
-  for (const r of runs) {
-    // The most notable variable of each short name, and the largest difference among them.
-    const best = new Map();
-    for (const v of r.variables) {
-      const { status, rel } = infoOf(r, v.id);
-      const prev = best.get(v.short_name);
-      if (!prev || RANK[status] > RANK[prev.status] || (status === prev.status && (rel ?? 1) > (prev.rel ?? 0))) best.set(v.short_name, { status, rel });
-    }
-    const sized = (x) => x?.status === "differs" && x.rel !== null;
-    flat.push(cols.map((k) => { const x = best.get(k); return !x || sized(x) ? null : { same: 0, none: 0, new: 1, differs: 2 }[x.status]; }));
-    size.push(cols.map((k) => { const x = best.get(k); return sized(x) ? Math.max(LOG_MIN, Math.log10(Math.max(x.rel, 1e-12))) : null; }));
-    text.push(cols.map((k) => {
-      const x = best.get(k);
-      if (!x) return "";
-      return x.status === "differs" ? `differs, ${upTo(x.rel)}` : { same: "matches the baseline", new: "not in the baseline", none: "no baseline" }[x.status];
-    }));
-  }
-  const rowPx = 20;
-  const height = Math.max(220, rows.length * rowPx + 110);
-  const common = { x: cols, y: rows, text, xgap: 2, ygap: 2, hoverongaps: false, hovertemplate: "%{y}<br>%{x}: %{text}<extra></extra>" };
-  return {
-    data: [
-      {
-        type: "heatmap",
-        ...common,
-        z: flat,
-        zmin: 0,
-        zmax: 2,
-        colorscale: [[0, c.same], [0.33, c.same], [0.33, c.new], [0.67, c.new], [0.67, c.diff], [1, c.diff]],
-        showscale: false,
-      },
-      {
-        type: "heatmap",
-        ...common,
-        z: size,
-        zmin: LOG_MIN,
-        zmax: 0,
-        colorscale: SIZE,
-        colorbar: {
-          title: { text: "largest difference / range", side: "right" },
-          thickness: 10,
-          len: Math.min(1, 300 / height),
-          y: 1,
-          yanchor: "top",
-          outlinewidth: 0,
-          tickvals: [-8, -6, -4, -2, 0],
-          ticktext: ["10⁻⁸", "10⁻⁶", "10⁻⁴", "1 %", "100 %"],
-          tickfont: { color: c.muted },
-        },
-      },
-    ],
-    layout: layout(o, {
-      height,
-      margin: { l: 10, r: 10, t: 90, b: 10 },
-      xaxis: { side: "top", tickangle: -50, automargin: true, gridcolor: "rgba(0,0,0,0)", fixedrange: true },
-      yaxis: { autorange: "reversed", automargin: true, gridcolor: "rgba(0,0,0,0)", fixedrange: true, tickfont: { size: 12 } },
-    }),
+    data: [heatmap(o, x.values, times, (d) => plane(d, p.shape), f, pv, { hovertemplate })],
+    layout: layout(o, { margin: COLORBAR_MARGIN, xaxis: axisTitle(x.label), yaxis: axisTitle(`time (${t.unit})`) }),
   };
 }
 
 /**
- * Lines of this build and the baseline against one axis, for a probe of one point: `series` is
- * [{ name, x, y }] in the order this build, baseline; `axis` names the shared axis; `vertical`,
- * the layout of a vertical axis, puts the shared axis upright, as for a profile.
+ * Lines of this build and the baseline against one axis, for a probe of one point.
+ *
+ * `series` is [{ name, x, y }] in the order this build, baseline. The shared axis is time, named
+ * `axis` in `axisUnit`, or the vertical axis `z` (see heightAxis), which puts it upright, as for a
+ * profile. `units` are those of the values; `held` holds arrays of the values over which the
+ * value axis is held, as the reader steps through times or heights, and `bounds` the [min, max]
+ * that the reader set, null where automatic.
  */
-export function probeFigure({ series, axis, quantity: q0, caption, vertical = null }, opts) {
+export function probeFigure({ series, axis, axisUnit = "", quantity: q0, units = "", caption, z = null, held = null, bounds = null }, opts) {
   const o = figureOptions(opts);
   const colors = [o.colors.pr, o.colors.base];
-  const lv = logValues(o, series.map((sr) => sr.y), q0);
+  const lv = logValues(o, [...series.map((sr) => sr.y), ...(held || [])], q0);
   const q = lv.label;
+  const kept = held ? lv.arrays.slice(series.length) : null;
   series = series.map((sr, i) => ({ ...sr, y: lv.arrays[i] }));
   const data = series.map((sr, i) => {
-    const xy = vertical ? { x: sr.y, y: sr.x } : { x: sr.x, y: sr.y };
-    return { type: "scatter", mode: sr.x.length <= 80 ? "lines+markers" : "lines", name: sr.name, ...xy, line: { color: colors[i], width: i ? 1.5 : 2, dash: i ? "dash" : "solid" }, marker: { size: 4 } };
+    const xy = z ? { x: sr.y, y: sr.x } : { x: sr.x, y: sr.y };
+    const hovertemplate = lineHover(z ? "x" : "y", units);
+    return { type: "scatter", mode: sr.x.length <= 80 ? "lines+markers" : "lines", name: sr.name, ...xy, line: { color: sr.color || colors[i], width: i ? 1.5 : 2, dash: i ? "dash" : "solid" }, marker: { size: 4 }, hovertemplate };
   });
-  const lay = vertical
-    ? layout(o, { xaxis: { ...axisTitle(q), ...valueAxis(o, lv.arrays) }, yaxis: { ...vertical, ...verticalScale(o, series.map((sr) => sr.x)) } })
-    : layout(o, { xaxis: axisTitle(axis), yaxis: { ...axisTitle(q), ...valueAxis(o, lv.arrays) } });
-  return { caption, data, layout: lay };
+  const values = { ...axisTitle(q), ...heldValueAxis(o, lv.arrays.slice(0, series.length), kept, bounds) };
+  const lay = z
+    ? layout(o, { hovermode: "y unified", xaxis: values, yaxis: { ...verticalAxis(o, z), ...verticalScale(o, series.map((sr) => sr.x), z.unit), hoverformat: ".4~g" } })
+    : layout(o, { hovermode: "x unified", xaxis: { ...axisTitle(axis), ...unitSuffix(axisUnit), hoverformat: ".4~g" }, yaxis: values });
+  return { caption, data, layout: withLegend(lay, data), shared: z ? { yaxis: verticalKey(z) } : { xaxis: timeKey({ unit: axisUnit }) } };
+}
+
+/**
+ * Figure `fig` with a dotted line across it at `value` of axis `axis` ("x" or "y").
+ *
+ * The line marks the level of the map on the zonal mean, or the time of the map on a time series.
+ */
+export function mark(fig, axis, value, opts) {
+  if (!fig || fig.empty || fig.hide || !fig.layout || !Number.isFinite(value)) return fig;
+  // A shape takes data coordinates, also on a logarithmic axis, where it needs a positive value:
+  // anything else would stretch the axis to fit it.
+  const ax = fig.layout[`${axis}axis`] || {};
+  if (ax.type === "log" && !(value > 0)) return fig;
+  const color = figureOptions(opts).colors.muted;
+  const line = axis === "y" ? { type: "line", xref: "paper", x0: 0, x1: 1, yref: "y", y0: value, y1: value } : { type: "line", yref: "paper", y0: 0, y1: 1, xref: "x", x0: value, x1: value };
+  fig.layout.shapes = [...(fig.layout.shapes || []), { ...line, line: { color, width: 1, dash: "dot" }, layer: "above" }];
+  return fig;
+}
+
+/**
+ * The levels of the maps of a 3-D variable `pv`: their vertical axis `z` (see heightAxis), the text
+ * of each level of the maps, and the longest of those texts; null for a map without levels.
+ */
+export function mapLevels(pv) {
+  const p = pv.products.maps;
+  if (!p || p.dims.length !== 4) return null;
+  const zc = pv.coords[p.dims[2]];
+  const z = heightAxis(zc);
+  const labels = p.z_index.map((k) => levelText(z, k));
+  return { z, labels, longest: labels.reduce((a, b) => (b.length > a.length ? b : a), "") };
+}
+
+/**
+ * What the plots at the cell (i, j) of the maps of variable `pv` share.
+ *
+ * `point` is { i, j, li, si, diff }; with `diff`, the plots show the difference of the two builds,
+ * on a linear scale, where the baseline variable `bv` is comparable.
+ */
+function pointContext(pv, bv, { i, j, li, si, diff }, opts) {
+  const p = pv.products.maps;
+  const [nx, ny] = p.shape;
+  const x0 = pv.coords[p.dims[0]].values[i];
+  const y0 = pv.coords[p.dims[1]].values[j];
+  // The place on a box is in the units of the axes of its map (see maps.js).
+  const along = (d, k) => {
+    const a = distanceAxis(pv.coords[d].values, pv.coords[d].units, d);
+    return `${d} ${fmt(a.values[k])}${a.unit ? ` ${a.unit}` : ""}`;
+  };
+  const where = p.dims[0] === "lon" ? `${deg(y0, "N", "S")}, ${deg(x0, "E", "W")}` : `${along(p.dims[0], i)}, ${along(p.dims[1], j)}`;
+  const cmp = comparable(pv, bv, "maps");
+  const pointOpts = diff ? { ...opts, scale: { ...opts.scale, values: "linear" } } : opts;
+  const o = figureOptions(pointOpts);
+  const lines = (x, ya, yb, xb) =>
+    diff ? [{ name: "difference", x, y: minusLines(ya, yb), color: o.colors.diff }] : [{ name: "this build", x, y: ya }, ...(yb ? [{ name: "baseline", x: xb, y: yb }] : [])];
+  // Why the difference cannot be drawn, or null.
+  const noDiff = (loaded) => (!diff ? null : !cmp.ok ? cmp.why : loaded ? null : "The baseline maps did not load.");
+  const nz = p.dims.length === 4 ? p.shape[2] : 1;
+  const column = (block) => Array.from({ length: nz }, (_, l) => finiteOrNull(block[i + nx * (j + ny * l)]));
+  const at = (block) => finiteOrNull(block[i + nx * (j + ny * (p.dims.length === 4 ? li : 0))]);
+  // The values at the point over all times and heights, over which a held range extends.
+  const heldAt = (as, bs) => (diff ? (bs && cmp.ok ? as.map((block, s) => minusLines(column(block), column(bs[s]))) : null) : [...as.map(column), ...(bs ? bs.map(column) : [])]);
+  const common = { quantity: diff ? `difference (${prettyUnits(pv.meta.units)})` : quantity(pv), units: prettyUnits(pv.meta.units), bounds: diff ? opts.colormap?.diffBounds : opts.colormap?.fieldBounds };
+  return { p, where, pointOpts, lines, noDiff, column, at, heldAt, common, when: whenText(pv.coords.time, p.time_index[si], pv.meta.reduction, "clause") };
+}
+
+/**
+ * The profile at the cell of `point` (see pointContext) of a 3-D variable `pv`, at the time on screen.
+ *
+ * `a` and `b` are the blocks of the maps of that time of this build and of `baseMaps`, the
+ * baseline variable whose maps have this grid; `as` and `bs`, the blocks of every stored time,
+ * hold the axis of values over all times where the range is held.
+ */
+export function pointProfile(pv, bv, baseMaps, point, { a, b, as = null, bs = null }, opts) {
+  const c = pointContext(pv, bv, point, opts);
+  const caption = `${point.diff ? "Difference of the profile" : "Profile"} at ${c.where}, ${c.when}`;
+  const why = c.noDiff(Boolean(b));
+  if (why) return { caption, empty: why };
+  const { z } = mapLevels(pv);
+  const zb = baseMaps ? mapLevels(baseMaps).z.values : null;
+  const held = as && opts.hold !== "step" ? c.heldAt(as, bs) : null;
+  const fig = probeFigure({ ...c.common, series: c.lines(z.values, c.column(a), b ? c.column(b) : null, zb), caption, z, held }, c.pointOpts);
+  return mark(fig, "y", z.values[c.p.z_index[point.li]], opts);
+}
+
+/** The time series at the cell of `point` of variable `pv`, at the level on screen, from the blocks of every stored time (see pointProfile). */
+export function pointSeries(pv, bv, baseMaps, point, { as, bs = null }, opts) {
+  const c = pointContext(pv, bv, point, opts);
+  const levels = mapLevels(pv);
+  const caption = `${point.diff ? "Difference of the time series" : "Time series"} at ${c.where}${levels ? `, ${levels.labels[point.li]}` : ""}`;
+  const why = c.noDiff(Boolean(bs));
+  if (why) return { caption, empty: why };
+  const t = timeAxis(pv.coords.time.values);
+  const times = c.p.time_index.map((k) => pv.coords.time.values[k] / t.factor);
+  const tb = baseMaps ? baseMaps.products.maps.time_index.map((k) => baseMaps.coords.time.values[k] / t.factor) : null;
+  const held = opts.hold === "all" && levels ? c.heldAt(as, bs) : null;
+  const fig = probeFigure({ ...c.common, series: c.lines(times, as.map(c.at), bs ? bs.map(c.at) : null, tb), axis: `time (${t.unit})`, axisUnit: t.unit, caption, held }, c.pointOpts);
+  return times.length > 1 ? mark(fig, "x", t.values[c.p.time_index[point.si]], opts) : fig;
 }

@@ -1,16 +1,46 @@
 // Access to the data of the page on Buildkite's artifact host. Buildkite serves the page through
 // an address with a token, `?jwt=...`, that lets the page read the files of its job for ten
-// minutes (see docs/ci.md). The header shows the time left, and its button opens the page again
-// through its buildkite.com address, which gives a new token; the view is kept across the reload.
+// minutes; the page sends the token with each request for those files (see docs/ci.md). The header
+// shows the time left, and its button opens the page again through its buildkite.com address,
+// which gives a new token; the view is kept across the reload.
 
 import { $ } from "./dom.js";
 
 const SAVED = "output-viewer.view";
 
-/** The time in milliseconds at which the token in the query `search` of the page expires, or null. */
+/** The token in the query `search` of the page's address, or null. */
+export function tokenOf(search) {
+  return new URLSearchParams(search).get("jwt");
+}
+
+/**
+ * Address `url` with the token in the query `search` of the page's address, if it has one.
+ *
+ * The token is added only where `url` resolves against the page at `page` to the page's own host.
+ * The artifact host takes the token in place of its cookie, which Safari does not send. An address
+ * that the browser resolves to another host, such as `//host`, `/\\host` or `https://host`, keeps
+ * no token.
+ */
+export function withToken(url, search = globalThis.location?.search ?? "", page = globalThis.location?.href ?? "https://page.invalid/") {
+  const token = tokenOf(search);
+  if (!token) return url;
+  let target;
+  try {
+    target = new URL(url, page);
+  } catch {
+    return url;
+  }
+  if (target.origin !== new URL(page).origin) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}jwt=${encodeURIComponent(token)}`;
+}
+
+/**
+ * The time at which the token in the query `search` of the page expires, or null.
+ *
+ * The time is in milliseconds, as Date.now gives it.
+ */
 export function expiryOf(search) {
-  const token = new URLSearchParams(search).get("jwt");
-  const payload = token?.split(".")[1];
+  const payload = tokenOf(search)?.split(".")[1];
   if (!payload) return null;
   try {
     const json = atob(payload.replace(/-/g, "+").replace(/_/g, "/"));
@@ -29,8 +59,9 @@ export function accessText(msLeft) {
 }
 
 /**
- * Keep `view` for the reload of the page at the address with hash `hash`, in the session storage
- * of this tab.
+ * Keep `view` for the reload of the page at the address with hash `hash`.
+ *
+ * The view is kept in the session storage of this tab.
  */
 export function saveView(hash, view) {
   try {
@@ -52,8 +83,10 @@ export function takeView(hash) {
 }
 
 /**
- * Show the time left and the button that refreshes access, for a page that Buildkite serves at
- * `selfUrl`. `snapshot()` gives the view to keep across the reload.
+ * Show the time left and the button that refreshes access, if Buildkite serves the page.
+ *
+ * `selfUrl` is the address at which Buildkite serves the page, and `snapshot()` gives the view to
+ * keep across the reload.
  */
 export function startAccess(selfUrl, snapshot) {
   if (!selfUrl) return;

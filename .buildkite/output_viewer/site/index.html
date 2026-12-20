@@ -6,35 +6,57 @@
 <title>CI output viewer</title>
 <meta name="description" content="The NetCDF output of the simulations of one CI build, compared with main and with the previous push.">
 <meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:,">
 <script>try { const t = localStorage.getItem("output-viewer.theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch {}</script>
-<link rel="stylesheet" href="viewer.css">
+<script>
+// Buildkite's artifact host serves the files of the page to a request with the token of the page's
+// address, `?jwt=...`, or with a cookie that Safari does not send (see docs/ci.md). The stylesheet
+// and each module are therefore requested with the token, the modules through an import map.
+// The modules and the manifest of the build load while Plotly does, at the addresses that the
+// page asks for later, with the token added as access.withToken adds it.
+(() => {
+  const token = new URLSearchParams(location.search).get("jwt");
+  const query = token ? `?jwt=${encodeURIComponent(token)}` : "";
+  const modules = ["access", "app", "blob", "catalog", "compare", "display", "dom", "figures", "format", "geo", "kernels", "kinds", "maps", "net", "overview", "plots", "prefs", "pressure", "progress", "sentences", "settings", "sidebar", "state", "store", "style", "variable"];
+  const imports = Object.fromEntries(modules.map((m) => [`./js/${m}.js`, `./js/${m}.js${query}`]));
+  const preloads = modules.map((m) => `<link rel="modulepreload" href="./js/${m}.js${query}">`).join("");
+  document.write(`<script type="importmap">${JSON.stringify({ imports })}<\/script><link rel="stylesheet" href="viewer.css${query}">${preloads}<link rel="preload" as="fetch" crossorigin href="manifest.json${query}">`);
+})();
+</script>
 </head>
 <body>
 <header class="top">
   <div class="wrap">
-    <p class="crumb" id="crumb">Loading the build…</p>
-    <h1 id="headline">CI output viewer</h1>
-    <p class="sub" id="sub"></p>
-    <div class="basesel" id="basesel"></div>
-    <div class="tools">
-      <div class="links">
+    <div class="toprow">
+      <h1 id="headline">CI output viewer</h1>
+      <div class="basesel" id="basesel"></div>
+    </div>
+    <div class="toprow">
+      <p class="buildline"><span class="crumb" id="crumb">Loading the build…</span> <span class="sub" id="sub"></span></p>
+      <div class="tools">
         <span id="access-left" class="access-left" hidden></span>
         <button id="refresh" class="copy" type="button" hidden title="Open this page again through Buildkite, which lets it read its data for another ten minutes">Refresh access</button>
         <button id="copy" class="copy" type="button">Copy link</button>
-      </div>
-      <div class="seg" role="group" aria-label="Theme" id="theme">
-        <button type="button" data-theme="system">System</button><button type="button" data-theme="light">Light</button><button type="button" data-theme="dark">Dark</button>
+        <div class="seg" role="group" aria-label="Theme" id="theme">
+          <button type="button" data-theme="system">System</button><button type="button" data-theme="light">Light</button><button type="button" data-theme="dark">Dark</button>
+        </div>
       </div>
     </div>
   </div>
 </header>
 <div id="progress" class="progress" hidden role="progressbar" aria-live="polite"><div class="track"><div class="fill"></div></div><span class="text"></span></div>
 <main class="wrap layout">
+  <button type="button" id="sidetoggle" class="sidetoggle" aria-expanded="false" aria-controls="side">Simulations and variables<span class="caret" aria-hidden="true"></span></button>
   <nav class="side" id="side" aria-label="Simulations and variables"></nav>
-  <section id="view" class="view" tabindex="-1" aria-live="polite"></section>
+  <section id="view" class="view" tabindex="-1"></section>
 </main>
 <p id="status" class="status" role="status"></p>
-<script src="https://cdn.jsdelivr.net/npm/plotly.js-dist-min@2.35.2/plotly.min.js" integrity="sha384-cCVCZkAjYNxaYKbM8lsArLznDF/SvMFr1jcZrvOpSTCa0W40ZAdLzHCEulnUa5i7" crossorigin="anonymous" defer></script>
-<script type="module" src="js/app.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/plotly.js-dist-min@4.3.1/plotly.min.js" integrity="sha384-2dY9TdhIWbG8s33TJPPNN2Yo8Bn2ix8Ju4MmH3wjMYGsISIpKhitUz5QB1NO15i4" crossorigin="anonymous" defer></script>
+<script type="module">
+import("./js/app.js").catch(() => {
+  document.getElementById("crumb").textContent = "The scripts of the page did not load. Open the page again from the annotation of its build.";
+});
+</script>
 </body>
 </html>

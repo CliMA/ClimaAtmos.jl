@@ -3,6 +3,7 @@
 // decoded arrays. Pure functions.
 
 import { diffstats, same } from "./kernels.js";
+import { sameShape } from "./blob.js";
 import { upTo, count, differ } from "./format.js";
 
 /** Order of the statuses, from the least to the most notable. */
@@ -26,8 +27,9 @@ export function runsByKey(manifest) {
 }
 
 /**
- * How a variable compares with the baseline, from the checksums in the manifests:
- * "same", "differs", "new" (no baseline variable) or "none" (no baseline at all).
+ * How a variable compares with the baseline, from the checksums in the manifests.
+ *
+ * The result is "same", "differs", "new" (no baseline variable) or "none" (no baseline at all).
  */
 export function status(run, id, baseRun) {
   if (!baseRun) return "none";
@@ -38,11 +40,13 @@ export function status(run, id, baseRun) {
 }
 
 /**
- * What the page shows about variable `id` of a run against baseline `baseKey`, from the run's
- * entry in the manifest: `status` ("same", "differs", "new" or "none"), `rel` (the largest
- * difference as a fraction of the field's range), and `problem` ("new" when non-finite values or
- * bound violations appear that the baseline does not have, "old" when the baseline has them too,
- * null otherwise). Manifests without comparisons fall back to the checksums.
+ * What the page shows about variable `id` of a run against baseline `baseKey`.
+ *
+ * From the run's entry in the manifest, it gives `status` ("same", "differs", "new" or "none"),
+ * `rel` (the largest difference as a fraction of the field's range),
+ * and `problem` ("new" when non-finite values or bound violations appear
+ * that the baseline does not have, "old" when the baseline has them too, null otherwise).
+ * Manifests without comparisons fall back to the checksums.
  */
 export function variableInfo(run, id, baseKey, baseRun) {
   const v = variablesOf(run).get(id);
@@ -60,9 +64,23 @@ export function variableInfo(run, id, baseKey, baseRun) {
 }
 
 /**
- * The verdict on a whole run against the selected baseline: `cls` "none" (no baseline selected,
- * or no variable read), "new" (the run is not in the baseline), "same" or "differs"; a line of
- * text; the largest relative difference; and the most notable problem of its variables.
+ * What the page shows about variable `id` of a run against the selected baseline.
+ *
+ * It is variableInfo, except that a variable of a run that the selected baseline does not have is
+ * new, with any problem it has; `hasBaseline` tells whether a baseline is selected.
+ */
+export function cellInfo(run, id, baseKey, baseRun, hasBaseline) {
+  if (!hasBaseline || baseRun) return variableInfo(run, id, baseKey, baseRun);
+  const v = variablesOf(run).get(id);
+  return { status: "new", rel: null, problem: v && (v.nonfinite || 0) + (v.violations || 0) ? "new" : null };
+}
+
+/**
+ * The verdict on a whole run against the selected baseline.
+ *
+ * It holds `cls`, which is "none" (no baseline selected, or no variable read),
+ * "new" (the run is not in the baseline), "same" or "differs";
+ * a line of text; the largest relative difference; and the most notable problem of its variables.
  */
 export function runVerdict(run, baseRun, baseKey, hasBaseline) {
   if (!run.variables.length) return { cls: "none", text: run.skipped ? "no output could be read" : "no variables", rel: null, problem: null, unread: Boolean(run.skipped) };
@@ -71,22 +89,28 @@ export function runVerdict(run, baseRun, baseKey, hasBaseline) {
   if (!hasBaseline) return { cls: "none", text: count(run.variables.length, "variable"), rel: null, problem };
   if (!baseRun) return { cls: "new", text: "not in baseline", rel: null, problem };
   const differs = infos.filter((x) => x.status === "differs");
+  const fresh = infos.filter((x) => x.status === "new").length;
   const rels = differs.map((x) => x.rel).filter((r) => r !== null);
   const rel = rels.length ? Math.max(...rels) : null;
-  if (!differs.length) return { cls: "same", text: "matches", rel: 0, problem };
-  return { cls: "differs", text: `${differs.length} of ${infos.length} ${differ(differs.length)}${rel !== null ? `, ${upTo(rel)}` : ""}`, rel, problem };
+  if (!differs.length && !fresh) return { cls: "same", text: "matches", rel: 0, problem };
+  // Variables that the baseline of the simulation does not have, as after a change of the output.
+  const absent = fresh ? `${count(fresh, "variable")} not in baseline` : "";
+  if (!differs.length) return { cls: "new", text: absent, rel: null, problem };
+  return { cls: "differs", text: `${differs.length} of ${infos.length} ${differ(differs.length)}${rel !== null ? `, ${upTo(rel)}` : ""}${absent ? `; ${absent}` : ""}`, rel, problem };
 }
 
 /**
- * Whether product `name` of `pv` and of the baseline `bv` sample the same points, so that their
- * difference means something. Returns { ok, why }.
+ * Whether product `name` of `pv` and of the baseline `bv` sample the same points.
+ *
+ * Only then does their difference mean something.
+ * Returns { ok, why }.
  */
 export function comparable(pv, bv, name) {
   if (!bv) return { ok: false, why: "No baseline for this variable." };
   const p = pv.products[name];
   const b = bv.products[name];
   if (!p || !b) return { ok: false, why: "The baseline does not have this product." };
-  if (p.shape.join() !== b.shape.join()) {
+  if (!sameShape(p, b)) {
     return { ok: false, why: `Sizes differ: ${p.shape.join(" × ")} here, ${b.shape.join(" × ")} in the baseline.` };
   }
   if (String(p.z_index) !== String(b.z_index) || String(p.time_index) !== String(b.time_index)) {
@@ -104,3 +128,11 @@ export function compare(pv, bv, name) {
   const b = bv.products[name].data;
   return { ok: true, why: "", stats: diffstats(p, b), identical: same(p, b) };
 }
+
+/**
+ * The class of the size of a difference on the overview, from "d0" to "d4", or "dx".
+ *
+ * The classes start at 0, 1e-6, 1e-4, 0.01 and 0.1 of the range. "dx" marks a difference of
+ * unknown size, or one that lies outside the plotted values.
+ */
+export const sizeClass = (rel) => (!(rel > 0) ? "dx" : `d${[1e-6, 1e-4, 1e-2, 1e-1].filter((b) => rel >= b).length}`);

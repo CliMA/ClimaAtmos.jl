@@ -13,8 +13,9 @@ export function linear(shape, idx) {
 }
 
 /**
- * The plane of `arr` (size `shape`) spanned by its first two dimensions, with the trailing
- * dimensions fixed at `rest`, as rows: rows[j][i] = arr[i, j, rest...].
+ * The plane of `arr` (size `shape`) spanned by its first two dimensions, as rows.
+ *
+ * The trailing dimensions are fixed at `rest`, and rows[j][i] = arr[i, j, rest...].
  */
 export function plane(arr, shape, rest = []) {
   const [n0, n1] = shape;
@@ -29,7 +30,7 @@ export function plane(arr, shape, rest = []) {
 }
 
 /** Rows of columns: rows[j][i] becomes out[i][j]. */
-export function turn(rows) {
+export function transpose(rows) {
   const n = rows[0]?.length ?? 0;
   return Array.from({ length: n }, (_, i) => rows.map((r) => r[i]));
 }
@@ -61,13 +62,15 @@ export function nanstats(a) {
 }
 
 /**
- * Statistics of a - b over the entries where both are finite, as Kernels.diffstats does:
- * the largest absolute difference, the root mean square difference, the largest absolute value
- * of b, and the number of entries compared. A null result means the shapes differ.
+ * Statistics of a - b over the entries where both are finite, as Kernels.diffstats does.
+ *
+ * The statistics are the largest absolute difference, the root mean square difference, the
+ * largest absolute value of b, the range of a and b together, and the number of entries compared.
+ * A null result means the shapes differ.
  */
 export function diffstats(a, b) {
   if (!a || !b || a.length !== b.length) return null;
-  let maxabs = 0, ss = 0, scale = 0, c = 0;
+  let maxabs = 0, ss = 0, scale = 0, c = 0, lo = Infinity, hi = -Infinity;
   for (let i = 0; i < a.length; i++) {
     const x = a[i], y = b[i];
     if (Number.isFinite(x) && Number.isFinite(y)) {
@@ -75,10 +78,12 @@ export function diffstats(a, b) {
       if (d > maxabs) maxabs = d;
       ss += d * d;
       if (Math.abs(y) > scale) scale = Math.abs(y);
+      lo = Math.min(lo, x, y);
+      hi = Math.max(hi, x, y);
       c++;
     }
   }
-  return c ? { maxabs, rms: Math.sqrt(ss / c), scale, count: c } : { maxabs: NaN, rms: NaN, scale: NaN, count: 0 };
+  return c ? { maxabs, rms: Math.sqrt(ss / c), scale, range: hi - lo, count: c } : { maxabs: NaN, rms: NaN, scale: NaN, range: NaN, count: 0 };
 }
 
 /** The difference a - b as a new Float32Array, or null if the lengths differ. */
@@ -96,4 +101,22 @@ export function same(a, b) {
     if (a[i] !== b[i] && !(Number.isNaN(a[i]) && Number.isNaN(b[i]))) return false;
   }
   return true;
+}
+
+/** The difference of two lines with gaps, element by element, null where either is null. */
+export const minusLines = (a, b) => a.map((x, i) => (x === null || b[i] === null ? null : x - b[i]));
+
+/**
+ * The position in `indices` whose entry of `values` is nearest to `target`.
+ *
+ * Without `indices`, the position in `values` itself.
+ */
+export function nearestIndex(values, target, indices = null) {
+  const n = indices ? indices.length : values.length;
+  let best = 0;
+  for (let k = 1; k < n; k++) {
+    const v = values[indices ? indices[k] : k];
+    if (Math.abs(v - target) < Math.abs(values[indices ? indices[best] : best] - target)) best = k;
+  }
+  return best;
 }

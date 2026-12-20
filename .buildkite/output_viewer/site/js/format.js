@@ -11,8 +11,10 @@ export function fmt(x) {
 }
 
 /**
- * Units with their exponents as superscripts: "kg kg^-1" becomes "kg kg⁻¹", "m^2 s^-2" becomes
- * "m² s⁻²", and the CF form "m s-1" becomes "m s⁻¹".
+ * Units with their exponents as superscripts.
+ *
+ * "kg kg^-1" becomes "kg kg⁻¹", "m^2 s^-2" becomes "m² s⁻²",
+ * and the CF form "m s-1" becomes "m s⁻¹".
  */
 export function prettyUnits(units) {
   const sup = (e) => [...e].map((c) => SUPERSCRIPT[c] ?? c).join("");
@@ -31,14 +33,14 @@ export function niceStep(x) {
   return (m < 1.5 ? 1 : m < 3.5 ? 2 : 5) * p;
 }
 
-/** A tick label: plain digits from 0.001 to 99999, powers of ten as 10⁻⁵ or 2·10⁻⁵ otherwise. */
+/** A tick label: plain digits from 0.001 to 99999, powers of ten as 10⁻⁵ or 2×10⁻⁵ otherwise. */
 export function tickLabel(v) {
   const a = Math.abs(v);
   if (a === 0) return "0";
   if (a >= 1e-3 && a < 1e5) return String(Number(v.toPrecision(6)));
   const k = Math.floor(Math.log10(a) + 1e-9);
   const m = Number((v / 10 ** k).toPrecision(3));
-  return m === 1 ? powerOfTen(k) : `${m}·${powerOfTen(k)}`;
+  return m === 1 ? powerOfTen(k) : `${m}×${powerOfTen(k)}`;
 }
 
 /** The date and time `seconds` after the reference date `since`, as YYYY-MM-DD HH:MM, or null. */
@@ -59,19 +61,55 @@ export function timeAxis(seconds) {
 }
 
 /**
- * A vertical axis: height in km when it reaches above 5 km and in m otherwise, or pressure in
- * hPa, drawn top down. Returns { values, unit, label, reversed }.
+ * Output time `k` of a variable in words, from its time coordinate `time` and its `reduction`.
+ *
+ * An average, maximum or minimum whose windows the packer recorded (`time.bounds`, the start and
+ * end of each window in turn) is named by its window, in a unit fitted to the span of all the
+ * windows; any other output is named by its time, in the unit of the time axis.
+ * `form` "after" gives words that follow a noun, as " averaged over 14 to 15 hours", ", the
+ * maximum over 14 to 15 hours" or " at 14 hours"; "clause" gives "averaged over 14 to 15 hours" or
+ * "14 hours"; and "bare" gives "14 to 15 hours" or "14 hours".
  */
-export function heightAxis(z, units) {
-  const v = Array.from(z);
-  if (units === "Pa") return { values: v.map((x) => x / 100), unit: "hPa", label: "pressure", reversed: true };
-  if (units === "hPa") return { values: v, unit: "hPa", label: "pressure", reversed: true };
-  if (units === "m" && Math.max(...v) > 5000) return { values: v.map((x) => x / 1000), unit: "km", label: "height", reversed: false };
-  return { values: v, unit: units || "", label: "height", reversed: false };
+export function whenText(time, k, reduction, form = "after") {
+  const lead = { average: " averaged over", max: ", the maximum over", min: ", the minimum over" }[reduction];
+  if (windowed(time, reduction)) {
+    const b = time.bounds;
+    const span = timeAxis([b[0], b[b.length - 1]]);
+    const [start, end] = [b[2 * k] / span.factor, b[2 * k + 1] / span.factor];
+    const words = `${fmt(start)} to ${fmt(end)} ${end === 1 ? span.unit.replace(/s$/, "") : span.unit}`;
+    return form === "bare" ? words : form === "clause" ? `${lead.replace(/^,? /, "")} ${words}` : `${lead} ${words}`;
+  }
+  const t = timeAxis(time.values);
+  const words = `${fmt(t.values[k])} ${t.unit}`;
+  return form === "after" ? ` at ${words}` : words;
 }
+
+/** Whether the output times of a variable are named by their windows (see whenText). */
+export const windowed = (time, reduction) => ["average", "max", "min"].includes(reduction) && time.bounds?.length === 2 * time.values.length;
+
+/**
+ * The vertical axis of coordinate `coord` ({ values, units, kind }): height, or pressure drawn top down.
+ *
+ * Height is in km when it reaches above 5 km and in m otherwise, and pressure is in hPa. `kind`
+ * names a pressure other than that of pressure levels, such as "mean pressure" (see
+ * pressure.withPressure). Returns { values, unit, label, kind, reversed }, with `label` the
+ * name of the axis.
+ */
+export function heightAxis(coord) {
+  const v = Array.from(coord.values);
+  const pressure = (values) => ({ values, unit: "hPa", label: coord.kind ?? "pressure", kind: coord.kind ?? "pressure", reversed: true });
+  if (coord.units === "Pa") return pressure(v.map((x) => x / 100));
+  if (coord.units === "hPa") return pressure(v);
+  if (coord.units === "m" && Math.max(...v) > 5000) return { values: v.map((x) => x / 1000), unit: "km", label: "height", kind: "height", reversed: false };
+  return { values: v, unit: coord.units || "", label: "height", kind: "height", reversed: false };
+}
+
+/** Level `k` of vertical axis `z` (see heightAxis) in words, as "1.5 km" or "508 hPa mean pressure". */
+export const levelText = (z, k) => `${fmt(z.values[k])} ${z.unit}${z.kind === "mean pressure" ? " mean pressure" : ""}`;
 
 /**
  * A horizontal axis named `name`: distance in km when it reaches beyond 5 km and in m otherwise.
+ *
  * Returns { values, unit, label }.
  */
 export function distanceAxis(x, units, name) {
@@ -85,13 +123,25 @@ export function distanceAxis(x, units, name) {
 export const deg = (v, pos, neg) => `${Math.abs(v).toFixed(1)}° ${v >= 0 ? pos : neg}`;
 
 /**
- * A relative difference as text: "2.4 % of the range", "3.0e-7 of the range", or "not in the
- * plotted values" for a field that differs where the plotted values agree.
+ * A relative difference as text, such as "2.4 % of the range".
+ *
+ * A field that differs where the plotted values agree gives "not in the plotted values", and a
+ * difference of unknown size "size not known".
  */
 export function relText(rel) {
   if (rel === null || rel === undefined) return "size not known";
   if (rel === 0) return "not in the plotted values";
-  return rel >= 1e-3 ? `${fmt(100 * rel)} % of the range` : `${rel.toExponential(1)} of the range`;
+  return `${percent(rel)} of the range`;
+}
+
+/** A fraction as a percentage of two significant digits: "54 %", "0.11 %" or "3.1×10⁻⁵ %". */
+export function percent(rel) {
+  if (!Number.isFinite(rel)) return "–";
+  const p = 100 * rel;
+  const m = Number(p.toPrecision(2));
+  if (m === 0 || Math.abs(m) >= 1e-3) return `${m} %`;
+  const [mantissa, exponent] = p.toExponential(1).split("e");
+  return `${Number(mantissa)}×${powerOfTen(Number(exponent))} %`;
 }
 
 /** The largest difference of a variable that differs, as text: "up to 2.4 % of the range". */

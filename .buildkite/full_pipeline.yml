@@ -1408,12 +1408,16 @@ steps:
     continue_on_failure: true
 
   # A page that compares the NetCDF output of this build with main and with the previous push of
-  # the pull request; .buildkite/output_viewer/docs/ci.md describes it. It runs after every
-  # simulation job, also when some failed, and its failure does not fail the build.
+  # the pull request; .buildkite/output_viewer/docs/ci.md describes it.
+  # It runs after every simulation job, also when some failed, and its failure does not fail the
+  # build.
+  # TODO: remove the arguments of the command before #5070 merges; they make the page show build
+  # 33478 of #5066, which changes the output, against main at its merge base and its previous
+  # push.
   - label: ":mag: Output viewer"
     key: "output_viewer"
     retry: *retry_policy
-    command: "bash .buildkite/output_viewer/ci/output_viewer.sh"
+    command: "bash .buildkite/output_viewer/ci/output_viewer.sh --build 33478 --main 33461 --previous 33475"
     soft_fail: true
     agents:
       slurm_mem: 16G

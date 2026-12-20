@@ -9,19 +9,19 @@ The module also finds the reference of `main` in the reproducibility store of Cl
 module CI
 
 import ..Buildkite
-import ..Reduce: errortext
+import ..Records: errortext, size_text
 import ..Viewer
 
 envget(k, d = nothing) = get(ENV, k, d)
 
 """
-    pipeline_from_env(repo)
+    pipeline_from_env(repo = Buildkite.CLIMAATMOS.repo)
 
 Return the pipeline of the running build, whose GitHub repository is `repo`.
 """
-pipeline_from_env(repo) = Buildkite.Pipeline(
-    envget("BUILDKITE_ORGANIZATION_SLUG", "clima"),
-    envget("BUILDKITE_PIPELINE_SLUG", "climaatmos-ci"),
+pipeline_from_env(repo = Buildkite.CLIMAATMOS.repo) = Buildkite.Pipeline(
+    envget("BUILDKITE_ORGANIZATION_SLUG", Buildkite.CLIMAATMOS.org),
+    envget("BUILDKITE_PIPELINE_SLUG", Buildkite.CLIMAATMOS.slug),
     repo,
 )
 
@@ -30,24 +30,21 @@ pipeline_from_env(repo) = Buildkite.Pipeline(
 
 Return the `build` entry of the manifest of the running build of `p`.
 
-The entry comes from the `BUILDKITE_*` variables of the agent. Its state is `nothing`, because the
-build is still running.
+The entry comes from the `BUILDKITE_*` variables of the agent.
+Its state is `nothing`, because the build is still running.
 """
 function build_from_env(p::Buildkite.Pipeline)
     n = parse(Int, envget("BUILDKITE_BUILD_NUMBER", "0"))
     pr = envget("BUILDKITE_PULL_REQUEST", "false")
-    return Dict(
-        "number" => n,
-        "url" => envget(
-            "BUILDKITE_BUILD_URL",
-            "https://buildkite.com/$(p.org)/$(p.slug)/builds/$n",
-        ),
-        "state" => nothing,
-        "branch" => envget("BUILDKITE_BRANCH"),
-        "commit" => envget("BUILDKITE_COMMIT"),
-        "message" => first(split(envget("BUILDKITE_MESSAGE", ""), '\n')),
-        "pr" => pr == "false" ? nothing : pr,
-        "pr_url" => pr == "false" ? nothing : "https://github.com/$(p.repo)/pull/$pr",
+    return Viewer.build_entry(
+        p,
+        n;
+        url = envget("BUILDKITE_BUILD_URL", Buildkite.build_url(p, n)),
+        state = nothing,
+        branch = envget("BUILDKITE_BRANCH"),
+        commit = envget("BUILDKITE_COMMIT"),
+        message = envget("BUILDKITE_MESSAGE"),
+        pr = pr == "false" ? nothing : pr,
     )
 end
 
@@ -56,8 +53,9 @@ end
 
 Return the artifacts of a build by job id, from the artifact list in the file `path`.
 
-The file holds one artifact per line: job id, artifact id, size in bytes and path, separated by
-tabs, as `buildkite-agent artifact search "**" --format '%j\\t%i\\t%s\\t%p\\n'` prints them.
+The file holds one artifact per line: job id, artifact id, size in bytes and path, separated
+by tabs, as `buildkite-agent artifact search "**" --format '%j\\t%i\\t%s\\t%p\\n'` prints
+them.
 """
 function read_artifacts(path)
     arts = Dict{String, Vector{Dict{String, Any}}}()
@@ -65,7 +63,7 @@ function read_artifacts(path)
         f = split(line, '\t')
         length(f) == 4 || continue
         bytes = tryparse(Int, f[3])
-        size = bytes === nothing ? "" : "$(round(bytes / 2^20; digits = 2)) MiB"
+        size = bytes === nothing ? "" : size_text(bytes)
         push!(
             get!(arts, f[1], Dict{String, Any}[]),
             Dict("id" => f[2], "size" => size, "path" => f[4]),
@@ -79,11 +77,11 @@ end
 
 Return the manifest entries of the jobs of build `n` of `p`, and a note.
 
-The artifacts of the jobs come from the artifact list in `path`. Labels, states and run times
-come from the public job list, without the job `self` (the job of the viewer step) and the
-attempts that a retry replaced. If the job list cannot be read, as for a
-private pipeline, the jobs are named by their id, their state is `unknown`, and the note says so;
-otherwise the note is empty.
+The artifacts of the jobs come from the artifact list in `path`.
+Labels, states and run times come from the public job list, without the job `self` (the job
+of the viewer step) and the attempts that a retry replaced.
+If the job list cannot be read, as for a private pipeline, the jobs are named by their id,
+their state is `unknown`, and the note says so; otherwise the note is empty.
 """
 function jobs_from_artifacts(p::Buildkite.Pipeline, n, path; self = nothing)
     arts = read_artifacts(path)
@@ -93,17 +91,7 @@ function jobs_from_artifacts(p::Buildkite.Pipeline, n, path; self = nothing)
     catch e
         note = "The job list of build $n could not be read, so the jobs are named by their id and their states are unknown: $(errortext(e))"
         @warn note
-        [
-            Dict{String, Any}(
-                "id" => id,
-                "name" => id,
-                "state" => "unknown",
-                "passed" => nothing,
-                "soft_failed" => nothing,
-                "started_at" => nothing,
-                "finished_at" => nothing,
-            ) for id in keys(arts)
-        ]
+        [Dict{String, Any}("id" => id) for id in keys(arts)]
     end
     jobs = [
         first(Viewer.job_entry(p, n, j, get(arts, j["id"], Dict{String, Any}[]))) for
@@ -126,10 +114,11 @@ commit_of(dir) =
 Return the newest reference of `main` in the reproducibility store, its commit, and a note.
 
 The layout of the store comes from `reproducibility_tests/reproducibility_utils.jl` of the
-ClimaAtmos checkout `atmos`, and so does the store itself unless `store` is given. Among the
-references with the highest reference counter, the newest is the one published last, by the time
-of its commit directory. The note is empty unless the reference counter of the reference differs
-from that of the checkout, in which case the output is expected to differ.
+ClimaAtmos checkout `atmos`, and so does the store itself unless `store` is given.
+Among the references with the highest reference counter, the newest is the one published
+last, by the time of its commit directory.
+The note is empty unless the reference counter of the reference differs from that of the
+checkout, in which case the output is expected to differ.
 """
 function main_reference(atmos; store = nothing)
     utils = Module(:ReproducibilityUtils)
@@ -137,7 +126,8 @@ function main_reference(atmos; store = nothing)
         utils,
         joinpath(atmos, "reproducibility_tests", "reproducibility_utils.jl"),
     )
-    # The functions and constants that the include defines are visible only in the latest world.
+    # The functions and constants that the include defines are visible only in the latest
+    # world.
     return Base.invokelatest(reference_in, utils, atmos, store)
 end
 

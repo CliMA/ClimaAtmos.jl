@@ -18,9 +18,11 @@ export const MAIN_PRODUCT = { series: "series", profile: "series", map: "maps", 
 export const KIND_LABELS = { series: "time series", profile: "profile", map: "map", map3d: "3-D", section: "section", columns: "columns" };
 
 /**
- * The panels of the variable view by kind, in grid order. For maps: "a" the map, "b" the zonal
- * mean, "c" the area-weighted mean, "d" the profile and "e" the time series at the selected
- * point, and "hint" in the place of the probe until a point is selected.
+ * The panels of the variable view by kind, in grid order.
+ *
+ * For maps, "a" is the map, "b" the zonal mean, "c" the area-weighted mean,
+ * "d" the profile and "e" the time series at the selected point,
+ * and "hint" the panel in the place of the probe until a point is selected.
  */
 export const PANELS = {
   series: ["a"],
@@ -32,12 +34,13 @@ export const PANELS = {
 };
 
 /** Names of the dimensions, for the line that describes the size of a variable. */
-export const DIM_NAMES = { lon: "longitude", lat: "latitude", z: "height", z_reference: "height", pressure_level: "pressure", time: "time", column: "column" };
+export const DIM_NAMES = { lon: "longitude", lat: "latitude", x: "x point", y: "y point", z: "height", z_reference: "height", pressure_level: "pressure", time: "time", column: "column" };
 
 /**
- * The output of one column of a variable written at a list of columns, as a variable of its own
- * whose `series` product is that column's (z, time) or (time) field, so that the profile and
- * time series figures apply to it.
+ * The output of column `c` of a variable written at a list of columns, as a variable of its own.
+ *
+ * Its `series` product is that column's (z, time) or (time) field,
+ * so that the profile and time series figures apply to it.
  */
 export function columnView(v, c) {
   const p = v.products.columns;

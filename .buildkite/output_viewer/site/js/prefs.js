@@ -2,8 +2,9 @@
 // options, the projection, the order of the variable list and the baseline.
 
 /**
- * The stored value of `name`, or with `value`, store it and return it. Returns null where the
- * browser refuses storage, as in some private windows.
+ * The stored value of `name`, or with `value`, store it and return it.
+ *
+ * Returns null where the browser refuses storage, as in some private windows.
  */
 export function stored(name, value) {
   try {

@@ -12,9 +12,8 @@ import JSON
 
 import ..Blob
 import ..Kernels
-import ..Reduce: errortext
-
-finite(x) = x !== nothing && isfinite(x) ? x : nothing
+import ..Records: errortext, finite
+import ..Reduce: write_arrays!
 
 """
     main_product(v)
@@ -34,37 +33,22 @@ Return the bytes of the blob of the packed simulation that `doc` describes.
 read_blob(datadir, doc) = read(joinpath(datadir, doc["blob"]))
 
 """
-    read_array(blob, ref)
-
-Return the array that `ref` describes in `blob`, as `Float32` values.
-"""
-function read_array(blob, ref)
-    T = ref["dtype"] == "f64" ? Float64 : Float32
-    o = ref["offset"]
-    return Vector{Float32}(reinterpret(T, blob[(o + 1):(o + sizeof(T) * ref["length"])]))
-end
-
-"""
-    raw_bytes(blob, ref)
-
-Return the bytes of the array that `ref` describes in `blob`.
-"""
-raw_bytes(blob, ref) =
-    blob[(ref["offset"] + 1):(ref["offset"] + (ref["dtype"] == "f64" ? 8 :
-                                               4) * ref["length"])]
-
-"""
     compare_variable(v, blob, bv, bblob)
 
 Return how variable `v` differs from variable `bv` of a baseline.
 
 The arrays of `v` are in `blob`, and those of `bv` in `bblob`.
 
-`identical` compares the checksums of the full fields. The difference is measured over the main
-product of `v` (see `main_product`) and the same product of `bv`; if the baseline lacks it or
-samples it differently, the result is `comparable = false` with the reason in `why`. `rel` is the
-largest absolute difference divided by the range of the values of both builds together, so that
-it lies between 0 and 1 and stays finite where the baseline is zero.
+`identical` compares the checksums of the full fields.
+The difference is measured over the main product of `v` (see `main_product`) and the same
+product of `bv`; if the baseline lacks it or samples it differently, the result is
+`comparable = false` with the reason in `why`.
+`rel` is the largest absolute difference divided by the range of the values of both builds
+together, so that it lies between 0 and 1 and stays finite where the baseline is zero.
+Where neither build varies, as a series of one output time, the largest magnitude of the two
+takes the place of the range, and `rel` is at most 1.
+For maps with levels, `level_maxabs` holds the largest absolute difference at each level
+over the stored times of the maps.
 """
 function compare_variable(v, blob, bv, bblob)
     checks = get(bv, "checks", Dict())
@@ -85,48 +69,72 @@ function compare_variable(v, blob, bv, bblob)
     elseif q["array"]["shape"] != p["array"]["shape"] ||
            get(q, "time_index", nothing) != get(p, "time_index", nothing)
         "the sizes differ"
-    elseif read_array(blob, v["coords"]["time"]) != read_array(bblob, bv["coords"]["time"])
+    elseif Blob.read_array(blob, v["coords"]["time"]) !=
+           Blob.read_array(bblob, bv["coords"]["time"])
         "the output times differ"
     else
         ""
     end
     isempty(why) || return merge(out, Dict("comparable" => false, "why" => why))
-    a = read_array(blob, p["array"])
-    b = read_array(bblob, q["array"])
+    a = convert(Vector{Float32}, Blob.read_array(blob, p["array"]))
+    b = convert(Vector{Float32}, Blob.read_array(bblob, q["array"]))
     maxabs, rms, _, count = Kernels.diffstats(a, b)
     alo, ahi, _, _ = Kernels.nanstats(a)
     blo, bhi, _, _ = Kernels.nanstats(b)
-    range = max(ahi, bhi) - min(alo, blo)
-    rel = count == 0 ? nothing : range > 0 ? maxabs / range : 0.0
-    return merge(
-        out,
-        Dict(
-            "comparable" => true,
-            "product" => k,
-            "maxabs" => finite(maxabs),
-            "rms" => finite(rms),
-            "rel" => finite(rel),
-            "count" => count,
-        ),
+    scale =
+        alo == ahi && blo == bhi ? max(abs(ahi), abs(bhi)) : max(ahi, bhi) - min(alo, blo)
+    rel = count == 0 ? nothing : scale > 0 ? min(maxabs / scale, 1.0) : 0.0
+    result = Dict{String, Any}(
+        "comparable" => true,
+        "product" => k,
+        "maxabs" => finite(maxabs),
+        "rms" => finite(rms),
+        "rel" => finite(rel),
+        "count" => count,
     )
+    shape = p["array"]["shape"]
+    if k == "maps" && length(shape) == 4
+        result["level_maxabs"] = level_maxabs(a, b, shape)
+    end
+    return merge(out, result)
 end
 
 """
-    compare_runs!(out, runs, baselines; log = println)
+    level_maxabs(a, b, shape)
+
+Return the largest absolute difference of maps `a` and `b` at each level, over their times.
+
+`a` and `b` hold arrays of `shape` (x, y, level, time).
+A value is rounded up to four significant digits, so that it still bounds the difference,
+and a level without a finite pair gives `nothing`.
+"""
+function level_maxabs(a, b, shape)
+    A = reshape(a, shape...)
+    B = reshape(b, shape...)
+    return map(1:shape[3]) do l
+        m = Kernels.diffstats(view(A, :, :, l, :), view(B, :, :, l, :))[1]
+        isfinite(m) ? round(m, RoundUp; sigdigits = 4) : nothing
+    end
+end
+
+"""
+    compare_runs!(out, runs, baselines)
 
 Compare every packed simulation in `out/data` with the same simulation in each baseline.
 
-`baselines` holds `(key, path)` pairs, with the packed baseline in `out/<path>/data`. Each
-variable of `out/data/<key>.json` gets `diff[<baseline key>]`, and its entry in `runs` gets the
-relative difference and the checks that the overview of the page shows. A simulation whose
-comparison fails is logged and left without one.
+`baselines` holds `(key, path)` pairs, with the packed baseline in `out/<path>/data`.
+Each variable of `out/data/<key>.json` gets `diff[<baseline key>]`, and its entry in `runs`
+gets the relative difference and the checks of the baseline that the overview of the page
+shows.
+A simulation whose comparison fails is logged and left without one.
 """
-function compare_runs!(out, runs, baselines; log = println)
+function compare_runs!(out, runs, baselines)
+    isempty(baselines) && return runs
     for r in runs
         try
             compare_run!(out, r, baselines)
         catch e
-            log("$(r["key"]): not compared with the baselines: $(errortext(e))")
+            @warn "$(r["key"]): not compared with the baselines: $(errortext(e))"
         end
     end
     return runs
@@ -145,10 +153,7 @@ function compare_run!(out, r, baselines)
     summaries = Dict(s["id"] => s for s in r["variables"])
     for v in doc["variables"]
         v["diff"] = Dict{String, Any}()
-        s = summaries[v["id"]]
-        s["nonfinite"] = get(v["checks"], "nonfinite", 0)
-        s["violations"] = get(get(v["checks"], "bounds", Dict()), "violations", 0)
-        s["diff"] = Dict{String, Any}()
+        summaries[v["id"]]["diff"] = Dict{String, Any}()
     end
     for (bkey, path) in baselines
         bdir = joinpath(out, path, "data")
@@ -182,7 +187,8 @@ function reusable(v, blob, bv, bblob)
     v["crc32c"] == bv["crc32c"] || return false
     keys(v["coords"]) == keys(bv["coords"]) || return false
     for c in keys(v["coords"])
-        raw_bytes(blob, v["coords"][c]) == raw_bytes(bblob, bv["coords"][c]) || return false
+        Blob.bytes_of(blob, v["coords"][c]) == Blob.bytes_of(bblob, bv["coords"][c]) ||
+            return false
     end
     keys(v["products"]) == keys(bv["products"]) || return false
     return all(
@@ -192,46 +198,38 @@ function reusable(v, blob, bv, bblob)
 end
 
 """
-    drop_identical!(out, runs, baselines; log = println)
+    drop_identical!(out, runs, baselines)
 
 Remove from each baseline the arrays of the variables that are identical in the build.
 
-Such a variable keeps its description, marked with `same_as_build`, and the page reads the arrays
-of the build for it. The blob of the baseline is written again with the remaining arrays, in the
-layout that `Reduce` writes. A simulation whose baseline cannot be rewritten keeps every array.
+Such a variable keeps its description, marked with `same_as_build`, and the page reads the
+arrays of the build for it.
+The blob of the baseline is written again with the remaining arrays, in the layout that
+`Reduce` writes.
+A simulation whose baseline cannot be rewritten keeps every array.
 """
-function drop_identical!(out, runs, baselines; log = println)
-    for (bkey, path) in baselines
+function drop_identical!(out, runs, baselines)
+    for (bkey, path) in baselines, r in runs
         bout = joinpath(out, path)
-        bmanifest_path = joinpath(bout, "manifest.json")
-        bmanifest =
-            isfile(bmanifest_path) ?
-            JSON.parsefile(bmanifest_path; dicttype = Dict{String, Any}) : nothing
-        bruns =
-            bmanifest === nothing ? Dict{String, Any}() :
-            Dict(r["key"] => r for r in bmanifest["runs"])
-        for r in runs
-            isfile(joinpath(bout, "data", "$(r["key"]).json")) || continue
-            try
-                drop_identical_run!(out, r, bout, bruns)
-            catch e
-                log("$(r["key"]): the baseline $bkey keeps every array: $(errortext(e))")
-            end
+        isfile(joinpath(bout, "data", "$(r["key"]).json")) || continue
+        try
+            drop_identical_run!(out, r, bout)
+        catch e
+            @warn "$(r["key"]): the baseline $bkey keeps every array: $(errortext(e))"
         end
-        bmanifest === nothing || write(bmanifest_path, JSON.json(bmanifest))
     end
     return runs
 end
 
 """
-    drop_identical_run!(out, r, bout, bruns)
+    drop_identical_run!(out, r, bout)
 
 Remove from the baseline in `bout` the identical arrays of the simulation of run entry `r`.
 
 The blob and the description of the baseline are written only at the end, so that a failure
 leaves them as they were.
 """
-function drop_identical_run!(out, r, bout, bruns)
+function drop_identical_run!(out, r, bout)
     datadir = joinpath(out, "data")
     doc =
         JSON.parsefile(joinpath(datadir, "$(r["key"]).json"); dicttype = Dict{String, Any})
@@ -251,27 +249,13 @@ function drop_identical_run!(out, r, bout, bruns)
             delete!(bv, "span")
             continue
         end
-        start = Blob.offset(w)
-        for c in keys(bv["coords"])
-            bv["coords"][c] =
-                Blob.put_raw!(w, raw_bytes(bblob, bv["coords"][c]), bv["coords"][c])
-        end
-        for (k, p) in bv["products"]
-            k == "maps" && continue
-            p["array"] = Blob.put_raw!(w, raw_bytes(bblob, p["array"]), p["array"])
-        end
-        bv["span"] = [start, position(w.io)]
-        if haskey(bv["products"], "maps")
-            m = bv["products"]["maps"]
-            m["array"] = Blob.put_raw!(w, raw_bytes(bblob, m["array"]), m["array"])
-        end
+        put(ref; chunked) = Blob.put_raw!(w, Blob.bytes_of(bblob, ref), ref)
+        bv["span"] = write_arrays!(w, put, bv["coords"], bv["products"])
     end
     blobpath = joinpath(bdir, bdoc["blob"])
     write(blobpath, Blob.bytes(w))
     bdoc["blob_bytes"] = filesize(blobpath)
     write(bdocpath, JSON.json(bdoc))
-    haskey(bruns, r["key"]) &&
-        (bruns[r["key"]]["bytes"] = filesize(blobpath) + filesize(bdocpath))
     return r
 end
 
