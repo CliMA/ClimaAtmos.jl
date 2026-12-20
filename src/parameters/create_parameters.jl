@@ -170,8 +170,13 @@ function ClimaAtmosParameters(
         sds_dT,
         sds_q_ref,
     )
+    microphysics_1m_updraft_params = _override_updraft_ice_number_max(
+        microphysics_1m_params,
+        turbconv_params.edmf_updraft_cloud_ice_number_max,
+    )
     MP0M = typeof(microphysics_0m_params)
     MP1M = typeof(microphysics_1m_params)
+    MP1MU = typeof(microphysics_1m_updraft_params)
     MP2M = typeof(microphysics_2m_params)
     MP2MP3 = typeof(microphysics_2mp3_params)
 
@@ -206,6 +211,7 @@ function ClimaAtmosParameters(
         MPC,
         MP0M,
         MP1M,
+        MP1MU,
         MP2M,
         MP2MP3,
         SFP,
@@ -227,6 +233,7 @@ function ClimaAtmosParameters(
         microphysics_cloud_params,
         microphysics_0m_params,
         microphysics_1m_params,
+        microphysics_1m_updraft_params,
         microphysics_2m_params,
         microphysics_2mp3_params,
         surface_fluxes_params,
@@ -703,6 +710,49 @@ function _override_cold_ice_snow_accretion(mp, slope, T_ref, e_min)
 end
 
 """
+    _override_updraft_ice_number_max(mp, N_max_up)
+
+Return `mp` with `TemperatureDependentIceNumber`'s `N_max` set to `N_max_up`.
+Returns `mp` unchanged (`===`) when `mp === nothing`, `N_max_up == 0`,
+`FT(N_max_up) == fit.N_max`, or `cloud_ice_formation` is not
+`TemperatureDependentIceNumber`.
+"""
+function _override_updraft_ice_number_max(mp, N_max_up)
+    (
+        isnothing(mp) ||
+        N_max_up == zero(N_max_up) ||
+        !(
+            mp.processes.cloud_ice_formation isa
+            CM.Parameters.TemperatureDependentIceNumber
+        )
+    ) && return mp
+    fit = mp.process_params.cloud_ice_formation
+    FT = typeof(fit.N_max)
+    N_max_ft = FT(N_max_up)
+    N_max_ft == fit.N_max && return mp
+    fit_up = CM.Parameters.IceNumberTemperatureFit(;
+        fit.N_ref,
+        fit.a,
+        fit.b,
+        N_max = N_max_ft,
+        fit.T_freeze,
+        fit.T_dep_max,
+        fit.T_vap_nuc,
+    )
+    pp_up = (; mp.process_params..., cloud_ice_formation = fit_up)
+    return CM.Parameters.Microphysics1MParams(;
+        mp.processes,
+        process_params = pp_up,
+        mp.cloud,
+        mp.precip,
+        mp.air_properties,
+        mp.terminal_velocity,
+        mp.max_latent_heating_rate,
+        mp.temperature_rain_collision_snow,
+    )
+end
+
+"""
     microphys_2m_parameters(FT)
     microphys_2m_parameters(toml_dict)
 
@@ -940,6 +990,10 @@ function TurbulenceConvectionParameters(
         edmf_rain_shaft_exposure = FT(0),
         edmf_snow_shaft_export_timescale = FT(0),
         edmf_snow_shaft_exposure = FT(0),
+        # Upper cap on TemperatureDependentIceNumber's N_ice inside
+        # PrognosticEDMFX convective updrafts [1/m³]; 0 inherits
+        # cloud_ice_number_max.
+        edmf_updraft_cloud_ice_number_max = FT(0),
     )
     provisional_present = filter(collect(keys(provisional_defaults))) do name
         haskey(toml_dict.data, string(name))
@@ -1039,6 +1093,13 @@ function TurbulenceConvectionParameters(
     (isfinite(ε_sno_sh) && zero(FT) <= ε_sno_sh <= one(FT)) || throw(
         ArgumentError(
             "edmf_snow_shaft_exposure must be finite and in [0, 1]; got $ε_sno_sh",
+        ),
+    )
+    n_max_up = parameters.edmf_updraft_cloud_ice_number_max
+    (isfinite(n_max_up) && n_max_up >= 0) || throw(
+        ArgumentError(
+            "edmf_updraft_cloud_ice_number_max must be finite and " *
+            "non-negative; got $n_max_up",
         ),
     )
     c_inv_pr = parameters.mixing_length_inversion_pr_boost

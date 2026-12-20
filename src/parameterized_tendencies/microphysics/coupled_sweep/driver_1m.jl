@@ -354,19 +354,29 @@ function _step_coupled_microphysics_sedimentation!(
     # Each branch passes updraft parameters of one concrete type, so that the
     # sweep type is inferred. The masks are the complements of the parameters
     # that `_run_edmf_twostream_sweeps!` passes to the coupled solve.
-    if !(options.skip_coupled_updraft_sources && couples_updraft_condensation(p.atmos))
+    if turbconv_model isa PrognosticEDMFX
+        cmp_up = CAP.microphysics_1m_updraft_params(p.params)
+        if !(
+            options.skip_coupled_updraft_sources &&
+            couples_updraft_condensation(p.atmos)
+        )
+            _launch_coupled_1m_sweep!(
+                Y, p, dt, turbconv_model, cmp, cmp_up, diag_weight, diag_reset,
+            )
+        elseif couples_updraft_conversion(p.atmos, p.params)
+            mp_up = MS.without_cloud_conversion(cmp_up)
+            _launch_coupled_1m_sweep!(
+                Y, p, dt, turbconv_model, cmp, mp_up, diag_weight, diag_reset,
+            )
+        else
+            mp_up = MS.without_cloud_formation(cmp_up)
+            _launch_coupled_1m_sweep!(
+                Y, p, dt, turbconv_model, cmp, mp_up, diag_weight, diag_reset,
+            )
+        end
+    else
         _launch_coupled_1m_sweep!(
             Y, p, dt, turbconv_model, cmp, cmp, diag_weight, diag_reset,
-        )
-    elseif couples_updraft_conversion(p.atmos, p.params)
-        mp_up = MS.without_cloud_conversion(cmp)
-        _launch_coupled_1m_sweep!(
-            Y, p, dt, turbconv_model, cmp, mp_up, diag_weight, diag_reset,
-        )
-    else
-        mp_up = MS.without_cloud_formation(cmp)
-        _launch_coupled_1m_sweep!(
-            Y, p, dt, turbconv_model, cmp, mp_up, diag_weight, diag_reset,
         )
     end
     return nothing
