@@ -139,6 +139,7 @@ if TEST_GROUP in ("parameterizations", "all")
 
     # Microphysics tests
     @safetestset "Microphysics wrappers tests" begin @time include("parameterized_tendencies/microphysics/microphysics_wrappers.jl") end
+    @safetestset "Warm snow deposition attenuation" begin @time include("parameterized_tendencies/microphysics/warm_snow_dep_tests.jl") end
     @safetestset "Microphysics averaging window" begin @time include("parameterized_tendencies/microphysics/averaging_window.jl") end
     @safetestset "Terminal velocity tests" begin @time include("parameterized_tendencies/microphysics/terminal_velocity.jl") end
     @safetestset "SGS quadrature tests" begin @time include("parameterized_tendencies/microphysics/sgs_quadrature.jl") end

@@ -1,8 +1,94 @@
 import Thermodynamics as TD
 import CloudMicrophysics.Parameters as CMP
 import CloudMicrophysics.Microphysics0M as CM0
+import CloudMicrophysics.Microphysics1M as CM1
 import CloudMicrophysics.AerosolModel as CMAM
 import CloudMicrophysics.AerosolActivation as CMAA
+
+"""
+    WarmSnowDeposition <: CMP.SnowDepositionSublimation
+
+Warm-subfreezing liquid-weighted snow vapor deposition attenuation applied
+uniformly across environment and EDMF updrafts for 1-moment microphysics:
+
+    r(T, q_l, q_i) = 1 - alpha_sup * g_T(T) * g_L(q_l, q_i),
+
+where
+
+    g_T(T) = 1 / (1 + exp(-clamp((T - T_cut) / dT, -20, 20))),
+    g_L(q_l, q_i) = q_l / (q_l + q_i + q_ref),
+
+attenuating positive snow vapor deposition (`rate > 0`, `T <= T_freeze`) in
+liquid-dominated supercooled boundary-layer clouds and convective updrafts while
+keeping cold ice anvils (`T << T_cut`), sublimation (`rate <= 0`), and
+above-freezing blocking (`T > T_freeze`) `100%` unchanged. When
+`alpha_sup == 0`, returns `rate` with `0-ULP` parity.
+
+Dispatches through `CM1.exchange_q_sno_to_q_vap` and
+`CM1.snow_deposition_blocked` (`CloudMicrophysics >= 0.53`), so both
+`MS.coupled_step` and `MS.prepare_cloud_conversion` (coupled updraft WBF) honor
+the attenuation automatically.
+"""
+struct WarmSnowDeposition <: CMP.SnowDepositionSublimation end
+@inline CMP.process_field(::WarmSnowDeposition) = :snow_deposition_sublimation
+@inline CMP.expected_process_params(::Type{WarmSnowDeposition}) =
+    (:alpha_sup, :T_cut, :dT, :q_ref)
+
+@inline _snow_dep_scale(
+    ::Union{Nothing, CMP.SnowDepositionSublimation},
+    mp,
+    T,
+    q_lcl,
+    q_icl,
+) = one(typeof(T))
+
+@inline function _snow_dep_scale(
+    opt::WarmSnowDeposition,
+    mp,
+    T,
+    q_lcl,
+    q_icl,
+)
+    FT = typeof(T)
+    (; alpha_sup, T_cut, dT, q_ref) = CMP.process_params(mp, opt)
+    alpha_sup == zero(FT) && return one(FT)
+    x = clamp((T - FT(T_cut)) / FT(dT), FT(-20), FT(20))
+    g_T = inv(one(FT) + exp(-x))
+    q_l = max(zero(FT), FT(q_lcl))
+    q_i = max(zero(FT), FT(q_icl))
+    denom = q_l + q_i + FT(q_ref)
+    g_L = ifelse(q_l > zero(FT), q_l / max(denom, floatmin(FT)), zero(FT))
+    return clamp(one(FT) - FT(alpha_sup) * g_T * g_L, zero(FT), one(FT))
+end
+
+@inline CM1.snow_deposition_blocked(
+    ::WarmSnowDeposition,
+    tps,
+    micro,
+    thermo,
+) = thermo.T > TD.Parameters.T_freeze(tps)
+
+@inline function CM1.exchange_q_sno_to_q_vap(
+    opt::WarmSnowDeposition,
+    mp,
+    tps,
+    micro,
+    thermo,
+    sd = CM1.size_distr_parameters(mp, micro, thermo),
+)
+    rate = CM1._snow_subl_dep_rate(mp, tps, micro, thermo, sd)
+    FT = typeof(rate)
+    deposition_blocked = CM1.snow_deposition_blocked(opt, tps, micro, thermo)
+    if deposition_blocked
+        return (; S = min(zero(FT), rate), deposition_blocked)
+    end
+    (; alpha_sup) = CMP.process_params(mp, opt)
+    if alpha_sup == zero(FT) || rate <= zero(FT)
+        return (; S = rate, deposition_blocked)
+    end
+    r = _snow_dep_scale(opt, mp, thermo.T, micro.q_lcl, micro.q_icl)
+    return (; S = FT(r) * rate, deposition_blocked)
+end
 
 # Import SGS quadrature utilities
 using ..ClimaAtmos: integrate_over_sgs
