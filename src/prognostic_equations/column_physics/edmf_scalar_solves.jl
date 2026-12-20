@@ -235,13 +235,16 @@ end
 end
 
 # State of the transported updraft at one cell for the `CloudMicrophysics`
-# rates: the tuples `micro` and `thermo` (with the vertical velocity `w_k`),
-# the vapor `qv_tr`, and the liquid and ice totals, from the effective total
-# water `qte_k = q_tot - q_rai - q_sno`, the cloud condensate, and the
-# precipitation at fixed moist static energy `mse1_k` and pressure `p_k`.
+# rates, at fixed moist static energy `mse1_k` [J/kg] and pressure `p_k` [Pa]:
+# the tuples `micro` and `thermo` (with the vertical velocity `w_k` [m/s]),
+# the vapor `qv_tr`, and the liquid and ice totals [kg/kg], from the effective
+# total water `qte_k = q_tot - q_rai - q_sno`, the cloud condensate `ql_tr`
+# and `qi_tr`, and the precipitation `qr_k` and `qs_k`. The temperature is
+# bounded below by `T_min_sgs` [K].
 @inline function updraft_1m_cell_state(
-    tps, T_min_sgs::FT, mse1_k, Φ_k, p_k, qte_k, ql_tr, qi_tr, qr_k, qs_k, w_k,
-) where {FT}
+    tps, T_min_sgs, mse1_k, Φ_k, p_k, qte_k, ql_tr, qi_tr, qr_k, qs_k, w_k,
+)
+    FT = typeof(T_min_sgs)
     q_tot = qte_k + qr_k + qs_k
     q_liq_tot = ql_tr + qr_k
     q_ice_tot = qi_tr + qs_k
@@ -360,53 +363,49 @@ end
 
 const UpdraftConversionCoefficients = MS.CloudConversionCoefficients
 
-# Frozen cloud liquid `dq_freeze_k` of the liquid pass, limited to the space
-# left for cloud ice after the rain transfer `dq_rai_k`.
+# Frozen cloud liquid `Δq_freeze_k` [kg/kg] of the liquid pass, limited to the
+# space left for cloud ice after the rain increment `Δq_rai_k`. The other
+# arguments are the updraft total water, cloud liquid, and cloud ice of
+# `updraft_1m_cloud_conversion_cell`.
 @inline function clamped_freezing_inflow(
-    q_tot_arg_k::FT,
-    ql_ref_k::FT,
-    qi_ref_k::FT,
-    dq_rai_k::FT,
-    dq_freeze_k::FT,
-) where {FT}
-    z = zero(FT)
-    qte_k = max(z, q_tot_arg_k - dq_rai_k)
+    q_tot_arg_k, ql_ref_k, qi_ref_k, Δq_rai_k, Δq_freeze_k,
+)
+    z = zero(q_tot_arg_k)
+    qte_k = max(z, q_tot_arg_k - Δq_rai_k)
     ql_tr = clamp(ql_ref_k, z, qte_k)
     q_ice_cap = max(z, qte_k - ql_tr)
     qi_pre = clamp(qi_ref_k, z, q_ice_cap)
-    qi_tr = clamp(qi_pre + max(z, dq_freeze_k), z, q_ice_cap)
+    qi_tr = clamp(qi_pre + max(z, Δq_freeze_k), z, q_ice_cap)
     return max(z, qi_tr - qi_pre)
 end
 
-# Coefficients of the coupled cloud source at one cell, from the transported
-# parcel at fixed pressure and moist static energy. The ice pass passes the
-# rain increment `dq_rai_k` of the liquid pass and its frozen cloud liquid
-# `Δq_in` (the result of `clamped_freezing_inflow`); the liquid pass passes
-# zero for both. Cells with negligible draft mass have zero coefficients.
+# `UpdraftConversionCoefficients` of the coupled cloud source at one cell
+# (`MS.prepare_cloud_conversion`), for cloud liquid (`IsLiq = true`) or cloud
+# ice, from the transported updraft at fixed pressure `p_k` [Pa] and moist
+# static energy `mse1_k` [J/kg]:
+#   - `mp`, `tps`: 1-moment microphysics and thermodynamics parameters.
+#   - `T_min_sgs`: lower bound of the updraft temperature [K].
+#   - `ρa1_k`: updraft area-weighted density [kg/m³]; cells with negligible
+#     draft mass have zero coefficients.
+#   - `q_tot_arg_k`: updraft effective total water `q_tot - q_rai - q_sno`
+#     [kg/kg], before the rain increment of the liquid pass.
+#   - `ql_ref_k`, `qi_ref_k`: transported cloud liquid and cloud ice [kg/kg].
+#   - `qr1_k`, `qs1_k`: updraft rain and snow [kg/kg].
+#   - `w1_k`: updraft vertical velocity [m/s].
+#   - `Δq_rai_k`, `Δq_freeze_k`: rain increment and frozen cloud liquid of the
+#     liquid pass [kg/kg], the latter from `clamped_freezing_inflow`. The
+#     liquid pass passes zero for both.
+#   - `Φ_k`: geopotential [m²/s²].
+#   - `Δt`: step width [s].
 @inline function updraft_1m_cloud_conversion_cell(
-    ::Val{IsLiq},
-    mp,
-    tps,
-    T_min_sgs::FT,
-    ρa1_k::FT,
-    mse1_k::FT,
-    q_tot_arg_k::FT,
-    ql_ref_k::FT,
-    qi_ref_k::FT,
-    qr1_k::FT,
-    qs1_k::FT,
-    w1_k::FT,
-    dq_rai_k::FT,
-    Δq_in::FT,
-    Φ_k::FT,
-    p_k::FT,
-    Δt::FT,
-)::UpdraftConversionCoefficients{FT} where {IsLiq, FT}
-    z = zero(FT)
-    qte_k = max(z, q_tot_arg_k - dq_rai_k)
+    ::Val{IsLiq}, mp, tps, T_min_sgs, ρa1_k, mse1_k, q_tot_arg_k, ql_ref_k,
+    qi_ref_k, qr1_k, qs1_k, w1_k, Δq_rai_k, Δq_freeze_k, Φ_k, p_k, Δt,
+) where {IsLiq}
+    z = zero(Δt)
+    qte_k = max(z, q_tot_arg_k - Δq_rai_k)
     ql_tr = clamp(ql_ref_k, z, qte_k)
-    qi_tr = clamp(qi_ref_k, z, max(z, qte_k - ql_tr)) + Δq_in
-    qr_k = max(z, max(z, qr1_k) + dq_rai_k)
+    qi_tr = clamp(qi_ref_k, z, max(z, qte_k - ql_tr)) + Δq_freeze_k
+    qr_k = max(z, max(z, qr1_k) + Δq_rai_k)
     qs_k = max(z, qs1_k)
     (; micro, thermo) = updraft_1m_cell_state(
         tps, T_min_sgs, mse1_k, Φ_k, p_k, qte_k, ql_tr, qi_tr, qr_k, qs_k, w1_k,
@@ -414,9 +413,9 @@ end
     q = MS.Condensates1M(ql_tr, qi_tr, qr_k, qs_k)
     coefficients = MS.prepare_cloud_conversion(
         Val(IsLiq), MS.FixedPressureEnthalpy(), mp, tps,
-        thermo.ρ, thermo.T, thermo.w, micro.q_tot, q, Δq_in, Δt,
+        thermo.ρ, thermo.T, thermo.w, micro.q_tot, q, Δq_freeze_k, Δt,
     )
-    has_updraft = ρa1_k > ϵ_numerics(FT)
+    has_updraft = ρa1_k > ϵ_numerics(typeof(Δt))
     return map(x -> ifelse(has_updraft, x, z), coefficients)
 end
 

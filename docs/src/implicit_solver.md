@@ -178,8 +178,8 @@ post-step sequence in `post_step_physics.jl`:
         `_step_slab_ocean_precipitation!` ``\to``
         `repair_column_water_conservatively!`. The Strang opening follows
         water repair and updraft filtering; closures refresh before the first
-        turbulence substep. With backward-Euler subsolves, the Strang ordering
-        alone does not give second-order accuracy. Both schedules use
+        turbulence substep. With backward Euler subsolves, the step is
+        first-order accurate in time under either schedule. Both schedules use
         `LieTrotterGodunov` between dynamics and column physics.
 
         Under either schedule, the 1-moment implicit updraft solve couples

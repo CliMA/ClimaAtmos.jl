@@ -332,7 +332,7 @@ Splitting schedule of the column physics, selected by the
 `column_physics_splitting` configuration key:
 
 ```@docs
-ClimaAtmos.AbstractColumnPhysicsSplitting
+ClimaAtmos.ColumnPhysicsSplitting
 ClimaAtmos.StrangColumnSplitting
 ClimaAtmos.LieColumnSplitting
 ```

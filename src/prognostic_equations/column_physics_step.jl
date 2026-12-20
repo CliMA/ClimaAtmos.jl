@@ -129,23 +129,47 @@ under `StrangColumnSplitting`, an opening half-step adds one call (`K + 1`).
 microphysics_substeps(numerics, Δt, n_sub::Int) =
     cld(n_sub, microphysics_substep_stride(numerics, Δt, n_sub))
 
-# Duration [s] and step-mean weight of the microphysics call after `m` of
-# `n_sub` turbulence substeps of a step `Δt` [s] (`m = 0` for the opening), or
-# `nothing` between calls. `elapsed` [s] is the sum of the durations of the
-# earlier calls of the step.
+"""
+    column_microphysics_call(splitting, m, n_sub, stride, Δt, elapsed)
+
+Return the duration [s] and the step-mean weight of the coupled
+microphysics-sedimentation call that `step_column_physics!` takes after `m`
+turbulence-convection substeps, or `nothing` where the schedule has no call.
+
+Under `LieColumnSplitting`, a call follows every `stride` substeps and the last
+substep, and spans the substeps since the previous call. Under
+`StrangColumnSplitting`, an opening call (`m = 0`) takes half of the first
+microphysics interval, each interior call the closing half of its interval and
+the opening half of the next, and the final call the remainder `Δt - elapsed`,
+which absorbs the roundoff of the earlier durations.
+
+# Arguments
+
+  - `splitting`: `LieColumnSplitting()` or `StrangColumnSplitting()`.
+  - `m`: Number of completed substeps; `0` before the first substep.
+  - `n_sub`: Number of substeps of the step (`column_physics_substeps`).
+  - `stride`: Number of substeps in a full microphysics interval
+    (`microphysics_substep_stride`).
+  - `Δt`: Duration of the step [s].
+  - `elapsed`: Sum of the durations of the earlier calls of the step [s].
+
+# Returns
+
+`(duration, weight)` with `weight = duration / Δt`, or `nothing`.
+"""
 @inline function column_microphysics_call(
-    ::LieColumnSplitting, m, n_sub, stride, Δt::FT, elapsed,
-) where {FT}
+    ::LieColumnSplitting, m, n_sub, stride, Δt, elapsed,
+)
+    FT = typeof(Δt)
     (m == 0 || (m != n_sub && m % stride != 0)) && return nothing
     n_span = m - stride * fld(m - 1, stride)
     duration = n_span == n_sub ? Δt : Δt / FT(n_sub) * FT(n_span)
     return (duration, FT(n_span) / FT(n_sub))
 end
-
-# The final Strang call takes the remainder to absorb roundoff in `elapsed`.
 @inline function column_microphysics_call(
-    ::StrangColumnSplitting, m, n_sub, stride, Δt::FT, elapsed,
-) where {FT}
+    ::StrangColumnSplitting, m, n_sub, stride, Δt, elapsed,
+)
+    FT = typeof(Δt)
     m != n_sub && m % stride != 0 && return nothing
     interval = Δt / FT(n_sub) * FT(stride)
     duration = if m == 0
@@ -335,13 +359,39 @@ function refresh_closures_between_substeps!(Y, p, t)
     return nothing
 end
 
-# One coupled microphysics-sedimentation call over `Δt_micro` [s] and the
-# operators that follow it: the precipitation uptake of the slab ocean, the
-# water repair, and, when `accumulate_precip` is `true`, the step means of the
-# bottom precipitation fluxes with weight `w_micro` (`is_first` starts the
-# sums, `is_last` stores them). The updraft sweep omits the sources that
-# `step_edmf_and_env_turbulence!` couples to the updraft solve in
-# `step_column_physics!`.
+"""
+    step_column_microphysics_and_repair!(
+        Y, p, t, Δt_micro, w_micro;
+        is_first, is_last, accumulate_precip,
+    )
+
+Advance `Y` by one coupled microphysics-sedimentation call of
+`step_column_physics!` and the operators that follow it: the precipitation
+uptake of the slab ocean and the conservative water repair. Returns `nothing`.
+
+The call refreshes the thermodynamics and the cloud fraction that the
+microphysics reads (`refresh_pre_microphysics_thermo!`) and writes the bottom
+precipitation fluxes of `p.precomputed`. The updraft sweep omits the sources
+that `step_edmf_and_env_turbulence!` couples to the updraft solve
+(`skip_coupled_updraft_sources = true`).
+
+# Arguments
+
+  - `Y`, `p`, `t`: State, cache, and time of the state that the step produces.
+  - `Δt_micro`: Duration of the call [s].
+  - `w_micro`: Weight of the call in the step means, `Δt_micro` over the
+    duration of the step [-].
+
+# Keyword Arguments
+
+  - `is_first`: Whether this is the first call of the step, which resets the
+    step-mean diagnostics and starts the sums of the precipitation fluxes.
+  - `is_last`: Whether this is the last call of the step, which stores the
+    step-mean precipitation fluxes.
+  - `accumulate_precip`: Whether to accumulate the step means of the bottom
+    precipitation fluxes (`accumulate_substep_mean_precip_fluxes!`). `false`
+    for a step with a single call, whose fluxes are the step means.
+"""
 function step_column_microphysics_and_repair!(
     Y,
     p,

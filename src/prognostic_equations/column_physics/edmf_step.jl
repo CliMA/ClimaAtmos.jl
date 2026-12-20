@@ -987,9 +987,9 @@ end
     return nothing
 end
 
-# Advance one cloud species (`IsLiq = true` for `q_lcl`). `conv` selects the
-# solve at compile time: `()` for passive transport, or the 1-moment parameters
-# `mp` of the coupled sources with their scratch fields.
+# Advance one cloud species (`IsLiq = true` for `q_lcl`). `conversion` selects
+# the solve at compile time: `()` for passive transport, or the 1-moment
+# parameters `mp` of the coupled sources with their scratch fields.
 @inline function launch_cloud_species!(
     ::Val{IsLiq},
     ::UpwMode,
@@ -1004,7 +1004,7 @@ end
     edmf_cloud,
     scratch_core,
     blend_args,
-    conv,
+    conversion,
     lvl1_cloud,
     cmp,
     opts,
@@ -1020,9 +1020,9 @@ end
     ᶜρa1 = sgs1.ρa
     mask = Spaces.get_mask(axes(Y.c))
     geom_updraft = (; geom_scalar.ᶜJ, geom_scalar.ᶠlg)
-    coupled = !(conv isa Tuple{})
+    coupled = !(conversion isa Tuple{})
     if coupled
-        (; mp, ᶜuvw, ᶜuvwx, ᶜconv, ᶜflip) = conv
+        (; mp, ᶜuvw, ᶜuvwx, ᶜcoefficients, ᶜinactive) = conversion
         scratch_updraft = (;
             scratch_core.ρa1_in,
             scratch_core.ρa0_in,
@@ -1038,7 +1038,7 @@ end
             geom_updraft, ᶠK_h, scratch_updraft, lvl1_cloud,
         )
 
-        state_conv = (;
+        state_conversion = (;
             ᶜρa1,
             ᶜmse1 = sgs1.mse,
             ᶜqt1 = sgs1.q_tot,
@@ -1048,28 +1048,29 @@ end
             ᶜqs1 = sgs1.q_sno,
             ᶠu31 = Y.f.sgsʲs.:(1).u₃,
         )
-        geom_conv = (; ᶜlg = Fields.local_geometry_field(Y.c), geom_scalar.ᶜΦ)
+        geom_conversion = (; ᶜlg = Fields.local_geometry_field(Y.c), geom_scalar.ᶜΦ)
         conversion_kernel = _EDMFUpdraftConversionEvalKernel{
             IsLiq, typeof(thermo_params), typeof(mp), FT,
         }(
             mp, thermo_params, T_min_sgs, Δt,
         )
         _launch_column_kernel!(
-            conversion_kernel, mask, state_conv, geom_conv, ᶜp, ᶜuvwx, ᶜconv,
+            conversion_kernel, mask, state_conversion, geom_conversion, ᶜp, ᶜuvwx,
+            ᶜcoefficients,
         )
 
         updraft_kernel = _EDMFCloudPass2UpdraftKernel{IsLiq, UpwMode, FT}(
             updraft_kh_factor, Δt, has_updraft_diff,
         )
-        ctrl_updraft = (; ᶜconv, ᶜflip, ᶜJ_1, lvl1_cloud.sfc_mf_src)
+        ctrl_updraft = (; ᶜcoefficients, ᶜinactive, ᶜJ_1, lvl1_cloud.sfc_mf_src)
         state_realize = IsLiq ? () : (; ᶜqt1 = sgs1.q_tot, ᶜql1 = sgs1.q_lcl)
         _launch_column_kernel!(
             updraft_kernel, mask, ᶜχ1, ᶜρχ, ᶜρ, ᶜρa1, geom_updraft,
             ᶠK_h, scratch_updraft, ᶜuvw, ᶜuvwx, ctrl_updraft, state_realize,
         )
-        conv_env = (; ᶜuvw, ᶜconv)
+        coupled_source = (; ᶜuvw, ᶜcoefficients)
     else
-        conv_env = ()
+        coupled_source = ()
     end
 
     state_env = (;
@@ -1090,16 +1091,16 @@ end
     )
     _launch_column_kernel!(
         env_kernel, mask, ᶜχ1, ᶜρχ, ᶠA0_out, state_env, geom_updraft, pre_cloud,
-        edmf_cloud, scratch_core, blend_args, conv_env, lvl1_cloud,
+        edmf_cloud, scratch_core, blend_args, coupled_source, lvl1_cloud,
     )
     return nothing
 end
 
 # Launch the cloud-species (`IsLiq = true`, then `IsLiq = false`) and
 # post-cloud precipitation/density kernels of the level-parallel two-stream
-# scalar sweep (`HasQ && HasNonEquil`). `conv` holds the 1-moment parameters
-# and scratch fields of the coupled updraft cloud sources, or is `()` without
-# them.
+# scalar sweep (`HasQ && HasNonEquil`). `conversion` holds the 1-moment
+# parameters and scratch fields of the coupled updraft cloud sources, or is
+# `()` without them.
 @noinline function _launch_edmf_cloud_and_precipitation!(
     ::UpwMode,
     ::GMOrder,
@@ -1116,7 +1117,7 @@ end
     cmp,
     opts,
     T_min_sgs::FT,
-    conv,
+    conversion,
 ) where {UpwMode <: _UpwindMode, GMOrder <: _EnvOrder, AdvanceGM, FT}
     (; turbconv_params, params) = opts
     sgs1 = Y.c.sgsʲs.:(1)
@@ -1127,13 +1128,13 @@ end
     launch_cloud_species!(
         Val(true), UpwMode(), GMOrder(), sgs1.q_lcl, Y.c.ρq_lcl, inter.ᶠA0_ql,
         FT(CAP.condensation_evaporation_timescale(params)), Y, geom_scalar,
-        pre_cloud, edmf_cloud, scratch_core, blend_args, conv,
+        pre_cloud, edmf_cloud, scratch_core, blend_args, conversion,
         lvl1_cloud, cmp, opts, c_d, T_min_sgs,
     )
     launch_cloud_species!(
         Val(false), UpwMode(), GMOrder(), sgs1.q_icl, Y.c.ρq_icl, inter.ᶠA0_qi,
         FT(CAP.sublimation_deposition_timescale(params)), Y, geom_scalar,
-        pre_cloud, edmf_cloud, scratch_core, blend_args, conv,
+        pre_cloud, edmf_cloud, scratch_core, blend_args, conversion,
         lvl1_cloud, cmp, opts, c_d, T_min_sgs,
     )
 
@@ -1165,7 +1166,7 @@ end
     )
     repair_mode = opts.modes.repair_mode
     post_cloud_kernel = _EDMFPostCloudPrecipitationDensityKernel{
-        AdvanceGM, !(conv isa Tuple{}), UpwMode, GMOrder, typeof(repair_mode), FT,
+        AdvanceGM, !(conversion isa Tuple{}), UpwMode, GMOrder, typeof(repair_mode), FT,
     }(
         opts.Δt_FT, repair_mode,
     )
@@ -1189,7 +1190,7 @@ Run the level-parallel EDMF updraft Picard and two-stream scalar kernels of
 one (sub)step over all columns. Static kernel type parameters follow from
 `AdvanceGM`, `opts.modes`, `typeof(pre)`, and `typeof(p.precomputed)`;
 `has_blend`, `has_tail_entr`, and `couple_cond` are run-time kernel fields,
-while the cloud kernels specialize on the type of their `conv` argument.
+while the cloud kernels specialize on the type of their `conversion` argument.
 """
 @noinline function _run_edmf_twostream_sweeps!(
     ::Val{AdvanceGM},
@@ -1316,24 +1317,24 @@ while the cloud kernels specialize on the type of their `conv` argument.
         # `_step_coupled_microphysics_sedimentation!` removes the same
         # processes from the updraft sweep.
         if couple_cond
-            conv_bufs = (;
+            conversion_fields = (;
                 ᶜuvw = p.scratch.ᶜtemp_UVW,
                 ᶜuvwx = p.scratch.ᶜtemp_UVWxUVW,
-                ᶜconv = p.scratch.ᶜedmf_conv_buf,
-                ᶜflip = p.scratch.ᶜedmf_conv_flip,
+                ᶜcoefficients = p.scratch.ᶜedmf_cloud_conversion,
+                ᶜinactive = p.scratch.ᶜedmf_autoconversion_inactive,
             )
-            if opts.couple_updraft_conv
+            if opts.couple_updraft_conversion
                 _launch_edmf_cloud_and_precipitation!(
                     upw_mode, gm_order, Val(AdvanceGM), Y, p, geom_scalar,
                     pre_scalar, edmf_cloud, scratch_core, inter, blend_args,
-                    lvl1_cloud, cmp, opts, T_min_sgs, (; mp = cmp, conv_bufs...),
+                    lvl1_cloud, cmp, opts, T_min_sgs, (; mp = cmp, conversion_fields...),
                 )
             else
                 mp = MS.cloud_formation_only(cmp)
                 _launch_edmf_cloud_and_precipitation!(
                     upw_mode, gm_order, Val(AdvanceGM), Y, p, geom_scalar,
                     pre_scalar, edmf_cloud, scratch_core, inter, blend_args,
-                    lvl1_cloud, cmp, opts, T_min_sgs, (; mp, conv_bufs...),
+                    lvl1_cloud, cmp, opts, T_min_sgs, (; mp, conversion_fields...),
                 )
             end
         else
@@ -1493,7 +1494,7 @@ function step_edmf_and_env_turbulence!(
     n_picard = Int(p.atmos.edmfx_model.updraft_picard_rounds)
     couple_updraft_cond =
         couple_updraft_condensation && couples_updraft_condensation(p.atmos)
-    couple_updraft_conv =
+    couple_updraft_conversion =
         couple_updraft_cond && couples_updraft_conversion(p.atmos, p.params)
     f_tail = FT(CAP.edmf_tail_entr_fraction(p.params))
     # `modes` holds switches that follow from the types of `Y` and `p.atmos`,
@@ -1525,7 +1526,7 @@ function step_edmf_and_env_turbulence!(
         has_blend,
         use_const_tau,
         couple_updraft_cond,
-        couple_updraft_conv,
+        couple_updraft_conversion,
         n_picard,
     )
 

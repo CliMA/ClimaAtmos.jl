@@ -1732,23 +1732,17 @@ end
 
 # Rain and snow of the updraft and the grid-mean after the coupled updraft
 # conversion, from the transported `χ1_p = (q_rai, q_sno)` and `ρχ_low_p =
-# (ρq_rai, ρq_sno)`. The increments `dq_rai` and `dq_sno` are bounded below by
+# (ρq_rai, ρq_sno)`. The increments `Δq_rai` and `Δq_sno` are bounded below by
 # the precipitation available in both the updraft and the grid mean (so
 # nonnegative `ρq` stays nonnegative without breaking grid-mean water
 # conservation), and their positive parts are scaled so that their sum stays
 # within the updraft vapor `qt1 - ql1 - qi1`.
-# Returns `SA.SVector(q_rai, q_sno, ρq_rai, ρq_sno, Δq_p)`, where `Δq_p` is the
-# water that the increments take from the updraft `q_tot`.
+# Returns `SA.SVector(q_rai, q_sno, ρq_rai, ρq_sno, Δq_precip)`, where
+# `Δq_precip` is the water that the increments take from the updraft `q_tot`.
 @inline function updraft_precipitation_handoff_cell(
-    χ1_p::SA.SVector{2, FT},
-    ρχ_low_p::SA.SVector{2, FT},
-    qt1::FT,
-    ql1::FT,
-    qi1::FT,
-    ρa1::FT,
-    dq_rai::FT,
-    dq_sno::FT,
-) where {FT}
+    χ1_p, ρχ_low_p, qt1, ql1, qi1, ρa1, Δq_rai, Δq_sno,
+)
+    FT = eltype(χ1_p)
     z = zero(FT)
     o = one(FT)
     tiny = floatmin(FT)
@@ -1758,8 +1752,8 @@ end
     ρq_r_u, ρq_s_u = ρχ_low_p[1], ρχ_low_p[2]
     q_r_avail = ifelse(has_draft, max(z, min(q_r_u, max(z, ρq_r_u) / ρa1_safe)), z)
     q_s_avail = ifelse(has_draft, max(z, min(q_s_u, max(z, ρq_s_u) / ρa1_safe)), z)
-    Δq_r0 = ifelse(has_draft, max(-q_r_avail, dq_rai), z)
-    Δq_s0 = ifelse(has_draft, max(-q_s_avail, dq_sno), z)
+    Δq_r0 = ifelse(has_draft, max(-q_r_avail, Δq_rai), z)
+    Δq_s0 = ifelse(has_draft, max(-q_s_avail, Δq_sno), z)
     q_v_av = max(z, qt1 - ql1 - qi1)
     pos_p = max(z, Δq_r0) + max(z, Δq_s0)
     neg_p = min(z, Δq_r0) + min(z, Δq_s0)
@@ -1770,7 +1764,7 @@ end
     )
     Δq_r = ifelse(Δq_r0 > z, γ_p * Δq_r0, Δq_r0)
     Δq_s = ifelse(Δq_s0 > z, γ_p * Δq_s0, Δq_s0)
-    Δq_p = Δq_r + Δq_s
+    Δq_precip = Δq_r + Δq_s
     qr_post = max(z, q_r_u + Δq_r)
     qs_post = max(z, q_s_u + Δq_s)
     ρqr_raw = ρq_r_u + ρa1 * Δq_r
@@ -1779,48 +1773,40 @@ end
     # negatives pass through unchanged for conservative downward borrow later.
     ρqr_post = ifelse(ρq_r_u >= z, max(z, ρqr_raw), ρqr_raw)
     ρqs_post = ifelse(ρq_s_u >= z, max(z, ρqs_raw), ρqs_raw)
-    return SA.SVector{5, FT}(qr_post, qs_post, ρqr_post, ρqs_post, Δq_p)
+    return SA.SVector(qr_post, qs_post, ρqr_post, ρqs_post, Δq_precip)
 end
 
 # Transported rain and snow in the layout of
 # `updraft_precipitation_handoff_cell`, for a solve without coupled increments.
-@inline transported_precipitation_cell(
-    χ1_p::SA.SVector{2, FT},
-    ρχ_low_p::SA.SVector{2, FT},
-) where {FT} =
-    SA.SVector{5, FT}(χ1_p[1], χ1_p[2], ρχ_low_p[1], ρχ_low_p[2], zero(FT))
+@inline transported_precipitation_cell(χ1_p, ρχ_low_p) =
+    SA.SVector(χ1_p[1], χ1_p[2], ρχ_low_p[1], ρχ_low_p[2], zero(eltype(χ1_p)))
 
 # Components of `ᶜuvwx = ᶜtemp_UVWxUVW` after the precipitation transport: the
 # five outputs of `updraft_precipitation_handoff_cell` and the environment
 # mixing ratios after and before the transport. The first two components hold
-# the increments of `conversion_increments` until `pack_handoff_and_env_to_uvwx`
+# the increments of `conversion_increments` until `pack_precipitation_handoff`
 # overwrites them.
 @inline handoff_scratch(ᶜuvwx) = (;
     ᶜq_rai = ᶜuvwx.components.data.:1,
     ᶜq_sno = ᶜuvwx.components.data.:2,
     ᶜρq_rai = ᶜuvwx.components.data.:3,
     ᶜρq_sno = ᶜuvwx.components.data.:4,
-    ᶜΔq_p = ᶜuvwx.components.data.:5,
+    ᶜΔq_precip = ᶜuvwx.components.data.:5,
     ᶜx0_rai = ᶜuvwx.components.data.:6,
     ᶜx0_sno = ᶜuvwx.components.data.:7,
     ᶜx0_in_rai = ᶜuvwx.components.data.:8,
     ᶜx0_in_sno = ᶜuvwx.components.data.:9,
 )
 
-# Pack the five handoff outputs `(q_rai, q_sno, ρq_rai, ρq_sno, Δq_p)` and the
-# four environment mixing ratios `(x0_r, x0_s, x0_in_r, x0_in_s)` into the
+# Pack the five outputs `handoff = (q_rai, q_sno, ρq_rai, ρq_sno, Δq_precip)`
+# of `updraft_precipitation_handoff_cell` and the environment mixing ratios
+# `x0_p = (x0_rai, x0_sno)` and `χ0_in_p = (x0_in_rai, x0_in_sno)` into the
 # 9-tuple of `ᶜuvwx.components.data` (`handoff_scratch`), so that the cloud FCT
 # commit runs without column `SVector` registers of the transport kept live.
-@inline function pack_handoff_and_env_to_uvwx(
-    v::SA.SVector{5, FT},
-    x0_p::SA.SVector{2, FT},
-    χ0_in_p::SA.SVector{2, FT},
-) where {FT}
-    return (
-        v[1], v[2], v[3], v[4], v[5],
-        x0_p[1], x0_p[2], χ0_in_p[1], χ0_in_p[2],
-    )
-end
+@inline pack_precipitation_handoff(handoff, x0_p, χ0_in_p) = (
+    handoff[1], handoff[2], handoff[3], handoff[4], handoff[5],
+    x0_p[1], x0_p[2], χ0_in_p[1], χ0_in_p[2],
+)
 
 # Rescale cloud condensate to the effective total-water budget when the
 # updraft cloud sources are coupled (`couple_cond`), apply the vapor
@@ -1976,22 +1962,22 @@ end
     # cloud-budget rescaling and the vapor FCT guard see `(ᶜqt1, ᶜρqt)` after
     # the handoff of the coupled increments.
     (;
-        ᶜq_rai, ᶜq_sno, ᶜρq_rai, ᶜρq_sno, ᶜΔq_p,
+        ᶜq_rai, ᶜq_sno, ᶜρq_rai, ᶜρq_sno, ᶜΔq_precip,
         ᶜx0_rai, ᶜx0_sno, ᶜx0_in_rai, ᶜx0_in_sno,
     ) = handoff_scratch(ᶜuvwx)
     s_rs = Operators.register_similar(lvl1.ᶜJ_1, Int32)
     if HasConversion
-        (; ᶜdq_rai, ᶜdq_sno) = conversion_increments(ᶜuvwx)
+        (; ᶜΔq_rai, ᶜΔq_sno) = conversion_increments(ᶜuvwx)
         Operators.column_reduce!(
             |,
             s_rs,
             (@. lazy(
                 ifelse(
-                    (ᶜρqr != z) | (ᶜqr1 > z) | (ᶜdq_rai != z),
+                    (ᶜρqr != z) | (ᶜqr1 > z) | (ᶜΔq_rai != z),
                     Int32(1), Int32(0),
                 ) |
                 ifelse(
-                    (ᶜρqs != z) | (ᶜqs1 > z) | (ᶜdq_sno != z),
+                    (ᶜρqs != z) | (ᶜqs1 > z) | (ᶜΔq_sno != z),
                     Int32(2), Int32(0),
                 ),
             )),
@@ -2017,15 +2003,15 @@ end
         )
         uvwx_d = ᶜuvwx.components.data
         if HasConversion
-            @. uvwx_d = pack_handoff_and_env_to_uvwx(
+            @. uvwx_d = pack_precipitation_handoff(
                 updraft_precipitation_handoff_cell(
-                    ᶜχ1_p, ᶜρχ_low_p, ᶜqt1, ᶜql1, ᶜqi1, ᶜρa1, ᶜdq_rai, ᶜdq_sno,
+                    ᶜχ1_p, ᶜρχ_low_p, ᶜqt1, ᶜql1, ᶜqi1, ᶜρa1, ᶜΔq_rai, ᶜΔq_sno,
                 ),
                 ᶜx0_p,
                 ᶜχ0_in_p,
             )
         else
-            @. uvwx_d = pack_handoff_and_env_to_uvwx(
+            @. uvwx_d = pack_precipitation_handoff(
                 transported_precipitation_cell(ᶜχ1_p, ᶜρχ_low_p), ᶜx0_p, ᶜχ0_in_p,
             )
         end
@@ -2042,8 +2028,8 @@ end
             @. ᶜqs1 = z
         end
         if HasConversion
-            @. ᶜqt1 -= ᶜΔq_p
-            @. ᶜρqt -= ᶜρa1 * ᶜΔq_p
+            @. ᶜqt1 -= ᶜΔq_precip
+            @. ᶜρqt -= ᶜρa1 * ᶜΔq_precip
         end
     else
         @. ᶜqr1 = z

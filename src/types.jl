@@ -1715,7 +1715,7 @@ struct HardMinimumBlending <: AbstractScaleBlendingMethod end
 Base.broadcastable(x::AbstractScaleBlendingMethod) = tuple(x)
 
 """
-    AbstractColumnPhysicsSplitting
+    ColumnPhysicsSplitting
 
 Operator-splitting schedule of the turbulence-convection substeps and the
 coupled microphysics-sedimentation calls in `step_column_physics!` for moist
@@ -1726,31 +1726,31 @@ Subtypes:
   - [`StrangColumnSplitting`](@ref): merged-interior Strang splitting (`"strang"`).
   - [`LieColumnSplitting`](@ref): sequential Lie-Trotter splitting (`"lie"`).
 """
-abstract type AbstractColumnPhysicsSplitting end
+abstract type ColumnPhysicsSplitting end
 
 """
-    LieColumnSplitting
+    LieColumnSplitting <: ColumnPhysicsSplitting
 
 Sequential Lie-Trotter splitting in `step_column_physics!`: each coupled
 microphysics-sedimentation call follows the turbulence-convection substeps of
 its interval and spans that interval. Selected by
-`column_physics_splitting: "lie"`.
+`column_physics_splitting: "lie"`. See [`ColumnPhysicsSplitting`](@ref).
 """
-struct LieColumnSplitting <: AbstractColumnPhysicsSplitting end
+struct LieColumnSplitting <: ColumnPhysicsSplitting end
 
 """
-    StrangColumnSplitting
+    StrangColumnSplitting <: ColumnPhysicsSplitting
 
 Merged-interior Strang splitting in `step_column_physics!`. With `K`
 microphysics intervals of durations `h_1, …, h_K`, a microphysics-sedimentation
 half-step of `h_1 / 2` precedes the first turbulence-convection substep, a call
 of `(h_j + h_{j+1}) / 2` follows interval `j < K`, and a half-step of `h_K / 2`
 follows the last substep: `K + 1` calls per step. Selected by
-`column_physics_splitting: "strang"` (default). This ordering does not imply
-second-order accuracy with backward-Euler subsolves.
+`column_physics_splitting: "strang"` (default). With backward Euler subsolves,
+the step is first-order accurate in time. See [`ColumnPhysicsSplitting`](@ref).
 """
-struct StrangColumnSplitting <: AbstractColumnPhysicsSplitting end
-Base.broadcastable(x::AbstractColumnPhysicsSplitting) = tuple(x)
+struct StrangColumnSplitting <: ColumnPhysicsSplitting end
+Base.broadcastable(x::ColumnPhysicsSplitting) = tuple(x)
 
 """
     AtmosNumerics{GM_UP, ED_UP, DT, DTM, LIM, HD, VWB, CWR, CPS}
@@ -1795,9 +1795,10 @@ symbols or strings.
   - `column_water_repair`: `Val{true}` (default) or `Val{false}` controlling
     `repair_column_water_conservatively!` and post-FCT downward nonnegativity
     borrowing in EDMF two-stream scalar commits.
-  - `column_physics_splitting`: `StrangColumnSplitting()` (default) or
-    `LieColumnSplitting()`, the splitting schedule of turbulence-convection
-    and microphysics-sedimentation in `step_column_physics!`.
+  - `column_physics_splitting`: [`StrangColumnSplitting`](@ref) (default) or
+    [`LieColumnSplitting`](@ref), the splitting schedule of
+    turbulence-convection and microphysics-sedimentation in
+    `step_column_physics!`.
 """
 struct AtmosNumerics{
     GM_UP,
@@ -1808,7 +1809,7 @@ struct AtmosNumerics{
     HD,
     VWB,
     CWR <: ValTF,
-    CPS <: AbstractColumnPhysicsSplitting,
+    CPS <: ColumnPhysicsSplitting,
 }
     # Upwinding schemes of the grid mean and of the EDMF drafts
     grid_mean_upwinding::GM_UP
@@ -1893,7 +1894,7 @@ Create an `AtmosNumerics`, converting the upwinding options and
   - `column_water_repair = true`: Enable conservative downward column water and
     EDMF FCT nonnegativity repair (`Bool` or `Val{true}`/`Val{false}`).
   - `column_physics_splitting = StrangColumnSplitting()`: Splitting schedule of
-    `step_column_physics!`, as an `AbstractColumnPhysicsSplitting` or as the
+    `step_column_physics!`, as a [`ColumnPhysicsSplitting`](@ref) or as the
     symbol or string `strang` or `lie`.
 
 An unrecognized keyword, such as a misspelled option, raises a `MethodError`.
@@ -1923,7 +1924,7 @@ function AtmosNumerics(;
     column_physics_splitting::Union{
         Symbol,
         AbstractString,
-        AbstractColumnPhysicsSplitting,
+        ColumnPhysicsSplitting,
     } = StrangColumnSplitting(),
 )
     # Helper to convert symbols/strings to Val types, or keep Val types as-is
@@ -1931,7 +1932,7 @@ function AtmosNumerics(;
     parse_upwinding(x::Val) = x
     parse_val_tf(x::Bool) = Val(x)
     parse_val_tf(x::ValTF) = x
-    parse_splitting(x::AbstractColumnPhysicsSplitting) = x
+    parse_splitting(x::ColumnPhysicsSplitting) = x
     function parse_splitting(x::Union{Symbol, AbstractString})
         sym = Symbol(x)
         sym === :lie && return LieColumnSplitting()
@@ -2103,10 +2104,12 @@ end
 """
     couples_updraft_condensation(atmos)
 
-Whether the implicit EDMF updraft solve of `step_edmf_and_env_turbulence!` can
-include the 1-moment cloud sources: `PrognosticEDMFX` with
-`NonEquilibriumMicrophysics1M`. The answer follows from the model types, so it
-also decides the allocation of the scratch fields of that solve.
+Return whether the implicit EDMF updraft solve of
+`step_edmf_and_env_turbulence!` can include the 1-moment cloud sources, which
+holds for `PrognosticEDMFX` with `NonEquilibriumMicrophysics1M`.
+
+The result follows from the model types of `atmos`, so it also decides the
+allocation of the scratch fields of that solve (`temporary_quantities`).
 """
 couples_updraft_condensation(atmos) =
     atmos.turbconv_model isa PrognosticEDMFX &&
@@ -2115,13 +2118,15 @@ couples_updraft_condensation(atmos) =
 """
     couples_updraft_conversion(atmos, params)
 
-Whether the coupled updraft solve includes, besides the formation of cloud
-liquid and ice (`couples_updraft_condensation`), autoconversion, same-phase
-accretion, cloud liquid freezing, and precipitation-vapor exchange. The
-active set of the threshold autoconversion requires the monotone matrix of
-first-order updraft upwinding. A finite `max_latent_heating_rate` limits the
-combined heating of the sources of one cell step, which keeps them in the
-updraft microphysics sweep.
+Return whether the coupled updraft solve includes, besides the formation of
+cloud liquid and ice (`couples_updraft_condensation`), autoconversion,
+same-phase accretion, cloud liquid freezing, and precipitation-vapor exchange.
+
+This requires first-order updraft upwinding (`atmos.numerics.edmfx_upwinding`),
+whose monotone matrix the active set of the threshold autoconversion relies
+on, and an infinite `max_latent_heating_rate` in the 1-moment parameters of
+`params`: a finite rate limits the combined heating of the sources of one cell
+step, which keeps them in the updraft microphysics sweep.
 """
 couples_updraft_conversion(atmos, params) =
     couples_updraft_condensation(atmos) &&
