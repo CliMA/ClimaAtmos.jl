@@ -97,6 +97,7 @@ import ..ᶜcompute_eddy_diffusivity_coefficient
 import ..ρa⁰
 import ..specific
 import ..ᶜspecific_env_value
+import ..env_detrained_condensate_fraction
 import ..ᶜenv_thermo_fields
 import ..ᶜenv_velocity
 import ..ᶜdraft_thermo_tuples
