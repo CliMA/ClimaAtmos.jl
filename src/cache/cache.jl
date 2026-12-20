@@ -234,6 +234,10 @@ function build_cache(
         nothing
     end
 
+    dg_modal_filter =
+        isnothing(atmos.numerics.dg_modal_filter_timescale) ? nothing :
+        DGModalFilterCache(Y, atmos.numerics.dg_modal_filter_timescale)
+
     nonneg_lim = atmos.water.tracer_nonnegativity_method
     tracer_nonnegativity_limiter = if nonneg_lim isa TracerNonnegativityElementConstraint
         Limiters.QuasiMonotoneLimiter(similar(Y.c.ρq_tot, FT))
@@ -252,6 +256,7 @@ function build_cache(
     numerics = (;
         sem_quasimonotone_limiter,
         zhang_shu_limiter,
+        dg_modal_filter,
         tracer_nonnegativity_limiter,
         vertical_water_borrowing_limiter,
         vertical_water_borrowing_species,

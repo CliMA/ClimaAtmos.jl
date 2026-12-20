@@ -1774,6 +1774,8 @@ symbols or strings.
   - `dg_vi_interface_flux`: variables of the vector-invariant DG face penalties.
   - `dg_tracer_penalty`: rate of the DG tracer jump penalties.
   - `dg_fddg_vertical`: vertical momentum transport of the flux-form DG dynamics.
+  - `dg_modal_filter_timescale`: e-folding time [s] of the highest horizontal DG
+    mode under the modal filter, or `nothing` (no filter).
   - `vertical_water_borrowing_species`: `nothing` (all tracers), `()` (none), or
     a `Tuple` of `Symbol`s naming the tracers that the vertical water borrowing
     limiter applies to.
@@ -1797,6 +1799,7 @@ struct AtmosNumerics{
     DGVIF,
     DGTP,
     DGFV,
+    DGMF,
     VWB,
     CWR <: ValTF,
 }
@@ -1855,6 +1858,9 @@ struct AtmosNumerics{
     # flux times the interpolated Cartesian velocity for uₕ, and the vertical
     # velocity in flux form on the dual grid).
     dg_fddg_vertical::DGFV
+    # e-folding time [s] of the highest horizontal DG mode under the modal
+    # filter applied once per step, or nothing (no filter)
+    dg_modal_filter_timescale::DGMF
     # Tracers the vertical water borrowing limiter applies to:
     # `nothing` (all tracers), `()` (none), or a Tuple of Symbols
     vertical_water_borrowing_species::VWB
@@ -1926,6 +1932,8 @@ Create an `AtmosNumerics`, converting the upwinding options and
   - `dg_vi_interface_flux = :rusanov`: `:rusanov`, `:rusanov_moist`, or `:es`.
   - `dg_tracer_penalty = :acoustic`: `:acoustic` or `:advective`.
   - `dg_fddg_vertical = :vi`: `:vi` or `:full_flux`.
+  - `dg_modal_filter_timescale = nothing`: e-folding time [s] of the highest
+    horizontal DG mode, or `nothing` (no modal filter).
   - `column_water_repair = true`: Enable conservative downward column water and
     EDMF FCT nonnegativity repair (`Bool` or `Val{true}`/`Val{false}`).
 
@@ -1960,6 +1968,7 @@ function AtmosNumerics(;
     dg_vi_interface_flux = :rusanov,
     dg_tracer_penalty = :acoustic,
     dg_fddg_vertical = :vi,
+    dg_modal_filter_timescale = nothing,
     vertical_water_borrowing_species = nothing,
     column_water_repair::Union{Bool, ValTF} = true,
 )
@@ -2004,6 +2013,7 @@ function AtmosNumerics(;
         Val(Symbol(dg_vi_interface_flux)),
         Val(Symbol(dg_tracer_penalty)),
         Val(Symbol(dg_fddg_vertical)),
+        dg_modal_filter_timescale,
         vertical_water_borrowing_species,
         parse_val_tf(column_water_repair),
     )

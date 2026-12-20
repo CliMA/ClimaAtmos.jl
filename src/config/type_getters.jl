@@ -196,6 +196,17 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
     dg_fddg_vertical in (:vi, :full_flux) || error(
         "dg_fddg_vertical must be vi or full_flux, got $dg_fddg_vertical",
     )
+    raw_τ_filter = parsed_args["dg_modal_filter_timescale"]
+    dg_modal_filter_timescale =
+        isnothing(raw_τ_filter) ? nothing :
+        raw_τ_filter isa Real ? FT(raw_τ_filter) :
+        FT(time_to_seconds(raw_τ_filter))
+    isnothing(dg_modal_filter_timescale) ||
+        get_horizontal_discretization(parsed_args) isa Grids.DG &&
+        dg_modal_filter_timescale > 0 ||
+        error(
+            "dg_modal_filter_timescale must be a positive duration with horizontal_discretization DG, got $raw_τ_filter",
+        )
     column_water_repair = parsed_args["column_water_repair"]::Bool
 
     numerics = AtmosNumerics(;
@@ -216,6 +227,7 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
         dg_vi_interface_flux,
         dg_tracer_penalty,
         dg_fddg_vertical,
+        dg_modal_filter_timescale,
         vertical_water_borrowing_species,
         column_water_repair,
     )

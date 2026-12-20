@@ -20,6 +20,8 @@ physically admissible range:
 
   - `prescribe_flow!(Y, p, t, p.atmos.prescribed_flow)`: imposes the velocity,
     density, and energy of a 'kinematic driver'-like simulation.
+  - `dg_modal_filter!(Y, p, p.numerics.dg_modal_filter)`: damping of the
+    highest horizontal DG mode.
   - `zhang_shu_limiter!(Y, p, p.numerics.zhang_shu_limiter)`: Zhang–Shu
     positivity of density, pressure, and tracers on DG horizontal spaces.
   - `tracer_nonnegativity_constraint!(Y, p, t, p.atmos.water.tracer_nonnegativity_method)`:
@@ -36,6 +38,7 @@ timestepper runs them through its own `dss!` and `cache!` hooks. Returns `nothin
 """
 NVTX.@annotate function constrain_state!(Y, p, t)
     prescribe_flow!(Y, p, t, p.atmos.prescribed_flow)
+    dg_modal_filter!(Y, p, p.numerics.dg_modal_filter)
     zhang_shu_limiter!(Y, p, p.numerics.zhang_shu_limiter)
     tracer_nonnegativity_constraint!(Y, p, t, p.atmos.water.tracer_nonnegativity_method)
     enforce_physical_constraints!(Y, p, t, p.atmos)
