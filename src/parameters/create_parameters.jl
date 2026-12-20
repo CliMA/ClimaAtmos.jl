@@ -816,6 +816,13 @@ function TurbulenceConvectionParameters(
         mixing_length_inversion_sharp_ref = FT(4),
         pressure_drag_plume_radius_slope = FT(0),
         pressure_drag_plume_radius_max = FT(0),
+        # Causal rain-only and mixed-phase snow convective shafts inside coupled
+        # 1M sweep (τ_sh = 0, τ_sno_sh = 0 off).
+        edmf_rain_shaft_export_timescale = FT(0),
+        edmf_rain_shaft_velocity_weight = FT(1),
+        edmf_rain_shaft_exposure = FT(0),
+        edmf_snow_shaft_export_timescale = FT(0),
+        edmf_snow_shaft_exposure = FT(0),
     )
     provisional_present = filter(collect(keys(provisional_defaults))) do name
         haskey(toml_dict.data, string(name))
@@ -895,6 +902,28 @@ function TurbulenceConvectionParameters(
             ArgumentError("$name must be finite and non-negative; got $v"),
         )
     end
+    for name in (
+        :edmf_rain_shaft_export_timescale,
+        :edmf_rain_shaft_velocity_weight,
+        :edmf_snow_shaft_export_timescale,
+    )
+        v = parameters[name]
+        (isfinite(v) && v >= zero(FT)) || throw(
+            ArgumentError("$name must be finite and non-negative; got $v"),
+        )
+    end
+    ε_sh = parameters.edmf_rain_shaft_exposure
+    (isfinite(ε_sh) && zero(FT) <= ε_sh <= one(FT)) || throw(
+        ArgumentError(
+            "edmf_rain_shaft_exposure must be finite and in [0, 1]; got $ε_sh",
+        ),
+    )
+    ε_sno_sh = parameters.edmf_snow_shaft_exposure
+    (isfinite(ε_sno_sh) && zero(FT) <= ε_sno_sh <= one(FT)) || throw(
+        ArgumentError(
+            "edmf_snow_shaft_exposure must be finite and in [0, 1]; got $ε_sno_sh",
+        ),
+    )
     c_inv_pr = parameters.mixing_length_inversion_pr_boost
     (isfinite(c_inv_pr) && c_inv_pr >= zero(FT)) || throw(
         ArgumentError(

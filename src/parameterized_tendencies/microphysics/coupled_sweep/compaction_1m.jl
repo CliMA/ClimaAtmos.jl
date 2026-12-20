@@ -357,17 +357,22 @@ end
     T1_k,
     T0_e,
     p_k,
+    ρq_sh_k,
+    ρq_sno_sh_k,
     sgs_m_k,
     TT_k,
 ) where {HasSGS}
     FT = typeof(sw.dt)
     z = zero(FT)
+    has_rai_sh = (sw.updraft.τ_sh > z) | (sw.updraft.τ_sno_sh > z)
+    has_sno_sh = sw.updraft.τ_sno_sh > z
     if !(
         (ρql_k == z) &
         (ρqi_k == z) &
         (ρqr_k == z) &
         (ρqs_k == z) &
-        (ρqt_old >= z)
+        (ρqt_old >= z) &
+        !((has_rai_sh & (ρq_sh_k != z)) | (has_sno_sh & (ρq_sno_sh_k != z)))
     )
         return k
     end
@@ -395,18 +400,19 @@ end
 end
 
 @inline (op::_CellActive1MEDMFXOp{true})(
-    k, ρ_old, ρqt_old, ρql_k, ρqi_k, ρqr_k, ρqs_k, sgs1_k, ρ1_k, T1_k, T0_e, p_k, sgs_m_k,
-    TT_k,
+    k, ρ_old, ρqt_old, ρql_k, ρqi_k, ρqr_k, ρqs_k, sgs1_k, ρ1_k, T1_k, T0_e, p_k, ρq_sh_k,
+    ρq_sno_sh_k, sgs_m_k, TT_k,
 ) = _cell_active_1m_edmfx_core(
     op.sw, k, ρ_old, ρqt_old, ρql_k, ρqi_k, ρqr_k, ρqs_k, sgs1_k, ρ1_k, T1_k, T0_e, p_k,
-    sgs_m_k, TT_k,
+    ρq_sh_k, ρq_sno_sh_k, sgs_m_k, TT_k,
 )
 
 @inline (op::_CellActive1MEDMFXOp{false})(
-    k, ρ_old, ρqt_old, ρql_k, ρqi_k, ρqr_k, ρqs_k, sgs1_k, ρ1_k, T1_k, T0_e, p_k,
+    k, ρ_old, ρqt_old, ρql_k, ρqi_k, ρqr_k, ρqs_k, sgs1_k, ρ1_k, T1_k, T0_e, p_k, ρq_sh_k,
+    ρq_sno_sh_k,
 ) = _cell_active_1m_edmfx_core(
     op.sw, k, ρ_old, ρqt_old, ρql_k, ρqi_k, ρqr_k, ρqs_k, sgs1_k, ρ1_k, T1_k, T0_e, p_k,
-    nothing, nothing,
+    ρq_sh_k, ρq_sno_sh_k, nothing, nothing,
 )
 
 struct _Coupled1MEDMFXPrescan{SW, F, KT} <: Function
@@ -431,6 +437,8 @@ Adapt.@adapt_structure _Coupled1MEDMFXPrescan
     ᶜT1,
     ᶜT0,
     ᶜp,
+    ᶜρq_sh,
+    ᶜρq_sno_sh,
     sgs_args,
     ᶜk_1,
 ) where {HasSGS, SW <: Coupled1MColumnSweep{true, HasSGS}}
@@ -445,7 +453,7 @@ Adapt.@adapt_structure _Coupled1MEDMFXPrescan
             @. lazy(
                 act_op(
                     k_op(ᶜρ), ᶜρ, ᶜρqt, ᶜρql, ᶜρqi, ᶜρqr, ᶜρqs,
-                    ᶜsgs1, ᶜρ1, ᶜT1, ᶜT0, ᶜp, ᶜsgs_moments, ᶜT′T′,
+                    ᶜsgs1, ᶜρ1, ᶜT1, ᶜT0, ᶜp, ᶜρq_sh, ᶜρq_sno_sh, ᶜsgs_moments, ᶜT′T′,
                 ),
             )
         )
@@ -456,7 +464,7 @@ Adapt.@adapt_structure _Coupled1MEDMFXPrescan
             @. lazy(
                 act_op(
                     k_op(ᶜρ), ᶜρ, ᶜρqt, ᶜρql, ᶜρqi, ᶜρqr, ᶜρqs,
-                    ᶜsgs1, ᶜρ1, ᶜT1, ᶜT0, ᶜp,
+                    ᶜsgs1, ᶜρ1, ᶜT1, ᶜT0, ᶜp, ᶜρq_sh, ᶜρq_sno_sh,
                 ),
             )
         )
@@ -518,6 +526,8 @@ function _run_coupled_1m_edmfx_compacted!(
         edmf.ᶜT¹,
         edmf.ᶜT⁰,
         edmf.ᶜp,
+        edmf.ᶜρq_rai_sh,
+        edmf.ᶜρq_sno_sh,
         sgs_args,
         ᶜk_1;
         enumerate = Val(true),

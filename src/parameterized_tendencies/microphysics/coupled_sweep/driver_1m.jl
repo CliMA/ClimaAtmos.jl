@@ -60,10 +60,19 @@ end
     )
 end
 
-function _launch_coupled_1m_sweep!(Y, p, dt::FT, turbconv_model, mp, _) where {FT}
+function _launch_coupled_1m_sweep!(
+    Y,
+    p,
+    dt::FT,
+    turbconv_model,
+    mp,
+    _,
+    ::FT = one(FT),
+    ::Bool = true,
+) where {FT}
     s = _sweep_1m_settings(p, FT)
     vc = VelocityConfig1M(p.atmos.water, p.params, mp)
-    sw = Coupled1MColumnSweep{false, s.has_sgs, s.has_precip_frac, false}(
+    sw = Coupled1MColumnSweep{false, s.has_sgs, s.has_precip_frac, :none}(
         mp,
         s.tps,
         vc,
@@ -117,17 +126,25 @@ function _launch_coupled_1m_edmfx_sweep!(
     turbconv_model::PrognosticEDMFX,
     mp,
     mp_up,
+    diag_weight::FT = one(FT),
+    diag_reset::Bool = true,
 ) where {EnvAcnvVelMode, FT}
     s = _sweep_1m_settings(p, FT)
     (; precomputed) = p
     vc = VelocityConfig1M(p.atmos.water, p.params, mp)
+    tcp = CAP.turbconv_params(p.params)
     updraft = (;
         mp_up,
         passive_names = passive_sgs_tracer_names(Y),
         turbconv_model,
         c_w = FT(CAP.sgs_env_autoconversion_updraft_velocity_weight(p.params)),
         w_d = FT(CAP.sgs_env_autoconversion_detrained_velocity(p.params)),
-        a_min = FT(CAP.min_area(CAP.turbconv_params(p.params))),
+        a_min = FT(CAP.min_area(tcp)),
+        τ_sh = FT(CAP.edmf_rain_shaft_export_timescale(tcp)),
+        c_w_sh = FT(CAP.edmf_rain_shaft_velocity_weight(tcp)),
+        ε_sh = FT(CAP.edmf_rain_shaft_exposure(tcp)),
+        τ_sno_sh = FT(CAP.edmf_snow_shaft_export_timescale(tcp)),
+        ε_sno_sh = FT(CAP.edmf_snow_shaft_exposure(tcp)),
     )
     sw = Coupled1MColumnSweep{true, s.has_sgs, s.has_precip_frac, EnvAcnvVelMode}(
         mp,
@@ -140,6 +157,7 @@ function _launch_coupled_1m_edmfx_sweep!(
         s.f_decay,
         s.q_precip_min,
         s.cf_floor,
+        diag_weight,
     )
 
     w0_mp_field = if EnvAcnvVelMode === :depth
@@ -207,6 +225,11 @@ function _launch_coupled_1m_edmfx_sweep!(
         precomputed.ᶜT⁰,
         precomputed.ᶜp,
         precomputed.ᶜu⁰,
+        precomputed.ᶜρq_rai_sh,
+        precomputed.ᶜρq_sno_sh,
+        precomputed.ᶜP_sno_sh,
+        precomputed.ᶜE_rai_sub,
+        precomputed.ᶜS_rai_env,
         w0_mp_field...,
     )
     geom = _sweep_geometry(Y, p)
@@ -224,6 +247,11 @@ function _launch_coupled_1m_edmfx_sweep!(
         if s.has_precip_frac
             fill!(parent(pre.ᶜprecip_frac), z)
         end
+    end
+    sw.updraft.τ_sno_sh > zero(FT) && fill!(parent(edmf.ᶜP_sno_sh), zero(FT))
+    if diag_reset
+        fill!(parent(edmf.ᶜE_rai_sub), zero(FT))
+        fill!(parent(edmf.ᶜS_rai_env), zero(FT))
     end
     ws =
         hasproperty(p, :scratch) &&
@@ -251,21 +279,47 @@ function _launch_coupled_1m_sweep!(
     turbconv_model::PrognosticEDMFX,
     mp,
     mp_up,
+    diag_weight::FT = one(FT),
+    diag_reset::Bool = true,
 ) where {FT}
     n_mass_flux_subdomains(turbconv_model) == 1 ||
         error("Coupled EDMFX microphysics sweep supports a single updraft")
     if uses_env_autoconversion_depth(mp, p.params)
         _launch_coupled_1m_edmfx_sweep!(
-            Val(:depth), Y, p, dt, turbconv_model, mp, mp_up,
+            Val(:depth),
+            Y,
+            p,
+            dt,
+            turbconv_model,
+            mp,
+            mp_up,
+            diag_weight,
+            diag_reset,
         )
     elseif hasproperty(p.precomputed, :ᶜsgs_moments) &&
            uses_env_autoconversion_velocity(mp, p.params)
         _launch_coupled_1m_edmfx_sweep!(
-            Val(:updraft), Y, p, dt, turbconv_model, mp, mp_up,
+            Val(:updraft),
+            Y,
+            p,
+            dt,
+            turbconv_model,
+            mp,
+            mp_up,
+            diag_weight,
+            diag_reset,
         )
     else
         _launch_coupled_1m_edmfx_sweep!(
-            Val(:none), Y, p, dt, turbconv_model, mp, mp_up,
+            Val(:none),
+            Y,
+            p,
+            dt,
+            turbconv_model,
+            mp,
+            mp_up,
+            diag_weight,
+            diag_reset,
         )
     end
     return nothing
@@ -294,17 +348,26 @@ function _step_coupled_microphysics_sedimentation!(
     options,
 )
     cmp = CAP.microphysics_1m_params(p.params)
+    FT = typeof(dt)
+    diag_weight = FT(options.diag_weight)
+    diag_reset = options.diag_reset
     # Each branch passes updraft parameters of one concrete type, so that the
     # sweep type is inferred. The masks are the complements of the parameters
     # that `_run_edmf_twostream_sweeps!` passes to the coupled solve.
     if !(options.skip_coupled_updraft_sources && couples_updraft_condensation(p.atmos))
-        _launch_coupled_1m_sweep!(Y, p, dt, turbconv_model, cmp, cmp)
+        _launch_coupled_1m_sweep!(
+            Y, p, dt, turbconv_model, cmp, cmp, diag_weight, diag_reset,
+        )
     elseif couples_updraft_conversion(p.atmos, p.params)
         mp_up = MS.without_cloud_conversion(cmp)
-        _launch_coupled_1m_sweep!(Y, p, dt, turbconv_model, cmp, mp_up)
+        _launch_coupled_1m_sweep!(
+            Y, p, dt, turbconv_model, cmp, mp_up, diag_weight, diag_reset,
+        )
     else
         mp_up = MS.without_cloud_formation(cmp)
-        _launch_coupled_1m_sweep!(Y, p, dt, turbconv_model, cmp, mp_up)
+        _launch_coupled_1m_sweep!(
+            Y, p, dt, turbconv_model, cmp, mp_up, diag_weight, diag_reset,
+        )
     end
     return nothing
 end

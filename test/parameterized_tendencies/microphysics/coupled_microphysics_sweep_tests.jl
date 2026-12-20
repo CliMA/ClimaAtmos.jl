@@ -409,6 +409,11 @@ function _build_synthetic_1m_state(
             ᶜwᵢʲs = (zeros(cspace),),
             ᶜwᵣʲs = (zeros(cspace),),
             ᶜwₛʲs = (zeros(cspace),),
+            ᶜρq_rai_sh = zeros(cspace),
+            ᶜρq_sno_sh = zeros(cspace),
+            ᶜP_sno_sh = zeros(cspace),
+            ᶜE_rai_sub = zeros(cspace),
+            ᶜS_rai_env = zeros(cspace),
             ᶜT⁰,
             ᶜp,
             ᶜu⁰ = copy(ᶜu),
@@ -3969,6 +3974,1408 @@ type = "float"
             @test _arr(getproperty(Y2_ed.c, fname)) ≈
                   _arr(getproperty(Y2_gm.c, fname)) rtol = 1e-12 atol = 1e-14
         end
+    end
+
+    @testset "Causal protected convective rain shaft (Option A)" begin
+        rain_shaft_toml(τ, cw, ε) = """
+        [edmf_rain_shaft_export_timescale]
+        value = $(Float64(τ))
+        type = "float"
+
+        [edmf_rain_shaft_velocity_weight]
+        value = $(Float64(cw))
+        type = "float"
+
+        [edmf_rain_shaft_exposure]
+        value = $(Float64(ε))
+        type = "float"
+        """
+
+        # Parameter validation and type identity across active/inactive values
+        for FT in (Float32, Float64)
+            p_off = CA.ClimaAtmosParameters(FT)
+            p_on = mktemp() do path, io
+                print(io, rain_shaft_toml(300.0, 1.0, 0.2))
+                close(io)
+                CA.ClimaAtmosParameters(CA.create_toml_dict(FT; override_file = path))
+            end
+            @test typeof(p_off) === typeof(p_on)
+            @test CAP.edmf_rain_shaft_export_timescale(p_off) == zero(FT)
+            @test CAP.edmf_rain_shaft_velocity_weight(p_off) == one(FT)
+            @test CAP.edmf_rain_shaft_exposure(p_off) == zero(FT)
+            @test CAP.edmf_rain_shaft_export_timescale(p_on) == FT(300)
+            @test CAP.edmf_rain_shaft_exposure(p_on) == FT(0.2)
+            for bad in (
+                rain_shaft_toml(-1.0, 1.0, 0.0),
+                rain_shaft_toml(300.0, -0.1, 0.0),
+                rain_shaft_toml(300.0, 1.0, -0.01),
+                rain_shaft_toml(300.0, 1.0, 1.01),
+            )
+                @test_throws ArgumentError mktemp() do path, io
+                    print(io, bad)
+                    close(io)
+                    CA.ClimaAtmosParameters(
+                        CA.create_toml_dict(FT; override_file = path),
+                    )
+                end
+            end
+        end
+
+        function _setup_rainshaft_column(
+            cspace,
+            fspace;
+            extra_toml = "",
+            with_sgs = true,
+            cloud_base = 1500.0,
+            cloud_top = 4500.0,
+            rain_base = 1500.0,
+            q_sno_up = 0.0,
+            w_up = 3.0,
+            env_rh = 0.5,
+        )
+            FT = Spaces.undertype(cspace)
+            Y, p0 = _build_synthetic_1m_state(
+                cspace,
+                fspace;
+                with_edmfx = true,
+                with_sgs,
+                extra_toml,
+            )
+            tps = CAP.thermodynamics_params(p0.params)
+            z_c = Fields.coordinate_field(cspace).z
+            sfc_space = Spaces.level(fspace, Operators.half)
+            pre = (;
+                p0.precomputed...,
+                surface_updraft_precip_flux = zeros(sfc_space),
+                surface_env_precip_flux = zeros(sfc_space),
+            )
+            p = (; p0..., precomputed = pre)
+
+            ᶜT = @. FT(295) - FT(0.0065) * z_c
+            ᶜq_sat = @. TD.q_vap_saturation(tps, ᶜT, Y.c.ρ, TD.Liquid())
+            in_cld = @. (z_c >= FT(cloud_base)) & (z_c <= FT(cloud_top))
+            in_rai = @. (z_c >= FT(rain_base)) & (z_c <= FT(cloud_top))
+
+            sgs1 = Y.c.sgsʲs.:(1)
+            @. sgs1.ρa = ifelse(z_c <= FT(cloud_top), FT(0.12) * Y.c.ρ, zero(FT))
+            @. sgs1.q_lcl = ifelse(in_cld, FT(1.0e-3), zero(FT))
+            @. sgs1.q_icl = zero(FT)
+            @. sgs1.q_rai = ifelse(in_rai, FT(2.0e-3), zero(FT))
+            @. sgs1.q_sno = ifelse(in_rai, FT(q_sno_up), zero(FT))
+            @. sgs1.q_tot = ifelse(
+                z_c <= FT(cloud_top),
+                ᶜq_sat + sgs1.q_lcl + sgs1.q_rai + sgs1.q_sno,
+                zero(FT),
+            )
+            @. sgs1.mse = ifelse(
+                z_c <= FT(cloud_top),
+                TD.moist_static_energy(
+                    tps,
+                    ᶜT,
+                    p.core.ᶜΦ,
+                    sgs1.q_tot,
+                    sgs1.q_lcl + sgs1.q_rai,
+                    sgs1.q_icl + sgs1.q_sno,
+                ),
+                zero(FT),
+            )
+            _set_draft_w!(Y, FT(w_up))
+
+            # Grid-mean state consistent with updraft + subsaturated environment
+            ᶜρa0 = @. Y.c.ρ - sgs1.ρa
+            ᶜqt0 = @. FT(env_rh) * ᶜq_sat
+            @. Y.c.ρq_lcl = sgs1.ρa * sgs1.q_lcl
+            @. Y.c.ρq_icl = sgs1.ρa * sgs1.q_icl
+            @. Y.c.ρq_rai = sgs1.ρa * sgs1.q_rai
+            @. Y.c.ρq_sno = sgs1.ρa * sgs1.q_sno
+            @. Y.c.ρq_tot = sgs1.ρa * sgs1.q_tot + ᶜρa0 * ᶜqt0
+            @. Y.c.ρe_tot =
+                Y.c.ρ * (
+                    TD.internal_energy(
+                        tps,
+                        ᶜT,
+                        Y.c.ρq_tot / Y.c.ρ,
+                        (Y.c.ρq_lcl + Y.c.ρq_rai) / Y.c.ρ,
+                        (Y.c.ρq_icl + Y.c.ρq_sno) / Y.c.ρ,
+                    ) + p.core.ᶜΦ
+                )
+            @. p.precomputed.ᶜT⁰ = ᶜT
+            @. p.precomputed.ᶜTʲs.:(1) = ᶜT
+            @. p.precomputed.ᶜρʲs.:(1) = Y.c.ρ
+            @. p.precomputed.ᶜp = TD.air_pressure(
+                tps,
+                ᶜT,
+                Y.c.ρ,
+                Y.c.ρq_tot / Y.c.ρ,
+                (Y.c.ρq_lcl + Y.c.ρq_rai) / Y.c.ρ,
+                (Y.c.ρq_icl + Y.c.ρq_sno) / Y.c.ρ,
+            )
+            return Y, p
+        end
+
+        # (i) 0-ULP bitwise parity when τ_sh = 0 (Float32/Float64, uncompacted & compacted)
+        ctx = ClimaComms.SingletonCommsContext(ClimaComms.CPUSingleThreaded())
+        for FT in (Float32, Float64)
+            box_grid = CA.BoxGrid(
+                FT;
+                context = ctx,
+                x_elem = 2,
+                x_max = FT(4000),
+                y_elem = 2,
+                y_max = FT(4000),
+                z_elem = 24,
+                z_max = FT(6000),
+                nh_poly = 2,
+                z_stretch = false,
+            )
+            sp = CA.get_spaces(box_grid)
+            Y_def, p_def = _setup_rainshaft_column(
+                sp.center_space, sp.face_space; with_sgs = true,
+            )
+            Y_off, p_off = _setup_rainshaft_column(
+                sp.center_space,
+                sp.face_space;
+                with_sgs = true,
+                extra_toml = rain_shaft_toml(0.0, 0.0, 0.5),
+            )
+            Y_cmp = deepcopy(Y_off)
+            ws = CA._build_coupled_1m_compact_workspace(
+                Fields.field_values(Y_cmp.c.ρ),
+            )
+            p_cmp = (;
+                deepcopy(p_off)...,
+                scratch = (; p_off.scratch..., coupled_1m_compact = ws),
+            )
+            CA.step_coupled_microphysics_sedimentation!(Y_def, p_def, FT(90))
+            CA.step_coupled_microphysics_sedimentation!(Y_off, p_off, FT(90))
+            CA.step_coupled_microphysics_sedimentation!(Y_cmp, p_cmp, FT(90))
+            for fname in (:ρ, :ρe_tot, :ρq_tot, :ρq_lcl, :ρq_icl, :ρq_rai, :ρq_sno)
+                @test all(
+                    isequal.(
+                        Array(parent(getproperty(Y_def.c, fname))),
+                        Array(parent(getproperty(Y_off.c, fname))),
+                    ),
+                )
+                @test all(
+                    isequal.(
+                        Array(parent(getproperty(Y_def.c, fname))),
+                        Array(parent(getproperty(Y_cmp.c, fname))),
+                    ),
+                )
+            end
+            for fname in (:ρa, :mse, :q_tot, :q_lcl, :q_icl, :q_rai, :q_sno)
+                @test all(
+                    isequal.(
+                        Array(parent(getproperty(Y_def.c.sgsʲs.:(1), fname))),
+                        Array(parent(getproperty(Y_off.c.sgsʲs.:(1), fname))),
+                    ),
+                )
+                @test all(
+                    isequal.(
+                        Array(parent(getproperty(Y_def.c.sgsʲs.:(1), fname))),
+                        Array(parent(getproperty(Y_cmp.c.sgsʲs.:(1), fname))),
+                    ),
+                )
+            end
+            @test all(==(zero(FT)), Array(parent(p_def.precomputed.ᶜρq_rai_sh)))
+            @test all(==(zero(FT)), Array(parent(p_off.precomputed.ᶜρq_rai_sh)))
+            @test all(
+                isequal.(
+                    Array(parent(p_def.precomputed.surface_rain_flux)),
+                    Array(parent(p_off.precomputed.surface_rain_flux)),
+                ),
+            )
+        end
+
+        # (ii) Exact dry-air / water / energy conservation across F64/F32,
+        # ε_sh ∈ {0, 0.2}, cloud base aloft & cloud reaching k = 1, c_w_sh ∈ {0, 1}
+        for FT in (Float64, Float32)
+            cspace, fspace = _make_column_spaces(FT; z_max = FT(6000), nz = 30)
+            rel_tol = FT === Float64 ? 1e-12 : 1e-5
+            for (ε_sh, cloud_base, cw) in (
+                (0.0, 1500.0, 1.0),
+                (0.2, 1500.0, 1.0),
+                (0.0, 0.0, 1.0),
+                (0.2, 0.0, 0.0),
+            )
+                Y, p = _setup_rainshaft_column(
+                    cspace,
+                    fspace;
+                    with_sgs = true,
+                    cloud_base,
+                    rain_base = cloud_base,
+                    extra_toml = rain_shaft_toml(300.0, cw, ε_sh),
+                )
+                for _ in 1:3
+                    b0 = _column_integrals(Y, p)
+                    CA.step_coupled_microphysics_sedimentation!(Y, p, FT(60))
+                    b1 = _column_integrals(Y, p)
+                    Pr = _arr(p.precomputed.surface_rain_flux)
+                    Ps = _arr(p.precomputed.surface_snow_flux)
+                    Pe = _arr(p.precomputed.col_integrated_precip_energy_tendency)
+                    P_up = _arr(p.precomputed.surface_updraft_precip_flux)
+                    P_en = _arr(p.precomputed.surface_env_precip_flux)
+                    @test abs(b1.dry_air[1] - b0.dry_air[1]) <=
+                          rel_tol * max(abs(b0.dry_air[1]), one(FT))
+                    @test abs((b1.water[1] - b0.water[1]) - FT(60) * (Pr[1] + Ps[1])) <=
+                          rel_tol * max(abs(b0.water[1]), one(FT))
+                    @test abs((b1.energy[1] - b0.energy[1]) - FT(60) * Pe[1]) <=
+                          rel_tol * max(b0.abs_energy[1], one(FT))
+                    if isdefined(CA, :_write_surface_partition!)
+                        @test abs((P_up[1] + P_en[1]) - (Pr[1] + Ps[1])) <=
+                              rel_tol * max(abs(Pr[1] + Ps[1]), FT(1e-12))
+                    end
+                    sh_arr = _arr(p.precomputed.ᶜρq_rai_sh)
+                    qr_arr = _arr(Y.c.ρq_rai)
+                    up_qr = _arr(Y.c.sgsʲs.:(1).ρa) .* _arr(Y.c.sgsʲs.:(1).q_rai)
+                    @test all(isfinite, sh_arr)
+                    @test all(>=(zero(FT)), sh_arr)
+                    @test all(sh_arr .<= max.(zero(FT), qr_arr .- up_qr) .+ FT(1e-6))
+                end
+                @test maximum(_arr(p.precomputed.ᶜρq_rai_sh)) > zero(FT)
+                if cloud_base == 0.0 && isdefined(CA, :_write_surface_partition!)
+                    @test _arr(p.precomputed.surface_updraft_precip_flux)[1] < zero(FT)
+                end
+            end
+        end
+
+        # (iii) Finite-speed multi-step causality (zero teleportation),
+        # below-cloud evaporation release, c_w_sh ordering, and ε_sh ordering
+        let FT = Float64
+            cspace, fspace = _make_column_spaces(FT; z_max = FT(6000), nz = 30)
+            z_arr = _arr(Fields.coordinate_field(cspace).z)
+
+            # Upper-cloud rain only (3300..4500 m); dry subcloud below 1500 m
+            Y_c, p_c = _setup_rainshaft_column(
+                cspace,
+                fspace;
+                with_sgs = false,
+                cloud_base = 1500.0,
+                cloud_top = 4500.0,
+                rain_base = 3300.0,
+                env_rh = 0.4,
+                extra_toml = rain_shaft_toml(150.0, 1.0, 0.0),
+            )
+            T0_sub_init = copy(_arr(p_c.precomputed.ᶜT⁰)[z_arr .< 1500.0])
+            qv_sub_init = copy(
+                (_arr(Y_c.c.ρq_tot) .- _arr(Y_c.c.ρq_lcl) .- _arr(Y_c.c.ρq_rai))[z_arr .< 1500.0],
+            )
+            # Single short step (dt = 20 s): shaft populates aloft, finite-speed
+            # causality keeps >99.9% of shaft rain above cloud base (negligible
+            # exponential tail at surface vs full arrival over multi-step run)
+            CA.step_coupled_microphysics_sedimentation!(Y_c, p_c, 20.0)
+            sh_1 = _arr(p_c.precomputed.ᶜρq_rai_sh)
+            @test maximum(sh_1[z_arr .>= 3000.0]) > 0.0
+            @test maximum(sh_1[z_arr .< 1500.0]) == 0.0
+            @test abs(_arr(p_c.precomputed.surface_rain_flux)[1]) < 1e-12
+
+            # Multi-step propagation down through cloud base into dry subcloud air
+            for _ in 1:15
+                b0 = _column_integrals(Y_c, p_c)
+                CA.step_coupled_microphysics_sedimentation!(Y_c, p_c, 60.0)
+                b1 = _column_integrals(Y_c, p_c)
+                Pr = _arr(p_c.precomputed.surface_rain_flux)[1]
+                Ps = _arr(p_c.precomputed.surface_snow_flux)[1]
+                Pe = _arr(p_c.precomputed.col_integrated_precip_energy_tendency)[1]
+                @test abs((b1.water[1] - b0.water[1]) - 60.0 * (Pr + Ps)) <= 1e-12
+                @test abs((b1.energy[1] - b0.energy[1]) - 60.0 * Pe) <=
+                      1e-12 * b0.abs_energy[1]
+            end
+            # Below cloud base: shaft released (ᶜρq_rai_sh == 0) & subcloud air cooled/moistened
+            @test all(==(0.0), _arr(p_c.precomputed.ᶜρq_rai_sh)[z_arr .< 1500.0])
+            T0_sub_end = _arr(p_c.precomputed.ᶜT⁰)[z_arr .< 1500.0]
+            qv_sub_end =
+                (_arr(Y_c.c.ρq_tot) .- _arr(Y_c.c.ρq_lcl) .- _arr(Y_c.c.ρq_rai))[z_arr .< 1500.0]
+            @test any(T0_sub_end .< T0_sub_init .- 1e-3)
+            @test any(qv_sub_end .> qv_sub_init .+ 1e-7)
+
+            # c_w_sh = 0 exports more rain than c_w_sh = 1 when w¹ > 0
+            Y_cw0, p_cw0 = _setup_rainshaft_column(
+                cspace,
+                fspace;
+                with_sgs = false,
+                w_up = 5.0,
+                extra_toml = rain_shaft_toml(300.0, 0.0, 0.0),
+            )
+            Y_cw1, p_cw1 = _setup_rainshaft_column(
+                cspace,
+                fspace;
+                with_sgs = false,
+                w_up = 5.0,
+                extra_toml = rain_shaft_toml(300.0, 1.0, 0.0),
+            )
+            CA.step_coupled_microphysics_sedimentation!(Y_cw0, p_cw0, 60.0)
+            CA.step_coupled_microphysics_sedimentation!(Y_cw1, p_cw1, 60.0)
+            @test sum(_arr(p_cw0.precomputed.ᶜρq_rai_sh)) >
+                  sum(_arr(p_cw1.precomputed.ᶜρq_rai_sh))
+
+            # ε_sh = 0.2 evaporates more shaft rain (less rain mass remaining) than ε_sh = 0
+            Y_e0, p_e0 = _setup_rainshaft_column(
+                cspace,
+                fspace;
+                with_sgs = false,
+                env_rh = 0.3,
+                extra_toml = rain_shaft_toml(150.0, 0.0, 0.0),
+            )
+            Y_e2, p_e2 = _setup_rainshaft_column(
+                cspace,
+                fspace;
+                with_sgs = false,
+                env_rh = 0.3,
+                extra_toml = rain_shaft_toml(150.0, 0.0, 0.2),
+            )
+            CA.step_coupled_microphysics_sedimentation!(Y_e0, p_e0, 120.0)
+            CA.step_coupled_microphysics_sedimentation!(Y_e2, p_e2, 120.0)
+            @test sum(_arr(p_e2.precomputed.ᶜρq_rai_sh)) <
+                  sum(_arr(p_e0.precomputed.ᶜρq_rai_sh))
+        end
+
+        # (iv) & (v) Direct _export_updraft_rain_to_shaft! invariants:
+        # exact T1 invariance, buoyancy unloading (ρ1 drops), dry-air / snow / passive conservation
+        let FT = Float64
+            params = CA.ClimaAtmosParameters(FT)
+            tps = CAP.thermodynamics_params(params)
+            ρa1_0 = 0.12
+            T1_0 = 270.0
+            p_k = 70000.0
+            Φ_k = 3000.0 * 9.81
+            ql1, qi1, qr1, qs1 = 1.0e-3, 2.0e-4, 2.5e-3, 1.5e-3
+            qv1 = 3.0e-3
+            qt1_0 = qv1 + ql1 + qi1 + qr1 + qs1
+            q1_liq = ql1 + qr1
+            q1_ice = qi1 + qs1
+            ρ1_0 = TD.air_density(tps, T1_0, p_k, qt1_0, q1_liq, q1_ice)
+            mse1_0 = TD.moist_static_energy(tps, T1_0, Φ_k, qt1_0, q1_liq, q1_ice)
+            χ_pass_0 = 4.2e-6
+            up_fvs = (;
+                ρa1_fv = [ρa1_0],
+                mse1_fv = [mse1_0],
+                qt1_fv = [qt1_0],
+                ql1_fv = [ql1],
+                qi1_fv = [qi1],
+                qr1_fv = [qr1],
+                qs1_fv = [qs1],
+                q1_fvs = ([ql1], [qi1], [qr1], [qs1]),
+                passive1_fvs = ([χ_pass_0],),
+            )
+            # Rebind q1_fvs to the same vectors as ql1_fv..qs1_fv
+            up_fvs = (;
+                up_fvs...,
+                q1_fvs = (up_fvs.ql1_fv, up_fvs.qi1_fv, up_fvs.qr1_fv, up_fvs.qs1_fv),
+            )
+            edmf_fvs = (; T1_fv = [T1_0], ρ1_fv = [ρ1_0])
+            uvw1 = Geometry.UVWVector(0.0, 0.0, 2.5)
+            e_int1_0 = TD.internal_energy(tps, T1_0, qt1_0, q1_liq, q1_ice)
+            up_res = (;
+                w1_k = SA.SVector{4, FT}(0.0, 0.0, 5.0, 1.0),
+                q1_ode = SA.SVector{4, FT}(ql1, qi1, qr1, qs1),
+                ρa1_new_eff = ρa1_0,
+                qt1_new_eff = qt1_0,
+                ρe1_post = ρa1_0 * (e_int1_0 + CA.norm_sqr(uvw1) / 2 + Φ_k),
+            )
+            res = @inferred CA._export_updraft_rain_to_shaft!(
+                tps, up_fvs, edmf_fvs, 1, ρa1_0, up_res, uvw1, p_k, Φ_k, 60.0,
+                300.0, 1.0,
+            )
+            @test res.Δm_exp > 0.0
+            ρa1_1 = up_fvs.ρa1_fv[1]
+            qt1_1 = up_fvs.qt1_fv[1]
+            ql1_1, qi1_1, qr1_1, qs1_1 =
+                up_fvs.ql1_fv[1], up_fvs.qi1_fv[1], up_fvs.qr1_fv[1], up_fvs.qs1_fv[1]
+            # Dry-air, snow, cloud liquid/ice, and passive tracer mass conservation
+            @test abs(ρa1_1 * (1 - qt1_1) - ρa1_0 * (1 - qt1_0)) <= 1e-15
+            @test abs(ρa1_1 * qs1_1 - ρa1_0 * qs1) <= 1e-15
+            @test abs(ρa1_1 * ql1_1 - ρa1_0 * ql1) <= 1e-15
+            @test abs(ρa1_1 * qi1_1 - ρa1_0 * qi1) <= 1e-15
+            @test abs(ρa1_1 * up_fvs.passive1_fvs[1][1] - ρa1_0 * χ_pass_0) <= 1e-15
+            @test abs((ρa1_0 * qr1 - ρa1_1 * qr1_1) - res.Δm_exp) <= 1e-15
+            # Exact T1 invariance from mse1_exp and buoyancy unloading (ρ1 drops)
+            mse1_at_T1 = TD.moist_static_energy(
+                tps, T1_0, Φ_k, qt1_1, ql1_1 + qr1_1, qi1_1 + qs1_1,
+            )
+            cp1 = TD.cp_m(tps, qt1_1, ql1_1 + qr1_1, qi1_1 + qs1_1)
+            @test abs(up_fvs.mse1_fv[1] - mse1_at_T1) / cp1 <= 1e-12
+            @test edmf_fvs.ρ1_fv[1] < ρ1_0
+            # Energy split exact
+            e_exp =
+                res.Δm_exp *
+                (TD.internal_energy_liquid(tps, T1_0) + CA.norm_sqr(uvw1) / 2 + Φ_k)
+            @test abs((up_res.ρe1_post - res.ρe1_post) - e_exp) <=
+                  1e-12 * abs(up_res.ρe1_post)
+        end
+
+        # (vi) Stale ᶜρq_rai_sh compaction cleanup (clear & active columns, F32/F64)
+        for FT in (Float32, Float64)
+            box_grid = CA.BoxGrid(
+                FT;
+                context = ctx,
+                x_elem = 2,
+                x_max = FT(4000),
+                y_elem = 2,
+                y_max = FT(4000),
+                z_elem = 20,
+                z_max = FT(6000),
+                nh_poly = 2,
+                z_stretch = false,
+            )
+            sp = CA.get_spaces(box_grid)
+            Y_pl, p_pl = _build_synthetic_1m_state(
+                sp.center_space,
+                sp.face_space;
+                with_edmfx = true,
+                with_sgs = true,
+                extra_toml = rain_shaft_toml(300.0, 1.0, 0.0),
+            )
+            # Clear column everywhere (Y.c.ρq_rai == 0), but seed stale ᶜρq_rai_sh > 0
+            # in select columns and upper levels so prescan must mark them active & clean them
+            sh_raw = parent(p_pl.precomputed.ᶜρq_rai_sh)
+            sh_raw[15, 1, 1, 1, 1] = FT(1e-4)
+            sh_raw[18, 2, 1, 1, 2] = FT(2e-4)
+            Y_cp = deepcopy(Y_pl)
+            ws = CA._build_coupled_1m_compact_workspace(
+                Fields.field_values(Y_cp.c.ρ),
+            )
+            p_cp = (;
+                deepcopy(p_pl)...,
+                scratch = (; p_pl.scratch..., coupled_1m_compact = ws),
+            )
+            CA.step_coupled_microphysics_sedimentation!(Y_pl, p_pl, FT(60))
+            CA.step_coupled_microphysics_sedimentation!(Y_cp, p_cp, FT(60))
+            @test all(==(zero(FT)), Array(parent(p_pl.precomputed.ᶜρq_rai_sh)))
+            @test all(==(zero(FT)), Array(parent(p_cp.precomputed.ᶜρq_rai_sh)))
+            @test all(
+                isequal.(
+                    Array(parent(Y_pl.c.ρq_rai)),
+                    Array(parent(Y_cp.c.ρq_rai)),
+                ),
+            )
+        end
+
+        # (vii) 0-B CPU allocation sentinel and @inferred on _step_rain_shaft_1m
+        let FT = Float32
+            cspace, fspace = _make_column_spaces(FT; z_max = FT(6000), nz = 24)
+            for ε_sh in (0.0, 0.2)
+                Y, p = _setup_rainshaft_column(
+                    cspace,
+                    fspace;
+                    with_sgs = true,
+                    extra_toml = rain_shaft_toml(300.0, 1.0, ε_sh),
+                )
+                if _is_cpu_state(Y)
+                    @test _measure_sweep_allocs(Y, p, FT(60)) == 0
+                end
+                mp = CAP.microphysics_1m_params(p.params)
+                tps = CAP.thermodynamics_params(p.params)
+                vc = CA.VelocityConfig1M(p.atmos.water, p.params, mp)
+                sh_r = @inferred CA._step_rain_shaft_1m(
+                    mp, tps, vc, FT(1.0), FT(285.0), FT(0.88), FT(5e-3),
+                    FT(1e-4), FT(5e-5), FT(1e-3), FT(4.0), FT(0.12), FT(ε_sh),
+                    FT(250.0), inv(FT(250.0)), FT(250.0), FT(60.0),
+                )
+                @test sh_r.ρq_sh_new >= zero(FT)
+                @test sh_r.F_sh_out >= zero(FT)
+                @test sh_r.w_sh_k > zero(FT)
+            end
+        end
+    end
+
+    @testset "Mixed-phase protected convective shaft (Option A-MP)" begin
+        mp_shaft_toml(; τ_r = 0.0, cw = 1.0, ε_r = 0.0, τ_s = 0.0, ε_s = 0.0) = """
+        [edmf_rain_shaft_export_timescale]
+        value = $(Float64(τ_r))
+        type = "float"
+
+        [edmf_rain_shaft_velocity_weight]
+        value = $(Float64(cw))
+        type = "float"
+
+        [edmf_rain_shaft_exposure]
+        value = $(Float64(ε_r))
+        type = "float"
+
+        [edmf_snow_shaft_export_timescale]
+        value = $(Float64(τ_s))
+        type = "float"
+
+        [edmf_snow_shaft_exposure]
+        value = $(Float64(ε_s))
+        type = "float"
+        """
+
+        function _setup_mpshaft_column(
+            cspace,
+            fspace;
+            extra_toml = "",
+            with_sgs = true,
+            T_sfc = 295.0,
+            lapse = 0.0065,
+            cloud_base = 1500.0,
+            cloud_top = 8000.0,
+            rain_base = 1500.0,
+            rain_top = 4500.0,
+            snow_base = 3500.0,
+            snow_top = 8000.0,
+            q_lcl_up = 1.0e-3,
+            q_icl_up = 3.0e-4,
+            q_rai_up = 1.5e-3,
+            q_sno_up = 1.5e-3,
+            q_lcl_env = 0.0,
+            w_up = 3.0,
+            env_rh = 0.5,
+        )
+            FT = Spaces.undertype(cspace)
+            Y, p0 = _build_synthetic_1m_state(
+                cspace,
+                fspace;
+                with_edmfx = true,
+                with_sgs,
+                extra_toml,
+            )
+            tps = CAP.thermodynamics_params(p0.params)
+            z_c = Fields.coordinate_field(cspace).z
+            sfc_space = Spaces.level(fspace, Operators.half)
+            pre = (;
+                p0.precomputed...,
+                surface_updraft_precip_flux = zeros(sfc_space),
+                surface_env_precip_flux = zeros(sfc_space),
+            )
+            p = (; p0..., precomputed = pre)
+
+            ᶜT = @. FT(T_sfc) - FT(lapse) * z_c
+            ᶜq_sat = @. TD.q_vap_saturation(tps, ᶜT, Y.c.ρ, TD.Liquid())
+            in_cld = @. (z_c >= FT(cloud_base)) & (z_c <= FT(cloud_top))
+            in_rai = @. (z_c >= FT(rain_base)) & (z_c <= FT(rain_top))
+            in_sno = @. (z_c >= FT(snow_base)) & (z_c <= FT(snow_top))
+
+            sgs1 = Y.c.sgsʲs.:(1)
+            @. sgs1.ρa = ifelse(z_c <= FT(cloud_top), FT(0.12) * Y.c.ρ, zero(FT))
+            @. sgs1.q_lcl = ifelse(in_cld & (ᶜT >= FT(260)), FT(q_lcl_up), zero(FT))
+            @. sgs1.q_icl = ifelse(in_cld & (ᶜT < FT(273.15)), FT(q_icl_up), zero(FT))
+            @. sgs1.q_rai = ifelse(in_rai, FT(q_rai_up), zero(FT))
+            @. sgs1.q_sno = ifelse(in_sno, FT(q_sno_up), zero(FT))
+            @. sgs1.q_tot = ifelse(
+                z_c <= FT(cloud_top),
+                ᶜq_sat + sgs1.q_lcl + sgs1.q_icl + sgs1.q_rai + sgs1.q_sno,
+                zero(FT),
+            )
+            @. sgs1.mse = ifelse(
+                z_c <= FT(cloud_top),
+                TD.moist_static_energy(
+                    tps,
+                    ᶜT,
+                    p.core.ᶜΦ,
+                    sgs1.q_tot,
+                    sgs1.q_lcl + sgs1.q_rai,
+                    sgs1.q_icl + sgs1.q_sno,
+                ),
+                zero(FT),
+            )
+            _set_draft_w!(Y, FT(w_up))
+
+            ᶜρa0 = @. Y.c.ρ - sgs1.ρa
+            ᶜql0 = @. ifelse(in_cld, FT(q_lcl_env), zero(FT))
+            ᶜqt0 = @. FT(env_rh) * ᶜq_sat + ᶜql0
+            @. Y.c.ρq_lcl = sgs1.ρa * sgs1.q_lcl + ᶜρa0 * ᶜql0
+            @. Y.c.ρq_icl = sgs1.ρa * sgs1.q_icl
+            @. Y.c.ρq_rai = sgs1.ρa * sgs1.q_rai
+            @. Y.c.ρq_sno = sgs1.ρa * sgs1.q_sno
+            @. Y.c.ρq_tot = sgs1.ρa * sgs1.q_tot + ᶜρa0 * ᶜqt0
+            @. Y.c.ρe_tot =
+                Y.c.ρ * (
+                    TD.internal_energy(
+                        tps,
+                        ᶜT,
+                        Y.c.ρq_tot / Y.c.ρ,
+                        (Y.c.ρq_lcl + Y.c.ρq_rai) / Y.c.ρ,
+                        (Y.c.ρq_icl + Y.c.ρq_sno) / Y.c.ρ,
+                    ) + p.core.ᶜΦ
+                )
+            @. p.precomputed.ᶜT⁰ = ᶜT
+            @. p.precomputed.ᶜTʲs.:(1) = ᶜT
+            @. p.precomputed.ᶜρʲs.:(1) = Y.c.ρ
+            @. p.precomputed.ᶜp = TD.air_pressure(
+                tps,
+                ᶜT,
+                Y.c.ρ,
+                Y.c.ρq_tot / Y.c.ρ,
+                (Y.c.ρq_lcl + Y.c.ρq_rai) / Y.c.ρ,
+                (Y.c.ρq_icl + Y.c.ρq_sno) / Y.c.ρ,
+            )
+            return Y, p
+        end
+
+        # (j) Parameter validation, defaults, type identity, and snow-only SD coupling
+        for FT in (Float32, Float64)
+            p_off = CA.ClimaAtmosParameters(FT)
+            p_mp = mktemp() do path, io
+                print(io, mp_shaft_toml(; τ_r = 900.0, cw = 1.0, ε_r = 0.1, τ_s = 900.0, ε_s = 0.25))
+                close(io)
+                CA.ClimaAtmosParameters(CA.create_toml_dict(FT; override_file = path))
+            end
+            @test typeof(p_off) === typeof(p_mp)
+            @test CAP.edmf_snow_shaft_export_timescale(p_off) == zero(FT)
+            @test CAP.edmf_snow_shaft_exposure(p_off) == zero(FT)
+            @test CAP.edmf_snow_shaft_export_timescale(p_mp) == FT(900)
+            @test CAP.edmf_snow_shaft_exposure(p_mp) == FT(0.25)
+            for bad in (
+                mp_shaft_toml(; τ_s = -1.0),
+                mp_shaft_toml(; τ_s = 300.0, ε_s = -0.01),
+                mp_shaft_toml(; τ_s = 300.0, ε_s = 1.01),
+            )
+                @test_throws ArgumentError mktemp() do path, io
+                    print(io, bad)
+                    close(io)
+                    CA.ClimaAtmosParameters(CA.create_toml_dict(FT; override_file = path))
+                end
+            end
+            @test_throws ArgumentError CA.TurbulenceConvectionParameters(
+                FT,
+                (; edmf_snow_shaft_export_timescale = FT(NaN)),
+            )
+            @test_throws ArgumentError CA.TurbulenceConvectionParameters(
+                FT,
+                (; edmf_snow_shaft_exposure = FT(NaN)),
+            )
+        end
+
+        # (a) & (b) 0-ULP parity vs baseline (τ_r=τ_s=0), rain-only Option A (τ_r=900, τ_s=0),
+        # and warm-only column (q_sno¹=0) parity when τ_s=900
+        ctx = ClimaComms.SingletonCommsContext(ClimaComms.CPUSingleThreaded())
+        for FT in (Float32, Float64)
+            box_grid = CA.BoxGrid(
+                FT;
+                context = ctx,
+                x_elem = 2,
+                x_max = FT(4000),
+                y_elem = 2,
+                y_max = FT(4000),
+                z_elem = 24,
+                z_max = FT(9000),
+                nh_poly = 2,
+                z_stretch = false,
+            )
+            sp = CA.get_spaces(box_grid)
+            # (a1) Default-off vs explicit τ_s=0, ε_s=0.5
+            Y_def, p_def = _setup_mpshaft_column(sp.center_space, sp.face_space)
+            Y_off, p_off = _setup_mpshaft_column(
+                sp.center_space,
+                sp.face_space;
+                extra_toml = mp_shaft_toml(; τ_r = 0.0, τ_s = 0.0, ε_s = 0.5),
+            )
+            CA.step_coupled_microphysics_sedimentation!(Y_def, p_def, FT(90))
+            CA.step_coupled_microphysics_sedimentation!(Y_off, p_off, FT(90))
+            for fn in (:ρ, :ρe_tot, :ρq_tot, :ρq_lcl, :ρq_icl, :ρq_rai, :ρq_sno)
+                @test all(isequal.(Array(parent(getproperty(Y_def.c, fn))), Array(parent(getproperty(Y_off.c, fn)))))
+            end
+            @test all(==(zero(FT)), Array(parent(p_def.precomputed.ᶜρq_sno_sh)))
+            @test all(==(zero(FT)), Array(parent(p_def.precomputed.ᶜP_sno_sh)))
+            @test all(==(zero(FT)), Array(parent(CA.Diagnostics.compute_psnsh(Y_def, p_def, zero(FT)))))
+
+            # (a2) Rain-only Option A: uncompacted == compacted and ᶜρq_sno_sh == 0
+            Y_r900, p_r900 = _setup_mpshaft_column(
+                sp.center_space,
+                sp.face_space;
+                extra_toml = mp_shaft_toml(; τ_r = 900.0, ε_r = 0.1, τ_s = 0.0, ε_s = 0.5),
+            )
+            Y_r900_c = deepcopy(Y_r900)
+            ws_r = CA._build_coupled_1m_compact_workspace(Fields.field_values(Y_r900_c.c.ρ))
+            p_r900_c = (; deepcopy(p_r900)..., scratch = (; p_r900.scratch..., coupled_1m_compact = ws_r))
+            CA.step_coupled_microphysics_sedimentation!(Y_r900, p_r900, FT(90))
+            CA.step_coupled_microphysics_sedimentation!(Y_r900_c, p_r900_c, FT(90))
+            for fn in (:ρ, :ρe_tot, :ρq_tot, :ρq_lcl, :ρq_icl, :ρq_rai, :ρq_sno)
+                @test all(isequal.(Array(parent(getproperty(Y_r900.c, fn))), Array(parent(getproperty(Y_r900_c.c, fn)))))
+            end
+            @test all(==(zero(FT)), Array(parent(p_r900.precomputed.ᶜρq_sno_sh)))
+            @test all(==(zero(FT)), Array(parent(p_r900.precomputed.ᶜP_sno_sh)))
+
+            # (b) Warm-only column (T >= 275 K, q_sno¹ = 0): τ_s = 900 matches τ_s = 0 to 0-ULP!
+            cspace_w, fspace_w = _make_column_spaces(FT; z_max = FT(3000), nz = 15)
+            Y_w_r, p_w_r = _setup_mpshaft_column(
+                cspace_w, fspace_w;
+                T_sfc = 298.0, lapse = 0.005, cloud_base = 800.0, cloud_top = 2600.0,
+                rain_base = 800.0, rain_top = 2600.0, snow_base = 5000.0, snow_top = 6000.0,
+                q_icl_up = 0.0, q_sno_up = 0.0,
+                extra_toml = mp_shaft_toml(; τ_r = 900.0, ε_r = 0.1, τ_s = 0.0, ε_s = 0.0),
+            )
+            Y_w_mp, p_w_mp = _setup_mpshaft_column(
+                cspace_w, fspace_w;
+                T_sfc = 298.0, lapse = 0.005, cloud_base = 800.0, cloud_top = 2600.0,
+                rain_base = 800.0, rain_top = 2600.0, snow_base = 5000.0, snow_top = 6000.0,
+                q_icl_up = 0.0, q_sno_up = 0.0,
+                extra_toml = mp_shaft_toml(; τ_r = 900.0, ε_r = 0.1, τ_s = 900.0, ε_s = 0.25),
+            )
+            CA.step_coupled_microphysics_sedimentation!(Y_w_r, p_w_r, FT(90))
+            CA.step_coupled_microphysics_sedimentation!(Y_w_mp, p_w_mp, FT(90))
+            for fn in (:ρ, :ρe_tot, :ρq_tot, :ρq_lcl, :ρq_icl, :ρq_rai, :ρq_sno)
+                @test all(isequal.(Array(parent(getproperty(Y_w_r.c, fn))), Array(parent(getproperty(Y_w_mp.c, fn)))))
+            end
+            for fn in (:ρa, :mse, :q_tot, :q_lcl, :q_icl, :q_rai, :q_sno)
+                @test all(isequal.(Array(parent(getproperty(Y_w_r.c.sgsʲs.:(1), fn))), Array(parent(getproperty(Y_w_mp.c.sgsʲs.:(1), fn)))))
+            end
+            @test all(==(zero(FT)), Array(parent(p_w_mp.precomputed.ᶜρq_sno_sh)))
+            @test all(==(zero(FT)), Array(parent(p_w_mp.precomputed.ᶜP_sno_sh)))
+        end
+
+        # (c) Direct _export_updraft_precip_to_shaft! invariants:
+        # cold simultaneous rain+snow export, ρ1 unloading, exact T1/dry-air/cloud/passive/energy conservation
+        let FT = Float64
+            params = CA.ClimaAtmosParameters(FT)
+            tps = CAP.thermodynamics_params(params)
+            ρa1_0 = 0.12
+            T1_0 = 248.0
+            p_k = 45000.0
+            Φ_k = 6500.0 * 9.81
+            ql1, qi1, qr1, qs1 = 4.0e-4, 6.0e-4, 8.0e-4, 2.5e-3
+            qv1 = 1.2e-3
+            qt1_0 = qv1 + ql1 + qi1 + qr1 + qs1
+            q1_liq = ql1 + qr1
+            q1_ice = qi1 + qs1
+            ρ1_0 = TD.air_density(tps, T1_0, p_k, qt1_0, q1_liq, q1_ice)
+            mse1_0 = TD.moist_static_energy(tps, T1_0, Φ_k, qt1_0, q1_liq, q1_ice)
+            χ_pass_0 = 3.7e-6
+            up_fvs = (;
+                ρa1_fv = [ρa1_0],
+                mse1_fv = [mse1_0],
+                qt1_fv = [qt1_0],
+                ql1_fv = [ql1],
+                qi1_fv = [qi1],
+                qr1_fv = [qr1],
+                qs1_fv = [qs1],
+                passive1_fvs = ([χ_pass_0],),
+            )
+            up_fvs = (;
+                up_fvs...,
+                q1_fvs = (up_fvs.ql1_fv, up_fvs.qi1_fv, up_fvs.qr1_fv, up_fvs.qs1_fv),
+            )
+            edmf_fvs = (; T1_fv = [T1_0], ρ1_fv = [ρ1_0])
+            uvw1 = Geometry.UVWVector(0.0, 0.0, 2.0)
+            e_int1_0 = TD.internal_energy(tps, T1_0, qt1_0, q1_liq, q1_ice)
+            up_res = (;
+                w1_k = SA.SVector{4, FT}(0.0, 0.0, 4.0, 1.2),
+                q1_ode = SA.SVector{4, FT}(ql1, qi1, qr1, qs1),
+                ρa1_new_eff = ρa1_0,
+                qt1_new_eff = qt1_0,
+                ρe1_post = ρa1_0 * (e_int1_0 + CA.norm_sqr(uvw1) / 2 + Φ_k),
+            )
+            res = @inferred CA._export_updraft_precip_to_shaft!(
+                tps, up_fvs, edmf_fvs, 1, ρa1_0, up_res, uvw1, p_k, Φ_k, 90.0,
+                900.0, 600.0, 1.0,
+            )
+            @test res.Δm_exp_r > 0.0 && res.Δm_exp_s > 0.0
+            ρa1_1 = up_fvs.ρa1_fv[1]
+            qt1_1 = up_fvs.qt1_fv[1]
+            ql1_1, qi1_1, qr1_1, qs1_1 =
+                up_fvs.ql1_fv[1], up_fvs.qi1_fv[1], up_fvs.qr1_fv[1], up_fvs.qs1_fv[1]
+            @test abs(ρa1_1 * (1 - qt1_1) - ρa1_0 * (1 - qt1_0)) <= 1e-15
+            @test abs(ρa1_1 * ql1_1 - ρa1_0 * ql1) <= 1e-15
+            @test abs(ρa1_1 * qi1_1 - ρa1_0 * qi1) <= 1e-15
+            @test abs(ρa1_1 * up_fvs.passive1_fvs[1][1] - ρa1_0 * χ_pass_0) <= 1e-15
+            @test abs((ρa1_0 * qr1 - ρa1_1 * qr1_1) - res.Δm_exp_r) <= 1e-15
+            @test abs((ρa1_0 * qs1 - ρa1_1 * qs1_1) - res.Δm_exp_s) <= 1e-15
+            mse1_at_T1 = TD.moist_static_energy(
+                tps, T1_0, Φ_k, qt1_1, ql1_1 + qr1_1, qi1_1 + qs1_1,
+            )
+            cp1 = TD.cp_m(tps, qt1_1, ql1_1 + qr1_1, qi1_1 + qs1_1)
+            @test abs(up_fvs.mse1_fv[1] - mse1_at_T1) / cp1 <= 1e-12
+            @test edmf_fvs.ρ1_fv[1] < ρ1_0
+            e_exp =
+                res.Δm_exp_r *
+                (TD.internal_energy_liquid(tps, T1_0) + CA.norm_sqr(uvw1) / 2 + Φ_k) +
+                res.Δm_exp_s *
+                (TD.internal_energy_ice(tps, T1_0) + CA.norm_sqr(uvw1) / 2 + Φ_k)
+            @test abs((up_res.ρe1_post - res.ρe1_post) - e_exp) <=
+                  1e-12 * abs(up_res.ρe1_post)
+        end
+
+        # (c2) Cold column: psnsh > 0, ᶜρq_sno_sh > 0, and shaft snow does NOT rime env q_lcl⁰
+        let FT = Float64
+            cspace, fspace = _make_column_spaces(FT; z_max = FT(4000), nz = 16)
+            Y_cold, p_cold = _setup_mpshaft_column(
+                cspace, fspace;
+                T_sfc = 262.0, lapse = 0.005, cloud_base = 500.0, cloud_top = 3500.0,
+                rain_base = 5000.0, rain_top = 6000.0, snow_base = 500.0, snow_top = 3500.0,
+                q_lcl_up = 5.0e-4, q_icl_up = 5.0e-4, q_rai_up = 0.0, q_sno_up = 2.0e-3,
+                q_lcl_env = 4.0e-4, env_rh = 1.0,
+                extra_toml = mp_shaft_toml(; τ_r = 0.0, τ_s = 300.0, ε_s = 0.0),
+            )
+            # Compare against a column where the same shaft snow is kept off (τ_s = 0)
+            # while environment has supercooled q_lcl⁰ = 4e-4: shaft snow must NOT deplete q_lcl⁰!
+            Y_cold0, p_cold0 = _setup_mpshaft_column(
+                cspace, fspace;
+                T_sfc = 262.0, lapse = 0.005, cloud_base = 500.0, cloud_top = 3500.0,
+                rain_base = 5000.0, rain_top = 6000.0, snow_base = 500.0, snow_top = 3500.0,
+                q_lcl_up = 5.0e-4, q_icl_up = 5.0e-4, q_rai_up = 0.0, q_sno_up = 2.0e-3,
+                q_lcl_env = 4.0e-4, env_rh = 1.0,
+                extra_toml = mp_shaft_toml(; τ_r = 0.0, τ_s = 0.0, ε_s = 0.0),
+            )
+            b0 = _column_integrals(Y_cold, p_cold)
+            CA.step_coupled_microphysics_sedimentation!(Y_cold, p_cold, FT(60))
+            CA.step_coupled_microphysics_sedimentation!(Y_cold0, p_cold0, FT(60))
+            b1 = _column_integrals(Y_cold, p_cold)
+            @test maximum(_arr(p_cold.precomputed.ᶜρq_sno_sh)) > 0.0
+            @test maximum(_arr(CA.Diagnostics.compute_psnsh(Y_cold, p_cold, 0.0))) > 0.0
+            # Exact conservation on cold snow-shaft column
+            Pr = _arr(p_cold.precomputed.surface_rain_flux)
+            Ps = _arr(p_cold.precomputed.surface_snow_flux)
+            Pe = _arr(p_cold.precomputed.col_integrated_precip_energy_tendency)
+            @test abs(b1.dry_air[1] - b0.dry_air[1]) <=
+                  1e-12 * max(abs(b0.dry_air[1]), 1.0)
+            @test abs((b1.water[1] - b0.water[1]) - 60.0 * (Pr[1] + Ps[1])) <=
+                  1e-12 * max(abs(b0.water[1]), 1.0)
+            @test abs((b1.energy[1] - b0.energy[1]) - 60.0 * Pe[1]) <=
+                  1e-12 * max(b0.abs_energy[1], 1.0)
+            # Shaft snow does not rime environment supercooled liquid (in-cloud ρq_lcl >= τ_s=0)
+            z_a = _arr(Fields.coordinate_field(cspace).z)
+            mid = (z_a .>= 1000.0) .& (z_a .<= 3000.0)
+            @test all(_arr(Y_cold.c.ρq_lcl)[mid] .>= _arr(Y_cold0.c.ρq_lcl)[mid] .- 1e-12)
+        end
+
+        # (d), (g), (i) Melting-layer column (T crossing 273.15 K), cloud-base release,
+        # cold k = 1 surface snow routing & exact pr_gap == 0 across F64 & F32
+        for FT in (Float64, Float32)
+            cspace, fspace = _make_column_spaces(FT; z_max = FT(8000), nz = 32)
+            rel_tol = FT === Float64 ? 1e-12 : 1e-5
+            for (τ_r, τ_s, ε_s, T_sfc, cloud_base) in (
+                # Melting layer with both rain+snow shafts and cloud base aloft
+                (900.0, 900.0, 0.0, 292.0, 1500.0),
+                # Melting layer with snow-only shaft (τ_r == 0, τ_s > 0): Δm_melt -> ᶜρq_rai_sh!
+                (0.0, 600.0, 0.25, 292.0, 1500.0),
+                # Melting layer with cloud reaching surface k = 1
+                (0.0, 600.0, 0.0, 288.0, 0.0),
+                # Cold column down to k = 1 (T_sfc = 260 K): snow shaft hits sfc.snow & sfc.up_precip!
+                (0.0, 300.0, 0.25, 260.0, 0.0),
+            )
+                Y, p = _setup_mpshaft_column(
+                    cspace, fspace;
+                    T_sfc, lapse = 0.0065, cloud_base, cloud_top = 7000.0,
+                    rain_base = 1500.0, rain_top = 3500.0,
+                    snow_base = max(cloud_base, 2000.0), snow_top = 7000.0,
+                    q_rai_up = τ_r > 0 ? 1.5e-3 : 0.0,
+                    q_sno_up = 2.0e-3,
+                    extra_toml = mp_shaft_toml(; τ_r, cw = 1.0, ε_r = 0.1, τ_s, ε_s),
+                )
+                # For cold k = 1 test, extend snow down to surface so F_sno_sh_out(k=1) > 0
+                if T_sfc <= 265.0
+                    Y, p = _setup_mpshaft_column(
+                        cspace, fspace;
+                        T_sfc, lapse = 0.005, cloud_base = 0.0, cloud_top = 6000.0,
+                        rain_base = 9000.0, rain_top = 9500.0,
+                        snow_base = 0.0, snow_top = 6000.0,
+                        q_rai_up = 0.0, q_sno_up = 2.5e-3,
+                        extra_toml = mp_shaft_toml(; τ_r, cw = 1.0, ε_r = 0.0, τ_s, ε_s),
+                    )
+                end
+                dt = FT(90)
+                max_psnsh = zero(FT)
+                max_rhoq_rai_sh = zero(FT)
+                for _ in 1:4
+                    b0 = _column_integrals(Y, p)
+                    CA.step_coupled_microphysics_sedimentation!(Y, p, dt)
+                    b1 = _column_integrals(Y, p)
+                    Pr = _arr(p.precomputed.surface_rain_flux)
+                    Ps = _arr(p.precomputed.surface_snow_flux)
+                    Pe = _arr(p.precomputed.col_integrated_precip_energy_tendency)
+                    P_up = _arr(p.precomputed.surface_updraft_precip_flux)
+                    P_env = _arr(p.precomputed.surface_env_precip_flux)
+                    @test abs(b1.dry_air[1] - b0.dry_air[1]) <=
+                          rel_tol * max(abs(b0.dry_air[1]), one(FT))
+                    @test abs((b1.water[1] - b0.water[1]) - Float64(dt) * (Pr[1] + Ps[1])) <=
+                          rel_tol * max(abs(b0.water[1]), one(FT))
+                    @test abs((b1.energy[1] - b0.energy[1]) - Float64(dt) * Pe[1]) <=
+                          rel_tol * max(b0.abs_energy[1], one(FT))
+                    # Exact surface precipitation partition closure: pr_gap == 0
+                    if isdefined(CA, :_write_surface_partition!)
+                        @test abs((P_up[1] + P_env[1]) - (Pr[1] + Ps[1])) <=
+                              rel_tol * max(abs(Pr[1] + Ps[1]), FT(1e-12))
+                    end
+                    max_psnsh = max(max_psnsh, maximum(_arr(p.precomputed.ᶜP_sno_sh)))
+                    max_rhoq_rai_sh = max(max_rhoq_rai_sh, maximum(_arr(p.precomputed.ᶜρq_rai_sh)))
+                    # Below cloud base: shaft stores and fluxes must be identically 0
+                    if cloud_base > 0.0
+                        z_a = _arr(Fields.coordinate_field(cspace).z)
+                        below = z_a .< cloud_base
+                        @test all(==(zero(FT)), _arr(p.precomputed.ᶜρq_sno_sh)[below])
+                        @test all(==(zero(FT)), _arr(p.precomputed.ᶜP_sno_sh)[below])
+                        @test all(==(zero(FT)), _arr(p.precomputed.ᶜρq_rai_sh)[below])
+                    end
+                end
+                @test max_psnsh > zero(FT)
+                if T_sfc >= 285.0
+                    # Causal melting inside snow shaft produces positive rain shaft even when τ_r == 0!
+                    @test max_rhoq_rai_sh > zero(FT)
+                else
+                    # Cold k = 1 snow shaft hits surface snow & updraft precip flux!
+                    @test minimum(_arr(p.precomputed.surface_snow_flux)) < zero(FT)
+                    if isdefined(CA, :_write_surface_partition!)
+                        @test minimum(_arr(p.precomputed.surface_updraft_precip_flux)) < zero(FT)
+                    end
+                end
+            end
+        end
+
+        # (d2) Direct melting L_f cooling & thermal cap (T0_post >= T_freeze when env melt is 0)
+        let FT = Float64
+            cspace, fspace = _make_column_spaces(FT; z_max = FT(4000), nz = 16)
+            # Warm barely-above-freezing cloud (274.5 K -> 273.7 K), zero env snow,
+            # subsaturated clear env (with_sgs=false -> no condensation warming):
+            # snow exported into shaft melts into rain shaft, cooling T0_post via L_f
+            # while D_melt_cap keeps T0_post >= T_freeze!
+            Y_m, p_m = _setup_mpshaft_column(
+                cspace, fspace;
+                with_sgs = false,
+                T_sfc = 274.5, lapse = 0.0002, cloud_base = 0.0, cloud_top = 4000.0,
+                rain_base = 5000.0, rain_top = 6000.0, snow_base = 0.0, snow_top = 4000.0,
+                q_lcl_up = 1.0e-3, q_icl_up = 0.0, q_rai_up = 0.0, q_sno_up = 3.0e-3,
+                env_rh = 0.8,
+                extra_toml = mp_shaft_toml(; τ_r = 0.0, τ_s = 120.0, ε_s = 0.0),
+            )
+            T0_pre = copy(_arr(p_m.precomputed.ᶜT⁰))
+            b0 = _column_integrals(Y_m, p_m)
+            CA.step_coupled_microphysics_sedimentation!(Y_m, p_m, FT(60))
+            b1 = _column_integrals(Y_m, p_m)
+            T0_post = _arr(p_m.precomputed.ᶜT⁰)
+            @test maximum(_arr(p_m.precomputed.ᶜρq_rai_sh)) > 0.0
+            @test any(T0_post .< T0_pre .- 1e-4)
+            @test minimum(T0_post) >= 273.15 - 1e-3
+            Pe = _arr(p_m.precomputed.col_integrated_precip_energy_tendency)
+            @test abs((b1.energy[1] - b0.energy[1]) - 60.0 * Pe[1]) <=
+                  1e-12 * max(b0.abs_energy[1], 1.0)
+        end
+
+        # (e) & (f) Direct _step_snow_shaft_1m tests: stiff melting mass balance + cap,
+        # monotonic sublimation with ε_sno_sh, zero deposition when supersaturated, @inferred
+        for FT in (Float64, Float32)
+            params = CA.ClimaAtmosParameters(FT)
+            mp = CAP.microphysics_1m_params(params)
+            tps = CAP.thermodynamics_params(params)
+            vc = CA.VelocityConfig1M(
+                (;
+                    terminal_velocity_liquid = CA.FixedTerminalVelocity(),
+                    terminal_velocity_ice = CA.FixedTerminalVelocity(),
+                    terminal_velocity_rain = CA.Chen2022TerminalVelocity(),
+                    terminal_velocity_snow = CA.Chen2022TerminalVelocity(),
+                ),
+                params,
+                mp,
+            )
+            rel_tol = FT === Float64 ? 1e-12 : 1e-5
+            # (e) Stiff melting: T = 290 K, dt = 3600 s
+            ρ0, T0, ρa0 = FT(1.1), FT(290.0), FT(0.95)
+            q_vap0 = FT(0.01)
+            c_v0 = FT(TD.cv_m(tps, q_vap0, zero(FT), zero(FT)))
+            ρq0, Δm_exp, F_in, dz, V_k, dt_stiff =
+                FT(2e-4), FT(1e-4), FT(5e-3), FT(250.0), FT(250.0), FT(3600.0)
+            stiff_res = @inferred CA._step_snow_shaft_1m(
+                mp, tps, vc, ρ0, T0, ρa0, q_vap0, c_v0,
+                ρq0, Δm_exp, F_in, FT(1.5), FT(0.12), FT(0.5),
+                dz, inv(dz), V_k, dt_stiff,
+            )
+            @test stiff_res.ρq_sno_sh_new >= zero(FT)
+            @test stiff_res.F_sno_sh_out >= zero(FT)
+            @test stiff_res.E_sno_sh == zero(FT) # T > T_freeze -> zero ice sublimation
+            @test stiff_res.Δm_melt > zero(FT)
+            lhs =
+                stiff_res.ρq_sno_sh_new +
+                (dt_stiff / V_k) * stiff_res.F_sno_sh_out +
+                stiff_res.E_sno_sh * dt_stiff +
+                stiff_res.Δm_melt
+            rhs = ρq0 + Δm_exp + (dt_stiff / V_k) * F_in
+            @test isapprox(lhs, rhs; rtol = rel_tol)
+            T_frz = FT(TD.Parameters.T_freeze(tps))
+            L_f = TD.latent_heat_fusion(tps, T0)
+            @test stiff_res.Δm_melt <=
+                  ρa0 * c_v0 * (T0 - T_frz) / L_f * (one(FT) + FT(1e-4))
+
+            # (f) Sublimation monotonicity with ε_sno_sh (T = 250 K) + zero deposition when supersaturated
+            T_c = FT(250.0)
+            ρ_c = FT(0.6)
+            ρa0_c = FT(0.52)
+            q_sat_i = TD.q_vap_saturation(tps, T_c, ρ_c, TD.Ice())
+            q_v_sub = FT(0.5) * q_sat_i
+            q_v_sup = FT(1.2) * q_sat_i
+            c_v_c = FT(TD.cv_m(tps, q_v_sub, zero(FT), zero(FT)))
+            dt_c = FT(60.0)
+            r_e0 = CA._step_snow_shaft_1m(
+                mp, tps, vc, ρ_c, T_c, ρa0_c, q_v_sub, c_v_c,
+                FT(2e-4), FT(5e-5), FT(1e-3), FT(1.0), FT(0.12), FT(0.0),
+                dz, inv(dz), V_k, dt_c,
+            )
+            r_e5 = CA._step_snow_shaft_1m(
+                mp, tps, vc, ρ_c, T_c, ρa0_c, q_v_sub, c_v_c,
+                FT(2e-4), FT(5e-5), FT(1e-3), FT(1.0), FT(0.12), FT(0.5),
+                dz, inv(dz), V_k, dt_c,
+            )
+            r_e1 = CA._step_snow_shaft_1m(
+                mp, tps, vc, ρ_c, T_c, ρa0_c, q_v_sub, c_v_c,
+                FT(2e-4), FT(5e-5), FT(1e-3), FT(1.0), FT(0.12), FT(1.0),
+                dz, inv(dz), V_k, dt_c,
+            )
+            r_sup = CA._step_snow_shaft_1m(
+                mp, tps, vc, ρ_c, T_c, ρa0_c, q_v_sup, c_v_c,
+                FT(2e-4), FT(5e-5), FT(1e-3), FT(1.0), FT(0.12), FT(1.0),
+                dz, inv(dz), V_k, dt_c,
+            )
+            @test r_e0.E_sno_sh == zero(FT)
+            @test r_e0.Δm_melt == zero(FT)
+            @test zero(FT) < r_e5.E_sno_sh < r_e1.E_sno_sh
+            @test r_e1.E_sno_sh * dt_c <= ρa0_c * (q_sat_i - q_v_sub) * (one(FT) + FT(1e-4))
+            @test r_sup.E_sno_sh == zero(FT)
+        end
+
+        # (h) Stale ᶜρq_sno_sh and ᶜρq_rai_sh compaction cleanup (both τ_r=900,τ_s=900 and τ_r=0,τ_s=900)
+        for FT in (Float32, Float64), (τ_r, τ_s) in ((900.0, 900.0), (0.0, 900.0))
+            box_grid = CA.BoxGrid(
+                FT;
+                context = ctx,
+                x_elem = 2,
+                x_max = FT(4000),
+                y_elem = 2,
+                y_max = FT(4000),
+                z_elem = 20,
+                z_max = FT(6000),
+                nh_poly = 2,
+                z_stretch = false,
+            )
+            sp = CA.get_spaces(box_grid)
+            Y_pl, p_pl = _build_synthetic_1m_state(
+                sp.center_space,
+                sp.face_space;
+                with_edmfx = true,
+                with_sgs = true,
+                extra_toml = mp_shaft_toml(; τ_r, τ_s),
+            )
+            parent(p_pl.precomputed.ᶜρq_sno_sh)[15, 1, 1, 1, 1] = FT(1e-4)
+            parent(p_pl.precomputed.ᶜρq_rai_sh)[18, 2, 1, 1, 2] = FT(2e-4)
+            Y_cp = deepcopy(Y_pl)
+            ws = CA._build_coupled_1m_compact_workspace(Fields.field_values(Y_cp.c.ρ))
+            p_cp = (; deepcopy(p_pl)..., scratch = (; p_pl.scratch..., coupled_1m_compact = ws))
+            CA.step_coupled_microphysics_sedimentation!(Y_pl, p_pl, FT(60))
+            CA.step_coupled_microphysics_sedimentation!(Y_cp, p_cp, FT(60))
+            @test all(==(zero(FT)), Array(parent(p_pl.precomputed.ᶜρq_sno_sh)))
+            @test all(==(zero(FT)), Array(parent(p_cp.precomputed.ᶜρq_sno_sh)))
+            @test all(==(zero(FT)), Array(parent(p_pl.precomputed.ᶜρq_rai_sh)))
+            @test all(==(zero(FT)), Array(parent(p_cp.precomputed.ᶜρq_rai_sh)))
+        end
+
+        # (k) Float32 0-B CPU allocation sentinel for mixed-phase shaft (ε_s ∈ {0, 0.25})
+        let FT = Float32
+            cspace, fspace = _make_column_spaces(FT; z_max = FT(8000), nz = 24)
+            for ε_s in (0.0, 0.25)
+                Y, p = _setup_mpshaft_column(
+                    cspace, fspace;
+                    with_sgs = true,
+                    extra_toml = mp_shaft_toml(; τ_r = 900.0, cw = 1.0, ε_r = 0.1, τ_s = 900.0, ε_s),
+                )
+                if _is_cpu_state(Y)
+                    @test _measure_sweep_allocs(Y, p, FT(60)) == 0
+                end
+            end
+        end
+    end
+
+    @testset "Realized Rain Evaporation Diagnostics (ᶜE_rai_sub, ᶜS_rai_env)" begin
+        function _diag_params_toml(entries::Dict{String, Any})
+            isempty(entries) && return ""
+            buf = IOBuffer()
+            for (k, v) in sort(collect(entries); by = first)
+                println(buf, "[", k, "]")
+                println(buf, "type = \"float\"")
+                println(buf, "value = ", v)
+            end
+            return String(take!(buf))
+        end
+
+        function _make_subcloud_rain_col(
+            FT;
+            T0 = FT(290),
+            rh = FT(0.5),
+            q_rai0 = FT(5e-4),
+            q_lcl0 = zero(FT),
+            q_sno0 = zero(FT),
+            with_sgs = false,
+            w_mode_rai = CA.Chen2022TerminalVelocity(),
+            toml_entries = Dict{String, Any}(),
+            nz = 10,
+            z_max = FT(3000),
+        )
+            cspace, fspace = _make_column_spaces(FT; z_max, nz)
+            Y, p = _build_synthetic_1m_state(
+                cspace,
+                fspace;
+                with_edmfx = true,
+                with_sgs,
+                w_mode_rai,
+                extra_toml = _diag_params_toml(toml_entries),
+            )
+            tps = CAP.thermodynamics_params(p.params)
+            ᶜT = fill(T0, cspace)
+            ᶜq_sat = @. TD.q_vap_saturation(tps, ᶜT, Y.c.ρ, TD.Liquid())
+            sgs1 = Y.c.sgsʲs.:(1)
+            @. sgs1.ρa = zero(FT)
+            @. sgs1.q_lcl = zero(FT)
+            @. sgs1.q_icl = zero(FT)
+            @. sgs1.q_rai = zero(FT)
+            @. sgs1.q_sno = zero(FT)
+            @. sgs1.q_tot = zero(FT)
+            @. sgs1.mse = zero(FT)
+            @. Y.c.ρq_lcl = Y.c.ρ * q_lcl0
+            @. Y.c.ρq_icl = zero(FT)
+            @. Y.c.ρq_rai = Y.c.ρ * q_rai0
+            @. Y.c.ρq_sno = Y.c.ρ * q_sno0
+            @. Y.c.ρq_tot = Y.c.ρ * (rh * ᶜq_sat + q_lcl0 + q_rai0 + q_sno0)
+            @. Y.c.ρe_tot =
+                Y.c.ρ * (
+                    TD.internal_energy(
+                        tps,
+                        ᶜT,
+                        Y.c.ρq_tot / Y.c.ρ,
+                        (Y.c.ρq_lcl + Y.c.ρq_rai) / Y.c.ρ,
+                        (Y.c.ρq_icl + Y.c.ρq_sno) / Y.c.ρ,
+                    ) + p.core.ᶜΦ
+                )
+            @. p.precomputed.ᶜT⁰ = ᶜT
+            @. p.precomputed.ᶜTʲs.:(1) = ᶜT
+            @. p.precomputed.ᶜρʲs.:(1) = Y.c.ρ
+            @. p.precomputed.ᶜp = TD.air_pressure(
+                tps,
+                ᶜT,
+                Y.c.ρ,
+                Y.c.ρq_tot / Y.c.ρ,
+                (Y.c.ρq_lcl + Y.c.ρq_rai) / Y.c.ρ,
+                (Y.c.ρq_icl + Y.c.ρq_sno) / Y.c.ρ,
+            )
+            if with_sgs
+                m_clear = (;
+                    sigma_S = FT(8e-4),
+                    λ_lagrange = zero(FT),
+                    λ_eq = FT(-Inf),
+                )
+                fill!(p.precomputed.ᶜsgs_moments, m_clear)
+                fill!(p.precomputed.ᶜcloud_fraction, zero(FT))
+                fill!(p.precomputed.ᶜT′T′, FT(0.25))
+                fill!(p.precomputed.ᶜq′q′, FT(4e-7))
+                fill!(p.precomputed.ᶜcorr_Tq, FT(-0.2))
+            end
+            return Y, p
+        end
+
+        # 1. Exact finite-volume identity on warm clear sub-cloud column:
+        #    ∫ ᶜE_rai_sub dz == -∫ ᶜS_rai_env dz == -(Δ∫ρq_rai dz / dt - P_rai_sfc)
+        #    and exact cellwise identity on the top cell (F_in = 0).
+        let FT = Float64
+            dt = 60.0
+            Y, p = _make_subcloud_rain_col(FT; T0 = 290.0, rh = 0.5, q_rai0 = 5e-4)
+            ρqr_before = copy(_arr(Y.c.ρq_rai))
+            r_col_0 = _column_integrals(Y, p)
+            int_rai(fld) = begin
+                dst = Fields.Field(FT, axes(p.precomputed.surface_rain_flux))
+                CA.Operators.column_integral_definite!(dst, fld)
+                _arr(dst)[1]
+            end
+            M_rai_0 = int_rai(Y.c.ρq_rai)
+            CA.step_coupled_microphysics_sedimentation!(Y, p, dt)
+            M_rai_1 = int_rai(Y.c.ρq_rai)
+            E_sub_arr = _arr(p.precomputed.ᶜE_rai_sub)
+            S_env_arr = _arr(p.precomputed.ᶜS_rai_env)
+            @test all(>(0.0), E_sub_arr)
+            @test isapprox(E_sub_arr, -S_env_arr; rtol = 1e-13, atol = 1e-16)
+            # Column-integrated rain budget: Δ(∫ ρq_rai dz)/dt == ∫ ᶜS_rai_env dz + P_rai_sfc
+            # (surface_rain_flux <= 0 is downward out of column)
+            Pr_sfc = _arr(p.precomputed.surface_rain_flux)[1]
+            int_E_sub = int_rai(p.precomputed.ᶜE_rai_sub)
+            int_S_env = int_rai(p.precomputed.ᶜS_rai_env)
+            rhs_fv = (M_rai_1 - M_rai_0) / dt - Pr_sfc
+            @test isapprox(int_S_env, rhs_fv; rtol = 1e-12, atol = 1e-15)
+            @test isapprox(int_E_sub, -rhs_fv; rtol = 1e-12, atol = 1e-15)
+            # Zero on saturated, cold (<= T_freeze), or cloudy warm columns
+            Y_sat, p_sat = _make_subcloud_rain_col(FT; T0 = 290.0, rh = 1.0, q_rai0 = 5e-4)
+            CA.step_coupled_microphysics_sedimentation!(Y_sat, p_sat, dt)
+            @test maximum(_arr(p_sat.precomputed.ᶜE_rai_sub)) <= 1e-12
+            Y_cold, p_cold = _make_subcloud_rain_col(FT; T0 = 265.0, rh = 0.5, q_rai0 = 5e-4)
+            CA.step_coupled_microphysics_sedimentation!(Y_cold, p_cold, dt)
+            @test all(==(0.0), _arr(p_cold.precomputed.ᶜE_rai_sub))
+            @test all(<(0.0), _arr(p_cold.precomputed.ᶜS_rai_env))
+            Y_cld, p_cld = _make_subcloud_rain_col(
+                FT; T0 = 290.0, rh = 0.5, q_rai0 = 5e-4, q_lcl0 = 5e-4,
+            )
+            CA.step_coupled_microphysics_sedimentation!(Y_cld, p_cld, dt)
+            @test all(==(0.0), _arr(p_cld.precomputed.ᶜE_rai_sub))
+        end
+
+        # 2. SGS quadrature + shaft-area sensitivity (#1265 #1 / #1267):
+        #    ᶜE_rai_sub MUST strictly decrease from uniform placement (0.0)
+        #    to partial shaft placement (0.55, floor = 0.21).
+        let FT = Float64
+            dt = 60.0
+            Y_u, p_u = _make_subcloud_rain_col(
+                FT;
+                T0 = 292.0,
+                rh = 0.55,
+                q_rai0 = 6e-4,
+                with_sgs = true,
+                toml_entries = Dict{String, Any}(
+                    "sgs_precip_incloud_fraction" => 0.0,
+                    "sgs_precip_fraction_floor" => 1.0,
+                ),
+            )
+            Y_s, p_s = _make_subcloud_rain_col(
+                FT;
+                T0 = 292.0,
+                rh = 0.55,
+                q_rai0 = 6e-4,
+                with_sgs = true,
+                toml_entries = Dict{String, Any}(
+                    "sgs_precip_incloud_fraction" => 0.55,
+                    "sgs_precip_fraction_floor" => 0.21,
+                ),
+            )
+            CA.step_coupled_microphysics_sedimentation!(Y_u, p_u, dt)
+            CA.step_coupled_microphysics_sedimentation!(Y_s, p_s, dt)
+            E_u = _arr(p_u.precomputed.ᶜE_rai_sub)
+            E_s = _arr(p_s.precomputed.ᶜE_rai_sub)
+            @test all(>(0.0), E_u)
+            @test all(>(0.0), E_s)
+            @test sum(E_s) < 0.90 * sum(E_u)
+            # And each still closes exact column rain budget
+            @test isapprox(E_s, -_arr(p_s.precomputed.ᶜS_rai_env); rtol = 1e-12, atol = 1e-15)
+        end
+
+        # 3. Protected shaft evaporation E_sh included in ᶜS_rai_env (and ᶜE_rai_sub in warm clear env)
+        let FT = Float64
+            cspace, fspace = _make_column_spaces(FT; z_max = FT(4000), nz = 20)
+            tf0 = _diag_params_toml(Dict{String, Any}(
+                "edmf_rain_shaft_export_timescale" => 150.0,
+                "edmf_rain_shaft_velocity_weight" => 0.0,
+                "edmf_rain_shaft_exposure" => 0.0,
+            ))
+            tf1 = _diag_params_toml(Dict{String, Any}(
+                "edmf_rain_shaft_export_timescale" => 150.0,
+                "edmf_rain_shaft_velocity_weight" => 0.0,
+                "edmf_rain_shaft_exposure" => 0.2,
+            ))
+            function _build_sh_evap(tf)
+                Y, p = _build_synthetic_1m_state(
+                    cspace, fspace; with_edmfx = true, with_sgs = false, extra_toml = tf,
+                )
+                tps = CAP.thermodynamics_params(p.params)
+                z_c = Fields.coordinate_field(cspace).z
+                ᶜT = @. FT(295) - FT(0.005) * z_c
+                ᶜq_sat = @. TD.q_vap_saturation(tps, ᶜT, Y.c.ρ, TD.Liquid())
+                sgs1 = Y.c.sgsʲs.:(1)
+                in_c = @. (z_c >= FT(1000)) & (z_c <= FT(3000))
+                @. sgs1.ρa = ifelse(z_c <= FT(3000), FT(0.12) * Y.c.ρ, zero(FT))
+                @. sgs1.q_lcl = ifelse(in_c, FT(1.0e-3), zero(FT))
+                @. sgs1.q_icl = zero(FT)
+                @. sgs1.q_rai = ifelse(in_c, FT(2.0e-3), zero(FT))
+                @. sgs1.q_sno = zero(FT)
+                @. sgs1.q_tot = ifelse(
+                    z_c <= FT(3000), ᶜq_sat + sgs1.q_lcl + sgs1.q_rai, zero(FT),
+                )
+                @. sgs1.mse = ifelse(
+                    z_c <= FT(3000),
+                    TD.moist_static_energy(
+                        tps, ᶜT, p.core.ᶜΦ, sgs1.q_tot, sgs1.q_lcl + sgs1.q_rai, zero(FT),
+                    ),
+                    zero(FT),
+                )
+                ᶜρa0 = @. Y.c.ρ - sgs1.ρa
+                @. Y.c.ρq_lcl = sgs1.ρa * sgs1.q_lcl
+                @. Y.c.ρq_icl = zero(FT)
+                @. Y.c.ρq_rai = sgs1.ρa * sgs1.q_rai
+                @. Y.c.ρq_sno = zero(FT)
+                @. Y.c.ρq_tot = sgs1.ρa * sgs1.q_tot + ᶜρa0 * (FT(0.3) * ᶜq_sat)
+                @. Y.c.ρe_tot =
+                    Y.c.ρ * (
+                        TD.internal_energy(
+                            tps, ᶜT, Y.c.ρq_tot / Y.c.ρ,
+                            (Y.c.ρq_lcl + Y.c.ρq_rai) / Y.c.ρ, zero(FT),
+                        ) + p.core.ᶜΦ
+                    )
+                @. p.precomputed.ᶜT⁰ = ᶜT
+                @. p.precomputed.ᶜTʲs.:(1) = ᶜT
+                @. p.precomputed.ᶜρʲs.:(1) = Y.c.ρ
+                @. p.precomputed.ᶜp = TD.air_pressure(
+                    tps, ᶜT, Y.c.ρ, Y.c.ρq_tot / Y.c.ρ,
+                    (Y.c.ρq_lcl + Y.c.ρq_rai) / Y.c.ρ, zero(FT),
+                )
+                return Y, p
+            end
+            Y0, p0 = _build_sh_evap(tf0)
+            Y1, p1 = _build_sh_evap(tf1)
+            CA.step_coupled_microphysics_sedimentation!(Y0, p0, 120.0)
+            CA.step_coupled_microphysics_sedimentation!(Y1, p1, 120.0)
+            # Inside warm clear env alongside cloudy updraft (z in [1000, 3000]):
+            # ε_sh = 0.2 has strictly larger shaft evaporation E_sh > 0
+            z_arr = _arr(Fields.coordinate_field(cspace).z)
+            in_idx = findall(z -> 1000.0 <= z <= 3000.0, z_arr)
+            @test sum(_arr(p1.precomputed.ᶜS_rai_env)[in_idx]) <
+                  sum(_arr(p0.precomputed.ᶜS_rai_env)[in_idx]) - 1e-7
+            @test sum(_arr(p1.precomputed.ᶜE_rai_sub)[in_idx]) >
+                  sum(_arr(p0.precomputed.ᶜE_rai_sub)[in_idx]) + 1e-7
+        end
+
+        # 4. Multi-substep diag_weight / diag_reset weighted mean matches manual sum
+        let FT = Float64
+            Y_w, p_w = _make_subcloud_rain_col(FT; T0 = 290.0, rh = 0.5, q_rai0 = 5e-4)
+            Y_m, p_m = deepcopy(Y_w), deepcopy(p_w)
+            weights = ((30.0, 0.25, true), (60.0, 0.50, false), (30.0, 0.25, false))
+            E_manual = zeros(FT, size(_arr(p_m.precomputed.ᶜE_rai_sub)))
+            S_manual = zeros(FT, size(_arr(p_m.precomputed.ᶜS_rai_env)))
+            for (dts, w, rst) in weights
+                CA.step_coupled_microphysics_sedimentation!(
+                    Y_w, p_w, dts; diag_weight = w, diag_reset = rst,
+                )
+                CA.step_coupled_microphysics_sedimentation!(
+                    Y_m, p_m, dts; diag_weight = 1.0, diag_reset = true,
+                )
+                E_manual .+= w .* _arr(p_m.precomputed.ᶜE_rai_sub)
+                S_manual .+= w .* _arr(p_m.precomputed.ᶜS_rai_env)
+            end
+            @test isapprox(_arr(p_w.precomputed.ᶜE_rai_sub), E_manual; rtol = 1e-14, atol = 1e-16)
+            @test isapprox(_arr(p_w.precomputed.ᶜS_rai_env), S_manual; rtol = 1e-14, atol = 1e-16)
+        end
+
+        # 5. Non-stale zeroing on clear/inert columns under Chen2022 (compacted VIJFH) &
+        #    FixedTerminalVelocity (!zero_empty_w), plus diagnostic registry check.
+        ctx_cl = ClimaComms.SingletonCommsContext(ClimaComms.CPUSingleThreaded())
+        box_cl = CA.BoxGrid(
+            Float32;
+            context = ctx_cl,
+            x_elem = 2,
+            x_max = 4000.0f0,
+            y_elem = 2,
+            y_max = 4000.0f0,
+            z_elem = 10,
+            z_max = 3000.0f0,
+            nh_poly = 2,
+            z_stretch = false,
+        )
+        sp_cl = CA.get_spaces(box_cl)
+        for w_mode in (CA.Chen2022TerminalVelocity(), CA.FixedTerminalVelocity())
+            Y_cl, p_cl = _build_synthetic_1m_state(
+                sp_cl.center_space,
+                sp_cl.face_space;
+                with_edmfx = true,
+                with_sgs = false,
+                w_mode_rai = w_mode,
+            )
+            fill!(parent(Y_cl.c.ρq_lcl), 0.0f0)
+            fill!(parent(Y_cl.c.ρq_icl), 0.0f0)
+            fill!(parent(Y_cl.c.ρq_rai), 0.0f0)
+            fill!(parent(Y_cl.c.ρq_sno), 0.0f0)
+            fill!(parent(Y_cl.c.sgsʲs.:(1).ρa), 0.0f0)
+            ws = CA._build_coupled_1m_compact_workspace(Fields.field_values(Y_cl.c.ρ))
+            p_cl = (; p_cl..., scratch = (; p_cl.scratch..., coupled_1m_compact = ws))
+            fill!(parent(p_cl.precomputed.ᶜE_rai_sub), 999.0f0)
+            fill!(parent(p_cl.precomputed.ᶜS_rai_env), -999.0f0)
+            CA.step_coupled_microphysics_sedimentation!(Y_cl, p_cl, 60.0f0)
+            @test all(==(0.0f0), Array(parent(p_cl.precomputed.ᶜE_rai_sub)))
+            @test all(==(0.0f0), Array(parent(p_cl.precomputed.ᶜS_rai_env)))
+        end
+        @test !haskey(CA.Diagnostics.ALL_DIAGNOSTICS, "prsh")
+        @test haskey(CA.Diagnostics.ALL_DIAGNOSTICS, "psnsh")
+        @test haskey(CA.Diagnostics.ALL_DIAGNOSTICS, "evapraisub")
+        @test haskey(CA.Diagnostics.ALL_DIAGNOSTICS, "sraienv")
     end
 
     if ClimaComms.device() isa ClimaComms.CUDADevice

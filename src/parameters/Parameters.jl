@@ -248,6 +248,31 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
   - `pressure_drag_plume_radius_slope`, `pressure_drag_plume_radius_max`: Slope
     `c_R` [-] and cap `R_max` [m] of the minimum updraft radius
     `min(c_R (z − z_sfc), R_max)` in `plume_radius`; `0` (default) is off.
+  - `edmf_rain_shaft_export_timescale`:
+    Lateral rain-only export timescale `τ_sh ≥ 0` from cloudy convective
+    updrafts into the protected rain shaft (`ᶜρq_rai_sh`) inside the coupled
+    1M sweep; `0` (default) disables the shaft [s].
+  - `edmf_rain_shaft_velocity_weight`:
+    Non-negative updraft vertical-velocity weight `c_w,sh ≥ 0` in the lateral
+    export fractions `v_r / (v_r + c_w,sh max(w¹, 0))` and
+    `v_s / (v_s + c_w,sh max(w¹, 0))` (never scales sedimentation fall speed);
+    `0` gives the `w¹`-independent rate `1 / τ` whenever `v > 0`, `1` (default)
+    gives smooth flank fallout [-].
+  - `edmf_rain_shaft_exposure`:
+    Exposure fraction `ε_sh ∈ [0, 1]` blending protected rain-shaft vapor
+    humidity between liquid saturation (`0`, default, zero extra evaporation
+    calls above cloud base) and environment vapor `q_v⁰` (`1`) [-].
+  - `edmf_snow_shaft_export_timescale`:
+    Lateral snow export timescale `τ_sno,sh ≥ 0` from cloudy convective
+    updrafts into the protected snow shaft (`ᶜρq_sno_sh`) inside the coupled
+    1M sweep (with finite-speed snow fall, optional sublimation for
+    `T⁰ ≤ T_freeze`, and thermally capped causal melting into `ᶜρq_rai_sh` for
+    `T⁰ > T_freeze`); `0` (default) disables the snow shaft [s].
+  - `edmf_snow_shaft_exposure`:
+    Exposure fraction `ε_sno,sh ∈ [0, 1]` blending protected snow-shaft vapor
+    humidity between ice saturation (`0`, default, zero extra sublimation calls
+    above cloud base) and environment vapor `q_v⁰` (`1`) for `T⁰ ≤ T_freeze`
+    [-].
 """
 @params struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     max_surface_area::FT
@@ -308,6 +333,11 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     mixing_length_inversion_sharp_ref::FT
     pressure_drag_plume_radius_slope::FT
     pressure_drag_plume_radius_max::FT
+    edmf_rain_shaft_export_timescale::FT
+    edmf_rain_shaft_velocity_weight::FT
+    edmf_rain_shaft_exposure::FT
+    edmf_snow_shaft_export_timescale::FT
+    edmf_snow_shaft_exposure::FT
 end
 
 """

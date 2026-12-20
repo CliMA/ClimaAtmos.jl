@@ -329,6 +329,11 @@ function precomputed_quantities(
             ᶜwᵢʲs = similar(Y.c, NTuple{n, FT}),
             ᶜwᵣʲs = similar(Y.c, NTuple{n, FT}),
             ᶜwₛʲs = similar(Y.c, NTuple{n, FT}),
+            ᶜρq_rai_sh = zeros(axes(Y.c)),
+            ᶜρq_sno_sh = zeros(axes(Y.c)),
+            ᶜP_sno_sh = zeros(axes(Y.c)),
+            ᶜE_rai_sub = zeros(axes(Y.c)),
+            ᶜS_rai_env = zeros(axes(Y.c)),
         )
     else
         precipitation_sgs_quantities = (;)

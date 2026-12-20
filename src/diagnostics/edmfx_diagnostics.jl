@@ -987,3 +987,112 @@ add_diagnostic_variable!(
     comments = "Concentration of passive gas tracer A in the first updraft",
     compute = compute_q_gas_Aup,
 )
+
+###
+# Protected convective snow-shaft outflow mass flux (3d)
+###
+compute_psnsh(state, cache, time) = compute_psnsh(
+    state,
+    cache,
+    time,
+    cache.atmos.turbconv_model,
+    cache.atmos.microphysics_model,
+)
+function compute_psnsh(state, cache, _, _, _)
+    out = cache.scratch.ᶜtemp_scalar
+    fill!(out, zero(eltype(out)))
+    return out
+end
+compute_psnsh(
+    _,
+    cache,
+    _,
+    ::PrognosticEDMFX,
+    ::NonEquilibriumMicrophysics1M,
+) = cache.precomputed.ᶜP_sno_sh
+
+add_diagnostic_variable!(
+    short_name = "psnsh",
+    units = "kg m^-2 s^-1",
+    long_name = "Protected Convective Snow-Shaft Outflow Mass Flux",
+    comments = "Final microphysics substep cell-bottom downward snow mass flux " *
+               "F_sno_sh_out / max(A_bot, floatmin) of the protected convective " *
+               "snow shaft inside in_conv_cloud cells; identically zero when " *
+               "edmf_snow_shaft_export_timescale == 0, outside convective " *
+               "cloud, on rain, or on stratiform environment snow.",
+    compute = compute_psnsh,
+)
+
+###
+# Realized warm clear-air / sub-cloud rain evaporation rate (3d)
+###
+compute_evapraisub(state, cache, time) = compute_evapraisub(
+    state,
+    cache,
+    time,
+    cache.atmos.turbconv_model,
+    cache.atmos.microphysics_model,
+)
+function compute_evapraisub(state, cache, _, _, _)
+    out = cache.scratch.ᶜtemp_scalar
+    fill!(out, zero(eltype(out)))
+    return out
+end
+compute_evapraisub(
+    _,
+    cache,
+    _,
+    ::PrognosticEDMFX,
+    ::NonEquilibriumMicrophysics1M,
+) = cache.precomputed.ᶜE_rai_sub
+
+add_diagnostic_variable!(
+    short_name = "evapraisub",
+    units = "kg m^-3 s^-1",
+    long_name = "Realized Sub-Cloud Environment Rain Evaporation Rate",
+    comments = "Realized, SGS-quadrature-weighted, shaft-placed rain " *
+               "evaporation rate (>= 0, grid-cell volume normalized, " *
+               "including environment mass fraction ρ a^0 and protected-" *
+               "shaft evaporation E_sh when in_conv_cloud) in warm cloud- " *
+               "and snow-free environment cells (T0_env > T_freeze; q_lcl, " *
+               "q_icl, q_sno <= 0 across input, inflow, output, and outflow), " *
+               "time-weighted over the microphysics substeps of the column " *
+               "physics step.",
+    compute = compute_evapraisub,
+)
+
+###
+# Realized net non-updraft rain microphysical source rate (3d)
+###
+compute_sraienv(state, cache, time) = compute_sraienv(
+    state,
+    cache,
+    time,
+    cache.atmos.turbconv_model,
+    cache.atmos.microphysics_model,
+)
+function compute_sraienv(state, cache, _, _, _)
+    out = cache.scratch.ᶜtemp_scalar
+    fill!(out, zero(eltype(out)))
+    return out
+end
+compute_sraienv(
+    _,
+    cache,
+    _,
+    ::PrognosticEDMFX,
+    ::NonEquilibriumMicrophysics1M,
+) = cache.precomputed.ᶜS_rai_env
+
+add_diagnostic_variable!(
+    short_name = "sraienv",
+    units = "kg m^-3 s^-1",
+    long_name = "Realized Net Non-Updraft Rain Microphysical Source Rate",
+    comments = "Realized net non-updraft (environment + protected convective " *
+               "rain shaft) rain microphysical mass source S_rai_env - E_sh " *
+               "(grid-cell volume normalized; negative = net evaporation/" *
+               "freezing, positive = net autoconversion/accretion/melting), " *
+               "time-weighted over the microphysics substeps of the column " *
+               "physics step.",
+    compute = compute_sraienv,
+)

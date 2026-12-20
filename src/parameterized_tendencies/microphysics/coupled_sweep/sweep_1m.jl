@@ -38,6 +38,9 @@ The static flags select the code paths at compile time:
     fraction [kg/kg].
   - `cf_floor`: lower bound of the cloud fraction in which sedimenting cloud
     condensate is concentrated; one spreads it over the cell.
+  - `diag_w`: substep accumulation weight for realized step-mean diagnostics
+    (`ᶜE_rai_sub`, `ᶜS_rai_env`), matching `step_coupled_microphysics_sedimentation!`
+    `diag_weight`.
 """
 struct Coupled1MColumnSweep{
     HasUpdraft,
@@ -62,6 +65,7 @@ struct Coupled1MColumnSweep{
     f_decay::FT
     q_precip_min::FT
     cf_floor::FT
+    diag_w::FT
 end
 
 # Sweep with the given static flags; the remaining type parameters are those
@@ -69,11 +73,13 @@ end
 function Coupled1MColumnSweep{HasUpdraft, HasSGS, HasPrecipFrac, EnvAcnvVelMode}(
     mp::MP, tps::TPS, vc::VC, sgs_quad::SGQ, sgs_opts::SGO, updraft::UP,
     dt::FT, f_decay::FT, q_precip_min::FT, cf_floor::FT,
+    diag_w::FT = one(FT),
 ) where {HasUpdraft, HasSGS, HasPrecipFrac, EnvAcnvVelMode, MP, TPS, VC, SGQ, SGO, UP, FT}
     return Coupled1MColumnSweep{
         HasUpdraft, HasSGS, HasPrecipFrac, EnvAcnvVelMode, MP, TPS, VC, SGQ, SGO, UP, FT,
     }(
-        mp, tps, vc, sgs_quad, sgs_opts, updraft, dt, f_decay, q_precip_min, cf_floor,
+        mp, tps, vc, sgs_quad, sgs_opts, updraft, dt, f_decay, q_precip_min,
+        cf_floor, diag_w,
     )
 end
 
@@ -278,10 +284,14 @@ Base.@propagate_inbounds @inline function _check_inert_cell_1m_edmfx(
     sub_m,
     F_mass_in_1,
     F_mass_in_0,
+    F_sh_in,
+    F_sno_sh_in,
 ) where {HasSGS}
     FT = typeof(sw.dt)
     z = zero(FT)
     z4 = zero(SA.SVector{4, FT})
+    has_rai_sh = (sw.updraft.τ_sh > z) | (sw.updraft.τ_sno_sh > z)
+    has_sno_sh = sw.updraft.τ_sno_sh > z
     if !(
         (ρql_k == z) &
         (ρqi_k == z) &
@@ -289,7 +299,11 @@ Base.@propagate_inbounds @inline function _check_inert_cell_1m_edmfx(
         (ρqs_k == z) &
         (ρqt_old >= z) &
         (sum(F_mass_in_1) <= z) &
-        (sum(F_mass_in_0) <= z)
+        (sum(F_mass_in_0) <= z) &
+        !(
+            (has_rai_sh & ((edmf_fvs.ρq_sh_fv[k] != z) | (F_sh_in > z))) |
+            (has_sno_sh & ((edmf_fvs.ρq_sno_sh_fv[k] != z) | (F_sno_sh_in > z)))
+        )
     )
         return (false, z4, z4)
     end
@@ -587,6 +601,198 @@ Base.@propagate_inbounds @inline function _step_updraft_1m!(
     )
 end
 
+# Finite-speed causal protected rain-shaft step inside a cloudy convective cell.
+# Keeps shaft rain at saturation when `ε_sh == 0` (zero extra `CM1` calls) and
+# allows bounded partial evaporation at blended humidity when `ε_sh > 0`.
+@noinline function _step_rain_shaft_1m(
+    mp,
+    tps,
+    vc::VelocityConfig1M,
+    ρ0_env::FT,
+    T0_env::FT,
+    ρa0_old::FT,
+    q_vap0::FT,
+    ρq_sh_0::FT,
+    Δm_exp::FT,
+    F_sh_in::FT,
+    w_sh_above::FT,
+    a_sh::FT,
+    ε_sh::FT,
+    dz_eff::FT,
+    inv_dz::FT,
+    V_k::FT,
+    dt::FT,
+) where {FT <: AbstractFloat}
+    z = zero(FT)
+    ρq_sh_start = ρq_sh_0 + Δm_exp
+    if (ρq_sh_start <= z) & (F_sh_in <= z)
+        return (; ρq_sh_new = z, F_sh_out = z, w_sh_k = z, q̄_sh = z, E_sh = z)
+    end
+    inv_ρ0 = one(FT) / ρ0_env
+    q_sh_start = ρq_sh_start * inv_ρ0
+    S_sh_in = F_sh_in * (inv_ρ0 / V_k)
+    w_sh_k, q̄_sh = _two_step_sedimentation_velocity(
+        _terminal_velocity_1m_rain,
+        vc,
+        ρ0_env,
+        q_sh_start,
+        S_sh_in,
+        w_sh_above,
+        dz_eff,
+        dt,
+        Concentrated(inv(a_sh)),
+    )
+    D_evap_sh = z
+    evap_opt = mp.processes.rain_condensation_evaporation
+    if (ε_sh > z) && (q̄_sh > z) && !isnothing(evap_opt)
+        q_sat0 = TD.q_vap_saturation(tps, T0_env, ρ0_env, TD.Liquid())
+        if q_vap0 < q_sat0
+            q_vap_sh = muladd(-ε_sh, q_sat0 - q_vap0, q_sat0)
+            q_rai_sh = q̄_sh / a_sh
+            micro_sh = (;
+                q_tot = q_vap_sh + q_rai_sh,
+                q_lcl = z,
+                q_icl = z,
+                q_rai = q_rai_sh,
+                q_sno = z,
+            )
+            thermo_sh = (; ρ = ρ0_env, T = T0_env)
+            evap_rate = max(
+                z,
+                -CM1.conv_q_rai_to_q_vap(evap_opt, mp, tps, micro_sh, thermo_sh),
+            )
+            D_evap_raw = evap_rate / max(q_rai_sh, floatmin(FT))
+            D_evap_cap =
+                (ρa0_old * (q_sat0 - q_vap0)) / max(ρ0_env * q̄_sh * dt, floatmin(FT))
+            D_evap_sh = min(D_evap_raw, D_evap_cap)
+        end
+    end
+    D_sed_sh = w_sh_k * inv_dz
+    st = _exponential_sedimentation_step(
+        q_sh_start, S_sh_in * dt, (D_sed_sh + D_evap_sh) * dt,
+    )
+    ρq_sh_new = max(z, ρ0_env * st.x_new)
+    F_sh_out = max(z, (ρ0_env * V_k) * (D_sed_sh * st.x_mean))
+    E_sh = max(z, ρ0_env * (D_evap_sh * st.x_mean))
+    return (; ρq_sh_new, F_sh_out, w_sh_k, q̄_sh, E_sh)
+end
+
+# Finite-speed causal protected snow-shaft step inside a cloudy convective cell.
+# Advances protected snow against competing sedimentation, bounded sublimation
+# (for `T0_env <= T_freeze`, `ε_sno_sh > 0`), and thermally capped causal
+# melting into the protected rain shaft (for `T0_env > T_freeze`). Kept
+# `@noinline` to keep `_coupled_1m_sweep!` register pressure under `maxregs = 128`.
+@noinline function _step_snow_shaft_1m(
+    mp,
+    tps,
+    vc::VelocityConfig1M,
+    ρ0_env::FT,
+    T0_env::FT,
+    ρa0_old::FT,
+    q_vap0::FT,
+    c_v0::FT,
+    ρq_sno_sh_0::FT,
+    Δm_exp_s::FT,
+    F_sno_sh_in::FT,
+    w_sno_sh_above::FT,
+    a_sh::FT,
+    ε_sno_sh::FT,
+    dz_eff::FT,
+    inv_dz::FT,
+    V_k::FT,
+    dt::FT,
+) where {FT <: AbstractFloat}
+    z = zero(FT)
+    ρq_s_start = ρq_sno_sh_0 + Δm_exp_s
+    if (ρq_s_start <= z) & (F_sno_sh_in <= z)
+        return (;
+            ρq_sno_sh_new = z,
+            F_sno_sh_out = z,
+            w_sno_sh_k = z,
+            q̄_sno_sh = z,
+            E_sno_sh = z,
+            Δm_melt = z,
+        )
+    end
+    inv_ρ0 = one(FT) / ρ0_env
+    q_s_start = ρq_s_start * inv_ρ0
+    S_s_in = F_sno_sh_in * (inv_ρ0 / V_k)
+    w_sno_sh_k, q̄_sno_sh = _two_step_sedimentation_velocity(
+        _terminal_velocity_1m_snow,
+        vc,
+        ρ0_env,
+        q_s_start,
+        S_s_in,
+        w_sno_sh_above,
+        dz_eff,
+        dt,
+        Concentrated(inv(a_sh)),
+    )
+    T_freeze = FT(TD.Parameters.T_freeze(tps))
+    q_floor = max(FT(TD.Parameters.q_min(tps)), floatmin(FT))
+    D_subl_sh = z
+    subl_opt = mp.processes.snow_deposition_sublimation
+    if (ε_sno_sh > z) &&
+       (T0_env <= T_freeze) &&
+       (q̄_sno_sh > ϵ_numerics(FT)) &&
+       !isnothing(subl_opt)
+        q_sat_i0 = TD.q_vap_saturation(tps, T0_env, ρ0_env, TD.Ice())
+        if q_vap0 < q_sat_i0
+            q_vap_sh = muladd(-ε_sno_sh, q_sat_i0 - q_vap0, q_sat_i0)
+            q_sno_sh = q̄_sno_sh / a_sh
+            micro_sh = (;
+                q_tot = q_vap_sh + q_sno_sh,
+                q_lcl = z,
+                q_icl = z,
+                q_rai = z,
+                q_sno = q_sno_sh,
+            )
+            thermo_sh = (; ρ = ρ0_env, T = T0_env)
+            subl_rate = max(
+                z,
+                -FT(CM1.conv_q_sno_to_q_vap(subl_opt, mp, tps, micro_sh, thermo_sh)),
+            )
+            D_subl_raw = subl_rate / max(q_sno_sh, q_floor)
+            D_subl_cap =
+                (ρa0_old * (q_sat_i0 - q_vap0)) /
+                max(ρ0_env * q̄_sno_sh * dt, floatmin(FT))
+            D_subl_sh = min(D_subl_raw, D_subl_cap)
+        end
+    end
+    D_melt_sh = z
+    melt_opt = mp.processes.snow_melt
+    if (T0_env > T_freeze) && (q̄_sno_sh > ϵ_numerics(FT)) && !isnothing(melt_opt)
+        q_sno_sh = q̄_sno_sh / a_sh
+        micro_m = (;
+            q_tot = q_vap0 + q_sno_sh,
+            q_lcl = z,
+            q_icl = z,
+            q_rai = z,
+            q_sno = q_sno_sh,
+        )
+        thermo_m = (; ρ = ρ0_env, T = T0_env)
+        melt_rate = max(
+            z,
+            FT(CM1.conv_q_sno_to_q_rai(melt_opt, mp, tps, micro_m, thermo_m)),
+        )
+        D_melt_raw = melt_rate / max(q_sno_sh, q_floor)
+        L_f = TD.latent_heat_fusion(tps, T0_env)
+        D_melt_cap =
+            (ρa0_old * c_v0 * (T0_env - T_freeze)) /
+            max(ρ0_env * q̄_sno_sh * L_f * dt, floatmin(FT))
+        D_melt_sh = min(D_melt_raw, D_melt_cap)
+    end
+    D_sed_sh = w_sno_sh_k * inv_dz
+    st = _exponential_sedimentation_step(
+        q_s_start, S_s_in * dt, (D_sed_sh + D_subl_sh + D_melt_sh) * dt,
+    )
+    ρq_sno_sh_new = max(z, ρ0_env * st.x_new)
+    F_sno_sh_out = max(z, (ρ0_env * V_k) * (D_sed_sh * st.x_mean))
+    E_sno_sh = max(z, ρ0_env * (D_subl_sh * st.x_mean))
+    Δm_melt = max(z, ρ0_env * (D_melt_sh * st.x_mean * dt))
+    return (; ρq_sno_sh_new, F_sno_sh_out, w_sno_sh_k, q̄_sno_sh, E_sno_sh, Δm_melt)
+end
+
 @inline (sw::Coupled1MColumnSweep{false})(Yc_col, geom_col, pre_col, sfc_col) =
     _coupled_1m_sweep!(sw, Yc_col, geom_col, pre_col, nothing, sfc_col)
 
@@ -655,6 +861,11 @@ end
             T0_env_fv = edmf_col.ᶜT⁰,
             p_fv = edmf_col.ᶜp,
             u0_fv = edmf_col.ᶜu⁰,
+            ρq_sh_fv = edmf_col.ᶜρq_rai_sh,
+            ρq_sno_sh_fv = edmf_col.ᶜρq_sno_sh,
+            P_sno_sh_fv = edmf_col.ᶜP_sno_sh,
+            E_rai_sub_fv = edmf_col.ᶜE_rai_sub,
+            S_rai_env_fv = edmf_col.ᶜS_rai_env,
             w0_mp_tuple...,
         )
     else
@@ -677,6 +888,15 @@ end
     F_K_in_0 = HasUpdraft ? z : nothing
     w_above_1 = HasUpdraft ? z4 : nothing
     a1_above = HasUpdraft ? z : nothing
+    has_rain_exp = HasUpdraft && (sw.updraft.τ_sh > z)
+    has_snow_shaft = HasUpdraft && (sw.updraft.τ_sno_sh > z)
+    has_rain_shaft = has_rain_exp || has_snow_shaft
+    F_sh_in = HasUpdraft ? z : nothing
+    F_e_sh_in = HasUpdraft ? z : nothing
+    w_sh_above = HasUpdraft ? z : nothing
+    F_sno_sh_in = HasUpdraft ? z : nothing
+    F_e_sno_sh_in = HasUpdraft ? z : nothing
+    w_sno_sh_above = HasUpdraft ? z : nothing
 
     @inbounds for step_idx in 0:(k_start - 1)
         k = k_start - step_idx
@@ -694,7 +914,7 @@ end
             is_inert, w1_empty, w0_empty = _check_inert_cell_1m_edmfx(
                 sw, pre_col, up_fvs, edmf_fvs, k,
                 ρ_old, ρqt_old, ρql_k, ρqi_k, ρqr_k, ρqs_k,
-                ρa1_k_raw, sub_m, F_mass_in_1, F_mass_in_0,
+                ρa1_k_raw, sub_m, F_mass_in_1, F_mass_in_0, F_sh_in, F_sno_sh_in,
             )
             if is_inert
                 zero_empty_w = _has_zero_empty_fall_speeds(sw.vc)
@@ -704,6 +924,9 @@ end
                     if HasPrecipFrac
                         pre_col.ᶜprecip_frac[k] = z
                     end
+                end
+                if has_snow_shaft
+                    edmf_fvs.P_sno_sh_fv[k] = z
                 end
                 F_mass_in_1 = z4
                 F_mass_in_0 = z4
@@ -715,6 +938,12 @@ end
                 w_above_0 = w0_empty
                 a1_above = sub_m.a1_eff
                 a_p_above = z
+                F_sh_in = z
+                F_e_sh_in = z
+                w_sh_above = z
+                F_sno_sh_in = z
+                F_e_sno_sh_in = z
+                w_sno_sh_above = z
                 if k == 1 && !zero_empty_w
                     _write_surface!(sfc_col, (z, z, z))
                 end
@@ -771,6 +1000,151 @@ end
                 sw, pre_col, edmf_fvs, uₕ_k, lg_k, k, ρa1_k_raw, sub_m,
                 q0_env, uvw0,
             )
+            q1_ode_eff = up_res.q1_ode
+            ρa1_new_eff = up_res.ρa1_new_eff
+            qt1_new_eff = up_res.qt1_new_eff
+            ρe1_post = up_res.ρe1_post
+            ρq_sh_0 = z
+            ρq_sh_new = z
+            F_sh_out = z
+            w_sh_k = z
+            q̄_sh = z
+            E_sh = z
+            ρq_sno_sh_0 = z
+            ρq_sno_sh_new = z
+            F_sno_sh_out = z
+            w_sno_sh_k = z
+            q̄_sno_sh = z
+            Δm_melt_sh = z
+            in_conv_cloud = false
+            if has_rain_shaft
+                in_conv_cloud =
+                    sub_m.has_updraft && (up_res.q1_ode[1] + up_res.q1_ode[2] > FT(1e-5))
+                if in_conv_cloud
+                    uvw1 = _draft_uvw_at_cell(uₕ_k, edmf_fvs.u31_fv, k, lg_k)
+                    if has_snow_shaft
+                        exp_res = _export_updraft_precip_to_shaft!(
+                            tps, up_fvs, edmf_fvs, k, sub_m.ρa1_old, up_res,
+                            uvw1, edmf_fvs.p_fv[k], Φ_k, sw.dt,
+                            up.τ_sh, up.τ_sno_sh, up.c_w_sh,
+                        )
+                        Δm_exp_r = exp_res.Δm_exp_r
+                        Δm_exp_s = exp_res.Δm_exp_s
+                        q1_ode_eff = exp_res.q1_ode
+                        ρa1_new_eff = exp_res.ρa1_new_eff
+                        qt1_new_eff = exp_res.qt1_new_eff
+                        ρe1_post = exp_res.ρe1_post
+                    else
+                        exp_res = _export_updraft_rain_to_shaft!(
+                            tps, up_fvs, edmf_fvs, k, sub_m.ρa1_old, up_res,
+                            uvw1, edmf_fvs.p_fv[k], Φ_k, sw.dt,
+                            up.τ_sh, up.c_w_sh,
+                        )
+                        Δm_exp_r = exp_res.Δm_exp
+                        Δm_exp_s = z
+                        q1_ode_eff = exp_res.q1_ode
+                        ρa1_new_eff = exp_res.ρa1_new_eff
+                        qt1_new_eff = exp_res.qt1_new_eff
+                        ρe1_post = exp_res.ρe1_post
+                    end
+                    q_vap0 = max(z, qt0_env - sum(q0_env))
+                    c_v0 =
+                        has_snow_shaft ?
+                        _heat_capacity(
+                            constraint,
+                            tps,
+                            max(z, qt0_env),
+                            q0_env[1] + q0_env[3],
+                            q0_env[2] + q0_env[4],
+                        ) : z
+                    ρq_sh_0 = clamp(edmf_fvs.ρq_sh_fv[k], z, ρa0_old * q0_env[3])
+                    if ρq_sh_0 > z
+                        q_sh_0 = ρq_sh_0 / ρa0_old
+                        q0_env = SA.SVector{4, FT}(
+                            q0_env[1], q0_env[2], max(z, q0_env[3] - q_sh_0), q0_env[4],
+                        )
+                        qt0_env = max(sum(q0_env), qt0_env - q_sh_0)
+                    end
+                    if has_snow_shaft
+                        ρq_sno_sh_0 =
+                            clamp(edmf_fvs.ρq_sno_sh_fv[k], z, ρa0_old * q0_env[4])
+                        if ρq_sno_sh_0 > z
+                            q_sno_sh_0 = ρq_sno_sh_0 / ρa0_old
+                            q0_env = SA.SVector{4, FT}(
+                                q0_env[1],
+                                q0_env[2],
+                                q0_env[3],
+                                max(z, q0_env[4] - q_sno_sh_0),
+                            )
+                            qt0_env = max(sum(q0_env), qt0_env - q_sno_sh_0)
+                        end
+                    end
+                    a_sh = clamp(
+                        max(sub_m.a1_eff, sw.sgs_opts.precip_frac_floor),
+                        FT(0.05),
+                        one(FT),
+                    )
+                    if has_snow_shaft
+                        sno_res = _step_snow_shaft_1m(
+                            sw.mp, tps, sw.vc, ρ0_env, T0_env, ρa0_old, q_vap0,
+                            c_v0, ρq_sno_sh_0, Δm_exp_s, F_sno_sh_in,
+                            w_sno_sh_above, a_sh, up.ε_sno_sh,
+                            dz_eff, inv_dz, V_k, sw.dt,
+                        )
+                        ρq_sno_sh_new = sno_res.ρq_sno_sh_new
+                        F_sno_sh_out = sno_res.F_sno_sh_out
+                        w_sno_sh_k = sno_res.w_sno_sh_k
+                        q̄_sno_sh = sno_res.q̄_sno_sh
+                        Δm_melt_sh = sno_res.Δm_melt
+                        edmf_fvs.P_sno_sh_fv[k] =
+                            F_sno_sh_out / max(A_bot, floatmin(FT))
+                    end
+                    Δm_rai_in =
+                        (has_snow_shaft && Δm_melt_sh > z) ?
+                        Δm_exp_r + Δm_melt_sh : Δm_exp_r
+                    sh_res = _step_rain_shaft_1m(
+                        sw.mp, tps, sw.vc, ρ0_env, T0_env, ρa0_old, q_vap0,
+                        ρq_sh_0, Δm_rai_in, F_sh_in, w_sh_above, a_sh,
+                        up.ε_sh, dz_eff, inv_dz, V_k, sw.dt,
+                    )
+                    ρq_sh_new = sh_res.ρq_sh_new
+                    F_sh_out = sh_res.F_sh_out
+                    w_sh_k = sh_res.w_sh_k
+                    q̄_sh = sh_res.q̄_sh
+                    E_sh = sh_res.E_sh
+                else
+                    if F_sh_in > z
+                        F_in_0 = SA.SVector{4, FT}(
+                            F_in_0[1], F_in_0[2], F_in_0[3] + F_sh_in, F_in_0[4],
+                        )
+                        w_above_0 = SA.SVector{4, FT}(
+                            w_above_0[1],
+                            w_above_0[2],
+                            max(w_above_0[3], w_sh_above),
+                            w_above_0[4],
+                        )
+                    end
+                    edmf_fvs.ρq_sh_fv[k] = z
+                    if has_snow_shaft
+                        if F_sno_sh_in > z
+                            F_in_0 = SA.SVector{4, FT}(
+                                F_in_0[1],
+                                F_in_0[2],
+                                F_in_0[3],
+                                F_in_0[4] + F_sno_sh_in,
+                            )
+                            w_above_0 = SA.SVector{4, FT}(
+                                w_above_0[1],
+                                w_above_0[2],
+                                w_above_0[3],
+                                max(w_above_0[4], w_sno_sh_above),
+                            )
+                        end
+                        edmf_fvs.ρq_sno_sh_fv[k] = z
+                        edmf_fvs.P_sno_sh_fv[k] = z
+                    end
+                end
+            end
         else
             inv_ρ_old = one(FT) / ρ_old
             qt0_env = ρqt_old * inv_ρ_old
@@ -811,10 +1185,14 @@ end
         w0_k = fall0.w
         q̄0 = fall0.q̄
         q̄_precip = if HasUpdraft
-            (
+            q_p_num =
                 ρa0_old * (q̄0[3] + q̄0[4]) +
-                sub_m.ρa1_old * (up_res.q̄1[3] + up_res.q̄1[4])
-            ) / max(ρ_old, floatmin(FT))
+                sub_m.ρa1_old * (up_res.q̄1[3] + up_res.q̄1[4]) +
+                (q̄_sh > z ? ρ0_env * q̄_sh : z)
+            if q̄_sno_sh > z
+                q_p_num += ρ0_env * q̄_sno_sh
+            end
+            q_p_num / max(ρ_old, floatmin(FT))
         else
             q̄0[3] + q̄0[4]
         end
@@ -841,9 +1219,38 @@ end
         F_mass_out_0 = q0_out .* scale_0
 
         if HasUpdraft
+            # Realized non-updraft rain microphysical source [kg m⁻³ s⁻¹]
+            # (pre-budget-cap; includes SGS quadrature & shaft-area placement).
+            S_rai_env =
+                (ρa0_old / max(sw.dt, floatmin(FT))) * (
+                    (q0_ode[3] - q0_env[3]) + (q0_out[3] - S_in_0[3] * sw.dt)
+                )
+            warm_clear_env =
+                (T0_env > FT(TD.Parameters.T_freeze(tps))) &
+                (q0_env[1] <= z) &
+                (q0_env[2] <= z) &
+                (q0_env[4] <= z) &
+                (q0_ode[1] <= z) &
+                (q0_ode[2] <= z) &
+                (q0_ode[4] <= z) &
+                (q0_out[1] <= z) &
+                (q0_out[2] <= z) &
+                (q0_out[4] <= z) &
+                (F_in_0[1] <= z) &
+                (F_in_0[2] <= z) &
+                (F_in_0[4] <= z)
+            E_rai_sub = ifelse(warm_clear_env, max(z, -S_rai_env) + E_sh, z)
+            edmf_fvs.E_rai_sub_fv[k] =
+                muladd(sw.diag_w, E_rai_sub, edmf_fvs.E_rai_sub_fv[k])
+            s_rai_tot =
+                (has_snow_shaft && Δm_melt_sh > z) ?
+                S_rai_env - E_sh + Δm_melt_sh / max(sw.dt, floatmin(FT)) :
+                S_rai_env - E_sh
+            edmf_fvs.S_rai_env_fv[k] =
+                muladd(sw.diag_w, s_rai_tot, edmf_fvs.S_rai_env_fv[k])
             (;
                 ρ_new, ρqt_new, ρq_new, ρq_keep, ρe_new, T0_post, F_e_out_0,
-                F_K_out_0, F_e_out_1,
+                F_K_out_0, F_e_out_1, F_e_out_sh, F_e_out_sno_sh,
             ) = _sweep_grid_mean_update(
                 tps,
                 ρ_old,
@@ -856,7 +1263,7 @@ end
                 q0_ode,
                 q0_out,
                 q1_0,
-                up_res.q1_ode,
+                q1_ode_eff,
                 (;
                     mass_1 = F_mass_in_1,
                     mass_0 = F_mass_in_0,
@@ -871,25 +1278,48 @@ end
                     hΦ_1 = up_res.F_hΦ_out_1,
                     K_1 = up_res.F_K_out_1,
                 ),
-                up_res.ρa1_new_eff,
-                up_res.qt1_new_eff,
-                up_res.ρe1_post,
+                ρa1_new_eff,
+                qt1_new_eff,
+                ρe1_post,
                 w0_k,
                 uvw0,
                 Φ_k,
                 V_k,
                 sw.dt,
+                F_sh_in,
+                F_sh_out,
+                F_e_sh_in,
+                ρq_sh_0,
+                ρq_sh_new,
+                w_sh_k,
+                F_sno_sh_in,
+                F_sno_sh_out,
+                F_e_sno_sh_in,
+                ρq_sno_sh_0,
+                ρq_sno_sh_new,
+                w_sno_sh_k,
             )
             edmf_fvs.T0_env_fv[k] = T0_post
+            if in_conv_cloud
+                edmf_fvs.ρq_sh_fv[k] = ρq_sh_new * ρq_keep[3]
+                if has_snow_shaft
+                    edmf_fvs.ρq_sno_sh_fv[k] = ρq_sno_sh_new * ρq_keep[4]
+                end
+            end
             if sub_m.has_updraft && !all(==(one(FT)), ρq_keep)
                 _scale4!(up_fvs.q1_fvs, k, ρq_keep)
             end
-            ρw_gs =
-                (
-                    (q0_ode .* w0_k) .* ρa0_old +
-                    (up_res.q1_ode .* up_res.w1_k) .* sub_m.ρa1_old
-                ) .*
-                ρq_keep
+            ρw_base =
+                (q0_ode .* w0_k) .* ρa0_old +
+                (q1_ode_eff .* up_res.w1_k) .* sub_m.ρa1_old
+            if ρq_sh_new > z
+                ρw_base = ρw_base + SA.SVector{4, FT}(z, z, ρq_sh_new * w_sh_k, z)
+            end
+            if ρq_sno_sh_new > z
+                ρw_base =
+                    ρw_base + SA.SVector{4, FT}(z, z, z, ρq_sno_sh_new * w_sno_sh_k)
+            end
+            ρw_gs = ρw_base .* ρq_keep
             w_empty_gs = _empty_fall_speeds_1m(sw.vc, ρ_new)
             w_gs = grid_mean_fall_speed.(ρw_gs, ρq_new, w_empty_gs)
         else
@@ -943,14 +1373,36 @@ end
             F_K_in_0 = F_K_out_0
             w_above_1 = up_res.w1_k
             a1_above = sub_m.a1_eff
+            F_sh_in = F_sh_out
+            F_e_sh_in = F_e_out_sh
+            w_sh_above = w_sh_k
+            F_sno_sh_in = F_sno_sh_out
+            F_e_sno_sh_in = F_e_out_sno_sh
+            w_sno_sh_above = w_sno_sh_k
         else
             F_e_in_0 = F_e_out_0
         end
 
         if k == 1
-            F_mass_sfc =
-                HasUpdraft ? (F_mass_out_0 + up_res.F_mass_out_1) : F_mass_out_0
-            F_e_sfc = HasUpdraft ? (F_e_out_0 + F_e_out_1) : F_e_out_0
+            F_up_sfc = if HasUpdraft
+                f_up_1 =
+                    F_sh_out > z ?
+                    up_res.F_mass_out_1 + SA.SVector{4, FT}(z, z, F_sh_out, z) :
+                    up_res.F_mass_out_1
+                F_sno_sh_out > z ?
+                f_up_1 + SA.SVector{4, FT}(z, z, z, F_sno_sh_out) : f_up_1
+            else
+                nothing
+            end
+            F_mass_sfc = HasUpdraft ? (F_mass_out_0 + F_up_sfc) : F_mass_out_0
+            F_e_sfc = if HasUpdraft
+                f_e_1 =
+                    F_sh_out > z ? F_e_out_0 + F_e_out_1 + F_e_out_sh :
+                    F_e_out_0 + F_e_out_1
+                F_sno_sh_out > z ? f_e_1 + F_e_out_sno_sh : f_e_1
+            else
+                F_e_out_0
+            end
             _write_surface!(sfc_col, _surface_fluxes(F_mass_sfc, F_e_sfc, A_bot))
         end
     end
