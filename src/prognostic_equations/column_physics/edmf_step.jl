@@ -490,7 +490,7 @@ end
     a_min::FT,
     T_min_sgs::FT,
     has_tail_entr::Bool,
-    couple_cond::Bool,
+    couple_condensation::Bool,
 ) where {
     HasQ,
     HasNonEquil,
@@ -708,7 +708,7 @@ end
             updraft_kh_factor,
             T_min_sgs,
             opts.Δt_FT,
-            couple_cond,
+            couple_condensation,
             opts.has_updraft_diff,
         )
     end
@@ -1189,8 +1189,9 @@ end
 Run the level-parallel EDMF updraft Picard and two-stream scalar kernels of
 one (sub)step over all columns. Static kernel type parameters follow from
 `AdvanceGM`, `opts.modes`, `typeof(pre)`, and `typeof(p.precomputed)`;
-`has_blend`, `has_tail_entr`, and `couple_cond` are run-time kernel fields,
-while the cloud kernels specialize on the type of their `conversion` argument.
+`has_blend`, `has_tail_entr`, and `couple_condensation` are run-time kernel
+fields, while the cloud kernels specialize on the type of their `conversion`
+argument.
 """
 @noinline function _run_edmf_twostream_sweeps!(
     ::Val{AdvanceGM},
@@ -1214,7 +1215,7 @@ while the cloud kernels specialize on the type of their `conversion` argument.
     a_min = FT(CAP.min_area(turbconv_params))
     T_min_sgs = FT(CAP.T_min_sgs(params))
     has_tail_entr = hasproperty(p.precomputed, :ᶜT′T′) && opts.f_tail < one(FT)
-    couple_cond = opts.couple_updraft_cond
+    couple_condensation = opts.couple_updraft_condensation
 
     sgs1 = Y.c.sgsʲs.:(1)
     ᶜJ = geom.ᶜlg.J
@@ -1249,7 +1250,7 @@ while the cloud kernels specialize on the type of their `conversion` argument.
         a_min,
         T_min_sgs,
         has_tail_entr,
-        couple_cond,
+        couple_condensation,
     )
 
     # Inter-kernel scalar scratch (aliases dead Picard work buffers; see
@@ -1316,7 +1317,7 @@ while the cloud kernels specialize on the type of their `conversion` argument.
         # parameters, or only cloud formation;
         # `_step_coupled_microphysics_sedimentation!` removes the same
         # processes from the updraft sweep.
-        if couple_cond
+        if couple_condensation
             conversion_fields = (;
                 ᶜuvw = p.scratch.ᶜtemp_UVW,
                 ᶜuvwx = p.scratch.ᶜtemp_UVWxUVW,
@@ -1492,10 +1493,10 @@ function step_edmf_and_env_turbulence!(
     updraft_kh_factor =
         FT(CAP.edmfx_updraft_kh_diffusion_factor(turbconv_params))
     n_picard = Int(p.atmos.edmfx_model.updraft_picard_rounds)
-    couple_updraft_cond =
+    couple_condensation =
         couple_updraft_condensation && couples_updraft_condensation(p.atmos)
     couple_updraft_conversion =
-        couple_updraft_cond && couples_updraft_conversion(p.atmos, p.params)
+        couple_condensation && couples_updraft_conversion(p.atmos, p.params)
     f_tail = FT(CAP.edmf_tail_entr_fraction(p.params))
     # `modes` holds switches that follow from the types of `Y` and `p.atmos`,
     # so that it is a compile-time constant.
@@ -1525,7 +1526,7 @@ function step_edmf_and_env_turbulence!(
         has_updraft_diff,
         has_blend,
         use_const_tau,
-        couple_updraft_cond,
+        couple_updraft_condensation = couple_condensation,
         couple_updraft_conversion,
         n_picard,
     )

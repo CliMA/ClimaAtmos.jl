@@ -714,8 +714,9 @@ end
 end
 
 # Level-parallel Picard predictor kernel for 1M cloud & precipitation species,
-# optional 1M updraft condensation coupling (`couple_cond`), and `(T¹, ρ¹, ρ_diff¹)`
-# update: one batched species solve and one per relaxation phase.
+# optional 1M updraft condensation coupling (`couple_condensation`), and
+# `(T¹, ρ¹, ρ_diff¹)` update: one batched species solve and one per relaxation
+# phase.
 struct _EDMFUpdraftPredictorMicrophysicsKernel{
     UpwMode <: _UpwindMode,
     TPS,
@@ -727,7 +728,7 @@ struct _EDMFUpdraftPredictorMicrophysicsKernel{
     updraft_kh_factor::FT
     T_min_sgs::FT
     Δt::FT
-    couple_cond::Bool
+    couple_condensation::Bool
     has_updraft_diff::Bool
 end
 
@@ -840,7 +841,7 @@ end
     end
 
     # 2) Optional 1M updraft phase relaxation on `ql1_p` then `qi1_p`.
-    if !(op.cmp === nothing) && op.couple_cond
+    if !(op.cmp === nothing) && op.couple_condensation
         ᶜr_rel = predictor_work.ᶜr_rel
         ᶜq_eq = predictor_work.ᶜq_eq
         mat_ur = _EDMFUpdraftMatrixF2C{true, UpwMode, FT}(
@@ -976,7 +977,7 @@ end
 @inline (op::_VaporDryEnthalpyDifferenceOp)(T) =
     TD.enthalpy_vapor(op.tps, T) - TD.enthalpy_dry(op.tps, T)
 
-# Pointwise condensate sum rescaling when `couple_cond` is active.
+# Pointwise condensate sum rescaling when `couple_condensation` is active.
 @inline function _rescale_pair_to_budget(q_a::FT, q_b::FT, budget::FT) where {FT}
     z = zero(FT)
     pa = max(z, q_a)
@@ -1809,12 +1810,12 @@ end
 )
 
 # Rescale cloud condensate to the effective total-water budget when the
-# updraft cloud sources are coupled (`couple_cond`), apply the vapor
+# updraft cloud sources are coupled (`couple_condensation`), apply the vapor
 # nonnegativity guard to the environment FCT fluxes `(ᶠA0_qt, ᶠA0_ql, ᶠA0_qi)`,
 # and commit the cloud FCT corrections with optional downward nonnegativity
 # repair.
 @inline function commit_cloud_fct_and_vapor_guard!(
-    couple_cond::Bool,
+    couple_condensation::Bool,
     repair_mode,
     ᶜρqt,
     ᶜqt1,
@@ -1834,7 +1835,7 @@ end
     Δt::FT,
 ) where {FT}
     z = zero(FT)
-    if couple_cond
+    if couple_condensation
         comp1 = _GetComponent{1}()
         comp2 = _GetComponent{2}()
         ᶜq1_sc = @. _rescale_pair_to_budget(ᶜql1, ᶜqi1, ᶜqt1)
