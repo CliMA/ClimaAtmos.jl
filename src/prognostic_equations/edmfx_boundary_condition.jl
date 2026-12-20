@@ -51,6 +51,21 @@ function set_edmfx_surface_conditions!(Y, p)
     (; ustar, obukhov_length, buoyancy_flux, ρ_flux_h_tot, ρ_flux_q_tot) =
         p.precomputed.sfc_conditions
 
+    α_deep = CAP.edmf_sfc_mass_flux_cap_fraction_deep(turbconv_params)
+    use_deep_cap = α_deep > zero(α_deep)
+    cwv_field = p.scratch.ᶠtemp_field_level
+    lwp_field = p.scratch.temp_field_level
+    if use_deep_cap
+        (hasproperty(Y.c, :ρq_tot) && hasproperty(Y.c, :ρq_lcl)) || throw(
+            ArgumentError(
+                "edmf_sfc_mass_flux_cap_fraction_deep > 0 requires " *
+                "NonEquilibriumMicrophysics with Y.c.ρq_tot and Y.c.ρq_lcl",
+            ),
+        )
+        Operators.column_integral_definite!(cwv_field, Y.c.ρq_tot)
+        Operators.column_integral_definite!(lwp_field, Y.c.ρq_lcl)
+    end
+
     lg_val = Fields.field_values(
         Fields.local_geometry_field(Fields.level(Y.f, Fields.half)),
     )
@@ -99,6 +114,8 @@ function set_edmfx_surface_conditions!(Y, p)
         Fields.field_values(ρ_flux_h_tot),
         Fields.field_values(ρ_flux_q_tot),
         Fields.field_values(ρtke_flux),
+        Fields.field_values(cwv_field),
+        Fields.field_values(lwp_field),
     )
 
     DataLayouts.foreach_point(
@@ -125,6 +142,8 @@ function set_edmfx_surface_conditions!(Y, p)
             ρ_flux_h_tot_face_val,
             ρ_flux_q_tot_face_val,
             ρtke_flux_pt,
+            cwv_pt,
+            lwp_pt,
         ) = sfc_pt
 
         ρ_int_s = ρ_int_pt[]
@@ -139,6 +158,10 @@ function set_edmfx_surface_conditions!(Y, p)
         ustar_s = ustar_pt[]
         obukhov_s = obukhov_pt[]
         lg_s = lg_pt[]
+        g_deep_s =
+            use_deep_cap ?
+            edmfx_sfc_cap_deep_gate(cwv_pt[], lwp_pt[], turbconv_params) :
+            zero(ρ_int_s)
 
         # TODO: replace the density of the first cell by the surface value
         ρtke_flux_pt[] =
@@ -212,6 +235,7 @@ function set_edmfx_surface_conditions!(Y, p)
                 ρ_flux_h_tot_s,
                 ρ_flux_q_tot_s,
                 turbconv_params,
+                g_deep_s,
             )
         end
     end
@@ -287,10 +311,36 @@ The buoyant-air surface value of the scalar, in the units of `scalar_grid`.
 end
 
 """
+    edmfx_sfc_cap_deep_gate(cwv, lwp, turbconv_params)
+
+Return the `C²`-smooth deep-convection gate
+`G_deep(CWV, LWP) = s₅((CWV − CWV_min) / ΔCWV) · s₅((LWP − LWP_min) / ΔLWP)`
+in `[0, 1]` used to confine `edmf_sfc_mass_flux_cap_fraction_deep` to
+deep-convective columns (`set_edmfx_surface_conditions!`).
+"""
+@inline function edmfx_sfc_cap_deep_gate(
+    cwv::FT,
+    lwp::FT,
+    turbconv_params,
+) where {FT}
+    cwv_min = FT(CAP.edmf_sfc_cap_deep_cwv_min(turbconv_params))
+    cwv_w = FT(CAP.edmf_sfc_cap_deep_cwv_width(turbconv_params))
+    lwp_min = FT(CAP.edmf_sfc_cap_deep_lwp_min(turbconv_params))
+    lwp_w = FT(CAP.edmf_sfc_cap_deep_lwp_width(turbconv_params))
+    z = zero(FT)
+    (cwv_w > z && lwp_w > z) || return z
+    g =
+        _sgs_smoothstep5((cwv - cwv_min) / cwv_w) *
+        _sgs_smoothstep5((lwp - lwp_min) / lwp_w)
+    return clamp(g, z, one(FT))
+end
+
+"""
     edmfx_sfc_mass_flux_source(
         sfc_buoyancy_flux, ρʲ_int, ρaʲ_int, ustar, dz_int,
         mse_buoyant, q_tot_buoyant, mse_env, q_tot_env,
         sfc_ρ_flux_h_tot, sfc_ρ_flux_q_tot, turbconv_params,
+        g_deep = zero(typeof(ρʲ_int)),
     )
 
 Return the volumetric mass source rate `F_sfc / dz_int` [kg/m³/s] at the first
@@ -347,9 +397,15 @@ The non-negative volumetric mass source rate [kg/m³/s].
     sfc_ρ_flux_h_tot,
     sfc_ρ_flux_q_tot,
     turbconv_params,
+    g_deep = zero(typeof(ρʲ_int)),
 )
     FT = typeof(ρʲ_int)
     α_sfc_flux_cap = CAP.sfc_mass_flux_cap_fraction(turbconv_params)
+    α_deep = FT(CAP.edmf_sfc_mass_flux_cap_fraction_deep(turbconv_params))
+    if α_deep > zero(FT) && g_deep > zero(FT)
+        α_sfc_flux_cap =
+            α_sfc_flux_cap - (α_sfc_flux_cap - α_deep) * FT(g_deep)
+    end
     z_i = CAP.convective_zi(turbconv_params)
     a_s_max = CAP.max_surface_area(turbconv_params)
     c_u = CAP.sfc_mass_flux_ustar_coeff(turbconv_params)

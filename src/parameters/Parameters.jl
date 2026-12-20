@@ -198,6 +198,23 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     surface mass-flux closure [m].
   - `sfc_mass_flux_cap_fraction`: Fraction `α` of the surface scalar flux that
     the updraft may transport, so the environment retains at least `1 - α` [-].
+  - `edmf_sfc_mass_flux_cap_fraction_deep`: Deep-convection surface mass-flux
+    cap target `α_deep` (`0` = off; when `> 0`, `0 < α_deep ≤ α`), blended
+    from `α` via `α_eff = α − (α − α_deep) G_deep(CWV, LWP)`
+    (`edmfx_sfc_cap_deep_gate`) [-].
+  - `edmf_sfc_cap_deep_cwv_min`, `edmf_sfc_cap_deep_cwv_width`: Onset and
+    width of the quintic smoothstep ramp on column water vapor
+    `CWV = ∫ ρ q_tot dz` entering `G_deep` [kg/m²].
+  - `edmf_sfc_cap_deep_lwp_min`, `edmf_sfc_cap_deep_lwp_width`: Onset and
+    width of the quintic smoothstep ramp on liquid water path
+    `LWP = ∫ ρ q_lcl dz` entering `G_deep` [kg/m²].
+  - `edmf_shallow_entr_coeff`: Coefficient `c_sh ≥ 0` (`0` = off) of the
+    additive shallow cloud-layer (`Π₅ ∈ [0.06, 0.42]`) fractional entrainment
+    `ε_sh = upper_area_limiter_factor(aʲ) (c_sh / ref_H) G_sh max(0, RHʲ − RH⁰)²`
+    applied in `gp_entr_detr_closures` after `exp(u_entr)` [-].
+  - `edmf_shallow_detr_ratio`: Paired detrainment-to-entrainment ratio
+    `γ_sh ≥ 0` (`0` = unpaired) adding `δ_sh = γ_sh ε_sh |wʲ − w⁰|` to
+    `detr_nonbuoy_rate` under `GPBuoyancyDetrainment` [-].
   - `edmfx_updraft_kh_diffusion_factor`: Multiplier `f_j` on the environmental
     eddy diffusivity `K_h` (and `K_h_h`) applied to updraft vertical and
     horizontal scalar diffusion (`1` by default) [-].
@@ -273,6 +290,13 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     sfc_mass_flux_ustar_coeff::FT
     convective_zi::FT
     sfc_mass_flux_cap_fraction::FT
+    edmf_sfc_mass_flux_cap_fraction_deep::FT
+    edmf_sfc_cap_deep_cwv_min::FT
+    edmf_sfc_cap_deep_cwv_width::FT
+    edmf_sfc_cap_deep_lwp_min::FT
+    edmf_sfc_cap_deep_lwp_width::FT
+    edmf_shallow_entr_coeff::FT
+    edmf_shallow_detr_ratio::FT
     edmfx_updraft_kh_diffusion_factor::FT
     edmf_tail_entr_fraction::FT
     edmf_buoyancy_clear_env_weight::FT
@@ -432,6 +456,14 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
   - `sgs_fidelity_horiz_noneq_relax`: Scale-aware strength `c_neq ∈ [0, 1]`
     (`0` = off) relaxing `f_neq` toward `1` inside the `f_h · G_bl · G_inv`
     envelope, `f_neq,eff = f_neq + c_neq f_h G_bl G_inv (1 − f_neq)` [-].
+  - `sgs_fidelity_inv_noneq_relax`: `f_h`-free strength `c_neq,reg ∈ [0, 1]`
+    (`0` = off) relaxing `f_neq` toward `1` inside the `G_bl(Π₅) G_inv(Π_LTS)`
+    boundary-layer stability envelope,
+    `f_neq,eff = f_neq,1 + c_neq,reg G_bl G_inv (1 − f_neq,1)` [-].
+  - `sgs_fidelity_inv_noneq_lts_min`, `sgs_fidelity_inv_noneq_lts_width`:
+    Onset `Π_0,reg ≥ 0` and width `ΔΠ_0,reg` (`> 0` when
+    `sgs_fidelity_inv_noneq_relax > 0`) of the stability ramp `G_inv(Π_LTS)`
+    for `sgs_fidelity_inv_noneq_relax` [-].
   - `cloud_fraction_sigma_abs`: Absolute floor `σ_abs` on the cloud-fraction
     width (`_sgs_augmented_sigma`) and on the updraft cover width
     (`_updraft_cloud_fraction`) [kg/kg].
@@ -547,6 +579,9 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     sgs_fidelity_horiz_updraft_gate::Bool
     sgs_fidelity_horiz_stratiform_weight::Bool
     sgs_fidelity_horiz_noneq_relax::FT
+    sgs_fidelity_inv_noneq_relax::FT
+    sgs_fidelity_inv_noneq_lts_min::FT
+    sgs_fidelity_inv_noneq_lts_width::FT
     cloud_fraction_sigma_abs::FT
     cloud_fraction_eps_rel::FT
     sgs_cloud_species_constant_timescales::FT

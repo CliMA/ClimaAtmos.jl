@@ -786,6 +786,18 @@ function TurbulenceConvectionParameters(
     FT = CP.float_type(toml_dict)
     provisional_defaults = (;
         edmfx_updraft_kh_diffusion_factor = FT(1),
+        # Deep-convection-confined surface mass-flux cap target `α_deep`
+        # (`0` = off) and quintic smoothstep ramps on `CWV` and `LWP` [kg/m²].
+        edmf_sfc_mass_flux_cap_fraction_deep = FT(0),
+        edmf_sfc_cap_deep_cwv_min = FT(48),
+        edmf_sfc_cap_deep_cwv_width = FT(8),
+        edmf_sfc_cap_deep_lwp_min = FT(0.140),
+        edmf_sfc_cap_deep_lwp_width = FT(0.080),
+        # Additive paired shallow cloud-layer (`Π₅ ∈ [0.06, 0.42]`)
+        # entrainment coefficient `c_sh ≥ 0` (`0` = off) and paired
+        # detrainment ratio `γ_sh ≥ 0` (`0` = unpaired).
+        edmf_shallow_entr_coeff = FT(0),
+        edmf_shallow_detr_ratio = FT(0),
         # Tail entrainment (`tail_entrainment_increments`): the dynamical
         # entrainment draws the upper half, in moist static energy, of the
         # environment; fraction 1 = environment-mean air.
@@ -836,6 +848,53 @@ function TurbulenceConvectionParameters(
     entr_subsat_power >= 1 || throw(
         ArgumentError("entr_subsat_power must be at least 1; got $entr_subsat_power"),
     )
+    α_deep = parameters.edmf_sfc_mass_flux_cap_fraction_deep
+    α_base = parameters.sfc_mass_flux_cap_fraction
+    (isfinite(α_deep) && α_deep >= zero(FT)) || throw(
+        ArgumentError(
+            "edmf_sfc_mass_flux_cap_fraction_deep must be finite and " *
+            "non-negative; got $α_deep",
+        ),
+    )
+    if α_deep > zero(FT)
+        α_deep <= α_base || throw(
+            ArgumentError(
+                "edmf_sfc_mass_flux_cap_fraction_deep ($α_deep) must not " *
+                "exceed sfc_mass_flux_cap_fraction ($α_base)",
+            ),
+        )
+    end
+    for name in (
+        :edmf_sfc_cap_deep_cwv_min,
+        :edmf_sfc_cap_deep_cwv_width,
+        :edmf_sfc_cap_deep_lwp_min,
+        :edmf_sfc_cap_deep_lwp_width,
+    )
+        v = parameters[name]
+        (isfinite(v) && v >= zero(FT)) || throw(
+            ArgumentError("$name must be finite and non-negative; got $v"),
+        )
+    end
+    if α_deep > zero(FT)
+        parameters.edmf_sfc_cap_deep_cwv_width > zero(FT) || throw(
+            ArgumentError(
+                "edmf_sfc_cap_deep_cwv_width must be positive when " *
+                "edmf_sfc_mass_flux_cap_fraction_deep > 0",
+            ),
+        )
+        parameters.edmf_sfc_cap_deep_lwp_width > zero(FT) || throw(
+            ArgumentError(
+                "edmf_sfc_cap_deep_lwp_width must be positive when " *
+                "edmf_sfc_mass_flux_cap_fraction_deep > 0",
+            ),
+        )
+    end
+    for name in (:edmf_shallow_entr_coeff, :edmf_shallow_detr_ratio)
+        v = parameters[name]
+        (isfinite(v) && v >= zero(FT)) || throw(
+            ArgumentError("$name must be finite and non-negative; got $v"),
+        )
+    end
     c_inv_pr = parameters.mixing_length_inversion_pr_boost
     (isfinite(c_inv_pr) && c_inv_pr >= zero(FT)) || throw(
         ArgumentError(
@@ -982,6 +1041,9 @@ function SGSQuadratureParameters(
         sgs_fidelity_horiz_updraft_gate = false,
         sgs_fidelity_horiz_stratiform_weight = true,
         sgs_fidelity_horiz_noneq_relax = FT(0),
+        sgs_fidelity_inv_noneq_relax = FT(0),
+        sgs_fidelity_inv_noneq_lts_min = FT(0.060),
+        sgs_fidelity_inv_noneq_lts_width = FT(0.020),
         # Precipitation-fraction placement of rain and snow over the quadrature:
         # the fraction of the rain and snow on the precipitation shaft
         # (0 = uniform, 1 = all on the shaft). A uniform placement evaporates
@@ -1231,6 +1293,35 @@ function SGSQuadratureParameters(
             "got $c_neq",
         ),
     )
+    c_neq_reg = parameters.sgs_fidelity_inv_noneq_relax
+    (isfinite(c_neq_reg) && zero(FT) <= c_neq_reg <= one(FT)) || throw(
+        ArgumentError(
+            "sgs_fidelity_inv_noneq_relax must be finite and in [0, 1]; " *
+            "got $c_neq_reg",
+        ),
+    )
+    lts_min_reg = parameters.sgs_fidelity_inv_noneq_lts_min
+    (isfinite(lts_min_reg) && lts_min_reg >= zero(FT)) || throw(
+        ArgumentError(
+            "sgs_fidelity_inv_noneq_lts_min must be finite and " *
+            "non-negative; got $lts_min_reg",
+        ),
+    )
+    lts_w_reg = parameters.sgs_fidelity_inv_noneq_lts_width
+    (isfinite(lts_w_reg) && lts_w_reg >= zero(FT)) || throw(
+        ArgumentError(
+            "sgs_fidelity_inv_noneq_lts_width must be finite and " *
+            "non-negative; got $lts_w_reg",
+        ),
+    )
+    if c_neq_reg > zero(FT)
+        lts_w_reg > zero(FT) || throw(
+            ArgumentError(
+                "sgs_fidelity_inv_noneq_lts_width must be positive when " *
+                "sgs_fidelity_inv_noneq_relax > 0",
+            ),
+        )
+    end
     CAP.SGSQuadratureParameters{FT}(; parameters...)
 end
 

@@ -517,6 +517,9 @@ struct _SGSCovScalars{FT}
     Π_lts0::FT
     ΔΠ_lts0::FT
     c_neq::FT
+    c_neq_reg::FT
+    Π_lts0_reg::FT
+    ΔΠ_lts0_reg::FT
     grav::FT
 end
 
@@ -584,6 +587,9 @@ function _sgs_covariance_params(Y, p, thermo_params)
         FT(CAP.sgs_fidelity_horiz_lts_min(p.params)),
         FT(CAP.sgs_fidelity_horiz_lts_width(p.params)),
         FT(CAP.sgs_fidelity_horiz_noneq_relax(p.params)),
+        FT(CAP.sgs_fidelity_inv_noneq_relax(p.params)),
+        FT(CAP.sgs_fidelity_inv_noneq_lts_min(p.params)),
+        FT(CAP.sgs_fidelity_inv_noneq_lts_width(p.params)),
         FT(TD.Parameters.grav(thermo_params)),
     )
     use_noneq_gate = CAP.sgs_fidelity_updraft_noneq_gate(p.params)
@@ -954,7 +960,9 @@ function set_covariance_cache!(
         is_prognostic_edmf &&
         p.atmos.microphysics_model isa NonEquilibriumMicrophysics
     ᶜf_h = p.scratch.ᶜtemp_scalar_8
-    has_lts = has_hgrad_s1 && cp.cov.ΔΠ_lts0 > zero_FT
+    has_inv_noneq =
+        cp.cov.c_neq_reg > zero_FT && cp.cov.ΔΠ_lts0_reg > zero_FT
+    has_lts = (has_hgrad_s1 && cp.cov.ΔΠ_lts0 > zero_FT) || has_inv_noneq
     if has_lts
         _compute_column_lts!(
             p.scratch.temp_field_level_4,
@@ -1062,6 +1070,10 @@ function set_updraft_variance_fidelity!(
     has_hgrad_s1 = !isnothing(ᶜf_h) && (c_h > zero(FT) || c_neq > zero(FT))
     Π_lts0 = FT(CAP.sgs_fidelity_horiz_lts_min(p.params))
     ΔΠ_lts0 = FT(CAP.sgs_fidelity_horiz_lts_width(p.params))
+    c_neq_reg = FT(CAP.sgs_fidelity_inv_noneq_relax(p.params))
+    Π_lts0_reg = FT(CAP.sgs_fidelity_inv_noneq_lts_min(p.params))
+    ΔΠ_lts0_reg = FT(CAP.sgs_fidelity_inv_noneq_lts_width(p.params))
+    has_reg_s1 = c_neq_reg > zero(FT)
     φ_ref = FT(CAP.sgs_fidelity_updraft_share_ref(p.params))
     turbconv_params = CAP.turbconv_params(p.params)
     (; ᶜρʲs) = p.precomputed
@@ -1102,7 +1114,7 @@ function set_updraft_variance_fidelity!(
             ),
         )) :
         one(FT)
-    if has_hgrad_s1
+    if has_hgrad_s1 || has_reg_s1
         g = FT(TD.Parameters.grav(thermo_params))
         ᶜz = Fields.coordinate_field(Y.c).z
         z_sfc = Fields.level(Fields.coordinate_field(Y.f).z, Fields.half)
@@ -1110,6 +1122,7 @@ function set_updraft_variance_fidelity!(
             max(ᶜz - z_sfc, zero_FT) /
             max(p.precomputed.ᶜp / (ᶜρ_env * g), floatmin(FT)),
         )
+        ᶜf_h_val = isnothing(ᶜf_h) ? zero_FT : ᶜf_h
         ᶜΠ_lts_val = isnothing(ᶜΠ_lts) ? zero_FT : ᶜΠ_lts
         T_warm_start = FT(CAP.sgs_fidelity_updraft_warm_ramp_start(p.params))
         T_warm_end = FT(CAP.sgs_fidelity_updraft_warm_ramp_end(p.params))
@@ -1121,8 +1134,9 @@ function set_updraft_variance_fidelity!(
             c_u_conv, α_min, α_max, ᶜλ_env, ᶜf_neq,
             c_u_strat, φ_ref, ᶜq_c_env, ᶜT_mean,
             T_warm_start, T_warm_end, inv_blend,
-            c_h, ᶜf_h, ᶜΠ_lts_val, Π_lts0, ΔΠ_lts0, ᶜΠ_5,
+            c_h, ᶜf_h_val, ᶜΠ_lts_val, Π_lts0, ΔΠ_lts0, ᶜΠ_5,
             c_neq, use_horiz_updraft_gate, use_horiz_stratiform_weight,
+            c_neq_reg, Π_lts0_reg, ΔΠ_lts0_reg,
         )
     elseif c_u_strat == c_u_conv
         @. ᶜα = updraft_state_variance_fidelity(
@@ -1636,9 +1650,10 @@ DataLayouts.uses_shared_memory(::CovCacheCloudFractionEDMFColumnSweep, args...) 
         )
         (α_loc, q_c_eq_loc)
     end
-    f_neq_raw = sw.use_noneq_gate ?
+    f_neq_raw =
+        sw.use_noneq_gate ?
         env_detrained_condensate_fraction(lvl.q_c, q_c_eq) : one_FT
-    α_eq_eff, f_neq = if uses_hgrad && (cov.c_h > z_FT || cov.c_neq > z_FT)
+    α_eq_eff, f_neq_1 = if uses_hgrad && (cov.c_h > z_FT || cov.c_neq > z_FT)
         f_h = _sgs_horiz_variance_share(
             cov.ℓ_h_q², cov.ℓ_h_θ², cov.ℓ_h_θq,
             lvl.inv_q, lvl.inv_θ, lvl.inv_θq,
@@ -1657,10 +1672,18 @@ DataLayouts.uses_shared_memory(::CovCacheCloudFractionEDMFColumnSweep, args...) 
         else
             α_eq
         end
-        f_neq_eff = _sgs_horiz_noneq_relax(f_neq_raw, cov.c_neq, f_h, G_bl, G_inv)
-        (α_eff, f_neq_eff)
+        f_neq_h = _sgs_horiz_noneq_relax(f_neq_raw, cov.c_neq, f_h, G_bl, G_inv)
+        (α_eff, f_neq_h)
     else
         (α_eq, f_neq_raw)
+    end
+    f_neq = if cov.c_neq_reg > z_FT
+        G_bl_reg, G_inv_reg = _sgs_horiz_bl_inv_gates(
+            lvl.Π_lts, cov.Π_lts0_reg, cov.ΔΠ_lts0_reg, lvl.Π_5,
+        )
+        _sgs_inv_noneq_relax(f_neq_1, cov.c_neq_reg, G_bl_reg, G_inv_reg)
+    else
+        f_neq_1
     end
     α_val = if use_updraft_α
         _sgs_blend_updraft_fidelity(
@@ -1808,9 +1831,13 @@ function (sw::CovCacheCloudFractionEDMFColumnSweep)(o, Yc, env, grad, geom)
         L_mo = Fields.field_values(geom.sfc_conditions.obukhov_length)[],
         sfc_tke = specific(Yc_ρtke_fv[1], Yc_ρ_fv[1]),
         Π_lts = (
-            uses_hgrad &&
-            (sw.cov.c_h > zero(FT) || sw.cov.c_neq > zero(FT)) &&
-            sw.cov.ΔΠ_lts0 > zero(FT)
+            (
+                uses_hgrad &&
+                (sw.cov.c_h > zero(FT) || sw.cov.c_neq > zero(FT)) &&
+                sw.cov.ΔΠ_lts0 > zero(FT)
+            ) || (
+                sw.cov.c_neq_reg > zero(FT) && sw.cov.ΔΠ_lts0_reg > zero(FT)
+            )
         ) ? Fields.field_values(geom.ᶜΠ_lts)[] : zero(FT),
     )
 
@@ -1969,6 +1996,7 @@ end
                 sw.T_warm_start, sw.T_warm_end, sw.inv_blend,
             ) : sw.c_u
         use_horiz_gates = uses_hgrad && (sw.cov.c_h > z_FT || sw.cov.c_neq > z_FT)
+        use_inv_noneq = sw.cov.c_neq_reg > z_FT
         λ_env = if use_updraft_α || use_horiz_gates
             TD.liquid_fraction(thermo_params, T_mean, q_lcl, q_icl)
         else
@@ -1979,7 +2007,7 @@ end
         else
             one(FT)
         end
-        Π_5 = if use_horiz_gates
+        Π_5 = if use_horiz_gates || use_inv_noneq
             ref_H = max(p_k / (ρ_env * sw.cov.grav), fmin_FT)
             max(z_k - col.z_sfc, z_FT) / ref_H
         else
@@ -2192,10 +2220,13 @@ function _set_covariance_cache_and_cloud_fraction_fused_edmf!(
         ᶜinv_q = ᶜhgrad_inv_q, ᶜinv_θ = ᶜhgrad_inv_θ, ᶜinv_θq = ᶜhgrad_inv_θq,
         ᶜstrain_rate_norm,
     )
-    has_lts =
+    has_hgrad_lts =
         uses_hgrad &&
         (cp.cov.c_h > zero(FT) || cp.cov.c_neq > zero(FT)) &&
         cp.cov.ΔΠ_lts0 > zero(FT)
+    has_inv_noneq =
+        cp.cov.c_neq_reg > zero(FT) && cp.cov.ΔΠ_lts0_reg > zero(FT)
+    has_lts = has_hgrad_lts || has_inv_noneq
     if has_lts
         _compute_column_lts!(
             p.scratch.temp_field_level_4,
@@ -2984,6 +3015,19 @@ end
     return f_neq + c_neq * f_h * G_bl * G_inv * (one(FT) - f_neq)
 end
 
+@inline function _sgs_inv_noneq_relax(
+    f_neq::FT,
+    c_neq_reg::FT,
+    G_bl::FT,
+    G_inv_reg::FT,
+) where {FT}
+    z = zero(FT)
+    c_neq_reg > z || return f_neq
+    gate = G_bl * G_inv_reg
+    gate > z || return f_neq
+    return f_neq + c_neq_reg * gate * (one(FT) - f_neq)
+end
+
 @inline function _sgs_horiz_fidelity_factor_given_gates(
     c_h::FT,
     f_h::FT,
@@ -3153,6 +3197,9 @@ Both default to 1, which gives `W = Σ a_j f_j L_j / Σ a_j`.
     c_neq = zero(typeof(α)),
     use_horiz_updraft_gate::Bool = false,
     use_horiz_stratiform_weight::Bool = true,
+    c_neq_reg = zero(typeof(α)),
+    Π_0_reg = zero(typeof(α)),
+    ΔΠ_0_reg = zero(typeof(α)),
 )
     FT = typeof(α)
     terms = unrolled_map(
@@ -3188,9 +3235,17 @@ Both default to 1, which gives `W = Σ a_j f_j L_j / Σ a_j`.
             FT(c_h), FT(f_h), FT(λ_env), w_st_share, G_bl, G_inv,
             use_horiz_updraft_gate, W_up_raw, use_horiz_stratiform_weight,
         )
-    f_neq_eff = _sgs_horiz_noneq_relax(
+    f_neq_1 = _sgs_horiz_noneq_relax(
         FT(f_neq), FT(c_neq), FT(f_h), G_bl, G_inv,
     )
+    f_neq_eff = if FT(c_neq_reg) > zero(FT)
+        G_bl_reg, G_inv_reg = _sgs_horiz_bl_inv_gates(
+            FT(Π_lts), FT(Π_0_reg), FT(ΔΠ_0_reg), FT(Π_5),
+        )
+        _sgs_inv_noneq_relax(f_neq_1, FT(c_neq_reg), G_bl_reg, G_inv_reg)
+    else
+        f_neq_1
+    end
     q_c_up = aq / max(af, floatmin(FT))
     W =
         W_up_raw *

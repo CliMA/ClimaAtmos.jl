@@ -118,6 +118,70 @@ which damps entrainment near the upper bound `a_max`. Together they keep
     return (max(0, (1 - a_min / a_safe)))^min_area_limiter_power
 end
 
+const _SHALLOW_ENTR_PI5_LO = 0.06
+const _SHALLOW_ENTR_PI5_DLO = 0.02
+const _SHALLOW_ENTR_PI5_HI = 0.30
+const _SHALLOW_ENTR_PI5_DHI = 0.12
+
+"""
+    shallow_paired_entr_detr(
+        Π_5, ref_H, aʲ, RHʲ, RH⁰, wʲ, w⁰, c_sh, γ_sh, turbconv_params,
+    )
+
+Return the strictly additive shallow cloud-layer (`Π₅ ∈ [0.06, 0.42]`) paired
+fractional entrainment `ε_sh` [1/m] and non-buoyant detrainment rate
+`δ_sh = γ_sh ε_sh |wʲ − w⁰|` [1/s]:
+
+    G_sh = s₅((Π₅ − 0.06) / 0.02) · (1 − s₅((Π₅ − 0.30) / 0.12)),
+    ΔRH  = max(0, RHʲ − RH⁰),
+    ε_sh = upper_area_limiter_factor(aʲ) · (c_sh / ref_H) · G_sh · ΔRH²,
+    δ_sh = γ_sh · ε_sh · |wʲ − w⁰|.
+
+Vanishes identically (`(0, 0)`) when `c_sh ≤ 0`, `Π₅ ≤ 0.06`, `Π₅ ≥ 0.42`, or
+`RHʲ ≤ RH⁰`.
+"""
+@inline function shallow_paired_entr_detr(
+    Π_5::FT,
+    ref_H::FT,
+    aʲ::FT,
+    RHʲ::FT,
+    RH⁰::FT,
+    wʲ::FT,
+    w⁰::FT,
+    c_sh::FT,
+    γ_sh::FT,
+    turbconv_params,
+) where {FT}
+    z = zero(FT)
+    c_sh > z || return (z, z)
+    g_lo = clamp(
+        _sgs_smoothstep5(
+            (Π_5 - FT(_SHALLOW_ENTR_PI5_LO)) / FT(_SHALLOW_ENTR_PI5_DLO),
+        ),
+        z,
+        one(FT),
+    )
+    g_hi = clamp(
+        one(FT) - _sgs_smoothstep5(
+            (Π_5 - FT(_SHALLOW_ENTR_PI5_HI)) / FT(_SHALLOW_ENTR_PI5_DHI),
+        ),
+        z,
+        one(FT),
+    )
+    g_sh = g_lo * g_hi
+    ΔRH = max(z, RHʲ - RH⁰)
+    if g_sh > z && ΔRH > z
+        ε_sh =
+            upper_area_limiter_factor(aʲ, turbconv_params) *
+            (c_sh / ref_H) *
+            g_sh *
+            (ΔRH * ΔRH)
+        δ_sh = γ_sh > z ? γ_sh * ε_sh * abs(wʲ - w⁰) : z
+        return (ε_sh, δ_sh)
+    end
+    return (z, z)
+end
+
 """
     entr_buoy_inv_time_scale(Δwʲ, Δbuoyʲ, entr_detr_buoy_inv_tau_max)
 

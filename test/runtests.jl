@@ -128,6 +128,7 @@ if TEST_GROUP in ("dynamics_edmfx", "all")
     @safetestset "Eddy diffusion closures" begin @time include("prognostic_equations/eddy_diffusion_closures_tests.jl") end
     @safetestset "EDMFX tail entrainment" begin @time include("prognostic_equations/edmfx_tail_entrainment_tests.jl") end
     @safetestset "Spec S BL fidelity & inversion barrier" begin @time include("prognostic_equations/sc_struct_s1_s2_tests.jl") end
+    @safetestset "Wave-6 Tier-S0 closures" begin @time include("prognostic_equations/wave6_scm_closures_tests.jl") end
 end
 
 # ============================================================================
