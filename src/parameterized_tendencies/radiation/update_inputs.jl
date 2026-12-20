@@ -335,11 +335,11 @@ meaning that the way it is currently implemented in radiation is not physically 
 and subject to change in the future.
 
 The liquid effective radius follows the Liu and Hallett (1997) parameterization,
-evaluated with the prescribed droplet number concentration
-`cmc.N_cloud_liquid_droplets` or, when `radiation_mode.aerosol_radiation_nd` is
-set, with the droplet number `aerosol_N_cloud_liquid_droplets` diagnosed from the
-prescribed submicron CCN mass (`weighted_aerosol_ccn_mass!`). The ice effective
-radius is a constant. Both radii are zero where the condensate or
+evaluated with the droplet number concentration stored in `p.precomputed.ᶜN_d`:
+either the prescribed constant `cmc.N_cloud_liquid_droplets` or, when
+`radiation_mode.aerosol_radiation_nd` is set, `aerosol_N_cloud_liquid_droplets`
+diagnosed from the prescribed submicron CCN mass (`weighted_aerosol_ccn_mass!`).
+The ice effective radius is a constant. Both radii are zero where the condensate or
 the cloud fraction is zero. Cloud condensate and cloud fraction come from the
 model state, or from the ERA5 fields in `p.radiation.prescribed_clouds_field`
 when `radiation_mode.cloud isa PrescribedCloudInRadiation`; those prescribed
@@ -353,7 +353,7 @@ cloud layers are prescribed once at solver construction. Uses
 function update_cloud_properties!((; u, p, t)::I) where {I}
     (; radiation_mode) = p.atmos
     (; rrtmgp_solver) = p.radiation
-    (; ᶜcloud_fraction, ᶜq_liq, ᶜq_ice) = p.precomputed
+    (; ᶜcloud_fraction, ᶜq_liq, ᶜq_ice, ᶜN_d) = p.precomputed
     FT = Spaces.undertype(axes(u.c))
     cmc = CAP.microphysics_cloud_params(p.params)
 
@@ -428,35 +428,23 @@ function update_cloud_properties!((; u, p, t)::I) where {I}
             )
             N_0 = cmc.aerosol_nd_reference_number
             β_N = cmc.aerosol_nd_mass_exponent
-            @. ᶜreliq = ifelse(
-                (cloud_liquid_water_content > zero_FT) &
-                (cloud_fraction > zero_FT),
-                CM.CloudDiagnostics.effective_radius_Liu_Hallet_97(
-                    cmc_liquid,
-                    u.c.ρ,
-                    ᶜq_liq_in,
-                    aerosol_N_cloud_liquid_droplets(ᶜM_ccn, M_0, N_0, β_N),
-                    zero_FT,
-                    zero_FT,
-                ) * m_to_um_factor,
-                zero_FT,
-            )
+            @. ᶜN_d = aerosol_N_cloud_liquid_droplets(ᶜM_ccn, M_0, N_0, β_N)
         else
-            N_d = cmc.N_cloud_liquid_droplets
-            @. ᶜreliq = ifelse(
-                (cloud_liquid_water_content > zero_FT) &
-                (cloud_fraction > zero_FT),
-                CM.CloudDiagnostics.effective_radius_Liu_Hallet_97(
-                    cmc_liquid,
-                    u.c.ρ,
-                    ᶜq_liq_in,
-                    N_d,
-                    zero_FT,
-                    zero_FT,
-                ) * m_to_um_factor,
-                zero_FT,
-            )
+            fill!(ᶜN_d, cmc.N_cloud_liquid_droplets)
         end
+        @. ᶜreliq = ifelse(
+            (cloud_liquid_water_content > zero_FT) &
+            (cloud_fraction > zero_FT),
+            CM.CloudDiagnostics.effective_radius_Liu_Hallet_97(
+                cmc_liquid,
+                u.c.ρ,
+                ᶜq_liq_in,
+                ᶜN_d,
+                zero_FT,
+                zero_FT,
+            ) * m_to_um_factor,
+            zero_FT,
+        )
 
         reice_um =
             CM.CloudDiagnostics.effective_radius_const(cmc.ice) * m_to_um_factor
