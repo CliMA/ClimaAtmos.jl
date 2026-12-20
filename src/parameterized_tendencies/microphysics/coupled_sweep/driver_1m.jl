@@ -110,14 +110,14 @@ function _launch_coupled_1m_sweep!(Y, p, dt::FT, turbconv_model, mp, _) where {F
 end
 
 function _launch_coupled_1m_edmfx_sweep!(
-    ::Val{HasEnvAcnvVel},
+    ::Val{EnvAcnvVelMode},
     Y,
     p,
     dt::FT,
     turbconv_model::PrognosticEDMFX,
     mp,
     mp_up,
-) where {HasEnvAcnvVel, FT}
+) where {EnvAcnvVelMode, FT}
     s = _sweep_1m_settings(p, FT)
     (; precomputed) = p
     vc = VelocityConfig1M(p.atmos.water, p.params, mp)
@@ -129,7 +129,7 @@ function _launch_coupled_1m_edmfx_sweep!(
         w_d = FT(CAP.sgs_env_autoconversion_detrained_velocity(p.params)),
         a_min = FT(CAP.min_area(CAP.turbconv_params(p.params))),
     )
-    sw = Coupled1MColumnSweep{true, s.has_sgs, s.has_precip_frac, HasEnvAcnvVel}(
+    sw = Coupled1MColumnSweep{true, s.has_sgs, s.has_precip_frac, EnvAcnvVelMode}(
         mp,
         s.tps,
         vc,
@@ -141,6 +141,40 @@ function _launch_coupled_1m_edmfx_sweep!(
         s.q_precip_min,
         s.cf_floor,
     )
+
+    w0_mp_field = if EnvAcnvVelMode === :depth
+        thp = s.tps
+        eps_FT = eps(FT)
+        ᶜq_lcl⁰ = ᶜspecific_env_value(@name(q_lcl), Y, p)
+        ᶜq_icl⁰ = ᶜspecific_env_value(@name(q_icl), Y, p)
+        ᶜρ⁰ = @. lazy(
+            max(
+                eps_FT,
+                TD.air_density(
+                    thp,
+                    precomputed.ᶜT⁰,
+                    precomputed.ᶜp,
+                    precomputed.ᶜq_tot_nonneg⁰,
+                    precomputed.ᶜq_liq⁰,
+                    precomputed.ᶜq_ice⁰,
+                ),
+            ),
+        )
+        (;
+            ᶜw⁰_mp = set_env_autoconversion_velocity!(
+                p.scratch.ᶜtemp_scalar_7,
+                p.scratch.ᶜtemp_scalar_8,
+                Y,
+                p,
+                mp,
+                ᶜρ⁰,
+                ᶜq_lcl⁰,
+                ᶜq_icl⁰,
+            ),
+        )
+    else
+        (;)
+    end
 
     ᶜcf_sed = if hasproperty(precomputed, :ᶜcloud_fraction⁰)
         precomputed.ᶜcloud_fraction⁰
@@ -159,7 +193,7 @@ function _launch_coupled_1m_edmfx_sweep!(
             precomputed,
             Val(s.has_sgs),
             Val(s.has_precip_frac),
-            Val(HasEnvAcnvVel),
+            Val(EnvAcnvVelMode === :updraft),
         )...,
     )
     edmf = (;
@@ -173,6 +207,7 @@ function _launch_coupled_1m_edmfx_sweep!(
         precomputed.ᶜT⁰,
         precomputed.ᶜp,
         precomputed.ᶜu⁰,
+        w0_mp_field...,
     )
     geom = _sweep_geometry(Y, p)
     sfc = _sweep_surface(p)
@@ -219,16 +254,18 @@ function _launch_coupled_1m_sweep!(
 ) where {FT}
     n_mass_flux_subdomains(turbconv_model) == 1 ||
         error("Coupled EDMFX microphysics sweep supports a single updraft")
-    has_env_acnv_velocity =
-        hasproperty(p.precomputed, :ᶜsgs_moments) &&
-        uses_env_autoconversion_velocity(mp, p.params)
-    if has_env_acnv_velocity
+    if uses_env_autoconversion_depth(mp, p.params)
         _launch_coupled_1m_edmfx_sweep!(
-            Val(true), Y, p, dt, turbconv_model, mp, mp_up,
+            Val(:depth), Y, p, dt, turbconv_model, mp, mp_up,
+        )
+    elseif hasproperty(p.precomputed, :ᶜsgs_moments) &&
+           uses_env_autoconversion_velocity(mp, p.params)
+        _launch_coupled_1m_edmfx_sweep!(
+            Val(:updraft), Y, p, dt, turbconv_model, mp, mp_up,
         )
     else
         _launch_coupled_1m_edmfx_sweep!(
-            Val(false), Y, p, dt, turbconv_model, mp, mp_up,
+            Val(:none), Y, p, dt, turbconv_model, mp, mp_up,
         )
     end
     return nothing

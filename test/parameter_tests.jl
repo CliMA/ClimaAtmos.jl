@@ -187,6 +187,22 @@ end
         @test CAP.sgs_env_autoconversion_detrained_velocity(sq) == FT(0)
         @test CAP.cloud_liquid_relative_variance_floor(sq) == FT(0.20)
         @test CAP.cloud_ice_relative_variance_floor(sq) == FT(0.54)
+        @test CAP.sgs_env_autoconversion_depth_velocity(sq) == FT(0)
+        @test CAP.sgs_env_autoconversion_depth_min(sq) == FT(600)
+        @test CAP.sgs_env_autoconversion_depth_scale(sq) == FT(500)
+        @test CAP.sgs_env_autoconversion_lwp_min(sq) == FT(0)
+        @test CAP.sgs_env_autoconversion_lwp_scale(sq) == FT(0.08)
+        @test CAP.sgs_env_autoconversion_stab_min(sq) == FT(0)
+        @test CAP.sgs_env_autoconversion_stab_scale(sq) == FT(4)
+        @test CAP.sgs_env_autoconversion_temp_min(sq) == FT(273.15)
+        sq_tmin0 = CA.SGSQuadratureParameters(
+            FT,
+            (; sgs_env_autoconversion_temp_min = FT(0)),
+        )
+        @test CAP.sgs_env_autoconversion_temp_min(sq_tmin0) === FT(0)
+        if CP.CLIMA_PARAMS_MODE != "type"
+            @test typeof(sq_tmin0) === typeof(sq)
+        end
     end
     @test_throws ArgumentError CA.SGSQuadratureParameters(
         Float64,
@@ -212,6 +228,30 @@ end
         Float64,
         (; cloud_ice_relative_variance_floor = -0.1),
     )
+    for bad in (
+        (; sgs_env_autoconversion_depth_velocity = -0.1),
+        (; sgs_env_autoconversion_depth_velocity = NaN),
+        (; sgs_env_autoconversion_depth_min = -10.0),
+        (; sgs_env_autoconversion_depth_scale = 0.0),
+        (; sgs_env_autoconversion_depth_scale = -100.0),
+        (; sgs_env_autoconversion_depth_scale = Inf),
+        (; sgs_env_autoconversion_lwp_min = -0.01),
+        (; sgs_env_autoconversion_lwp_scale = 0.0),
+        (; sgs_env_autoconversion_lwp_scale = -0.05),
+        (; sgs_env_autoconversion_stab_min = -0.1),
+        (; sgs_env_autoconversion_stab_min = NaN),
+        (; sgs_env_autoconversion_stab_min = Inf),
+        (; sgs_env_autoconversion_stab_scale = 0.0),
+        (; sgs_env_autoconversion_stab_scale = -1.0),
+        (; sgs_env_autoconversion_stab_scale = NaN),
+        (; sgs_env_autoconversion_stab_scale = Inf),
+        (; sgs_env_autoconversion_temp_min = -0.1),
+        (; sgs_env_autoconversion_temp_min = NaN),
+        (; sgs_env_autoconversion_temp_min = Inf),
+        (; sgs_env_autoconversion_temp_min = -Inf),
+    )
+        @test_throws ArgumentError CA.SGSQuadratureParameters(Float64, bad)
+    end
     @test CAP.edmf_tail_entr_fraction(CA.TurbulenceConvectionParameters(Float64)) ==
           0.5
     for f in (0.0, -0.1, 1.5)

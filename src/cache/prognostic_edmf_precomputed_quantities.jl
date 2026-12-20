@@ -349,9 +349,12 @@ tuples. The horizontal operators of `horizontal_advection_tendency!` and
 `prep_hyperdiffusion_tendency!` read them from `p.scratch.ᶜtemp_C123s`
 (`set_draft_velocities!`).
 """
-function ᶜdraft_velocities(Y, p)
-    n_val = Val(n_mass_flux_subdomains(p.atmos.turbconv_model))
-    return ntuple(j -> ᶜdraft_velocity(Y.c.uₕ, Y.f.sgsʲs.:($j).u₃), n_val)
+@inline function ᶜdraft_velocities(Y, p)
+    n = n_mass_flux_subdomains(p.atmos.turbconv_model)
+    return unrolled_map(StaticOneTo(n)) do j
+        @inline
+        ᶜdraft_velocity(Y.c.uₕ, Y.f.sgsʲs.:($j).u₃)
+    end
 end
 
 """

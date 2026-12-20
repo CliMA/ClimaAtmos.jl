@@ -966,6 +966,19 @@ function SGSQuadratureParameters(
         # 1M cloud liquid and cloud ice terminal velocities are evaluated
         # (`set_precipitation_velocities!`): 1 = the mean specific humidity.
         sgs_cloud_sedimentation_cf_floor = FT(1),
+        # Stratiform-only contiguous liquid-cloud deck depth/LWP velocity
+        # (`env_depth_autoconversion_velocity`) in the environment `Kessler1M`
+        # autoconversion; `depth_velocity = 0` disables it (0-ULP).
+        sgs_env_autoconversion_depth_velocity = FT(0),
+        sgs_env_autoconversion_depth_min = FT(600),
+        sgs_env_autoconversion_depth_scale = FT(500),
+        sgs_env_autoconversion_lwp_min = FT(0),
+        sgs_env_autoconversion_lwp_scale = FT(0.08),
+        sgs_env_autoconversion_stab_min = FT(0),
+        sgs_env_autoconversion_stab_scale = FT(4),
+        sgs_env_autoconversion_temp_min = FT(273.15),
+        sgs_env_autoconversion_eq_power = FT(0),
+        sgs_env_autoconversion_mup_veto = FT(0),
         # Large-scale unresolved in-cloud condensate inhomogeneity seen by
         # shortwave radiation (`cloud_condensate_relative_variance`,
         # `phase_blended_rv_floor`, `rv_floor_scale_factor`): asymptotic
@@ -1044,8 +1057,54 @@ function SGSQuadratureParameters(
             :cloud_ice_relative_variance_floor,
             parameters.cloud_ice_relative_variance_floor,
         ),
+        (
+            :sgs_env_autoconversion_depth_velocity,
+            parameters.sgs_env_autoconversion_depth_velocity,
+        ),
+        (
+            :sgs_env_autoconversion_depth_min,
+            parameters.sgs_env_autoconversion_depth_min,
+        ),
+        (
+            :sgs_env_autoconversion_lwp_min,
+            parameters.sgs_env_autoconversion_lwp_min,
+        ),
+        (
+            :sgs_env_autoconversion_stab_min,
+            parameters.sgs_env_autoconversion_stab_min,
+        ),
+        (
+            :sgs_env_autoconversion_temp_min,
+            parameters.sgs_env_autoconversion_temp_min,
+        ),
+        (
+            :sgs_env_autoconversion_eq_power,
+            parameters.sgs_env_autoconversion_eq_power,
+        ),
+        (
+            :sgs_env_autoconversion_mup_veto,
+            parameters.sgs_env_autoconversion_mup_veto,
+        ),
     )
-        value >= 0 || throw(ArgumentError("$name must be non-negative; got $value"))
+        (isfinite(value) && value >= 0) ||
+            throw(ArgumentError("$name must be finite and non-negative; got $value"))
+    end
+    for (name, value) in (
+        (
+            :sgs_env_autoconversion_depth_scale,
+            parameters.sgs_env_autoconversion_depth_scale,
+        ),
+        (
+            :sgs_env_autoconversion_lwp_scale,
+            parameters.sgs_env_autoconversion_lwp_scale,
+        ),
+        (
+            :sgs_env_autoconversion_stab_scale,
+            parameters.sgs_env_autoconversion_stab_scale,
+        ),
+    )
+        (isfinite(value) && value > 0) ||
+            throw(ArgumentError("$name must be finite and positive; got $value"))
     end
     w_eq = parameters.sgs_fidelity_equilibrium_weight
     0 <= w_eq <= 1 || throw(
