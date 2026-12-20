@@ -986,8 +986,11 @@ function dg_fddg_flux_setup(Y, p)
     # volume flux family and interface dissipation. The gravity fluctuations
     # of kg_kpep and the two-point pressure fluxes are not antisymmetric
     # face fluxes; their face parts are liftings, and the interface uses the
-    # central flux without them.
+    # central flux without them. For kg_kpep that central flux carries, in its
+    # energy slot, the symmetric local work −½{ρ}A⟦u_n⟧ of the lifted force,
+    # so the energy pairing holds at the interface nodes as in the volume.
     iface_central =
+        kpep ? KPEPConsistentAdvectiveFlux(cp_d) :
         dg_volume_flux === Val(:div_exner) ? divergence_cartesian_flux :
         dg_volume_flux === Val(:kg_pflux) ?
         kennedy_gruber_pressure_cartesian_flux :
@@ -1336,6 +1339,7 @@ NVTX.@annotate function dg_fddg_horizontal_dynamics!(
             (eE1, eE2, eE3),
             (eN1, eN2, eN3),
         )
+        kpep && dg_kpep_vertical_energy_correction!(Yₜ, Y, p, ᶜuv)
         return nothing
     end
     # Metric-exact KE-gradient split. The flux-form advects the physical
@@ -1535,6 +1539,40 @@ function dg_fddg_w_flux!(Yₜ, Y, p, y, volume_flux, interface, ᶜdyρ, ᶜuv)
         deep && (@. ẇʲ += ᶠcentripetal)
         @. Yₜ.f.sgsʲs.:($$j).u₃ += Geometry.Covariant3Vector(ᶠJv * ẇʲ)
     end
+    return nothing
+end
+
+"""
+    dg_kpep_vertical_energy_correction!(Yₜ, Y, p, ᶜuv)
+
+Add to `Yₜ.c.ρe_tot` the flux-form difference between the KPEP-consistent
+vertical energy flux and the central `ᶠρ u³ ᶠinterp(e_tot) + u³ ᶠinterp(p)` of
+`add_energy_transport!`, for `dg_volume_flux = kg_kpep`:
+
+    ΔF = u³ [ (I(ρJ e_int) − I(ρJ) I(e_int)) / J_f + ᶠρ (|I(u_h)|² − I(|u_h|²)) ]
+       = u³ [ ¼ ⟦ρJ⟧ ⟦e_int⟧ / J_f − ¼ ᶠρ |⟦u_h⟧|² ],
+
+i.e. `I(ρ e_int)` in place of `ᶠρ I(e_int)` (pressure equilibrium) and the
+nodal kinetic-energy flux `ᶠρ u³ ½ u_k⋅u_{k+1}` of `dg_fddg_vertical_flux!` in
+place of `ᶠρ u³ I(½|u_h|²)`; the column is at fixed (lat, long), so the
+horizontal velocity components share one basis along it. Applied explicitly so
+the post-ARK rewind of the implicit stage energy transport
+(`ᶠF̃ ᶠinterp(e_tot − Φ)`) is unchanged.
+"""
+function dg_kpep_vertical_energy_correction!(Yₜ, Y, p, ᶜuv)
+    (; ᶠu³, ᶜK) = p.precomputed
+    (; ᶜΦ) = p.core
+    ᶜJ = Fields.local_geometry_field(Y.c).J
+    ᶠJ = Fields.local_geometry_field(Y.f).J
+    ᶜρJ = @. Y.c.ρ * ᶜJ
+    ᶜe_int = @. Y.c.ρe_tot / Y.c.ρ - ᶜK - ᶜΦ
+    ᶜuE = ᶜuv.components.data.:1
+    ᶜuN = ᶜuv.components.data.:2
+    ᶠδ = @. (ᶠinterp(ᶜρJ * ᶜe_int) - ᶠinterp(ᶜρJ) * ᶠinterp(ᶜe_int)) / ᶠJ +
+            ᶠinterp(ᶜρJ) / ᶠJ * (
+                ᶠinterp(ᶜuE)^2 + ᶠinterp(ᶜuN)^2 - ᶠinterp(ᶜuE^2 + ᶜuN^2)
+            )
+    @. Yₜ.c.ρe_tot -= ᶜadvdivᵥ(ᶠu³ * ᶠδ)
     return nothing
 end
 
