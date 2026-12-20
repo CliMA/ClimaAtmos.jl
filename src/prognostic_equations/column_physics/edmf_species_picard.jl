@@ -1,6 +1,6 @@
 # ----------------------------------------------------------------------------
-# Level-parallel cloud-species blended-diffusion and 1-moment updraft phase-
-# relaxation operators and column kernel (`_EDMFCloudSpeciesKernel`)
+# Cloud phase relaxation for the Picard predictor, passive cloud transport,
+# and coupled 1-moment updraft conversion with shared environment diffusion.
 # ----------------------------------------------------------------------------
 
 # Pointwise 1-moment updraft cloud phase-relaxation functor returning
@@ -149,223 +149,106 @@ end
     return SA.SVector(λ_k, c_qt_k, c_sl_k)
 end
 
-# Level-parallel column kernel advancing one cloud condensate species (`q_lcl`
-# for `IsLiq = true`, `q_icl` for `IsLiq = false`) through the two-stream EDMF
-# scalar solve with optional 1M updraft phase relaxation (`couple_cond`) and
-# blended environment cloud-species diffusion (`has_blend`). Keeps at most two
-# lexical `single_field_solve!` calls per specialization.
-#
-# Caller contract: `ᶜχ1` must alias `state.ᶜql1` (`IsLiq = true`) or
-# `state.ᶜqi1` (`IsLiq = false`), because 1M phase relaxation reads
-# `state.ᶜql1` and `state.ᶜqi1` directly after `ᶜχ1` is zeroed or solved in
-# pass 1; `ᶜρχ` must alias `state.ᶜρql` / `state.ᶜρqi`; and `state.ᶜρqt` /
-# `state.ᶜqt1` must hold low-order `q_tot_eff = q_tot - q_rai - q_sno` from
-# `_EDMFEffectiveTotalWaterKernel`.
-struct _EDMFCloudSpeciesKernel{
-    IsLiq,
-    UpwMode <: _UpwindMode,
-    GMOrder <: _EnvOrder,
-    TPS,
-    MPParams,
-    FT,
-}
-    tps::TPS
-    cmp::MPParams
-    updraft_kh_factor::FT
-    c_d::FT
-    τ_const::FT
-    T_min_sgs::FT
-    Δt::FT
-    has_env_diff::Bool
-    has_updraft_diff::Bool
-    has_blend::Bool
-    couple_cond::Bool
-    use_const_τ::Bool
-end
-
-@inline function (op::_EDMFCloudSpeciesKernel{
-    IsLiq, UpwMode, GMOrder, TPS, MPParams, FT,
-})(
-    ᶜχ1,
-    ᶜρχ,
+# Effective environment conductance and additional face flux
+# `(ᶠG0_eff, ᶠjf_extra)` of the environment diffusion of a cloud species, for
+# the entry cloud condensate `ᶜql1` and `ᶜqi1` of the updraft. Without blend
+# fields (`blend_args isa Tuple{}`, static from the cache type), these are
+# `(ᶠG0, nothing)`. Otherwise, both are materialized once, so that
+# `op.has_blend` is a run-time switch with concrete field types; the blended
+# face flux is stored in `ᶠA0_out`, which the environment FCT flux overwrites
+# after the solve.
+@inline function cloud_species_environment_diffusion!(
     ᶠA0_out,
-    state,
-    geom,
-    pre,
-    edmf,
-    scratch,
+    ::Val{IsLiq},
+    op,
     blend_args,
-    relax_bufs,
-    lvl1,
-) where {IsLiq, UpwMode, GMOrder, TPS, MPParams, FT}
-    Δt = op.Δt
+    ᶠG0,
+    state,
+    ᶜql1,
+    ᶜqi1,
+    ᶜχ0_in,
+    ᶜp,
+    ᶜT0,
+    scratch,
+    ᶜJ,
+) where {IsLiq}
+    blend_args isa Tuple{} && return (ᶠG0, nothing)
+    FT = typeof(op.Δt)
     z = zero(FT)
-    ε = eps(FT)
     ᶜρ = state.ᶜρ
     ᶜρa1 = state.ᶜρa1
-    ᶜmse1 = state.ᶜmse1
     ᶜρqt = state.ᶜρqt
     ᶜqt1 = state.ᶜqt1
     ᶜρql = state.ᶜρql
-    ᶜql1 = state.ᶜql1
     ᶜρqi = state.ᶜρqi
-    ᶜqi1 = state.ᶜqi1
-    ᶜqr1 = state.ᶜqr1
-    ᶜqs1 = state.ᶜqs1
-    ᶜJ = geom.ᶜJ
-    ᶠlg = geom.ᶠlg
-    ᶜΦ = geom.ᶜΦ
-    ᶜp = pre.ᶜp
-    ᶠK_h = pre.ᶠK_h
-    ᶜT0 = edmf.ᶜT0
     ᶜρa1_in = scratch.ρa1_in
     ᶜρa0_in = scratch.ρa0_in
-    ᶜε_tot = scratch.ε_tot
     ᶜρa0_new = scratch.ρa0_new
-    ᶠV1 = scratch.V1
+    ᶠG0_buf = Operators.register_similar(ᶠG0, FT)
+    if op.has_blend
+        (ᶜρtke, ᶜl_mix, ᶜsgs_moments, ᶠA0_qv_s, ᶠA1_qv_s) = blend_args
+        const_liq_tau =
+            IsLiq &&
+            !(op.cmp === nothing) &&
+            (
+                op.cmp.processes.cloud_liquid_formation isa
+                Union{Nothing, CMP.CloudLiquidFormation}
+            )
+        blend_op = _EDMFCloudBlendOp{IsLiq, typeof(op.tps), typeof(op.cmp), FT}(
+            op.tps, op.cmp, op.c_d, op.τ_const, op.use_const_τ, const_liq_tau,
+        )
+        ᶜblend = @. blend_op(
+            ᶜρ, ᶜρtke, ᶜT0, ᶜp, ᶜl_mix, ᶜsgs_moments,
+            ᶜρqt, ᶜqt1, ᶜρa1, ᶜρa0_new, ᶜρa1_in, ᶜρa0_in,
+            ᶜρql, ᶜql1, ᶜρqi, ᶜqi1,
+        )
+        ᶠset_zero_sv2 = _zero_boundary_op(SA.SVector(z, z))
+        ᶠbf = @. lazy(
+            ᶠset_zero_sv2(
+                _blend_face_flux_and_conductance(
+                    ᶠinterp(ᶜblend),
+                    ᶠA0_qv_s,
+                    ᶠA1_qv_s,
+                    ᶠG0,
+                ),
+            ),
+        )
+        comp1 = _GetComponent{1}()
+        comp2 = _GetComponent{2}()
+        @. ᶠA0_out = comp1(ᶠbf)
+        @. ᶠG0_buf = comp2(ᶠbf)
+        ᶜenv_m = @. ᶜρa0_in * ᶜχ0_in
+        ᶠdon_s = _donor_scale(ᶠA0_out, ᶜenv_m, ᶜJ, op.Δt)
+        @. ᶠA0_out *= ᶠdon_s
+    else
+        @. ᶠG0_buf = ᶠG0
+        @. ᶠA0_out = z
+    end
+    return (ᶠG0_buf, ᶠA0_out)
+end
+
+# Solve the environment and the grid mean of a cloud species for the solved
+# updraft `ᶜχ1`: stores the low-order grid mean in `ᶜρχ` and the environment
+# FCT flux in `ᶠA0_out`.
+@inline function solve_cloud_species_environment!(
+    ᶠA0_out,
+    ᶜρχ,
+    ᶜχ1,
+    ::UpwMode,
+    ::GMOrder,
+    ᶠG0_eff,
+    ᶠjf_extra,
+    ᶠG1,
+    ᶜχ0_in,
+    ᶜρa1,
+    scratch,
+    ᶜJ,
+    Δt::FT,
+) where {UpwMode <: _UpwindMode, GMOrder <: _EnvOrder, FT}
+    z = zero(FT)
+    ᶜρa0_new = scratch.ρa0_new
     ᶠJF1_gm = scratch.JF1_rel
     ᶠJF0_gm = scratch.JF0_rel
-    ᶠF1 = scratch.F1_full
-
-    E_sfc = max(z, @inbounds Fields.field_values(lvl1.sfc_mf_src)[])
-
-    # Fast column-uniform early exit on cloud-free columns with no 1M source.
-    s_in = Operators.register_similar(lvl1.ᶜJ_1, Int32)
-    Operators.column_reduce!(
-        |, s_in, (@. lazy(ifelse((ᶜρχ != z) | (ᶜχ1 > z), Int32(1), Int32(0)))),
-    )
-    has_in = @inbounds(Fields.field_values(s_in)[]) != Int32(0)
-
-    const_liq_tau =
-        IsLiq &&
-        !(op.cmp === nothing) &&
-        (
-            op.cmp.processes.cloud_liquid_formation isa
-            Union{Nothing, CMP.CloudLiquidFormation}
-        )
-
-    do_couple_cond = !(op.cmp === nothing) && op.couple_cond
-    if !has_in
-        if !do_couple_cond
-            @. ᶜχ1 = z
-            @. ᶠA0_out = z
-            return nothing
-        end
-        @. ᶜχ1 = z
-        (ᶜr_rel_s, ᶜq_eq_s) = relax_bufs
-        _evaluate_updraft_1m_cloud_relaxation!(
-            Val(IsLiq), ᶜr_rel_s, ᶜq_eq_s, op.cmp, op.tps, op.T_min_sgs, true,
-            ᶜρa1, ᶜmse1, ᶜqt1, ᶜql1, ᶜqi1, ᶜqr1, ᶜqs1, ᶜΦ, ᶜp,
-        )
-        s_src = Operators.register_similar(lvl1.ᶜJ_1, Int32)
-        Operators.column_reduce!(
-            |,
-            s_src,
-            (@. lazy(ifelse((ᶜr_rel_s > z) & (ᶜq_eq_s > z), Int32(1), Int32(0)))),
-        )
-        has_cond_src = @inbounds(Fields.field_values(s_src)[]) != Int32(0)
-        if !has_cond_src
-            @. ᶠA0_out = z
-            return nothing
-        end
-    end
-
-    ᶜχ1_in = @. _entry_updraft_clamp(ᶜχ1, ᶜρχ, ᶜρa1_in)
-    ᶜχ0_in = @. (ᶜρχ - ᶜρa1_in * ᶜχ1_in) / max(ᶜρa0_in, ε)
-
-    ᶠG0 = _edmf_env_conductance(ᶠlg, ᶠK_h, ᶜρa0_new, op.has_env_diff)
-    g1_op = _EDMFUpdraftConductanceC2F(op.updraft_kh_factor, op.has_updraft_diff)
-    ᶠG1 = @. g1_op(ᶠlg, ᶠK_h, ᶜρa1)
-
-    # When `blend_args` is populated (`!(blend_args isa Tuple{})`, static from
-    # cache type), materialize `(ᶠG0_eff, ᶠA0_out)` once so `op.has_blend` is a
-    # runtime switch with concrete field types (reusing `ᶠA0_out` as temporary
-    # storage for the blended face flux before FCT overwrites it below).
-    ᶠG0_eff, ᶠjf_extra = if !(blend_args isa Tuple{})
-        ᶠG0_buf = Operators.register_similar(ᶠG0, FT)
-        if op.has_blend
-            (ᶜρtke, ᶜl_mix, ᶜsgs_moments, ᶠA0_qv_s, ᶠA1_qv_s) = blend_args
-            blend_op = _EDMFCloudBlendOp{IsLiq, TPS, MPParams, FT}(
-                op.tps, op.cmp, op.c_d, op.τ_const, op.use_const_τ, const_liq_tau,
-            )
-            ᶜblend = @. blend_op(
-                ᶜρ, ᶜρtke, ᶜT0, ᶜp, ᶜl_mix, ᶜsgs_moments,
-                ᶜρqt, ᶜqt1, ᶜρa1, ᶜρa0_new, ᶜρa1_in, ᶜρa0_in,
-                ᶜρql, ᶜql1, ᶜρqi, ᶜqi1,
-            )
-            ᶠset_zero_sv2 = _zero_boundary_op(SA.SVector(z, z))
-            ᶠbf = @. lazy(
-                ᶠset_zero_sv2(
-                    _blend_face_flux_and_conductance(
-                        ᶠinterp(ᶜblend),
-                        ᶠA0_qv_s,
-                        ᶠA1_qv_s,
-                        ᶠG0,
-                    ),
-                ),
-            )
-            comp1 = _GetComponent{1}()
-            comp2 = _GetComponent{2}()
-            @. ᶠA0_out = comp1(ᶠbf)
-            @. ᶠG0_buf = comp2(ᶠbf)
-            ᶜenv_m = @. ᶜρa0_in * ᶜχ0_in
-            ᶠdon_s = _donor_scale(ᶠA0_out, ᶜenv_m, ᶜJ, Δt)
-            @. ᶠA0_out *= ᶠdon_s
-        else
-            @. ᶠG0_buf = ᶠG0
-            @. ᶠA0_out = z
-        end
-        (ᶠG0_buf, ᶠA0_out)
-    else
-        (ᶠG0, nothing)
-    end
-
-    if op.cmp === nothing
-        mat_u = _EDMFUpdraftMatrixF2C{false, UpwMode, FT}(Δt, E_sfc, z, true, false)
-        rhs_u = _EDMFUpdraftRHSF2C{false, false, false, FT}(
-            Δt, E_sfc, z, z, one(FT), z, true,
-        )
-        ᶜAs_u = @. mat_u(ᶠF1, ᶠV1, ᶠG1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1, ᶜJ)
-        ᶜA_u = ᶜAs_u.A
-        ᶜs_u = ᶜAs_u.s
-        ᶜrhs1 = @. rhs_u(ᶠF1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1, ᶜJ, ᶜχ1_in, ᶜχ0_in)
-        ᶜχ1 .= _solve_edmf_updraft_column(ᶜA_u, ᶜs_u, ᶜrhs1)
-    else
-        (ᶜr_rel_s, ᶜq_eq_s) = relax_bufs
-        if has_in || !op.couple_cond
-            @. ᶜr_rel_s = z
-            @. ᶜq_eq_s = z
-        end
-        mat_ur = _EDMFUpdraftMatrixF2C{true, UpwMode, FT}(Δt, E_sfc, z, true, false)
-        rhs_ur = _EDMFUpdraftRHSF2C{false, false, true, FT}(
-            Δt, E_sfc, z, z, one(FT), z, true,
-        )
-        start_pass = (has_in || !op.couple_cond) ? 1 : 2
-        for pass in start_pass:2
-            ᶜAs_ur = @. mat_ur(ᶠF1, ᶠV1, ᶠG1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1, ᶜJ, ᶜr_rel_s)
-            ᶜA_ur = ᶜAs_ur.A
-            ᶜs_ur = ᶜAs_ur.s
-            ᶜrhs_r = @. rhs_ur(
-                ᶠF1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1, ᶜJ, ᶜχ1_in, ᶜχ0_in, ᶜr_rel_s, ᶜq_eq_s,
-            )
-            ᶜχ1 .= _solve_edmf_updraft_column(ᶜA_ur, ᶜs_ur, ᶜrhs_r)
-            if pass == 1
-                !op.couple_cond && break
-                _evaluate_updraft_1m_cloud_relaxation!(
-                    Val(IsLiq), ᶜr_rel_s, ᶜq_eq_s, op.cmp, op.tps, op.T_min_sgs, true,
-                    ᶜρa1, ᶜmse1, ᶜqt1, ᶜql1, ᶜqi1, ᶜqr1, ᶜqs1, ᶜΦ, ᶜp,
-                )
-                s_rel = Operators.register_similar(lvl1.ᶜJ_1, Int32)
-                Operators.column_reduce!(
-                    |, s_rel, (@. lazy(ifelse(ᶜr_rel_s > z, Int32(1), Int32(0)))),
-                )
-                @inbounds(Fields.field_values(s_rel)[]) == Int32(0) && break
-            else
-                @. ᶜρχ += Δt * ᶜρa1 * ᶜr_rel_s * (ᶜq_eq_s - ᶜχ1)
-            end
-        end
-    end
-
     mat_e = _EDMFEnvMatrixF2C(Δt, true)
     ᶜA_e0 = @. mat_e(ᶠJF0_gm, ᶠG0_eff, ᶜρa0_new, ᶜJ)
     ᶜx0, ᶜρχ_low = _solve_edmf_environment_and_grid_mean(
@@ -398,6 +281,411 @@ end
         ᶜρa0_new,
         ᶜJ,
         Δt,
+    )
+    return nothing
+end
+
+# ----------------------------------------------------------------------------
+# Coupled 1-moment updraft conversion
+#
+# `launch_cloud_species!` advances liquid first, then ice. With the coupled
+# sources it launches four kernels per species; passive transport uses only
+# the last.
+#   1. `_EDMFCloudPass1Kernel`: updraft transport without sources.
+#   2. `_EDMFUpdraftConversionEvalKernel`: coefficients of
+#      `updraft_1m_cloud_conversion_cell` at the transported state.
+#   3. `_EDMFCloudPass2UpdraftKernel`: updraft solve with the implicit source,
+#      repeated with the inactive source in the cells that end below the
+#      autoconversion threshold (active set), then the increments of rain,
+#      snow, and frozen cloud liquid that the solved condensate implies.
+#   4. `_EDMFCloudSpeciesKernel`: environment and grid-mean solve.
+# `_EDMFPostCloudPrecipitationDensityKernel` then adds the rain and snow
+# increments to the transported precipitation.
+#
+# The kernels share `ᶜcoefficients` (the `UpdraftConversionCoefficients`),
+# `ᶜinactive` (the cells outside the active set), and the components of
+# `ᶜtemp_UVW` and `ᶜtemp_UVWxUVW` that `conversion_scratch` and
+# `conversion_increments` name.
+# Each kernel writes its outputs on every path, including the early exits.
+# ----------------------------------------------------------------------------
+
+# Components of `ᶜuvw = ᶜtemp_UVW` in the cloud phase: the grid-mean source
+# `Δρχ` of the solved species and its updraft value on entry.
+@inline conversion_scratch(ᶜuvw) = (;
+    ᶜΔρχ = ᶜuvw.components.data.:1,
+    ᶜχ1_entry = ᶜuvw.components.data.:3,
+)
+
+# Components of `ᶜuvwx = ᶜtemp_UVWxUVW` in the cloud phase: the updraft
+# increments of rain and snow and the cloud liquid that freezes [kg/kg].
+@inline conversion_increments(ᶜuvwx) = (;
+    ᶜΔq_rai = ᶜuvwx.components.data.:1,
+    ᶜΔq_sno = ᶜuvwx.components.data.:2,
+    ᶜΔq_freeze = ᶜuvwx.components.data.:3,
+)
+
+# Pointwise functor of `updraft_1m_cloud_conversion_cell` for level-parallel
+# `@.` broadcasts, specialized on `IsLiq`.
+struct _EDMFUpdraft1MCloudConversionOp{IsLiq, TPS, MPParams, FT}
+    cmp::MPParams
+    tps::TPS
+    T_min_sgs::FT
+    Δt::FT
+end
+
+@inline (op::_EDMFUpdraft1MCloudConversionOp{IsLiq})(
+    args::Vararg{Any, N},
+) where {IsLiq, N} = updraft_1m_cloud_conversion_cell(
+    Val(IsLiq), op.cmp, op.tps, op.T_min_sgs, args..., op.Δt,
+)
+
+# Whether a column holds the cloud species on entry.
+@inline function has_cloud_species_input(ᶜJ_1, ᶜρχ, ᶜχ1_entry, z)
+    s_in = Operators.register_similar(ᶜJ_1, Int32)
+    Operators.column_reduce!(
+        |, s_in, (@. lazy(ifelse((ᶜρχ != z) | (ᶜχ1_entry > z), Int32(1), Int32(0)))),
+    )
+    return @inbounds(Fields.field_values(s_in)[]) != Int32(0)
+end
+
+# Whether any cell of a column has a coupled conversion source. In a column
+# without one, the cloud source and the precipitation increments vanish.
+@inline function has_updraft_conversion_source(ᶜJ_1, ᶜcoefficients)
+    s_src = Operators.register_similar(ᶜJ_1, Int32)
+    Operators.column_reduce!(
+        |,
+        s_src,
+        (@. lazy(ifelse(MS.has_cloud_conversion(ᶜcoefficients), Int32(1), Int32(0)))),
+    )
+    return @inbounds(Fields.field_values(s_src)[]) != Int32(0)
+end
+
+# Rain increment and frozen cloud liquid `SVector(Δq_rai, Δq_freeze)` [kg/kg]
+# of the liquid pass, which the ice pass reads, from the `coefficients` of the
+# cell, its active-set flag `inactive`, and the solved cloud liquid `χ1`. Rain
+# exchanges vapor as a sink only, so the available water does not enter.
+# `coefficients` is untyped so that `ClimaCore` broadcasts pass the
+# `UpdraftConversionCoefficients` of a cell through unchanged.
+@inline function realize_liquid_conversion_cell(coefficients, inactive::Bool, χ1, Δt)
+    result = MS.realize_cloud_conversion(coefficients, !inactive, χ1, zero(χ1), Δt)
+    return SA.SVector(result.Δq_precip, result.Δq_freeze)
+end
+
+# Snow increment [kg/kg] of the ice pass from the solved cloud ice `χ1`. The
+# deposition is bounded by the vapor left after the rain increment `Δq_rai`
+# and the cloud liquid `ql1`.
+@inline function realize_ice_conversion_cell(
+    coefficients, inactive::Bool, χ1, ql1, qt1, Δq_rai, Δt,
+)
+    q_available = max(zero(χ1), qt1 - Δq_rai - max(zero(χ1), ql1))
+    result = MS.realize_cloud_conversion(coefficients, !inactive, χ1, q_available, Δt)
+    return result.Δq_precip
+end
+
+# Kernel 1: stores the entry `ᶜχ1` in the scratch and advances the updraft
+# transport without sources.
+struct _EDMFCloudPass1Kernel{UpwMode <: _UpwindMode, FT}
+    updraft_kh_factor::FT
+    Δt::FT
+    has_updraft_diff::Bool
+end
+
+@inline function (op::_EDMFCloudPass1Kernel{UpwMode, FT})(
+    ᶜχ1,
+    ᶜρχ,
+    ᶜρ,
+    ᶜρa1,
+    ᶜuvw,
+    geom,
+    ᶠK_h,
+    scratch,
+    lvl1,
+) where {UpwMode, FT}
+    z = zero(FT)
+    ε = eps(FT)
+    (; ᶜχ1_entry) = conversion_scratch(ᶜuvw)
+    @. ᶜχ1_entry = ᶜχ1
+    if !has_cloud_species_input(lvl1.ᶜJ_1, ᶜρχ, ᶜχ1_entry, z)
+        @. ᶜχ1 = z
+        return nothing
+    end
+    ᶜJ = geom.ᶜJ
+    ᶠlg = geom.ᶠlg
+    ᶜρa1_in = scratch.ρa1_in
+    ᶜρa0_in = scratch.ρa0_in
+    ᶜχ1_in = @. _entry_updraft_clamp(ᶜχ1_entry, ᶜρχ, ᶜρa1_in)
+    ᶜχ0_in = @. (ᶜρχ - ᶜρa1_in * ᶜχ1_in) / max(ᶜρa0_in, ε)
+    g1_op = _EDMFUpdraftConductanceC2F(op.updraft_kh_factor, op.has_updraft_diff)
+    ᶠG1 = @. g1_op(ᶠlg, ᶠK_h, ᶜρa1)
+    transport_cloud_species!(
+        UpwMode(), op.Δt, ᶜχ1, ᶜχ1_in, ᶜχ0_in, ᶜρ, ᶜρa1, ᶠG1, scratch, ᶜJ, lvl1,
+    )
+    return nothing
+end
+
+# Source-free updraft solve shared by the predictor and passive transport.
+@inline function transport_cloud_species!(
+    ::UpwMode, Δt::FT, ᶜχ1, ᶜχ1_in, ᶜχ0_in, ᶜρ, ᶜρa1, ᶠG1, scratch, ᶜJ, lvl1,
+) where {UpwMode, FT}
+    z = zero(FT)
+    ᶜρa1_in = scratch.ρa1_in
+    ᶜε_tot = scratch.ε_tot
+    ᶠV1 = scratch.V1
+    ᶠF1 = scratch.F1_full
+    E_sfc = max(z, @inbounds Fields.field_values(lvl1.sfc_mf_src)[])
+    mat_u = _EDMFUpdraftMatrixF2C{false, UpwMode, FT}(Δt, E_sfc, z, true, false)
+    rhs_u = _EDMFUpdraftRHSF2C{false, false, false, FT}(
+        Δt, E_sfc, z, z, one(FT), z, true,
+    )
+    ᶜAs_u = @. mat_u(ᶠF1, ᶠV1, ᶠG1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1, ᶜJ)
+    ᶜrhs1 = @. rhs_u(ᶠF1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1, ᶜJ, ᶜχ1_in, ᶜχ0_in)
+    ᶜχ1 .= _solve_edmf_updraft_column(ᶜAs_u.A, ᶜAs_u.s, ᶜrhs1)
+    return nothing
+end
+
+# Kernel 2: evaluates the coefficients of `updraft_1m_cloud_conversion_cell`
+# at the transported state into `ᶜcoefficients`. The ice pass first limits the
+# frozen cloud liquid of the liquid pass to the space left for cloud ice.
+struct _EDMFUpdraftConversionEvalKernel{IsLiq, TPS, MPParams, FT}
+    cmp::MPParams
+    tps::TPS
+    T_min_sgs::FT
+    Δt::FT
+end
+
+@inline function (op::_EDMFUpdraftConversionEvalKernel{
+    IsLiq, TPS, MPParams, FT,
+})(
+    state,
+    geom,
+    ᶜp,
+    ᶜuvwx,
+    ᶜcoefficients,
+) where {IsLiq, TPS, MPParams, FT}
+    z = zero(FT)
+    (; ᶜρa1, ᶜmse1, ᶜqt1, ᶜql1, ᶜqi1, ᶜqr1, ᶜqs1, ᶠu31) = state
+    (; ᶜlg, ᶜΦ) = geom
+    ᶜw1 = @. lazy(get_physical_w(ᶜinterp(ᶠu31), ᶜlg))
+    coefficients_op = _EDMFUpdraft1MCloudConversionOp{IsLiq, TPS, MPParams, FT}(
+        op.cmp, op.tps, op.T_min_sgs, op.Δt,
+    )
+    if IsLiq
+        @. ᶜcoefficients = coefficients_op(
+            ᶜρa1, ᶜmse1, ᶜqt1, ᶜql1, ᶜqi1, ᶜqr1, ᶜqs1, ᶜw1, z, z, ᶜΦ, ᶜp,
+        )
+    else
+        (; ᶜΔq_rai, ᶜΔq_freeze) = conversion_increments(ᶜuvwx)
+        ε_num = ϵ_numerics(FT)
+        @. ᶜΔq_freeze = ifelse(
+            ᶜρa1 > ε_num,
+            clamped_freezing_inflow(ᶜqt1, ᶜql1, ᶜqi1, ᶜΔq_rai, ᶜΔq_freeze),
+            z,
+        )
+        @. ᶜcoefficients = coefficients_op(
+            ᶜρa1, ᶜmse1, ᶜqt1, ᶜql1, ᶜqi1, ᶜqr1, ᶜqs1, ᶜw1,
+            ᶜΔq_rai, ᶜΔq_freeze, ᶜΦ, ᶜp,
+        )
+    end
+    return nothing
+end
+
+# Kernel 3: solves the updraft with the implicit source `source - rate * χ1`,
+# repeating the solve with the inactive source in the cells that end below the
+# autoconversion threshold. Stores the grid-mean source `Δρχ` and the
+# increments that the solved condensate implies: rain and frozen cloud liquid
+# in the liquid pass (which the ice pass reads), snow in the ice pass (from
+# `state = (; ᶜqt1, ᶜql1)`; the liquid pass takes `()`).
+struct _EDMFCloudPass2UpdraftKernel{IsLiq, UpwMode <: _UpwindMode, FT}
+    updraft_kh_factor::FT
+    Δt::FT
+    has_updraft_diff::Bool
+end
+
+@inline function (op::_EDMFCloudPass2UpdraftKernel{IsLiq, UpwMode, FT})(
+    ᶜχ1,
+    ᶜρχ,
+    ᶜρ,
+    ᶜρa1,
+    geom,
+    ᶠK_h,
+    scratch,
+    ᶜuvw,
+    ᶜuvwx,
+    ctrl,
+    state,
+) where {IsLiq, UpwMode, FT}
+    Δt = op.Δt
+    z = zero(FT)
+    ε = eps(FT)
+    (; ᶜΔρχ, ᶜχ1_entry) = conversion_scratch(ᶜuvw)
+    (; ᶜΔq_rai, ᶜΔq_sno, ᶜΔq_freeze) = conversion_increments(ᶜuvwx)
+    (; ᶜcoefficients, ᶜinactive) = ctrl
+
+    if !has_updraft_conversion_source(ctrl.ᶜJ_1, ᶜcoefficients)
+        @. ᶜΔρχ = z
+        if IsLiq
+            @. ᶜΔq_rai = z
+            @. ᶜΔq_freeze = z
+        else
+            @. ᶜΔq_sno = z
+        end
+        return nothing
+    end
+
+    ᶜJ = geom.ᶜJ
+    ᶠlg = geom.ᶠlg
+    ᶜρa1_in = scratch.ρa1_in
+    ᶜρa0_in = scratch.ρa0_in
+    ᶜε_tot = scratch.ε_tot
+    ᶠV1 = scratch.V1
+    ᶠF1 = scratch.F1_full
+    E_sfc = max(z, @inbounds Fields.field_values(ctrl.sfc_mf_src)[])
+    ᶜχ1_in = @. _entry_updraft_clamp(ᶜχ1_entry, ᶜρχ, ᶜρa1_in)
+    ᶜχ0_in = @. (ᶜρχ - ᶜρa1_in * ᶜχ1_in) / max(ᶜρa0_in, ε)
+    g1_op = _EDMFUpdraftConductanceC2F(op.updraft_kh_factor, op.has_updraft_diff)
+    ᶠG1 = @. g1_op(ᶠlg, ᶠK_h, ᶜρa1)
+
+    mat_ur = _EDMFUpdraftMatrixF2C{true, UpwMode, FT}(Δt, E_sfc, z, true, false)
+    rhs_ur = _EDMFUpdraftRHSF2C{false, true, false, FT}(
+        Δt, E_sfc, z, z, one(FT), z, true,
+    )
+    # Start with every candidate active: condensation can carry a cell up
+    # through its threshold. Below the threshold, the active source exceeds
+    # the inactive one. Switching a cell lowers the solution of the upwind
+    # M-matrix everywhere, so a switched cell stays below its threshold and
+    # other cells can follow. Each correction switches at least one cell.
+    ᶜrate_active = ᶜcoefficients.rate
+    ᶜsource_active = ᶜcoefficients.source
+    ᶜrate_inactive = ᶜcoefficients.rate_inactive
+    ᶜsource_inactive = ᶜcoefficients.source_inactive
+    ᶜr_acnv = ᶜcoefficients.r_acnv
+    ᶜq_threshold = ᶜcoefficients.q_threshold
+    ᶜrate = @. lazy(ifelse(ᶜinactive, ᶜrate_inactive, ᶜrate_active))
+    ᶜsource = @. lazy(ifelse(ᶜinactive, ᶜsource_inactive, ᶜsource_active))
+    @. ᶜinactive = false
+    s_drop = Operators.register_similar(ctrl.ᶜJ_1, Int32)
+    n = Operators.right_center_boundary_idx(ᶜJ)
+    for pass in 0:n
+        ᶜAs = @. mat_ur(ᶠF1, ᶠV1, ᶠG1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1, ᶜJ, ᶜrate)
+        ᶜrhs = @. rhs_ur(
+            ᶠF1, ᶜε_tot, ᶜρ, ᶜρa1_in, ᶜρa1, ᶜJ, ᶜχ1_in, ᶜχ0_in, ᶜsource,
+        )
+        ᶜχ1 .= _solve_edmf_updraft_column(ᶜAs.A, ᶜAs.s, ᶜrhs)
+        pass == n && break
+        ᶜdrop = @. lazy((ᶜr_acnv > z) & (ᶜχ1 < ᶜq_threshold))
+        Operators.column_reduce!(
+            |, s_drop, (@. lazy(ifelse(ᶜdrop & !ᶜinactive, Int32(1), Int32(0)))),
+        )
+        @inbounds(Fields.field_values(s_drop)[]) == Int32(0) && break
+        @. ᶜinactive = ᶜinactive | ᶜdrop
+    end
+    @. ᶜΔρχ = Δt * ᶜρa1 * (ᶜsource - ᶜrate * ᶜχ1)
+
+    if IsLiq
+        comp1 = _GetComponent{1}()
+        comp2 = _GetComponent{2}()
+        ᶜout = @. lazy(realize_liquid_conversion_cell(ᶜcoefficients, ᶜinactive, ᶜχ1, Δt))
+        @. ᶜΔq_rai = comp1(ᶜout)
+        @. ᶜΔq_freeze = comp2(ᶜout)
+    else
+        (; ᶜqt1, ᶜql1) = state
+        @. ᶜΔq_sno =
+            realize_ice_conversion_cell(
+                ᶜcoefficients,
+                ᶜinactive,
+                ᶜχ1,
+                ᶜql1,
+                ᶜqt1,
+                ᶜΔq_rai,
+                Δt,
+            )
+    end
+    return nothing
+end
+
+# Kernel 4 computes environment diffusion from the entry cloud state. The
+# coupled path (`coupled_source = (; ᶜuvw, ᶜcoefficients)`) adds the grid-mean
+# source of kernel 3. With `coupled_source = ()`, this kernel also solves the
+# passive updraft transport.
+struct _EDMFCloudSpeciesKernel{
+    IsLiq,
+    UpwMode <: _UpwindMode,
+    GMOrder <: _EnvOrder,
+    TPS,
+    MPParams,
+    FT,
+}
+    tps::TPS
+    cmp::MPParams
+    updraft_kh_factor::FT
+    c_d::FT
+    τ_const::FT
+    Δt::FT
+    has_env_diff::Bool
+    has_updraft_diff::Bool
+    has_blend::Bool
+    use_const_τ::Bool
+end
+
+@inline function (op::_EDMFCloudSpeciesKernel{
+    IsLiq, UpwMode, GMOrder, TPS, MPParams, FT,
+})(
+    ᶜχ1,
+    ᶜρχ,
+    ᶠA0_out,
+    state,
+    geom,
+    pre,
+    edmf,
+    scratch,
+    blend_args,
+    coupled_source,
+    lvl1,
+) where {IsLiq, UpwMode, GMOrder, TPS, MPParams, FT}
+    z = zero(FT)
+    ᶜρa1 = state.ᶜρa1
+    ᶜJ = geom.ᶜJ
+    ᶠlg = geom.ᶠlg
+    ᶠK_h = pre.ᶠK_h
+    ᶜρa1_in = scratch.ρa1_in
+    ᶜρa0_in = scratch.ρa0_in
+    coupled = !(coupled_source isa Tuple{})
+    ᶜχ1_entry = coupled ? conversion_scratch(coupled_source.ᶜuvw).ᶜχ1_entry : ᶜχ1
+    if !has_cloud_species_input(lvl1.ᶜJ_1, ᶜρχ, ᶜχ1_entry, z)
+        if coupled
+            has_source =
+                has_updraft_conversion_source(lvl1.ᶜJ_1, coupled_source.ᶜcoefficients)
+        else
+            @. ᶜχ1 = z
+            has_source = false
+        end
+        if !has_source
+            @. ᶠA0_out = z
+            return nothing
+        end
+    end
+
+    ᶜχ1_in = @. _entry_updraft_clamp(ᶜχ1_entry, ᶜρχ, ᶜρa1_in)
+    ᶜχ0_in = @. (ᶜρχ - ᶜρa1_in * ᶜχ1_in) / max(ᶜρa0_in, eps(FT))
+    ᶠG0 = _edmf_env_conductance(ᶠlg, ᶠK_h, scratch.ρa0_new, op.has_env_diff)
+    g1_op = _EDMFUpdraftConductanceC2F(op.updraft_kh_factor, op.has_updraft_diff)
+    ᶠG1 = @. g1_op(ᶠlg, ᶠK_h, ᶜρa1)
+    ᶠG0_eff, ᶠjf_extra = cloud_species_environment_diffusion!(
+        ᶠA0_out, Val(IsLiq), op, blend_args, ᶠG0, state,
+        IsLiq ? ᶜχ1_entry : state.ᶜql1, IsLiq ? state.ᶜqi1 : ᶜχ1_entry, ᶜχ0_in,
+        pre.ᶜp, edmf.ᶜT0, scratch, ᶜJ,
+    )
+    if coupled
+        (; ᶜΔρχ) = conversion_scratch(coupled_source.ᶜuvw)
+        @. ᶜρχ += ᶜΔρχ
+    else
+        transport_cloud_species!(
+            UpwMode(), op.Δt, ᶜχ1, ᶜχ1_in, ᶜχ0_in, state.ᶜρ, ᶜρa1, ᶠG1, scratch, ᶜJ, lvl1,
+        )
+    end
+    solve_cloud_species_environment!(
+        ᶠA0_out, ᶜρχ, ᶜχ1, UpwMode(), GMOrder(), ᶠG0_eff, ᶠjf_extra, ᶠG1,
+        ᶜχ0_in, ᶜρa1, scratch, ᶜJ, op.Δt,
     )
     return nothing
 end

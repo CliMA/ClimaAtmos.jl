@@ -1,38 +1,3 @@
-"""
-    _without_cloud_formation(mp)
-
-The 1-moment parameters `mp` with the formation of cloud liquid and cloud ice
-from the vapor disabled. The updraft step of the coupled sweep uses them where
-the EDMF updraft equations have already condensed the updraft
-(`skip_updraft_cloud_formation`).
-"""
-function _without_cloud_formation(mp::CMP.Microphysics1MParams)
-    procs = mp.processes
-    P = typeof(procs)
-    options = NamedTuple{fieldnames(P)}(
-        ntuple(i -> getfield(procs, i), Val(fieldcount(P))),
-    )
-    processes = CMP.Microphysics1MOptions(;
-        options...,
-        cloud_liquid_formation = nothing,
-        cloud_ice_formation = nothing,
-    )
-    process_params = merge(
-        mp.process_params,
-        (; cloud_liquid_formation = nothing, cloud_ice_formation = nothing),
-    )
-    return CMP.Microphysics1MParams(;
-        processes,
-        process_params,
-        mp.cloud,
-        mp.precip,
-        mp.air_properties,
-        mp.terminal_velocity,
-        mp.max_latent_heating_rate,
-        mp.temperature_rain_collision_snow,
-    )
-end
-
 # Cache fields of the precipitation fraction and of the SGS quadrature that the
 # cell step of the grid mean or the environment reads, matching the flags
 # `HasPrecipFrac` and `HasSGS` of the sweep. `with_sgs_moments` adds
@@ -277,8 +242,11 @@ end
 Build the 1-moment `Coupled1MColumnSweep` of the configuration (`HasUpdraft`
 set for `PrognosticEDMFX`) and run it over the columns of `Y`. The static flags
 of the sweep follow from the types of the cache and the model, so the sweep
-type is inferred. With `options.skip_updraft_cloud_formation`, the EDMFX
-updraft step takes the parameters of `_without_cloud_formation`.
+type is inferred. With `options.skip_coupled_updraft_sources`, the updraft
+step takes the parameters without the processes of the coupled EDMF solve:
+`MS.without_cloud_conversion` where `couples_updraft_conversion` holds, and
+`MS.without_cloud_formation` otherwise. Melting and the collisions across
+phases stay in the sweep in either case, where they share its melt budget.
 """
 function _step_coupled_microphysics_sedimentation!(
     Y,
@@ -289,12 +257,17 @@ function _step_coupled_microphysics_sedimentation!(
     options,
 )
     cmp = CAP.microphysics_1m_params(p.params)
-    if options.skip_updraft_cloud_formation &&
-       (turbconv_model isa PrognosticEDMFX)
-        mp_up = _without_cloud_formation(cmp)
+    # Each branch passes updraft parameters of one concrete type, so that the
+    # sweep type is inferred. The masks are the complements of the parameters
+    # that `_run_edmf_twostream_sweeps!` passes to the coupled solve.
+    if !(options.skip_coupled_updraft_sources && couples_updraft_condensation(p.atmos))
+        _launch_coupled_1m_sweep!(Y, p, dt, turbconv_model, cmp, cmp)
+    elseif couples_updraft_conversion(p.atmos, p.params)
+        mp_up = MS.without_cloud_conversion(cmp)
         _launch_coupled_1m_sweep!(Y, p, dt, turbconv_model, cmp, mp_up)
     else
-        _launch_coupled_1m_sweep!(Y, p, dt, turbconv_model, cmp, cmp)
+        mp_up = MS.without_cloud_formation(cmp)
+        _launch_coupled_1m_sweep!(Y, p, dt, turbconv_model, cmp, mp_up)
     end
     return nothing
 end

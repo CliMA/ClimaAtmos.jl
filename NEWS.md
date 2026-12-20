@@ -3,6 +3,17 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] ![][badge-🔥behavioralΔ] Split turbulence
+  and convection from microphysics and sedimentation in `step_column_physics!`
+  with Strang splitting by default for moist `PrognosticEDMFX` models
+  (`column_physics_splitting: "strang"`, `StrangColumnSplitting()`);
+  `column_physics_splitting: "lie"` (`LieColumnSplitting()`) selects the
+  sequential Lie splitting. With CloudMicrophysics 0.53 and first-order
+  updraft transport, the 1-moment solver couples cloud formation,
+  autoconversion, same-phase accretion, freezing, and precipitation–vapor
+  exchange to transport. With centered updraft transport or a finite
+  latent-heating cap, it couples cloud formation only. PR
+  [#5064](https://github.com/CliMA/ClimaAtmos.jl/pull/5064).
 - [#5066](https://github.com/CliMA/ClimaAtmos.jl/pull/5066)
   ![][badge-🔥behavioralΔ] Replaced undamped fixed-point EDMFX updraft `u₃¹`
   Picard updates (for `edmfx_updraft_picard_rounds >= 2`) with a gate-free
