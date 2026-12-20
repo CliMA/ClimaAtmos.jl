@@ -3,6 +3,9 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] Add opt-in TKE-assisted PROPHET surface
+  updraft launch over surfaces with upward enthalpy and water fluxes
+  (`sfc_tke_wstar_coeff`, default `0`, off; `sfc_tke_neg_buoy_coeff`).
 - [#5066](https://github.com/CliMA/ClimaAtmos.jl/pull/5066)
   ![][badge-🔥behavioralΔ] Replaced undamped fixed-point EDMFX updraft `u₃¹`
   Picard updates (for `edmfx_updraft_picard_rounds >= 2`) with a gate-free

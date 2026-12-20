@@ -227,6 +227,15 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
   - `pressure_drag_plume_radius_slope`, `pressure_drag_plume_radius_max`: Slope
     `c_R` [-] and cap `R_max` [m] of the minimum updraft radius
     `min(c_R (z − z_sfc), R_max)` in `plume_radius`; `0` (default) is off.
+  - `sfc_tke_wstar_coeff`: Coefficient `c_tke_w ≥ 0` scaling the first-level TKE
+    velocity floor `w_tke = c_tke_w √tke_1` in the surface EDMF buoyancy-flux
+    launch (`effective_sfc_buoyancy_flux`), active only when both surface
+    total-enthalpy and total-water fluxes are upward; `0` (default) is off [-].
+  - `sfc_tke_neg_buoy_coeff`: Coefficient `c_tke_b ≥ 0` weighting negative
+    surface buoyancy flux against the TKE launch floor,
+    `w_tke³ / z_i + c_tke_b min(0, B_sfc)` (`effective_sfc_buoyancy_flux`), i.e.
+    the fraction of `z_i` over which downward surface buoyancy opposes TKE
+    seeding (`0.1` by default; `0` disables the penalty) [-].
 """
 @params struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     max_surface_area::FT
@@ -278,6 +287,8 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     turb_entr_tke_coeff::FT
     pressure_drag_plume_radius_slope::FT
     pressure_drag_plume_radius_max::FT
+    sfc_tke_wstar_coeff::FT
+    sfc_tke_neg_buoy_coeff::FT
 end
 
 """
