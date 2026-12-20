@@ -577,8 +577,8 @@ function _launch_prognostic_edmf_draft_closures!(
     drafts, Y, ᶜz, z_sfc, ᶜp, ᶜlg, ᶜgradᵥ_ᶠΦ, ᶜΦ, ᶜT⁰, ᶜq_tot_nonneg⁰,
     ᶜq_liq⁰, ᶜq_ice⁰, ᶜu⁰, ᶜρ_ref_excess, ᶜcloud_fraction⁰,
     thermo_params, turbconv_params, turbconv_model, microphysics_model,
-    draft_state, entr_model, f_ev, use_org_entr, scale_height, a_min, a_max,
-    c_R, R_max, zero_FT,
+    draft_state, entr_model, f_ev, H_sup, use_org_entr, scale_height, a_min,
+    a_max, c_R, R_max, zero_FT,
 )
     DataLayouts.foreach_column(
         drafts, Y.c, ᶜz, z_sfc, ᶜp, ᶜlg, ᶜgradᵥ_ᶠΦ, ᶜΦ, ᶜT⁰, ᶜq_tot_nonneg⁰,
@@ -590,10 +590,18 @@ function _launch_prognostic_edmf_draft_closures!(
             ᶜρa⁰ = @. lazy(ρa⁰(Yc.ρ, Yc.sgsʲs, turbconv_model))
             ᶜq_lcl⁰ = ᶜspecific_env_value(@name(q_lcl), Yc, ᶜρa⁰, turbconv_model)
             ᶜq_icl⁰ = ᶜspecific_env_value(@name(q_icl), Yc, ᶜρa⁰, turbconv_model)
-            @. ᶜρ_ref_excess = updraft_reference_density_excess(
-                thermo_params, f_ev, ᶜcloud_fraction⁰, ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰,
-                ᶜq_liq⁰, ᶜq_ice⁰, ᶜq_lcl⁰, ᶜq_icl⁰,
-            )
+            if H_sup > zero_FT
+                ᶜf_ev = @. lazy(f_ev * gaussian_height_taper(ᶜz, z_sfc, H_sup))
+                @. ᶜρ_ref_excess = updraft_reference_density_excess(
+                    thermo_params, ᶜf_ev, ᶜcloud_fraction⁰, ᶜT⁰, ᶜp,
+                    ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜq_lcl⁰, ᶜq_icl⁰,
+                )
+            else
+                @. ᶜρ_ref_excess = updraft_reference_density_excess(
+                    thermo_params, f_ev, ᶜcloud_fraction⁰, ᶜT⁰, ᶜp,
+                    ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜq_lcl⁰, ᶜq_icl⁰,
+                )
+            end
         else
             @. ᶜρ_ref_excess = zero_FT
         end
@@ -636,8 +644,9 @@ function _launch_prognostic_edmf_draft_closures!(
                 ),
                 ᶜbuoyʲ,
                 zero_FT,
-                environment_relative_humidity_draft_phase(
+                entrainment_environment_relative_humidity(
                     thermo_params,
+                    turbconv_params,
                     ᶜT⁰,
                     ᶜp,
                     ᶜq_tot_nonneg⁰,
@@ -715,6 +724,11 @@ model as `w⁰ = 0`; see the comment at the call site for why. When
 `edmf_organized_entr_weight > 0`, `organized_entrainment_rate` adds the inflow
 of ascending environment air, from `p.precomputed.ᶜu⁰`, to `ᶜentr_nonvel_rateʲs`.
 
+With `edmf_shallow_support_height_scale = H_sup > 0`, the clear-environment
+weight `edmf_buoyancy_clear_env_weight` decays with height above the surface
+as `exp(-((z - z_sfc) / H_sup)²)` (`gaussian_height_taper`), which confines
+the clear-air reference to the lower troposphere.
+
 Reads `ᶜp`, `ᶜρʲs`, `ᶜTʲs`, the environment state (`ᶜenv_thermo_fields`,
 `p.precomputed.ᶜu⁰`), and the draft states and velocities of `Y`
 (`draft_thermo_state`, `ᶜdraft_velocity`).
@@ -729,6 +743,7 @@ NVTX.@annotate function set_prognostic_edmf_draft_closures!(Y, p)
     n = n_mass_flux_subdomains(turbconv_model)
     use_ref_excess = uses_clear_env_buoyancy_reference(p)
     f_ev = FT(CAP.edmf_buoyancy_clear_env_weight(params))
+    H_sup = FT(CAP.edmf_shallow_support_height_scale(turbconv_params))
 
     (; ᶜp, ᶜρ_ref_excess, ᶜu⁰) = p.precomputed
     (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
@@ -769,16 +784,16 @@ NVTX.@annotate function set_prognostic_edmf_draft_closures!(Y, p)
             ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜu⁰, ᶜρ_ref_excess,
             p.precomputed.ᶜcloud_fraction⁰,
             thermo_params, turbconv_params, turbconv_model, microphysics_model,
-            draft_state, entr_model, f_ev, use_org_entr, scale_height, a_min,
-            a_max, c_R, R_max, zero_FT,
+            draft_state, entr_model, f_ev, H_sup, use_org_entr, scale_height,
+            a_min, a_max, c_R, R_max, zero_FT,
         )
     else
         _launch_prognostic_edmf_draft_closures!(
             drafts, Y, ᶜz, z_sfc, ᶜp, ᶜlg, ᶜgradᵥ_ᶠΦ, p.core.ᶜΦ, ᶜT⁰,
             ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰, ᶜu⁰, ᶜρ_ref_excess, (),
             thermo_params, turbconv_params, turbconv_model, microphysics_model,
-            draft_state, entr_model, f_ev, use_org_entr, scale_height, a_min,
-            a_max, c_R, R_max, zero_FT,
+            draft_state, entr_model, f_ev, H_sup, use_org_entr, scale_height,
+            a_min, a_max, c_R, R_max, zero_FT,
         )
     end
     return nothing
