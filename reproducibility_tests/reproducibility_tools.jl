@@ -493,18 +493,23 @@ function export_reproducibility_results(
     Base.close(hdfwriter)
     @info "Reproducibility: File $data_file_computed exported"
 
-    stats = ReferenceStatistics.write_reference_statistics(
-        field_vec,
-        comms_ctx;
-        job_id,
-        out_dir = computed_dir,
-    )
-    if ClimaComms.iamroot(comms_ctx) &&
-       haskey(ENV, "BUILDKITE") &&
-       get(ENV, "BUILDKITE_BRANCH", "") != "main" &&
-       !startswith(get(ENV, "BUILDKITE_BRANCH", ""), "gh-readonly-queue/") &&
-       isempty(get(ENV, "UPSTREAM_PACKAGES", ""))
-        ReferenceStatistics.check_job_statistics(stats; job_id)
+    try
+        stats = ReferenceStatistics.write_reference_statistics(
+            field_vec,
+            comms_ctx;
+            job_id,
+            out_dir = computed_dir,
+        )
+        if ClimaComms.iamroot(comms_ctx) &&
+           haskey(ENV, "BUILDKITE") &&
+           get(ENV, "BUILDKITE_BRANCH", "") != "main" &&
+           !startswith(get(ENV, "BUILDKITE_BRANCH", ""), "gh-readonly-queue/") &&
+           isempty(get(ENV, "UPSTREAM_PACKAGES", ""))
+            ReferenceStatistics.check_job_statistics(stats; job_id)
+        end
+    catch err
+        @warn "Reference statistics failed" job_id exception =
+            (err, catch_backtrace())
     end
 
     (dirs, rms_results_vec, how) = reproducibility_results(

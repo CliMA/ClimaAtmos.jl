@@ -1868,25 +1868,33 @@ import .ReferenceStatistics as RS
     one_point = RS.compare_statistics(one_point_stats, stats)
     @test ("c.ρ", "projections") in Set((f.var, f.stat) for f in one_point)
     @test ("c.ρ", "mean") ∉ Set((f.var, f.stat) for f in one_point)
-    # Projections are unweighted: a single-point change Δ moves each by ±Δ/√N
+    # Projections are unweighted with unit-RMS smooth weights at every node:
+    # a single-point change Δ gives RMS(Δp) == Δ/√N regardless of position or WJ.
     expected_proj_diff = 1e-3 / sqrt(length(parent(Y.c.ρ)))
-    @test all(
-        isapprox(abs(a - b), expected_proj_diff; rtol = 1e-4) for
-        (a, b) in zip(one_point_stats["c.ρ"]["projections"], ρ["projections"])
+    proj_diffs = one_point_stats["c.ρ"]["projections"] .- ρ["projections"]
+    @test isapprox(
+        sqrt(sum(abs2, proj_diffs) / RS.N_PROJECTIONS),
+        expected_proj_diff;
+        rtol = 1e-4,
     )
 
-    # SplitMix64 projection_sign is deterministic and collapses signed zeros
-    c1 = RS.Geometry.LatLongZPoint(12.3456f0, -45.6789f0, 1234.5f0)
-    c2 = RS.Geometry.LatLongZPoint(
-        nextfloat(12.3456f0),
-        prevfloat(-45.6789f0),
-        nextfloat(1234.5f0),
-    )
+    # Smooth projection weights have no quantization-boundary jumps under
+    # 1-ULP Float32 coordinate shifts (including adjacent midpoint heights).
+    scales = (90.0, 180.0, 60000.0)
+    c1 = RS.Geometry.LatLongZPoint(12.3456f0, -45.6789f0, 1234.5076904296875f0)
+    c2 = RS.Geometry.LatLongZPoint(12.3456f0, -45.6789f0, 1234.5078125f0)
     @test all(
-        RS.projection_sign(c1, k) == RS.projection_sign(c2, k) for
-        k in 1:RS.N_PROJECTIONS
+        abs(
+            RS.projection_weight(c1, scales, k) -
+            RS.projection_weight(c2, scales, k),
+        ) < 1e-6 for k in 1:RS.N_PROJECTIONS
     )
-    @test RS.quantize_coord(-0.0f0) == RS.quantize_coord(0.0f0)
+    @test isapprox(
+        sum(abs2(RS.projection_weight(c1, scales, k)) for k in 1:RS.N_PROJECTIONS) /
+        RS.N_PROJECTIONS,
+        1.0;
+        atol = 1e-12,
+    )
 
     # 2D horizontal surface space (e.g. SlabOceanTemperature Y.sfc on a sphere)
     sfc_2d = Spaces.horizontal_space(ᶜspace)
@@ -1933,6 +1941,25 @@ import .ReferenceStatistics as RS
         @test mean_fail.ref == reference["c.ρ"]["mean"]
         @test mean_fail.computed == changed["c.ρ"]["mean"]
 
+        # Added or removed statistic keys fail in both comparison directions
+        without_proj = deepcopy(reference)
+        delete!(without_proj["c.ρ"], "projections")
+        missing_in_comp = RS.compare_statistics(without_proj, reference)
+        @test Set((f.var, f.stat, f.at) for f in missing_in_comp) ==
+              Set([("c.ρ", "projections", "")])
+        added_in_comp = RS.compare_statistics(reference, without_proj)
+        @test Set((f.var, f.stat, f.at) for f in added_in_comp) ==
+              Set([("c.ρ", "projections", "")])
+
+        with_extra_scalar = deepcopy(reference)
+        with_extra_scalar["c.ρ"]["extra"] = 1.5
+        extra_fail = only(RS.compare_statistics(with_extra_scalar, reference))
+        @test (extra_fail.var, extra_fail.stat) == ("c.ρ", "extra")
+        @test isnan(extra_fail.ref) && extra_fail.computed == 1.5
+        removed_fail = only(RS.compare_statistics(reference, with_extra_scalar))
+        @test (removed_fail.var, removed_fail.stat) == ("c.ρ", "extra")
+        @test removed_fail.ref == 1.5 && isnan(removed_fail.computed)
+
         # NaN values fail tolerance instead of matching
         nan_stats = Dict("c.ρ" => Dict("mean_abs" => 1.0, "mean" => NaN))
         @test !isempty(RS.compare_statistics(nan_stats, nan_stats))
@@ -1953,6 +1980,20 @@ import .ReferenceStatistics as RS
     col_stats = RS.compute_statistics(state(ᶜcol, ᶠcol))
     @test col_stats["c.ρ"]["profile"] ≈ 1 .+ z_centers
     @test !haskey(col_stats["c.ρ"], "projections")
+
+    # Multi-column spaces include vertical profiles and omit coordinate projections
+    mcol_grid = MultiColumnGrid(;
+        points = fill(RS.Geometry.LatLongPoint(0.0, 0.0), 3),
+        z_elem = 4,
+        z_min = 0,
+        z_max = 1,
+    )
+    ᶜmcol = Spaces.MultiColumnFiniteDifferenceSpace(mcol_grid, Grids.CellCenter())
+    ᶠmcol = Spaces.MultiColumnFiniteDifferenceSpace(mcol_grid, Grids.CellFace())
+    mcol_stats = RS.compute_statistics(state(ᶜmcol, ᶠmcol))
+    @test mcol_stats["c.ρ"]["profile"] ≈ 1 .+ z_centers
+    @test length(mcol_stats["f.w"]["profile"]) == 5
+    @test !haskey(mcol_stats["c.ρ"], "projections")
 
     # Baseline commit lookup on reproducibility-references branch
     mktempdir() do repo
@@ -1975,18 +2016,18 @@ import .ReferenceStatistics as RS
         r2 = git_out("rev-parse", "HEAD")
         git("checkout", "-q", "main")
 
-        @test RS.find_baseline_commit(
+        @test RS.find_baseline(
             repo;
             base_ref = m1,
             ref_branch = "reproducibility-references",
-        ) == r1
-        @test RS.find_baseline_commit(
+        ) == (; commit = r1, main_commit = m1)
+        @test RS.find_baseline(
             repo;
             base_ref = m2,
             ref_branch = "reproducibility-references",
-        ) == r2
+        ) == (; commit = r2, main_commit = m2)
         @test isnothing(
-            RS.find_baseline_commit(
+            RS.find_baseline(
                 repo;
                 base_ref = m2,
                 ref_branch = "nonexistent-branch",
@@ -2003,9 +2044,77 @@ import .ReferenceStatistics as RS
                 repo_dir = repo,
                 ref_branch = "reproducibility-references",
                 base_ref = "main",
+                annotate = false,
             )
         end
         @test Set((f.var, f.stat, f.at) for f in failures) ==
               Set([("c.ρ", "profile", "[2]")])
+
+        # Missing base_ref or missing baseline warns instead of silently no-oping
+        @test isnothing(
+            @test_logs (:warn, r"failed to resolve merge-base") RS.check_job_statistics(
+                stats;
+                job_id = "test_job",
+                repo_dir = repo,
+                ref_branch = "reproducibility-references",
+                base_ref = "nonexistent-base",
+                annotate = false,
+            )
+        )
+        @test isnothing(
+            @test_logs (:warn, r"no baseline") RS.check_job_statistics(
+                stats;
+                job_id = "test_job",
+                repo_dir = repo,
+                ref_branch = "nonexistent-branch",
+                base_ref = "main",
+                annotate = false,
+            )
+        )
+
+        # Stale baseline (behind merge-base) warns and notes staleness in markdown
+        git("commit", "-q", "--allow-empty", "-m", "main 3")
+        m3 = git_out("rev-parse", "HEAD")
+        @test isempty(
+            @test_logs (:warn, r"is stale") (:info, r"match baseline") RS.check_job_statistics(
+                stats;
+                job_id = "test_job",
+                repo_dir = repo,
+                ref_branch = "reproducibility-references",
+                base_ref = "main",
+                annotate = false,
+            )
+        )
+        stale_md = RS.format_job_markdown(
+            "test_job",
+            (; commit = r2, main_commit = m2),
+            failures;
+            merge_base = m3,
+        )
+        @test occursin("stale:", stale_md)
+        @test occursin(m2[1:10], stale_md)
+        @test occursin(m3[1:10], stale_md)
+
+        # Row cap limits annotation table size and notes remaining rows
+        many = [
+            (;
+                var = "c.v$i",
+                stat = "mean",
+                at = "",
+                ref = 1.0,
+                computed = 1.0 + i * 1e-3,
+                diff = i * 1e-3,
+                tol = 1e-5,
+            ) for i in 1:5
+        ]
+        capped_md = RS.format_job_markdown(
+            "test_job",
+            (; commit = r2, main_commit = m2),
+            many;
+            max_rows = 2,
+        )
+        @test occursin("c.v5", capped_md) && occursin("c.v4", capped_md)
+        @test !occursin("c.v1", capped_md)
+        @test occursin("3 more (5 total)", capped_md)
     end
 end

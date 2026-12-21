@@ -30,9 +30,12 @@ steps:
     command:
       - echo $$JULIA_DEPOT_PATH
       # Unshallow commit history (no historical blobs) so `git merge-base` and
-      # `--is-ancestor` work when resolving `reproducibility-references` baselines.
+      # `git rev-list` work when resolving `reproducibility-references` baselines.
+      # Clear the sticky partial-clone filter afterward so `reproducibility-references`
+      # (and future builds reusing this checkout) fetch blobs eagerly for offline nodes.
       - 'if [ "$$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then git fetch -q --unshallow --filter=blob:none origin 2>/dev/null || git fetch -q --unshallow origin || true; fi'
       - git fetch -q --filter=blob:none origin main:refs/remotes/origin/main 2>/dev/null || git fetch -q origin main:refs/remotes/origin/main || true
+      - git config --unset remote.origin.partialclonefilter 2>/dev/null || true
       - git fetch -q origin reproducibility-references:refs/remotes/origin/reproducibility-references 2>/dev/null || true
       - echo "--- Instantiate .buildkite"
       - julia --project=.buildkite -e 'using Pkg; Pkg.instantiate(;verbose=true); Pkg.precompile(;strict=true); Pkg.status()'

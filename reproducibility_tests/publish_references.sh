@@ -7,12 +7,13 @@ set -euo pipefail
 [[ -n "${BUILDKITE_API_TOKEN:-}" ]] || { echo "::error::BUILDKITE_API_TOKEN secret is not set"; exit 1; }
 
 [[ "${GITHUB_REF:-}" == "refs/heads/main" ]] || { echo "::error::Must run on refs/heads/main (got ${GITHUB_REF:-unset})"; exit 1; }
-main_sha="$(git rev-parse "${GITHUB_SHA}^{commit}")"
 git fetch -q origin main
+target_sha="${INPUT_MAIN_SHA:-${GITHUB_SHA}}"
+main_sha="$(git rev-parse --verify "${target_sha}^{commit}")" || { echo "::error::Invalid main_sha: ${target_sha}"; exit 1; }
 git merge-base --is-ancestor "$main_sha" origin/main || { echo "::error::${main_sha} is not an ancestor of origin/main"; exit 1; }
 main_tree="$(git rev-parse "${main_sha}^{tree}")"
 api="https://api.buildkite.com/v2/organizations/clima/pipelines/climaatmos-ci"
-bk_get() { curl -fsS -H "Authorization: Bearer ${BUILDKITE_API_TOKEN}" "$1"; }
+bk_get() { curl -fsS --retry 3 --connect-timeout 15 --max-time 60 -H "Authorization: Bearer ${BUILDKITE_API_TOKEN}" "$1"; }
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -43,7 +44,7 @@ download_tomls() {
             [[ -n "$jid" ]] || continue
             grep -Fxq "$jid" <<<"$valid_jobs" || continue
             [[ "$path" =~ ^([^/]+)/output_active/([^/]+)\.toml$ && "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]] || continue
-            curl -fsSL -H "Authorization: Bearer ${BUILDKITE_API_TOKEN}" \
+            curl -fsSL --retry 3 --connect-timeout 15 --max-time 60 -H "Authorization: Bearer ${BUILDKITE_API_TOKEN}" \
                 -o "${dl_dir}/${BASH_REMATCH[1]}.toml" "$url" || return 1
             count=$((count + 1))
         done <<<"$rows"
@@ -52,12 +53,26 @@ download_tomls() {
     [[ "$count" -gt 0 ]]
 }
 
-# Pick the first valid build on stdin (one build number per line) with `.toml` artifacts.
+# Return 0 iff `bcommit`'s git tree equals `main_tree`.
+build_tree_matches_main() {
+    local bcommit="$1" btree=""
+    [[ -n "$bcommit" ]] || return 1
+    btree="$(git rev-parse --verify --quiet "${bcommit}^{tree}" 2>/dev/null || true)"
+    if [[ -z "$btree" ]]; then
+        btree="$(gh api "repos/${GITHUB_REPOSITORY}/git/commits/${bcommit}" --jq '.tree.sha // empty')" || return 1
+    fi
+    [[ "$btree" == "$main_tree" ]]
+}
+
+# Pick the first valid build on stdin (one build number per line) whose commit
+# tree equals `main_tree` and that has `.toml` artifacts.
 select_and_download() {
-    local bnum bjson valid_jobs
+    local bnum bjson bcommit valid_jobs
     while IFS= read -r bnum; do
         [[ -n "$bnum" ]] || continue
         bjson="$(bk_get "${api}/builds/${bnum}")"
+        bcommit="$(jq -r '.commit // empty' <<<"$bjson")"
+        build_tree_matches_main "$bcommit" || continue
         valid_jobs="$(valid_build_jobs "$bjson")" || continue
         if download_tomls "$bnum" "$valid_jobs"; then
             selected_build="$bjson"
@@ -67,7 +82,26 @@ select_and_download() {
     return 0
 }
 
-pulls="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${main_sha}/pulls" 2>/dev/null || echo '[]')"
+# Fetch existing `reproducibility-references` branch and check out-of-order guard first.
+wt_dir="${tmp}/wt"
+has_ref_branch=false
+last_main=""
+if git ls-remote --exit-code --heads origin reproducibility-references >/dev/null 2>&1; then
+    has_ref_branch=true
+    git fetch -q origin reproducibility-references:refs/remotes/origin/reproducibility-references
+    last_main="$(git log -1 --format='%(trailers:key=Main-Commit,valueonly,separator=%x20)' origin/reproducibility-references | awk '{print $1}')"
+    if [[ -n "$last_main" ]] && ! git merge-base --is-ancestor "$last_main" "$main_sha"; then
+        msg="Newer main commit (${last_main}) is already published on reproducibility-references; skipping ${main_sha}."
+        if [[ "${GITHUB_EVENT_NAME:-}" == "workflow_dispatch" ]]; then
+            echo "::error::${msg}"
+            exit 1
+        fi
+        echo "$msg"
+        exit 0
+    fi
+fi
+
+pulls="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${main_sha}/pulls")"
 pr_obj="$(jq '([.[] | select(.base.ref == "main" and .merged_at != null)] | .[0]) // .[0] // empty' <<<"$pulls")"
 pr_number="$(jq -r '.number // empty' <<<"$pr_obj")"
 pr_title="$(jq -r '.title // empty' <<<"$pr_obj")"
@@ -77,70 +111,95 @@ if [[ -n "${INPUT_BUILD_NUMBER:-}" ]]; then
     select_and_download <<<"$INPUT_BUILD_NUMBER"
 else
     # 1. Direct passing full build on main_sha (e.g. FORCE_FULL_CI=1).
-    select_and_download < <(bk_get "${api}/builds?commit=${main_sha}&state=passed&per_page=5" | jq -r '.[].number')
+    nums="$(bk_get "${api}/builds?commit=${main_sha}&state=passed&per_page=10&exclude_jobs=true" | jq -r '.[].number')"
+    select_and_download <<<"$nums"
     # 2. Passing PR head build, if its tree matches main_sha (unstacked merge).
     if [[ -z "$selected_build" && -n "$pr_head_sha" && -n "$pr_number" ]]; then
-        if git fetch -q origin "refs/pull/${pr_number}/head" && [[ "$(git rev-parse 'FETCH_HEAD^{tree}')" == "$main_tree" ]]; then
-            select_and_download < <(bk_get "${api}/builds?commit=${pr_head_sha}&state=passed&per_page=5" | jq -r '.[].number')
+        git fetch -q origin "refs/pull/${pr_number}/head" || true
+        if build_tree_matches_main "$pr_head_sha"; then
+            nums="$(bk_get "${api}/builds?commit=${pr_head_sha}&state=passed&per_page=10&exclude_jobs=true" | jq -r '.[].number')"
+            select_and_download <<<"$nums"
         fi
     fi
     # 3. Passing merge-queue build for this PR (stacked merge-queue group).
     if [[ -z "$selected_build" && -n "$pr_number" ]]; then
-        select_and_download < <(bk_get "${api}/builds?state=passed&per_page=30" | jq -r --arg p "gh-readonly-queue/main/pr-${pr_number}-" '.[] | select((.branch // "") | startswith($p)) | .number')
+        nums="$(bk_get "${api}/builds?branch=gh-readonly-queue%2Fmain%2Fpr-${pr_number}-*&state=passed&per_page=30&exclude_jobs=true" | jq -r --arg p "gh-readonly-queue/main/pr-${pr_number}-" '.[] | select((.branch // "") | startswith($p)) | .number')"
+        select_and_download <<<"$nums"
     fi
 fi
 
-if [[ -z "$selected_build" ]]; then
-    echo "::error::No passing Buildkite build with reference statistics found for ${main_sha}. Trigger a manual Buildkite build on main with FORCE_FULL_CI=1, then re-run this workflow via workflow_dispatch with that build_number."
+carry_forward=false
+build_number=""
+if [[ -n "$selected_build" ]]; then
+    build_number="$(jq -r .number <<<"$selected_build")"
+elif [[ -z "${INPUT_BUILD_NUMBER:-}" && -n "$last_main" ]] &&
+     git diff --quiet "$last_main" "$main_sha" -- . ':!docs/' ':!.github/' ':!*.md'; then
+    carry_forward=true
+else
+    echo "::error::No passing Buildkite build with reference statistics found for ${main_sha}. Trigger a manual Buildkite build on main with FORCE_FULL_CI=1, then re-run this workflow via workflow_dispatch with that build_number (and main_sha if main has moved on)."
     exit 1
 fi
 
-build_number="$(jq -r .number <<<"$selected_build")"
-
-# Out-of-order guard and publish onto `reproducibility-references`.
-wt_dir="${tmp}/wt"
-if git ls-remote --exit-code --heads origin reproducibility-references >/dev/null 2>&1; then
-    git fetch -q origin reproducibility-references:refs/remotes/origin/reproducibility-references
-    last_main="$(git log -1 --format='%(trailers:key=Main-Commit,valueonly,separator=%x20)' origin/reproducibility-references | awk '{print $1}')"
-    if [[ -n "$last_main" ]] && ! git merge-base --is-ancestor "$last_main" "$main_sha"; then
-        echo "Newer main commit (${last_main}) is already published on reproducibility-references; skipping ${main_sha}."
-        exit 0
-    fi
-    git worktree add -q -B reproducibility-references "$wt_dir" origin/reproducibility-references
+if [[ "$has_ref_branch" == "true" ]]; then
+    git worktree add -q --no-track -B reproducibility-references "$wt_dir" origin/reproducibility-references
 else
     git worktree add -q --orphan -b reproducibility-references "$wt_dir"
 fi
 
-# Guard against partial/skipped builds silently wiping existing baselines.
-missing_baselines=()
-for existing in "$wt_dir"/*.toml; do
-    [[ -e "$existing" ]] || break
-    base="$(basename "$existing")"
-    [[ -f "${dl_dir}/${base}" ]] || missing_baselines+=("$base")
-done
-if [[ ${#missing_baselines[@]} -gt 0 && -z "${INPUT_BUILD_NUMBER:-}" ]]; then
-    echo "::error::Build #${build_number} is missing existing baseline(s): ${missing_baselines[*]}. Re-run via workflow_dispatch with build_number to drop them."
-    exit 1
+if [[ "$carry_forward" == "false" ]]; then
+    # Guard against partial/skipped builds silently wiping existing baselines.
+    missing_baselines=()
+    for existing in "$wt_dir"/*.toml; do
+        [[ -e "$existing" ]] || break
+        base="$(basename "$existing")"
+        [[ -f "${dl_dir}/${base}" ]] || missing_baselines+=("$base")
+    done
+    if [[ ${#missing_baselines[@]} -gt 0 && "${INPUT_ALLOW_DROPPED_BASELINES:-false}" != "true" ]]; then
+        echo "::error::Build #${build_number} is missing existing baseline(s): ${missing_baselines[*]}. Re-run via workflow_dispatch with allow_dropped_baselines=true to drop them."
+        exit 1
+    fi
+
+    find "$wt_dir" -maxdepth 1 -type f -name '*.toml' -delete
+    cp "$dl_dir"/*.toml "$wt_dir"/
+    git -C "$wt_dir" add -A
 fi
 
-find "$wt_dir" -maxdepth 1 -type f -name '*.toml' -delete
-cp "$dl_dir"/*.toml "$wt_dir"/
-git -C "$wt_dir" add -A
+# Advance the Main-Commit watermark even when TOMLs are identical (via an empty
+# commit) so a delayed/rerun ancestor workflow cannot overwrite a newer commit.
+allow_empty=""
 if git -C "$wt_dir" diff --cached --quiet; then
-    echo "Reference statistics unchanged; nothing to publish."
-    exit 0
+    if [[ "$last_main" == "$main_sha" ]]; then
+        echo "Reference statistics and Main-Commit (${main_sha}) already up to date; nothing to publish."
+        exit 0
+    fi
+    if [[ "$carry_forward" == "true" ]]; then
+        title="Carry forward reference statistics (non-code change)${pr_number:+ (#${pr_number})}"
+    else
+        title="Record unchanged reference statistics${pr_number:+ (#${pr_number})}"
+    fi
+    allow_empty="--allow-empty"
+else
+    title="Update reference statistics${pr_number:+ (#${pr_number})}"
 fi
 
-title="Update reference statistics${pr_number:+ (#${pr_number})}"
 {
     echo "$title"
     echo
-    [[ -n "$pr_title" ]] && { echo "$pr_title"; echo; }
+    if [[ -n "$pr_title" ]]; then
+        echo "$pr_title"
+        echo
+    fi
     echo "Main-Commit: ${main_sha}"
-    echo "Reference-Build: ${build_number}"
+    if [[ -n "$build_number" ]]; then
+        echo "Reference-Build: ${build_number}"
+    fi
 } > "${tmp}/commit_msg.txt"
 
 git -C "$wt_dir" -c user.name="ClimaAtmos CI" -c user.email="climaatmos-ci@users.noreply.github.com" \
-    commit -q -F "${tmp}/commit_msg.txt"
+    commit -q ${allow_empty:+"$allow_empty"} -F "${tmp}/commit_msg.txt"
 git -C "$wt_dir" push origin HEAD:refs/heads/reproducibility-references
-echo "Published build #${build_number} references for ${main_sha} to reproducibility-references."
+if [[ "$carry_forward" == "true" ]]; then
+    echo "Carried forward existing references for non-code commit ${main_sha} on reproducibility-references."
+else
+    echo "Published build #${build_number} references for ${main_sha} to reproducibility-references."
+fi
