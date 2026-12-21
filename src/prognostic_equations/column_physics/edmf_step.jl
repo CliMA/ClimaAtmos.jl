@@ -1032,7 +1032,7 @@ end
         )
 
         transport_kernel =
-            _EDMFCloudPass1Kernel{UpwMode, FT}(updraft_kh_factor, Δt, has_updraft_diff)
+            _EDMFCloudTransportKernel{UpwMode, FT}(updraft_kh_factor, Δt, has_updraft_diff)
         _launch_column_kernel!(
             transport_kernel, mask, ᶜχ1, ᶜρχ, ᶜρ, ᶜρa1, ᶜuvw,
             geom_updraft, ᶠK_h, scratch_updraft, lvl1_cloud,
@@ -1049,7 +1049,7 @@ end
             ᶠu31 = Y.f.sgsʲs.:(1).u₃,
         )
         geom_conversion = (; ᶜlg = Fields.local_geometry_field(Y.c), geom_scalar.ᶜΦ)
-        conversion_kernel = _EDMFUpdraftConversionEvalKernel{
+        conversion_kernel = _EDMFCloudConversionCoefficientsKernel{
             IsLiq, typeof(thermo_params), typeof(mp), FT,
         }(
             mp, thermo_params, T_min_sgs, Δt,
@@ -1059,7 +1059,7 @@ end
             ᶜcoefficients,
         )
 
-        updraft_kernel = _EDMFCloudPass2UpdraftKernel{IsLiq, UpwMode, FT}(
+        updraft_kernel = _EDMFCloudConversionSolveKernel{IsLiq, UpwMode, FT}(
             updraft_kh_factor, Δt, has_updraft_diff,
         )
         ctrl_updraft = (; ᶜcoefficients, ᶜinactive, ᶜJ_1, lvl1_cloud.sfc_mf_src)
@@ -1312,6 +1312,11 @@ argument.
                 inter.ᶠA1_qv,
             ) : ()
         lvl1_cloud = (; lvl1_base.ᶜJ_1, edmf.sfc_mf_src)
+        launch_args = (
+            upw_mode, gm_order, Val(AdvanceGM), Y, p, geom_scalar, pre_scalar,
+            edmf_cloud, scratch_core, inter, blend_args, lvl1_cloud, cmp, opts,
+            T_min_sgs,
+        )
         # The calls differ in the type of their last argument, so each
         # dispatches statically. The coupled solve takes the full 1-moment
         # parameters, or only cloud formation;
@@ -1326,24 +1331,16 @@ argument.
             )
             if opts.couple_updraft_conversion
                 _launch_edmf_cloud_and_precipitation!(
-                    upw_mode, gm_order, Val(AdvanceGM), Y, p, geom_scalar,
-                    pre_scalar, edmf_cloud, scratch_core, inter, blend_args,
-                    lvl1_cloud, cmp, opts, T_min_sgs, (; mp = cmp, conversion_fields...),
+                    launch_args..., (; mp = cmp, conversion_fields...),
                 )
             else
                 mp = MS.cloud_formation_only(cmp)
                 _launch_edmf_cloud_and_precipitation!(
-                    upw_mode, gm_order, Val(AdvanceGM), Y, p, geom_scalar,
-                    pre_scalar, edmf_cloud, scratch_core, inter, blend_args,
-                    lvl1_cloud, cmp, opts, T_min_sgs, (; mp, conversion_fields...),
+                    launch_args..., (; mp, conversion_fields...),
                 )
             end
         else
-            _launch_edmf_cloud_and_precipitation!(
-                upw_mode, gm_order, Val(AdvanceGM), Y, p, geom_scalar,
-                pre_scalar, edmf_cloud, scratch_core, inter, blend_args,
-                lvl1_cloud, cmp, opts, T_min_sgs, (),
-            )
+            _launch_edmf_cloud_and_precipitation!(launch_args..., ())
         end
     end
     return nothing

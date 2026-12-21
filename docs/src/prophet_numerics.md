@@ -463,13 +463,13 @@ substep advances the PROPHET column state before the shared post-ARK steps:
     sublimation, and rain evaporation. The sweep retains ice melting and
     liquid–snow and ice–rain collisions to enforce a common melt-energy bound.
     For `Kessler1M` and `NoSupersaturation`, autoconversion acts above a hard
-    threshold `q_threshold` in place of the logistic onset. The solve starts with
-    every candidate active and removes cells below threshold until the active
-    set stabilizes. Other options linearize the rate in the donor (`q_threshold = 0`).
-    The sweep skips the coupled processes in the updraft. Their increments
-    appear in the `:turb` tendency diagnostics. With centered transport or a
-    finite latent-heating cap, the solve includes cloud formation only, and the
-    sweep handles the other sources. Both
+    threshold `q_threshold` in place of the logistic onset. The solve starts
+    with every candidate active and removes cells below threshold until the
+    active set stabilizes. Other options linearize the rate in the donor
+    (`q_threshold = 0`). The sweep skips the coupled processes in the updraft.
+    Their increments appear in the `:turb` tendency diagnostics. With centered
+    transport or a finite latent-heating cap, the solve includes cloud
+    formation only, and the sweep handles the other sources. Both
     `refresh_pre_microphysics_thermo!` and `refresh_closures_between_substeps!`
     reuse the start-of-step DSSed horizontal-gradient invariants stored by
     `set_precomputed_quantities!` in `step_post_ark_physics!`.

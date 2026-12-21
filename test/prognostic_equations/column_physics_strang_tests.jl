@@ -102,7 +102,7 @@ function test_cloud_active_set!(Y, p)
         ᶜcoefficients, ᶜinactive, ᶜJ_1 = Fields.level(ᶜJ, 1),
         sfc_mf_src = Fields.level(ᶜzero, 1),
     )
-    kernel = CA._EDMFCloudPass2UpdraftKernel{true, CA._FirstOrderUpwind, FT}(z, o, false)
+    kernel = CA._EDMFCloudConversionSolveKernel{true, CA._FirstOrderUpwind, FT}(z, o, false)
     CA._launch_column_kernel!(
         kernel, Spaces.get_mask(axes(Y.c)), ᶜχ1, ᶜρχ, ᶜJ, ᶜJ, geom, ᶠzero,
         scratch, ᶜuvw, ᶜuvwx, ctrl, (),
@@ -507,9 +507,9 @@ end
         p_k = FT(35000)
         Φ_k = FT(8000 * 9.81)
 
-        # Cold mixed-phase cell (`T < T_freeze`, `q_sno > 0`, supersaturated
-        # over ice): the deposition on snow has a positive rate (`wbf_rate > 0`)
-        # and lowers `δ_eff`.
+        # Cold mixed-phase cell (`T < T_freeze`, supersaturated over ice): the
+        # deposition on cloud ice and snow has a positive rate (`wbf_rate > 0`)
+        # and lowers `δ_eff`. Snow adds to the rate of cloud ice alone.
         T_cold = FT(253.15)
         ρ_cold = TD.air_density(tps, T_cold, p_k, FT(2.5e-3), z, z)
         qs_l = TD.q_vap_saturation(tps, T_cold, ρ_cold, TD.Liquid())
@@ -533,8 +533,7 @@ end
             FT(0.02 * ρ_cold), mse_cold, qt_cold, ql_k, qi_k,
             z, z, FT(4.0), z, z, Φ_k, p_k, Δt,
         )
-        @test v_wbf.wbf_rate > z
-        @test v_nosno.wbf_rate == z
+        @test v_wbf.wbf_rate > v_nosno.wbf_rate > z
         @test v_wbf.δ_eff < v_nosno.δ_eff
         # Compare the liquid response at fixed pressure with the cloud rate
         # evaluated using the fixed-density saturation derivative.
@@ -559,15 +558,14 @@ end
         Γ = one(FT) + L / cp * q_sl * L / (R_v * T_cold^2)
         @test v_wbf.Γ ≈ Γ
         # The relaxation rate after eliminating the vapor excess, and the
-        # bound of the sink of the deposition on snow, which the inactive
-        # source keeps.
+        # bounds of the inactive rate with the sink of the vapor deficit.
         c_c_Γ = Γ / (Γ_rate * τ_l)
         k_c = c_c_Γ / (one(FT) + Δt * (Γ * v_wbf.c_precip + v_wbf.wbf_rate))
         @test v_wbf.rate - v_wbf.rate_inactive ≈ (one(FT) + Δt * k_c) * v_wbf.r_acnv
         @test v_wbf.rate_inactive >=
               (k_c * (one(FT) + Δt * r_other) + r_other) * (1 - 1e-10)
         @test v_wbf.rate_inactive <= c_c_Γ * (one(FT) + Δt * r_other) + r_other + 1e-12
-        # Above freezing, the rate of the deposition on snow is zero.
+        # Above freezing, the deposition rate is zero.
         T_warm = FT(280.0)
         ρ_warm = TD.air_density(tps, T_warm, FT(85000), FT(1.2e-2), z, z)
         qt_warm = FT(1.25e-2)
@@ -581,7 +579,7 @@ end
             z, qs_k, FT(2.0), z, z, FT(1500 * 9.81), FT(85000), Δt,
         )
         @test v_warm_sno.wbf_rate == z
-        # The ice pass has no deposition on snow at the expense of cloud liquid.
+        # The ice pass has no deposition at the expense of cloud liquid.
         v_ice_wbf = @inferred CA.updraft_1m_cloud_conversion_cell(
             Val(false), cmp, tps, T_min,
             FT(0.02 * ρ_cold), mse_cold, qt_cold, ql_k, qi_k,
@@ -601,7 +599,8 @@ end
         )
         @test all(isfinite, values(v_ice32))
         @test v_ice32 isa CA.UpdraftConversionCoefficients{Float32}
-        # `SublimationOnly` suppresses snow deposition and WBF coupling.
+        # `SublimationOnly` suppresses snow deposition, which leaves the
+        # deposition on cloud ice in the WBF coupling.
         mp_sub = CMP.Microphysics1MParams(
             CA.CP.create_toml_dict(Float64);
             snow_deposition_sublimation = CMP.SublimationOnly(),
@@ -616,7 +615,14 @@ end
             FT(0.02 * ρ_cold), mse_cold, qt_cold, ql_k, qi_k,
             z, qs_k, FT(4.0), z, z, Φ_k, p_k, Δt,
         )
-        @test v_liq_sub.wbf_rate == z
+        mp_sub_no_ice = CMP.without_processes(mp_sub, Val((:cloud_ice_formation,)))
+        v_liq_sub_no_ice = CA.updraft_1m_cloud_conversion_cell(
+            Val(true), mp_sub_no_ice, tps, T_min,
+            FT(0.02 * ρ_cold), mse_cold, qt_cold, ql_k, qi_k,
+            z, qs_k, FT(4.0), z, z, Φ_k, p_k, Δt,
+        )
+        @test v_liq_sub.wbf_rate > z
+        @test v_liq_sub_no_ice.wbf_rate == z
         @test v_ice_sub.c_precip_deposition == z
     end
 

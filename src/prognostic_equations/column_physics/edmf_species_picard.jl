@@ -291,12 +291,12 @@ end
 # `launch_cloud_species!` advances liquid first, then ice. With the coupled
 # sources it launches four kernels per species; passive transport uses only
 # the last.
-#   1. `_EDMFCloudPass1Kernel`: updraft transport without sources.
-#   2. `_EDMFUpdraftConversionEvalKernel`: coefficients of
+#   1. `_EDMFCloudTransportKernel`: updraft transport without sources.
+#   2. `_EDMFCloudConversionCoefficientsKernel`: coefficients of
 #      `updraft_1m_cloud_conversion_cell` at the transported state.
-#   3. `_EDMFCloudPass2UpdraftKernel`: updraft solve with the implicit source,
-#      repeated with the inactive source in the cells that end below the
-#      autoconversion threshold (active set), then the increments of rain,
+#   3. `_EDMFCloudConversionSolveKernel`: updraft solve with the implicit
+#      source, repeated with the inactive source in the cells that end below
+#      the autoconversion threshold (active set), then the increments of rain,
 #      snow, and frozen cloud liquid that the solved condensate implies.
 #   4. `_EDMFCloudSpeciesKernel`: environment and grid-mean solve.
 # `_EDMFPostCloudPrecipitationDensityKernel` then adds the rain and snow
@@ -339,26 +339,21 @@ end
     Val(IsLiq), op.cmp, op.tps, op.T_min_sgs, args..., op.Δt,
 )
 
-# Whether a column holds the cloud species on entry.
-@inline function has_cloud_species_input(ᶜJ_1, ᶜρχ, ᶜχ1_entry, z)
-    s_in = Operators.register_similar(ᶜJ_1, Int32)
-    Operators.column_reduce!(
-        |, s_in, (@. lazy(ifelse((ᶜρχ != z) | (ᶜχ1_entry > z), Int32(1), Int32(0)))),
-    )
-    return @inbounds(Fields.field_values(s_in)[]) != Int32(0)
+# Whether `ᶜflag` holds in any cell of a column.
+@inline function any_in_column(ᶜJ_1, ᶜflag)
+    s_any = Operators.register_similar(ᶜJ_1, Int32)
+    Operators.column_reduce!(|, s_any, (@. lazy(ifelse(ᶜflag, Int32(1), Int32(0)))))
+    return @inbounds(Fields.field_values(s_any)[]) != Int32(0)
 end
+
+# Whether a column holds the cloud species on entry.
+@inline has_cloud_species_input(ᶜJ_1, ᶜρχ, ᶜχ1_entry, z) =
+    any_in_column(ᶜJ_1, (@. lazy((ᶜρχ != z) | (ᶜχ1_entry > z))))
 
 # Whether any cell of a column has a coupled conversion source. In a column
 # without one, the cloud source and the precipitation increments vanish.
-@inline function has_updraft_conversion_source(ᶜJ_1, ᶜcoefficients)
-    s_src = Operators.register_similar(ᶜJ_1, Int32)
-    Operators.column_reduce!(
-        |,
-        s_src,
-        (@. lazy(ifelse(MS.has_cloud_conversion(ᶜcoefficients), Int32(1), Int32(0)))),
-    )
-    return @inbounds(Fields.field_values(s_src)[]) != Int32(0)
-end
+@inline has_updraft_conversion_source(ᶜJ_1, ᶜcoefficients) =
+    any_in_column(ᶜJ_1, (@. lazy(MS.has_cloud_conversion(ᶜcoefficients))))
 
 # Rain increment and frozen cloud liquid `SVector(Δq_rai, Δq_freeze)` [kg/kg]
 # of the liquid pass, which the ice pass reads, from the `coefficients` of the
@@ -384,13 +379,13 @@ end
 
 # Kernel 1: stores the entry `ᶜχ1` in the scratch and advances the updraft
 # transport without sources.
-struct _EDMFCloudPass1Kernel{UpwMode <: _UpwindMode, FT}
+struct _EDMFCloudTransportKernel{UpwMode <: _UpwindMode, FT}
     updraft_kh_factor::FT
     Δt::FT
     has_updraft_diff::Bool
 end
 
-@inline function (op::_EDMFCloudPass1Kernel{UpwMode, FT})(
+@inline function (op::_EDMFCloudTransportKernel{UpwMode, FT})(
     ᶜχ1,
     ᶜρχ,
     ᶜρ,
@@ -446,14 +441,14 @@ end
 # Kernel 2: evaluates the coefficients of `updraft_1m_cloud_conversion_cell`
 # at the transported state into `ᶜcoefficients`. The ice pass first limits the
 # frozen cloud liquid of the liquid pass to the space left for cloud ice.
-struct _EDMFUpdraftConversionEvalKernel{IsLiq, TPS, MPParams, FT}
+struct _EDMFCloudConversionCoefficientsKernel{IsLiq, TPS, MPParams, FT}
     cmp::MPParams
     tps::TPS
     T_min_sgs::FT
     Δt::FT
 end
 
-@inline function (op::_EDMFUpdraftConversionEvalKernel{
+@inline function (op::_EDMFCloudConversionCoefficientsKernel{
     IsLiq, TPS, MPParams, FT,
 })(
     state,
@@ -495,13 +490,13 @@ end
 # increments that the solved condensate implies: rain and frozen cloud liquid
 # in the liquid pass (which the ice pass reads), snow in the ice pass (from
 # `state = (; ᶜqt1, ᶜql1)`; the liquid pass takes `()`).
-struct _EDMFCloudPass2UpdraftKernel{IsLiq, UpwMode <: _UpwindMode, FT}
+struct _EDMFCloudConversionSolveKernel{IsLiq, UpwMode <: _UpwindMode, FT}
     updraft_kh_factor::FT
     Δt::FT
     has_updraft_diff::Bool
 end
 
-@inline function (op::_EDMFCloudPass2UpdraftKernel{IsLiq, UpwMode, FT})(
+@inline function (op::_EDMFCloudConversionSolveKernel{IsLiq, UpwMode, FT})(
     ᶜχ1,
     ᶜρχ,
     ᶜρ,

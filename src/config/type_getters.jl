@@ -126,7 +126,7 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
 
     hyperdiff = get_hyperdiffusion_model(parsed_args, FT)
     column_water_repair = parsed_args["column_water_repair"]::Bool
-    column_physics_splitting = Symbol(parsed_args["column_physics_splitting"])
+    column_physics_splitting = parsed_args["column_physics_splitting"]
 
     numerics = AtmosNumerics(;
         grid_mean_upwinding,

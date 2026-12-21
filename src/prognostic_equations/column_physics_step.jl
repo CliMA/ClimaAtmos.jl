@@ -100,9 +100,9 @@ column_physics_substeps(_, numerics, Δt) = 1
     microphysics_substep_stride(numerics, Δt, n_sub)
 
 Number of column-physics substeps in a full microphysics interval across
-`n_sub` substeps of `Δt` [s]: `1` when
-`numerics.dt_microphysics_substep` is `nothing`, and otherwise the largest
-integer `stride ∈ 1:n_sub` with `stride * (Δt / n_sub) <= dt_microphysics_substep`
+`n_sub` substeps of `Δt` [s]: `1` when `numerics.dt_microphysics_substep` is
+`nothing`, and otherwise the largest integer `stride ∈ 1:n_sub` with
+`stride * (Δt / n_sub) <= dt_microphysics_substep`
 (clamped to `1` when `dt_microphysics_substep < Δt / n_sub` and to `n_sub` when
 `dt_microphysics_substep >= Δt`). Each microphysics interval spans at most
 `stride` column-physics substeps and therefore has duration at most
@@ -463,8 +463,8 @@ refresh.
 `p.atmos.numerics.dt_physics_substep`, refreshing the column-local closures
 between them (`refresh_closures_between_substeps!`). For moist models,
 groups of `microphysics_substep_stride` substeps (or fewer in the last group)
-form `K = microphysics_substeps` intervals of durations `h_1, …, h_K`. The schedule
-of the coupled microphysics-sedimentation calls follows
+form `K = microphysics_substeps` intervals of durations `h_1, …, h_K`. The
+schedule of the coupled microphysics-sedimentation calls follows
 `p.atmos.numerics.column_physics_splitting`:
 
   - `LieColumnSplitting`: one call of `h_j` after interval `j` (`K` calls).
@@ -510,15 +510,17 @@ function step_column_physics!(
     accumulate_precip = splitting isa StrangColumnSplitting || stride < n_sub
 
     save_surface_scalar_flux_demand!(p, n_sub)
-    Δt_micro_done = zero(FT)
-    opening = column_microphysics_call(splitting, 0, n_sub, stride, Δt_ft, Δt_micro_done)
+    Δt_micro_elapsed = zero(FT)
+    opening =
+        column_microphysics_call(splitting, 0, n_sub, stride, Δt_ft, Δt_micro_elapsed)
     if !isnothing(opening)
-        Δt_micro_done, w_micro = opening
+        Δt_micro, w_micro = opening
+        Δt_micro_elapsed += Δt_micro
         repair_column_water_conservatively!(Y, p; refresh_kinetic = false)
         record_realized_increment!(Y, p, :wrepair)
         _filter_edmf_updrafts!(Y, p, t)
         step_column_microphysics_and_repair!(
-            Y, p, t, Δt_micro_done, w_micro;
+            Y, p, t, Δt_micro, w_micro;
             is_first = true, is_last = false, accumulate_precip,
         )
         refresh_closures_between_substeps!(Y, p, t)
@@ -560,11 +562,13 @@ function step_column_physics!(
         record_realized_increment!(Y, p, :wrepair)
         _filter_edmf_updrafts!(Y, p, t)
 
-        call = column_microphysics_call(splitting, m, n_sub, stride, Δt_ft, Δt_micro_done)
+        call = column_microphysics_call(
+            splitting, m, n_sub, stride, Δt_ft, Δt_micro_elapsed,
+        )
         if is_moist && !isnothing(call)
             Δt_micro, w_micro = call
-            is_first = iszero(Δt_micro_done)
-            Δt_micro_done += Δt_micro
+            is_first = iszero(Δt_micro_elapsed)
+            Δt_micro_elapsed += Δt_micro
             step_column_microphysics_and_repair!(
                 Y, p, t, Δt_micro, w_micro;
                 is_first, is_last = m == n_sub, accumulate_precip,
