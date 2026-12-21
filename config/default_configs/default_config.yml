@@ -49,6 +49,24 @@ topography:
 mesh_warp_type:
   help: "Sets the interior mesh warp method [`Linear`, `SLEVE`]"
   value: "SLEVE"
+horizontal_discretization:
+  help: "Horizontal discretization [`CG` (default), `DG`]"
+  value: "CG"
+dg_interface_flux:
+  help: "DG interface flux [`roe` (default), `lmars`, `rusanov`]"
+  value: "roe"
+dg_lmars_floor:
+  help: "LMARS contact-speed floor, as a fraction of the sound speed"
+  value: 0.05
+dg_shear_floor:
+  help: "DG w and advective tracer penalty speed floor, as a fraction of the sound speed"
+  value: 0.05
+dg_tracer_penalty:
+  help: "DG tracer jump-penalty speed [`acoustic` (default), `advective`]"
+  value: "acoustic"
+dg_modal_filter_timescale:
+  help: "DG modal filter e-folding time of the highest mode [`~` (off, default), `1hours`]"
+  value: ~
 sleve_eta:
   help: "If SLEVE coordinates are chosen, sets the `ηₕ` parameter (if z/z_top > ηₕ, no warping is applied)"
   value: 0.7
@@ -195,6 +213,9 @@ jacobian_algorithm:
 bubble:
   help: "Enable bubble correction for more accurate surface areas"
   value: false
+curl_form_metric:
+  help: "Use the curl form of the vertical metric terms on the deep sphere [`false` (default), `true`]"
+  value: false
 start_date:
   help: "Start date and time of the simulation. Specified as either yyyymmdd (defaults to midnight) or yyyymmdd-HHMM. Examples: [`20100101`, `20100101-0000`]"
   value: "20100101"
@@ -237,6 +258,15 @@ perturb_initstate:
 apply_sem_quasimonotone_limiter:
   help: "Apply a horizontal SEM quasi-monotone limiter to every tracer [`false` (default), `true`]"
   value: false
+apply_zhang_shu_limiter:
+  help: "Apply the Zhang-Shu positivity limiter to ρ, p and tracers [`false` (default), `true`]"
+  value: false
+zhang_shu_rho_min:
+  help: "Zhang-Shu limiter density floor [kg/m³]"
+  value: 1.0e-6
+zhang_shu_p_min:
+  help: "Zhang-Shu limiter pressure floor [Pa]"
+  value: 1.0e-2
 vertical_water_borrowing_species:
   help: "Tracers to which the vertical water borrowing limiter is applied when using `tracer_nonnegativity_method: vertical_water_borrowing`. A single threshold (0.0) applies uniformly to all selected tracers. Omitted or `~` (null): apply to all tracers (ρq_tot, ρq_lcl, ρq_rai, etc., as present). Empty list `[]`: apply to no tracers. Specific names: use a string (e.g. `ρq_tot`) or list of strings (e.g. `[\"ρq_tot\"]`, `[\"ρq_tot\", \"ρq_lcl\"]`) — only those tracers get the limiter; names must match the state (e.g. ρq_tot, ρq_lcl, ρq_rai, ρq_icl, ρq_sno)."
   value: ~

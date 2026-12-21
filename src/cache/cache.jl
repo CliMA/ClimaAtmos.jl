@@ -220,11 +220,23 @@ function build_cache(
             )
         ) : (; col_integrated_precip_energy_tendency = (;))
 
-    sem_quasimonotone_limiter = if isnothing(atmos.numerics.limiter)
+    sem_quasimonotone_limiter =
+        if atmos.numerics.limiter isa QuasiMonotoneLimiter
+            Limiters.QuasiMonotoneLimiter(similar(Y.c, FT))
+        else
+            nothing
+        end
+
+    zhang_shu_limiter = if atmos.numerics.limiter isa ZhangShuLimiter
+        (; ρ_min, p_min) = atmos.numerics.limiter
+        ZhangShuLimiterCache(Y, params, FT, ρ_min, p_min)
+    else
         nothing
-    elseif atmos.numerics.limiter isa QuasiMonotoneLimiter
-        Limiters.QuasiMonotoneLimiter(similar(Y.c, FT))
     end
+
+    dg_modal_filter =
+        isnothing(atmos.numerics.dg_modal_filter_timescale) ? nothing :
+        DGModalFilterCache(Y, atmos.numerics.dg_modal_filter_timescale)
 
     nonneg_lim = atmos.water.tracer_nonnegativity_method
     tracer_nonnegativity_limiter = if nonneg_lim isa TracerNonnegativityElementConstraint
@@ -243,6 +255,8 @@ function build_cache(
 
     numerics = (;
         sem_quasimonotone_limiter,
+        zhang_shu_limiter,
+        dg_modal_filter,
         tracer_nonnegativity_limiter,
         vertical_water_borrowing_limiter,
         vertical_water_borrowing_species,

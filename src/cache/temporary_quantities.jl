@@ -99,6 +99,16 @@ function temporary_quantities(Y, atmos)
                                  Spaces.create_dss_buffer(
             ntuple(_ -> Fields.Field(FT, center_space), 3)...,
         ) : nothing,
+        # Output of the SIPG horizontal diffusion (`diffusionₕ`) on DG spaces; `nothing`
+        # on CG spaces, where the weak divergence stays lazy.
+        ᶜdg_diffusion = is_dg_horizontal(center_space) ?
+                        Fields.Field(FT, center_space) : nothing,
+        # Cartesian-rotated stress of the DG horizontal stress divergence
+        # (`dg_horizontal_stress_divergence!`); `nothing` on CG spaces
+        ᶜdg_tensor = is_dg_horizontal(center_space) ?
+                     Fields.Field(typeof(uvw_vec * uvw_vec'), center_space) : nothing,
+        ᶠdg_tensor = is_dg_horizontal(face_space) ?
+                     Fields.Field(typeof(uvw_vec * uvw_vec'), face_space) : nothing,
         # DSS buffer for scalar center fields (`vertical_transport_step.jl`);
         # `nothing` when no DSS is needed.
         ᶜscalar_dss_buffer = do_dss(center_space) ?

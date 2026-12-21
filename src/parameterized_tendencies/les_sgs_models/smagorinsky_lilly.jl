@@ -66,7 +66,8 @@ Lilly stratification correction from `lilly_stratification_correction`.
 
 Mutates the following fields of `p.precomputed`:
 
-  - `ᶜS`, `ᶠS`: strain rate tensor on centers and faces [1/s].
+  - `ᶜS`, `ᶠS`: strain rate tensor on centers and faces [1/s], with face
+    liftings on DG spaces.
   - `ᶜS_norm_h`, `ᶜS_norm_v`: horizontal and vertical strain rate norms on centers [1/s].
   - `ᶜνₜ_h`, `ᶜνₜ_v`: horizontal and vertical eddy viscosities on centers [m²/s].
   - `ᶜD_h`, `ᶜD_v`: horizontal and vertical eddy diffusivities on centers [m²/s].
@@ -91,9 +92,12 @@ function set_smagorinsky_lilly_precomputed_quantities!(Y, p, model)
     ᶠu .= compute_ᶠu(Y, p)
     c_smag = CAP.c_smag(p.params)
 
-    # Precompute 3D strain rate tensor
+    # Precompute 3D strain rate tensor; on DG spaces its horizontal gradients
+    # carry the face jumps of the velocity
     compute_strain_rate_center_full!(ᶜS, ᶜu, ᶠu)
     compute_strain_rate_face_full!(ᶠS, ᶜu, ᶠu)
+    complete_dg_strain_rate!(ᶜS, ᶜu)
+    complete_dg_strain_rate!(ᶠS, ᶠu)
 
     # filter scale
     h_space = Spaces.horizontal_space(axes(Y.c))
@@ -147,6 +151,8 @@ tracer `χ` receives `+∇ₕ·(ρ D_h ∇ₕχ)`. Reads `ᶜS`, `ᶠS`, `ᶜν�
 `ᶜD_h`, and `ᶜT` from `p.precomputed` (set by
 `set_smagorinsky_lilly_precomputed_quantities!`) and writes `p.scratch` scalar fields.
 
+On DG spaces the fluxes are completed with interface terms.
+
 This tendency is always applied explicitly. It is a no-op unless the model's axes include
 the horizontal directions (`is_smagorinsky_horizontal`); the `::Nothing` method is a
 no-op. See also `vertical_smagorinsky_lilly_explicit_tendency!`.
@@ -164,10 +170,14 @@ function horizontal_smagorinsky_lilly_tendency!(Yₜ, Y, p, t, model::Smagorinsk
     ᶠτ_smag = @. ᶠtemp_UVWxUVW = -2 * ᶠνₜ_h * ᶠS
 
     # Apply to tendencies
-    ## Horizontal momentum tendency
-    @. Yₜ.c.uₕ -= C12(wdivₕ(ᶜρ * ᶜτ_smag) / ᶜρ)
-    ## Vertical momentum tendency
-    @. Yₜ.f.u₃ -= C3(wdivₕ(ᶠρ * ᶠτ_smag) / ᶠρ)
+    if is_dg_horizontal(axes(Y.c))
+        dg_horizontal_stress_divergence!(Yₜ, Y, p, ᶜτ_smag, ᶠτ_smag, ᶠρ)
+    else
+        ## Horizontal momentum tendency
+        @. Yₜ.c.uₕ -= C12(wdivₕ(ᶜρ * ᶜτ_smag) / ᶜρ)
+        ## Vertical momentum tendency
+        @. Yₜ.f.u₃ -= C3(wdivₕ(ᶠρ * ᶠτ_smag) / ᶠρ)
+    end
 
     ## Energy, water (precipitation included), and passive tracers
     ᶜρD_h = @. lazy(ᶜρ * ᶜD_h)
@@ -205,7 +215,8 @@ and vanishes in `u₃`; over terrain it also includes the slope terms of
 `∇ₕw` and of the contravariant vertical flux. `X` is formed on faces for
 `uₕ` and on centers for `u₃`, so the explicit remainder and the implicit
 column-physics step sum to the full vertical Smagorinsky-Lilly momentum
-tendency. Reads `ᶜu` and `ᶜνₜ_v` from `p.precomputed`, evaluates the face
+tendency. On DG spaces the horizontal velocity gradients carry the face
+liftings. Reads `ᶜu` and `ᶜνₜ_v` from `p.precomputed`, evaluates the face
 velocity `compute_ᶠu` into `ᶠtemp_CT123`, and overwrites `ᶜtemp_UVWxUVW`,
 `ᶠtemp_UVWxUVW`, and `ᶠtemp_scalar` in `p.scratch`.
 
@@ -235,6 +246,7 @@ function vertical_smagorinsky_lilly_explicit_tendency!(
     # Horizontal momentum, from face stresses
     ᶠX = ᶠtemp_UVWxUVW
     @. ᶠX = Geometry.project(axis_uvw, gradₕ(UVW(ᶠu)))
+    complete_dg_strain_rate!(ᶠX, ᶠu)
     @. ᶠX =
         -1 * ᶠinterp(ᶜνₜ_v) *
         (
@@ -247,6 +259,7 @@ function vertical_smagorinsky_lilly_explicit_tendency!(
     # Vertical momentum, from center stresses
     ᶜX = ᶜtemp_UVWxUVW
     @. ᶜX = Geometry.project(axis_uvw, gradₕ(UVW(ᶜu)))
+    complete_dg_strain_rate!(ᶜX, ᶜu)
     @. ᶜX =
         -1 * ᶜνₜ_v *
         (

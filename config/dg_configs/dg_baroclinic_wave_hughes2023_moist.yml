@@ -1,0 +1,24 @@
+# Moist baroclinic wave over the Hughes & Jablonowski (2023) double mountain on the
+# sphere, 0M microphysics, with flux-form DG: Kennedy-Gruber KPEP volume flux,
+# Roe interface flux with the model equation of state.
+horizontal_discretization: "DG"
+dg_interface_flux: "roe"
+hyperdiff: ~
+config: "sphere"
+curl_form_metric: true
+h_elem: 16
+z_elem: 30
+z_max: 30000.0
+dz_bottom: 100.0
+dt: "120secs"
+t_end: "10days"
+disable_surface_flux_tendency: true
+dt_save_state_to_disk: "2days"
+initial_condition: "MoistBaroclinicWave"
+microphysics_model: "0M"
+topography: "Hughes2023"
+topo_smoothing: false
+mesh_warp_type: "SLEVE"
+diagnostics:
+  - short_name: [pfull, ua, wa, va, rv, ta, pr, hus, cli, clw, ke]
+    period: 1days

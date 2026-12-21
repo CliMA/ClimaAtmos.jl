@@ -19,6 +19,17 @@ main
   vertical advection to acoustic and gravity waves to stabilize columns with
   large vertical Courant numbers. Select `jacobian_algorithm: "manual_sparse"`
   for the previous solver (Rosenbrock methods select it automatically).
+- ![][badge-✨feature/enhancement] Flux-form discontinuous Galerkin (DG)
+  horizontal dynamics, selected by `horizontal_discretization: DG`: a kinetic-
+  and potential-energy-preserving Kennedy–Gruber volume flux (Souza et al.
+  2023) with Cartesian momentum. `dg_interface_flux` selects the interface
+  dissipation (`roe`, the default, `lmars`, or `rusanov`); `dg_tracer_penalty`,
+  `dg_shear_floor`, and `dg_lmars_floor` set the jump penalties; and
+  `dg_modal_filter_timescale` enables a conservative modal filter. Horizontal
+  diffusion on DG spaces is SIPG.
+- ![][badge-✨feature/enhancement] Mean-preserving Zhang–Shu positivity limiter
+  for DG spaces, selected by `apply_zhang_shu_limiter: true`, with the floors
+  `zhang_shu_rho_min` and `zhang_shu_p_min`.
 - [#5066](https://github.com/CliMA/ClimaAtmos.jl/pull/5066)
   ![][badge-🔥behavioralΔ] Replaced undamped fixed-point EDMFX updraft `u₃¹`
   Picard updates (for `edmfx_updraft_picard_rounds >= 2`) with a gate-free

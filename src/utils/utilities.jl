@@ -324,6 +324,49 @@ Compute the strain rate from the velocity `u`, with horizontal gradients only.
 end
 
 """
+    dg_strain_rate_horizontal(u)
+
+Compute the strain rate from the velocity `u` on a DG space, with horizontal
+gradients only, including the central face lifting.
+"""
+function dg_strain_rate_horizontal(u)
+    axis_uvw = (Geometry.UVWAxis(),)
+    FT = Spaces.undertype(axes(u))
+    uvw = @. UVW(u)
+    lift(χ) = Operators.lifting_correction(
+        Operators.central_gradient_lift,
+        Geometry.UVVector{FT},
+        χ,
+    )
+    L₁ = lift(uvw.components.data.:1)
+    L₂ = lift(uvw.components.data.:2)
+    L₃ = lift(uvw.components.data.:3)
+    # rows: gradient direction, columns: velocity component
+    ∇u = @. Geometry.project(axis_uvw, gradₕ(uvw)) +
+       Geometry.outer(UVW(L₁), UVW(FT(1), FT(0), FT(0))) +
+       Geometry.outer(UVW(L₂), UVW(FT(0), FT(1), FT(0))) +
+       Geometry.outer(UVW(L₃), UVW(FT(0), FT(0), FT(1)))
+    return @. lazy(symmetric_part(∇u))
+end
+
+"""
+    dg_gradient_horizontal(ψ)
+
+Return the horizontal gradient of the scalar `ψ` on a DG space, as a lazy
+`Covariant12Vector` field [units of `ψ` per m]: the element-local strong gradient
+plus its central face lifting.
+"""
+function dg_gradient_horizontal(ψ)
+    FT = Spaces.undertype(axes(ψ))
+    L = Operators.lifting_correction(
+        Operators.central_gradient_lift,
+        Geometry.UVVector{FT},
+        ψ,
+    )
+    return @. lazy(gradₕ(ψ) + Geometry.transform(Geometry.Covariant12Axis(), L))
+end
+
+"""
     compute_strain_rate_center_full!(ᶜε, ᶜu, ᶠu)
 
 Compute the full strain rate tensor at cell centers, mutating `ᶜε`.
@@ -692,8 +735,11 @@ summation, i.e. whether its quadrature is Gauss-Lobatto-Legendre.
 Columns have no horizontal discretization and always return `false`.
 """
 function do_dss(space::Spaces.AbstractSpace)
-    return Spaces.quadrature_style(Spaces.horizontal_space(space)) isa
-           Quadratures.GLL
+    h_space = Spaces.horizontal_space(space)
+    # Discontinuous (DG) spaces are coupled by interface numerical fluxes in
+    # the tendencies (Operators.tendency_completion), never by DSS.
+    Grids.discretization(Spaces.grid(h_space)) isa Grids.DG && return false
+    return Spaces.quadrature_style(h_space) isa Quadratures.GLL
 end
 
 function do_dss(::ColumnSpace)

@@ -152,6 +152,20 @@ residual.
 end
 
 """
+    dg_updraft_horizontal_diffusion_weight!(ᶜwʲ, ᶜρ, ᶜρaʲ, ᶜK_h_h, f_j)
+
+Write into `ᶜwʲ` and return the weight of `ᶜupdraft_horizontal_diffusion_weight!`
+on DG spaces, with the minimum draft area taken over the element and its face
+neighbors.
+"""
+function dg_updraft_horizontal_diffusion_weight!(ᶜwʲ, ᶜρ, ᶜρaʲ, ᶜK_h_h, f_j)
+    a_ε = horizontal_draft_area_floor(eltype(ᶜwʲ))
+    ᶜs = dg_face_neighbor_max(@. (a_ε / max(ᶜρaʲ / ᶜρ, a_ε))^4)
+    @. ᶜwʲ = ᶜρ * f_j * ᶜK_h_h * a_ε / sqrt(sqrt(element_meanₕ(ᶜs)))
+    return ᶜwʲ
+end
+
+"""
     horizontal_draft_area_floor(FT)
 
 Return the draft area fraction `a_ε = 10⁻⁸` below which a node counts as
@@ -216,6 +230,10 @@ function edmfx_sgs_horizontal_diffusive_flux_tendency!(
     p.atmos.edmfx_model.sgs_diffusive_flux_horizontal isa Val{true} ||
         return nothing
     iscolumn(axes(Y.c)) && return nothing
+    # The SIPG face terms of DG spaces read the neighboring elements, which a
+    # slab loop cannot access.
+    is_dg_horizontal(axes(Y.c)) &&
+        return dg_edmfx_sgs_horizontal_diffusive_flux_tendency!(Yₜ, Y, p, turbconv_model)
     (; microphysics_model) = p.atmos
     (; ᶜK_u_h, ᶜK_h_h, ᶜu) = p.precomputed
     # (materialized: the slab loop below applies horizontal operators to it)
@@ -435,3 +453,216 @@ end
 end
 @inline vertical_gradient(Δu) =
     Geometry.outer(Geometry.Covariant3Vector(one(eltype(Δu))), Δu)
+
+"""
+    dg_edmfx_sgs_horizontal_diffusive_flux_tendency!(Yₜ, Y, p, turbconv_model)
+
+The tendency of `edmfx_sgs_horizontal_diffusive_flux_tendency!` on DG spaces,
+with the SIPG Laplacian (`diffusionₕ`) for every scalar, the TKE, and the
+Cartesian velocity components.
+"""
+function dg_edmfx_sgs_horizontal_diffusive_flux_tendency!(Yₜ, Y, p, turbconv_model)
+    turbconv_params = CAP.turbconv_params(p.params)
+    (; ᶜK_u_h, ᶜK_h_h, ᶜu) = p.precomputed
+    ᶠu = p.scratch.ᶠtemp_CT123
+    ᶠu .= compute_ᶠu(Y, p)
+    ᶜρ = Y.c.ρ
+
+    n = n_mass_flux_subdomains(turbconv_model)
+    apply_sgs_updraft =
+        turbconv_model isa PrognosticEDMFX &&
+        p.atmos.edmfx_model.horizontal_diffusion isa Val{true}
+    updraft_kh_factor = CAP.edmfx_updraft_kh_diffusion_factor(turbconv_params)
+    moist = !(p.atmos.microphysics_model isa DryModel)
+
+    ᶜρK_h_h = @. lazy(ᶜρ * ᶜK_h_h)
+
+    if turbconv_model isa PrognosticEDMFX
+        (; ᶜT⁰, ᶜTʲs) = p.precomputed
+        ᶜρa⁰ = @. lazy(ρa⁰(ᶜρ, Y.c.sgsʲs, turbconv_model))
+        ᶜw⁰ = @. lazy(ᶜρa⁰ * ᶜK_h_h)
+        ᶜρχₜ_diffusion = p.scratch.ᶜtemp_scalar_3
+        ᶜq_scratch = p.scratch.ᶜtemp_scalar_4
+        ᶜscratch = p.scratch.ᶜtemp_scalar_6
+
+        # Environment: sensible heat, water enthalpy, and total water down
+        # their environmental gradients
+        ᶜq_water⁰ = moist ? ᶜenv_diffusing_water(Y, p) : nothing
+        add_sensible_heat_diffusionₕ!(
+            Yₜ.c.ρe_tot,
+            ᶜw⁰,
+            ᶜT⁰,
+            ᶜq_water⁰,
+            p,
+            ᶜscratch,
+        )
+        if moist
+            add_water_enthalpy_diffusionₕ!(
+                Yₜ.c.ρe_tot,
+                ᶜw⁰,
+                ᶜT⁰,
+                ᶜq_water⁰,
+                p,
+                ᶜscratch;
+                ᶜq_scratch,
+            )
+            ᶜq_tot⁰ = maybe_materialize!(ᶜq_scratch, ᶜq_water⁰[1])
+            ᶜρχₜ_diffusion .= diffusionₕ(ᶜq_tot⁰, ᶜw⁰, p)
+            @. Yₜ.c.ρq_tot += ᶜρχₜ_diffusion
+            @. Yₜ.c.ρ += ᶜρχₜ_diffusion
+        end
+
+        # Environment: the other scalars down their environmental gradients, or
+        # their grid-mean gradients if the updrafts do not carry them
+        MatrixFields.unrolled_foreach(
+            edmfx_diffused_scalars(Y),
+        ) do (χ_name, ρχ_name)
+            ᶜρχₜ = MatrixFields.get_field(Yₜ.c, ρχ_name)
+            if MatrixFields.has_field(Y.c.sgsʲs.:(1), χ_name)
+                ᶜχ⁰ = maybe_materialize!(
+                    ᶜq_scratch,
+                    ᶜspecific_env_value(χ_name, Y, p),
+                )
+                ᶜρχₜ .+= diffusionₕ(ᶜχ⁰, ᶜw⁰, p)
+            else
+                ᶜρχ = MatrixFields.get_field(Y.c, ρχ_name)
+                ᶜρχₜ .+= diffusionₕ((@. lazy(specific(ᶜρχ, ᶜρ))), ᶜρK_h_h, p)
+            end
+        end
+
+        # Updrafts: each scalar down its own gradient, with the flux divergence
+        # added to the grid mean
+        if apply_sgs_updraft
+            a_ε = horizontal_draft_area_floor(eltype(Y))
+            for j in 1:n
+                ᶜρaʲ = Y.c.sgsʲs.:($j).ρa
+                ᶜwʲ = dg_updraft_horizontal_diffusion_weight!(
+                    p.scratch.ᶜtemp_scalar_5,
+                    ᶜρ,
+                    ᶜρaʲ,
+                    ᶜK_h_h,
+                    updraft_kh_factor,
+                )
+                ᶜinv_ρaʲ = @. lazy(1 / max(ᶜρaʲ, a_ε * ᶜρ))
+                ᶜTʲ = ᶜTʲs.:($j)
+                ᶜq_waterʲ =
+                    moist ? ᶜupdraft_diffusing_water(Y, p, Val(j)) : nothing
+                add_sensible_heat_diffusionₕ!(
+                    Yₜ.c.ρe_tot,
+                    ᶜwʲ,
+                    ᶜTʲ,
+                    ᶜq_waterʲ,
+                    p,
+                    ᶜscratch,
+                )
+                ᶜmse_effʲ = ᶜupdraft_diffusing_mse!(ᶜscratch, Y, p, Val(j))
+                @. Yₜ.c.sgsʲs.:($$j).mse +=
+                    ᶜinv_ρaʲ * $(diffusionₕ(ᶜmse_effʲ, ᶜwʲ, p))
+
+                if moist
+                    add_water_enthalpy_diffusionₕ!(
+                        Yₜ.c.ρe_tot,
+                        ᶜwʲ,
+                        ᶜTʲ,
+                        ᶜq_waterʲ,
+                        p,
+                        ᶜscratch;
+                        ᶜq_scratch,
+                    )
+                    ᶜq_totʲ = maybe_materialize!(ᶜq_scratch, ᶜq_waterʲ[1])
+                    ᶜρχₜ_diffusion .= diffusionₕ(ᶜq_totʲ, ᶜwʲ, p)
+                    @. Yₜ.c.ρq_tot += ᶜρχₜ_diffusion
+                    @. Yₜ.c.ρ += ᶜρχₜ_diffusion
+                    @. Yₜ.c.sgsʲs.:($$j).q_tot += ᶜinv_ρaʲ * ᶜρχₜ_diffusion
+                end
+
+                MatrixFields.unrolled_foreach(
+                    edmfx_diffused_scalars(Y),
+                ) do (χ_name, ρχ_name)
+                    MatrixFields.has_field(Y.c.sgsʲs.:($j), χ_name) || return
+                    ᶜχʲ = MatrixFields.get_field(Y.c.sgsʲs.:($j), χ_name)
+                    ᶜχʲₜ = MatrixFields.get_field(Yₜ.c.sgsʲs.:($j), χ_name)
+                    ᶜρχₜ = MatrixFields.get_field(Yₜ.c, ρχ_name)
+                    ᶜρχₜ_diffusion .= diffusionₕ(ᶜχʲ, ᶜwʲ, p)
+                    @. ᶜρχₜ += ᶜρχₜ_diffusion
+                    @. ᶜχʲₜ += ᶜinv_ρaʲ * ᶜρχₜ_diffusion
+                end
+            end
+        end
+    else
+        add_scalar_diffusionₕ!(
+            Yₜ,
+            Y,
+            p,
+            ᶜρK_h_h,
+            p.scratch.ᶜtemp_scalar_6,
+            p.scratch.ᶜtemp_scalar_3,
+        )
+    end
+
+    # TKE transport and shear production, as in the CG form
+    if use_prognostic_tke(turbconv_model)
+        ᶜS = compute_strain_rate_center_full!(p.scratch.ᶜtemp_UVWxUVW, ᶜu, ᶠu)
+        ᶜρtkeₜ_diffusion = p.scratch.ᶜtemp_scalar_3
+        horizontal_scalar_laplacian!(
+            ᶜρtkeₜ_diffusion,
+            (@. lazy(specific(Y.c.ρtke, ᶜρ)));
+            weight = (@. lazy(ᶜρ * ᶜK_u_h)),
+        )
+        @. Yₜ.c.ρtke += ᶜρtkeₜ_diffusion
+        ᶜS_h = dg_strain_rate_horizontal(ᶜu)
+        @. Yₜ.c.ρtke += 2 * ᶜρ * ᶜK_u_h * lumpedₕ(strain_rate_inner(ᶜS, ᶜS_h))
+    end
+
+    # Momentum: the SIPG Laplacian `∇ₕ⋅(ρ K_u ∇ₕuᵢ) / ρ` of each Cartesian
+    # velocity component at centers and of `w` at interior faces
+    ᶜcoord = Fields.coordinate_field(Y.c)
+    global_geometry = Spaces.global_geometry(axes(Y.c))
+    ᶜρK_u = @. lazy(ᶜρ * ᶜK_u_h)
+    ᶜuv = @. lazy(Geometry.project((Geometry.UVAxis(),), ᶜu))
+    ᶜ∇²uᵢ = p.scratch.ᶜtemp_scalar_3
+    for i in 1:3
+        horizontal_scalar_laplacian!(
+            ᶜ∇²uᵢ,
+            (@. lazy(cartesian_velocity_component(ᶜuv, global_geometry, ᶜcoord, i)));
+            weight = ᶜρK_u,
+        )
+        @. Yₜ.c.uₕ += C12(
+            horizontal_velocity_of_cartesian(ᶜ∇²uᵢ, global_geometry, ᶜcoord, i) / ᶜρ,
+        )
+    end
+
+    ᶠρK_u = p.scratch.ᶠtemp_scalar
+    @. ᶠρK_u = ᶠinterp(ᶜρ) * ᶠinterp(ᶜK_u_h)
+    ᶠ∇²w = p.scratch.ᶠtemp_scalar_2
+    horizontal_scalar_laplacian!(
+        ᶠ∇²w,
+        (@. lazy(w_component(Geometry.WVector(Y.f.u₃))));
+        weight = ᶠρK_u,
+    )
+    # w at the bottom and top faces is set by the kinematic boundary conditions
+    dg_zero_boundary_faces!(ᶠ∇²w)
+    @. Yₜ.f.u₃ += C3(Geometry.WVector(ᶠ∇²w / ᶠinterp(ᶜρ)))
+    return nothing
+end
+
+"""
+    cartesian_velocity_component(uv, global_geometry, coord, i)
+
+Return the `i`-th Cartesian component of the horizontal velocity `uv` at `coord`.
+"""
+function cartesian_velocity_component(uv, global_geometry, coord, i)
+    uvw = Geometry.UVWVector(uv.u, uv.v, zero(uv.u))
+    return parent(Geometry.CartesianVector(uvw, global_geometry, coord))[i]
+end
+
+"""
+    horizontal_velocity_of_cartesian(uᵢ, global_geometry, coord, i)
+
+Return the horizontal `UVVector` at `coord` of the Cartesian vector `uᵢ ê_i`.
+"""
+function horizontal_velocity_of_cartesian(uᵢ, global_geometry, coord, i)
+    u_cartesian = Geometry.UVWVector(ntuple(k -> k == i ? uᵢ : zero(uᵢ), 3)...)
+    uvw = Geometry.LocalVector(u_cartesian, global_geometry, coord)
+    return Geometry.UVVector(uvw.u, uvw.v)
+end

@@ -32,6 +32,7 @@ module ClimaAtmos
 using NVTX
 import Adapt
 import LinearAlgebra
+import ForwardDiff
 import LazyBroadcast
 import LazyBroadcast: lazy
 import Thermodynamics as TD
@@ -91,8 +92,8 @@ include(joinpath("parameterized_tendencies", "microphysics", "microphysics.jl"))
 include(joinpath("parameterized_tendencies", "chemistry", "chemistry.jl"))
 
 include(joinpath("surface_conditions", "SurfaceConditions.jl"))
-include(joinpath("setups", "Setups.jl"))
 include(joinpath("utils", "refstate_thermodynamics.jl"))
+include(joinpath("setups", "Setups.jl"))
 
 include(joinpath("prognostic_equations", "zero_velocity.jl"))
 
@@ -166,6 +167,8 @@ include(
         "constant_horizontal_diffusion.jl",
     ),
 )
+include(joinpath("prognostic_equations", "dg_cartesian_fluxes.jl"))
+include(joinpath("prognostic_equations", "dg_horizontal.jl"))
 include(joinpath("prognostic_equations", "advection.jl"))
 include(joinpath("prognostic_equations", "realized_increments.jl"))
 include(joinpath("prognostic_equations", "column_physics_step.jl"))
@@ -178,6 +181,7 @@ include(joinpath("cache", "cache.jl"))
 include(joinpath("cache", "eddy_diffusivity_coefficient.jl"))
 include(joinpath("prognostic_equations", "constrain_state.jl"))
 include(joinpath("prognostic_equations", "limited_tendencies.jl"))
+include(joinpath("prognostic_equations", "dg_modal_filter.jl"))
 
 include(joinpath("cosp", "callbacks.jl"))
 include(joinpath("callbacks", "callbacks.jl"))

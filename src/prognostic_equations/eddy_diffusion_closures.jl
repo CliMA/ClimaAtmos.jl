@@ -841,15 +841,27 @@ temperature gradient in a moist-adiabatic layer.
 end
 
 """
+    diffusionₕ(ᶜχ, ᶜw, p)
+
+Return the horizontal diffusion `∇ₕ⋅(ᶜw ∇ₕχ)` of the center scalar `ᶜχ`: lazy
+on CG spaces, the SIPG Laplacian in `p.scratch.ᶜdg_diffusion` on DG spaces.
+"""
+function diffusionₕ(ᶜχ, ᶜw, p)
+    ᶜout = p.scratch.ᶜdg_diffusion
+    return isnothing(ᶜout) ? Operators.scalar_laplacian(ᶜχ; weight = ᶜw) :
+           horizontal_scalar_laplacian!(ᶜout, ᶜχ; weight = ᶜw)
+end
+
+"""
     add_sensible_heat_diffusionₕ!(ᶜρe_totₜ, ᶜw, ᶜT, ᶜq_water, p, ᶜscratch)
     add_sensible_heat_diffusionₕ!(
         ᶜρe_totₜ, ᶜw, ᶜT, ᶜq_water, thermo_params, ᶜΦ, ᶜscratch = nothing,
     )
 
-Horizontal counterpart of `add_sensible_heat_diffusionᵥ!`: add the weak
-divergence `wdivₕ(ᶜw (c_p ∇ₕT + ∇ₕΦ))` to `ᶜρe_totₜ`, with the center weight
-`ᶜw`. In a fused slab loop, `ᶜρe_totₜ` can be a register temporary (see the
-slab form of `add_scalar_diffusionₕ!`).
+Add the horizontal diffusion `∇ₕ⋅(ᶜw (c_p ∇ₕT + ∇ₕΦ))` to `ᶜρe_totₜ`, with the
+center weight `ᶜw`. In a fused slab loop, `ᶜρe_totₜ` can be a register temporary
+(see the slab form of `add_scalar_diffusionₕ!`). The form with `p` takes the SIPG
+Laplacian on DG spaces (`diffusionₕ`).
 """
 @inline function add_sensible_heat_diffusionₕ!(
     ᶜρe_totₜ,
@@ -865,16 +877,14 @@ slab form of `add_scalar_diffusionₕ!`).
     @. ᶜρe_totₜ += wdivₕ(ᶜw * gradₕ(ᶜΦ))
     return nothing
 end
-add_sensible_heat_diffusionₕ!(ᶜρe_totₜ, ᶜw, ᶜT, ᶜq_water, p, ᶜscratch) =
-    add_sensible_heat_diffusionₕ!(
-        ᶜρe_totₜ,
-        ᶜw,
-        ᶜT,
-        ᶜq_water,
-        CAP.thermodynamics_params(p.params),
-        p.core.ᶜΦ,
-        ᶜscratch,
-    )
+function add_sensible_heat_diffusionₕ!(ᶜρe_totₜ, ᶜw, ᶜT, ᶜq_water, p, ᶜscratch)
+    (; ᶜΦ) = p.core
+    thermo_params = CAP.thermodynamics_params(p.params)
+    ᶜcp = ᶜcp_diffusing!(ᶜscratch, thermo_params, ᶜq_water)
+    ᶜρe_totₜ .+= diffusionₕ(ᶜT, (@. lazy(ᶜw * ᶜcp)), p)
+    ᶜρe_totₜ .+= diffusionₕ(ᶜΦ, ᶜw, p)
+    return nothing
+end
 
 """
     add_water_enthalpy_diffusionᵥ!(
@@ -1313,12 +1323,13 @@ cloud_species_phase(_) = nothing
         ᶜq_scratch = nothing,
     )
 
-Horizontal counterpart of `add_water_enthalpy_diffusionᵥ!`: add the weak
-divergence `wdivₕ(ᶜw [(h_v + Φ) ∇ₕq_t + (h_l - h_v) ∇ₕq_l + (h_i - h_v) ∇ₕq_i])`
-to `ᶜρe_totₜ`, with the center weight `ᶜw`. In a fused slab loop, `ᶜρe_totₜ`
-can be a register temporary (see the slab form of `add_scalar_diffusionₕ!`).
+Add the horizontal diffusion of the enthalpy carried by the water species,
+`∇ₕ⋅(ᶜw [(h_v + Φ) ∇ₕq_t + (h_l - h_v) ∇ₕq_l + (h_i - h_v) ∇ₕq_i])`, to `ᶜρe_totₜ`,
+with the center weight `ᶜw`. In a fused slab loop, `ᶜρe_totₜ` can be a register
+temporary (see the slab form of `add_scalar_diffusionₕ!`). The form with `p` takes
+the SIPG Laplacian on DG spaces (`diffusionₕ`).
 """
-add_water_enthalpy_diffusionₕ!(
+function add_water_enthalpy_diffusionₕ!(
     ᶜρe_totₜ,
     ᶜw,
     ᶜT,
@@ -1326,16 +1337,21 @@ add_water_enthalpy_diffusionₕ!(
     p,
     ᶜscratch;
     ᶜq_scratch = nothing,
-) = add_water_enthalpy_diffusionₕ!(
-    ᶜρe_totₜ,
-    ᶜw,
-    ᶜT,
-    ᶜq_water,
-    CAP.thermodynamics_params(p.params),
-    p.core.ᶜΦ,
-    ᶜscratch;
-    ᶜq_scratch,
 )
+    (; ᶜΦ) = p.core
+    thermo_params = CAP.thermodynamics_params(p.params)
+    ᶜq_tot, ᶜq_liq, ᶜq_ice = ᶜq_water
+    ᶜh = ᶜh_vap_plus_Φ!(ᶜscratch, thermo_params, ᶜT, ᶜΦ)
+    ᶜq = maybe_materialize!(ᶜq_scratch, ᶜq_tot)
+    ᶜρe_totₜ .+= diffusionₕ(ᶜq, (@. lazy(ᶜw * ᶜh)), p)
+    ᶜh = ᶜh_liq_minus_vap!(ᶜscratch, thermo_params, ᶜT)
+    ᶜq = maybe_materialize!(ᶜq_scratch, ᶜq_liq)
+    ᶜρe_totₜ .+= diffusionₕ(ᶜq, (@. lazy(ᶜw * ᶜh)), p)
+    ᶜh = ᶜh_ice_minus_vap!(ᶜscratch, thermo_params, ᶜT)
+    ᶜq = maybe_materialize!(ᶜq_scratch, ᶜq_ice)
+    ᶜρe_totₜ .+= diffusionₕ(ᶜq, (@. lazy(ᶜw * ᶜh)), p)
+    return nothing
+end
 @inline function add_water_enthalpy_diffusionₕ!(
     ᶜρe_totₜ,
     ᶜw,
@@ -1476,7 +1492,7 @@ function add_moisture_diffusionₕ!(
     ᶜq_water = ᶜdiffusing_water_phases(Y, p; precipitation)
     ᶜq_tot = ᶜq_water[1]
     ᶜρq_totₜ = ᶜscratch_2
-    @. ᶜρq_totₜ = wdivₕ(ᶜρD * gradₕ(ᶜq_tot))
+    ᶜρq_totₜ .= diffusionₕ(ᶜq_tot, ᶜρD, p)
     @. Yₜ.c.ρq_tot += ᶜρq_totₜ
     @. Yₜ.c.ρ += ᶜρq_totₜ
     add_water_enthalpy_diffusionₕ!(Yₜ.c.ρe_tot, ᶜρD, ᶜT, ᶜq_water, p, ᶜscratch)
@@ -1486,7 +1502,7 @@ function add_moisture_diffusionₕ!(
         MatrixFields.has_field(Y.c, ρχ_name) || return
         ᶜρχ = MatrixFields.get_field(Y.c, ρχ_name)
         ᶜρχₜ = MatrixFields.get_field(Yₜ.c, ρχ_name)
-        @. ᶜρχₜ += wdivₕ(ᶜρD * gradₕ(specific(ᶜρχ, ᶜρ)))
+        ᶜρχₜ .+= diffusionₕ((@. lazy(specific(ᶜρχ, ᶜρ))), ᶜρD, p)
     end
     return nothing
 end
@@ -1533,7 +1549,7 @@ function add_scalar_diffusionₕ!(
     add_moisture_diffusionₕ!(Yₜ, Y, p, ᶜρD, ᶜscratch, ᶜscratch_2; precipitation)
     foreach_gs_tracer(Yₜ, Y) do ᶜρχₜ, ᶜρχ, ρχ_name
         ρχ_name in microphysics_tracer_names(Y) && return
-        @. ᶜρχₜ += wdivₕ(ᶜρD * gradₕ(specific(ᶜρχ, ᶜρ)))
+        ᶜρχₜ .+= diffusionₕ((@. lazy(specific(ᶜρχ, ᶜρ))), ᶜρD, p)
     end
     return nothing
 end
