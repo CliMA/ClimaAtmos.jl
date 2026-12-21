@@ -54,11 +54,11 @@ struct _GridMeanFluxFromVelocity <: _GridMeanFluxSource end
 end
 
 # Clamp a nonnegative updraft scalar `χ1` so `ρa1 χ1 ≤ ρχ` when `ρχ ≥ 0` and
-# `ρa1 > ϵ_numerics(FT)`.
+# `ρa1 > negligible_updraft_ρa(FT)`.
 @inline function _entry_updraft_clamp(χ1::FT, ρχ::FT, ρa1::FT) where {FT}
     χ1_raw = max(zero(FT), χ1)
     return ifelse(
-        (ρχ >= zero(FT)) & (ρa1 > ϵ_numerics(FT)),
+        (ρχ >= zero(FT)) & (ρa1 > negligible_updraft_ρa(FT)),
         min(χ1_raw, ρχ / ρa1),
         χ1_raw,
     )
@@ -86,9 +86,9 @@ end
     K_h_f::FT,
     updraft_kh_factor::FT,
 ) where {FT}
-    ε_num = ϵ_numerics(FT)
+    ρa_min = negligible_updraft_ρa(FT)
     ρa1_harm = ifelse(
-        (ρa1_lo > ε_num) & (ρa1_hi > ε_num),
+        (ρa1_lo > ρa_min) & (ρa1_hi > ρa_min),
         FT(2) * ρa1_lo * (ρa1_hi / (ρa1_lo + ρa1_hi)),
         zero(FT),
     )
@@ -263,8 +263,7 @@ end
 ) where {IsLiq, FT}
     z = zero(FT)
     ε = eps(FT)
-    ε_num = ϵ_numerics(FT)
-    ρa1_k <= ε_num && return (z, z)
+    ρa1_k <= negligible_updraft_ρa(FT) && return (z, z)
 
     R_v = FT(TD.Parameters.R_v(tps))
     procs = mp.processes
@@ -1637,7 +1636,7 @@ end
             transform = comp2,
             reverse = false,
         )
-        ε_num = ϵ_numerics(FT)
+        ρa_min = negligible_updraft_ρa(FT)
         if !(ᶜqt_borrow === nothing)
             if has_borrow
                 @. ᶜqt_borrow +=
@@ -1652,8 +1651,8 @@ end
         @. ᶜχ1 = ifelse(
             (ᶜtake > z) | (ᶜfill > z) | (ᶜρχ < z),
             ifelse(
-                ᶜρa1 > ε_num,
-                min(max(z, ᶜχ1), max(z, ᶜρχ) / max(ᶜρa1, ε_num)),
+                ᶜρa1 > ρa_min,
+                min(max(z, ᶜχ1), max(z, ᶜρχ) / max(ᶜρa1, ρa_min)),
                 max(z, ᶜχ1),
             ),
             ᶜχ1,

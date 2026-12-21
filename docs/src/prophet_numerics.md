@@ -505,7 +505,10 @@ every column-physics substep, and, for each draft:
   - sets ``h_s^j``, ``q_t^j``, and every draft tracer to the grid-mean value
     where ``\hat{\rho}^j`` is negligible, and otherwise bounds ``q_t^j`` and
     each draft tracer so
-    that ``\hat{\rho}^j \chi^j \le \rho \chi``;
+    that ``\hat{\rho}^j \chi^j \le \rho \chi``. A draft is negligible where
+    ``\hat{\rho}^j`` is below `negligible_updraft_ρa`, about
+    ``2.3 \times 10^{-13}\,\mathrm{kg\,m^{-3}}`` in every float type, so that
+    single- and double-precision runs reset the same cells;
   - rescales the draft condensate species so that their sum does not exceed
     ``q_t^j``, mirroring the grid-mean constraint.
 

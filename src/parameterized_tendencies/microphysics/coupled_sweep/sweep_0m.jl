@@ -379,7 +379,7 @@ environment with the `precip` parameters of `cm0` and the updraft with those
 of `cm0_up`. Each subdomain's removal falls as rain or snow by its own
 temperature. The updraft removal lowers the updraft area, total water, and
 `mse` with the specific energy of the removed condensate; it acts where the
-updraft mass exceeds `ϵ_numerics`.
+updraft mass exceeds `negligible_updraft_ρa`.
 
 Snow entering a cell from above melts with the heat of the environment
 (`_melting_0m`). With evaporation parameters in `cm0`, the precipitation flux
@@ -472,7 +472,7 @@ end
         Φ_k = Φ_fv[k]
         ρa1 = clamp(ρa1_fv[k], zero(FT), ρ * (one(FT) - FT(1e-4)))
         ρa0 = max(eps(FT), ρ - ρa1)
-        has_updraft = ρa1 > ϵ_numerics(FT)
+        has_updraft = ρa1 > negligible_updraft_ρa(FT)
 
         # Updraft: the cached state of a vanishing updraft is unconstrained,
         # so its removal and the energy of the removal are zero there.

@@ -13,6 +13,16 @@ main
   Eliminates inflow-blocked two-cycles across sharp cloud-top inversions;
   default `PrognosticEDMFX` results change accordingly. Added `RootSolvers`
   (`compat = "1.1.1"`) as a direct dependency.
+- [#5072](https://github.com/CliMA/ClimaAtmos.jl/pull/5072)
+  ![][badge-🐛bugfix] The PROPHET updraft filter
+  (`enforce_edmf_updraft_constraints!`), the updraft scalar solves, and the 0M,
+  1M, and 2M updraft microphysics treat a cell as draft-free where `ρa` is below
+  `negligible_updraft_ρa`, about `2.3e-13 kg/m³` in every float type, in place
+  of `ϵ_numerics(FT)` (`2.8e-103` in Float64), so that Float32 and Float64 runs
+  classify the same cells as draft-free. In Float64, a trace draft mass above a
+  cumulus top kept its draft scalars and could hold the face below it closed
+  where a Float32 run let the draft rise. Float32 results are unchanged;
+  Float64 results with `PrognosticEDMFX` change.
 
 0.44.0
 ------

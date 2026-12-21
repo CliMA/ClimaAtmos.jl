@@ -64,7 +64,7 @@ fraction `a1_eff` (both zero unless `has_updraft`), and the environment mass
     ρ1_k = max(eps(FT), ρ1)
     ρa1_raw = clamp(ρa1, zero(FT), ρ * (one(FT) - FT(1e-4)))
     a1_k = clamp(draft_area(ρa1_raw, ρ1_k), zero(FT), one(FT) - FT(1e-4))
-    has_updraft = (ρa1_raw > ϵ_numerics(FT)) & (a1_k > zero(FT))
+    has_updraft = (ρa1_raw > negligible_updraft_ρa(FT)) & (a1_k > zero(FT))
     ρa1_old = ifelse(has_updraft, ρa1_raw, zero(FT))
     a1_eff = ifelse(has_updraft, a1_k, zero(FT))
     ρa0_old = max(eps(FT), ρ - ρa1_old)
@@ -333,8 +333,8 @@ Base.@propagate_inbounds @inline function _commit_updraft_step!(
     F_mass_out_1 = q1_out .* scale_1
     Δρa1_sed = (dt / V_k) * (sum(F_in_1) - sum(F_mass_out_1))
     # The floor keeps `1 / ρa1_new` finite. `has_updraft` requires
-    # `ρa1_old > ϵ_numerics(FT)`, so the floor acts only where sedimentation
-    # empties the updraft.
+    # `ρa1_old > negligible_updraft_ρa(FT)`, so the floor acts only where
+    # sedimentation empties the updraft.
     ρa1_new = max(floatmin(FT), ρa1_old + Δρa1_sed)
     inv_ρa1_new = one(FT) / ρa1_new
     mass_ratio_1 = ρa1_old * inv_ρa1_new
