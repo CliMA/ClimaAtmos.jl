@@ -952,7 +952,7 @@ end
     ρa0_in::FT,
 ) where {FT}
     z = zero(FT)
-    ε_num = ϵ_numerics(FT)
+    ρa_min = negligible_updraft_ρa(FT)
     ρqv_gs = max(
         z,
         ρqt - (max(z, ρql) + max(z, ρqi) + max(z, ρqr) + max(z, ρqs)),
@@ -961,7 +961,7 @@ end
         z,
         qt1 - (max(z, ql1) + max(z, qi1) + max(z, qr1) + max(z, qs1)),
     )
-    qv1_p = ifelse(ρa1_in > ε_num, min(qv1_raw, ρqv_gs / ρa1_in), qv1_raw)
+    qv1_p = ifelse(ρa1_in > ρa_min, min(qv1_raw, ρqv_gs / ρa1_in), qv1_raw)
     ρqte = ρqt - (ρqr + ρqs)
     ql1_p = _entry_updraft_clamp(ql1, ρql, ρa1_in)
     qi1_p = _entry_updraft_clamp(qi1, ρqi, ρa1_in)
@@ -1073,7 +1073,7 @@ end
 ) where {AdvanceGM, FT}
     z = zero(FT)
     ε = eps(FT)
-    ε_num = ϵ_numerics(FT)
+    ρa_min = negligible_updraft_ρa(FT)
     ᶜdiff = Operators.FaceDifferenceF2C()
     if AdvanceGM
         ᶜqt_gm_L = @. ᶜρqt / max(ᶜρ_adv, ε)
@@ -1103,7 +1103,7 @@ end
         @. ᶜρqt += ᶜqt_borrow
         @. ᶜρ += ᶜqt_borrow
     end
-    @. ᶜqt1 = ifelse(ᶜρa1 > ε_num, min(max(z, ᶜqt1), max(z, ᶜρqt) / ᶜρa1), ᶜqt1)
+    @. ᶜqt1 = ifelse(ᶜρa1 > ρa_min, min(max(z, ᶜqt1), max(z, ᶜρqt) / ᶜρa1), ᶜqt1)
     return nothing
 end
 
@@ -1358,7 +1358,7 @@ end
     Δt = op.Δt
     z = zero(FT)
     ε = eps(FT)
-    ε_num = ϵ_numerics(FT)
+    ρa_min = negligible_updraft_ρa(FT)
     has_nonequil_water = HasQ && HasNonEquil
     has_env_diff = op.has_env_diff
     has_updraft_diff = op.has_updraft_diff
@@ -1455,8 +1455,8 @@ end
     ᶜmse0_in = @. ((ᶜρe + ᶜp - ᶜρ * ᶜK) - ᶜρa1_in * ᶜmse1_in) / max(ᶜρa0_in, ε)
     ᶜextra_src1 = if has_nonequil_water
         @. ifelse(
-            has_updraft_diff & (ᶜρa1 > ε_num),
-            ᶜb_work - ᶜdiff(ᶠjf_p1) / (ᶜJ * max(ᶜρa1, ε_num)),
+            has_updraft_diff & (ᶜρa1 > ρa_min),
+            ᶜb_work - ᶜdiff(ᶠjf_p1) / (ᶜJ * max(ᶜρa1, ρa_min)),
             ᶜb_work,
         )
     else

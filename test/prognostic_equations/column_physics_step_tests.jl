@@ -260,6 +260,51 @@ end
         end
     end
 
+    @testset "Updraft filter draft-free classification across float types" begin
+        # A draft mass below `negligible_updraft_ρa` is draft-free in every
+        # float type: the filter resets its scalars to the grid mean and zeroes
+        # `u₃` on the faces between such cells. A draft mass above it keeps its
+        # scalars.
+        for FT in (Float32, Float64)
+            tc = CA.PrognosticEDMFX{1, true}(FT(0.05))
+            edmfx = CA.EDMFXModel(;
+                entr_model = CA.InvZEntrainment(),
+                detr_model = CA.BuoyancyVelocityDetrainment(),
+                scale_blending_method = CA.SmoothMinimumBlending(),
+            )
+            (; Y, p) = _build_sim(FT; turbconv_model = tc, edmfx_model = edmfx)
+            z = Fields.coordinate_field(Y.c).z
+            zf = Fields.coordinate_field(Y.f).z
+            # Cells of 300 m: a draft below 900 m, a trace draft mass in the
+            # four cells up to 2100 m, and a thin draft above.
+            @. Y.c.ρq_tot = Y.c.ρ * FT(0.01)
+            @. Y.c.sgsʲs.:(1).ρa = ifelse(
+                (z > FT(900)) & (z < FT(2100)),
+                FT(1e-27),
+                Y.c.ρ * ifelse(z < FT(900), FT(0.05), FT(1e-11)),
+            )
+            @. Y.c.sgsʲs.:(1).q_tot = FT(0.012)
+            @. Y.c.sgsʲs.:(1).mse = FT(3.1e5)
+            @. Y.f.sgsʲs.:(1).u₃ = CA.C3(FT(100))
+            CA.set_precomputed_quantities!(Y, p, FT(0))
+            mse_gm = Array(parent(p.precomputed.ᶜh_tot .- p.precomputed.ᶜK))
+            CA.enforce_edmf_updraft_constraints!(Y, p, FT(0), tc)
+
+            trace_c = Array(parent(@. (z > FT(900)) & (z < FT(2100))))
+            trace_f = Array(parent(@. (zf > FT(1000)) & (zf < FT(2000))))
+            edge_f = Array(parent(@. (zf > FT(800)) & (zf < FT(2200)))) .& .!trace_f
+            mse = Array(parent(Y.c.sgsʲs.:(1).mse))
+            q_tot = Array(parent(Y.c.sgsʲs.:(1).q_tot))
+            u₃ = Array(parent(Y.f.sgsʲs.:(1).u₃.components.data.:1))
+            @test mse[trace_c] == mse_gm[trace_c]
+            @test all(==(FT(3.1e5)), mse[.!trace_c])
+            @test all(≈(FT(0.01)), q_tot[trace_c])
+            @test all(==(FT(0.012)), q_tot[.!trace_c])
+            @test all(iszero, u₃[trace_f])
+            @test all(==(FT(100)), u₃[edge_f])
+        end
+    end
+
     @testset "Zalesak ratio" begin
         for FT in (Float32, Float64)
             @test CA.zalesak_ratio(FT(0), FT(3)) === FT(1)
