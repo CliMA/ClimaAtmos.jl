@@ -2030,6 +2030,10 @@ value. The keyword constructor accepts plain `Bool`s for all of them.
   - `updraft_picard_rounds`: Number of velocity ↔ buoyancy-affecting-tracers
     Picard rounds inside `step_edmf_and_env_turbulence!` before the final `u₃`
     and `ρa` solves. `0` runs a single pass (`edmfx_updraft_picard_rounds`).
+  - `overshoot_cut`: Whether the draft velocity is cut where the draft
+    overshoots its level of neutral buoyancy and stops, keeping the fraction
+    `edmfx_overshoot_velocity_fraction` on the lowest overshoot face
+    (`edmfx_overshoot_cut`; see `_cut_overshoot_u3!`).
 """
 struct EDMFXModel{
     EEM, EDM, ESDFH <: ValTF, EHD <: ValTF,
@@ -2046,6 +2050,7 @@ struct EDMFXModel{
     filter::Bool
     scale_blending_method::SBM
     updraft_picard_rounds::Int
+    overshoot_cut::Bool
 end
 
 
@@ -2055,7 +2060,7 @@ end
                sgs_diffusive_flux = false, sgs_diffusive_flux_horizontal = false,
                nh_pressure = false, vertical_diffusion = false,
                horizontal_diffusion = false, filter = false, scale_blending_method,
-               updraft_picard_rounds = 2)
+               updraft_picard_rounds = 2, overshoot_cut = true)
 
 Create an `EDMFXModel`, lifting the two cache-shaping switches to `Val` types
 and storing the rest as plain `Bool`s.
@@ -2075,6 +2080,8 @@ and storing the rest as plain `Bool`s.
   - `scale_blending_method`: Required; an `AbstractScaleBlendingMethod`.
   - `updraft_picard_rounds = 2`: Picard rounds for the velocity ↔ tracer
     sub-solve in `step_edmf_and_env_turbulence!`; `0` runs a single pass.
+  - `overshoot_cut = true`: Cut the draft velocity where the draft overshoots
+    its level of neutral buoyancy and stops.
 
 Each switch may also be given as an already-wrapped `Val{true}`/`Val{false}`.
 An unrecognized keyword, such as a misspelled switch, raises a `MethodError`.
@@ -2103,6 +2110,7 @@ function EDMFXModel(;
     filter::Union{Bool, ValTF} = false,
     scale_blending_method,
     updraft_picard_rounds::Integer = 2,
+    overshoot_cut::Union{Bool, ValTF} = true,
 )
     parse_val_tf(x::Bool) = Val(x)
     parse_val_tf(x::ValTF) = x
@@ -2123,6 +2131,7 @@ function EDMFXModel(;
         parse_bool(filter),
         scale_blending_method,
         Int(updraft_picard_rounds),
+        parse_bool(overshoot_cut),
     )
 end
 

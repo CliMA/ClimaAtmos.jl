@@ -596,6 +596,8 @@ function TurbulenceConvectionParameters(
     FT = CP.float_type(toml_dict)
     provisional_defaults = (;
         edmfx_updraft_kh_diffusion_factor = FT(1),
+        # Overshoot cut (`edmfx_overshoot_cut`, `_cut_overshoot_u3!`).
+        edmfx_overshoot_velocity_fraction = FT(0),
         # Tail entrainment (`tail_entrainment_increments`): the dynamical
         # entrainment draws the upper half, in moist static energy, of the
         # environment; fraction 1 = environment-mean air.

@@ -201,6 +201,10 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
   - `edmfx_updraft_kh_diffusion_factor`: Multiplier `f_j` on the environmental
     eddy diffusivity `K_h` (and `K_h_h`) applied to updraft vertical and
     horizontal scalar diffusion (`1` by default) [-].
+  - `edmfx_overshoot_velocity_fraction`: Fraction `ε` of the updraft velocity
+    kept on the lowest face of an overshoot when `edmfx_overshoot_cut` is on
+    (`_cut_overshoot_u3!`): the fraction of the updraft mass flux that reaches
+    the stable layer above its last buoyant cell and entrains it [-].
   - `edmf_tail_entr_fraction`: Fraction `f` in `(0, 1]` of the environment's
     subgrid `(T, q_tot)` distribution, ranked by moist static energy, whose
     mean the dynamical EDMF entrainment draws (`tail_entrainment_increments`):
@@ -270,6 +274,7 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     convective_zi::FT
     sfc_mass_flux_cap_fraction::FT
     edmfx_updraft_kh_diffusion_factor::FT
+    edmfx_overshoot_velocity_fraction::FT
     edmf_tail_entr_fraction::FT
     edmf_buoyancy_clear_env_weight::FT
     entr_subsat_coeff::FT

@@ -3,6 +3,16 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- [#5073](https://github.com/CliMA/ClimaAtmos.jl/pull/5073)
+  ![][badge-🔥behavioralΔ] Added the `edmfx_overshoot_cut` option
+  (default `true`): where the updraft rises past its level of neutral
+  buoyancy and stops before it is buoyant again, its velocity is set to zero
+  on the overshoot faces except on the lowest one, which keeps the fraction
+  `edmfx_overshoot_velocity_fraction` (provisional parameter, default `0`).
+  The draft then detrains in its last buoyant cell, and only that fraction of
+  its mass flux entrains the stable layer above, independently of how many
+  cells the overshoot spans. Default `PrognosticEDMFX` results change where
+  the updraft overshoots by more than one face, mainly on fine vertical grids.
 - [#5074](https://github.com/CliMA/ClimaAtmos.jl/pull/5074)
   ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ] `EarthTopography` clips
   bathymetry to zero before the topography diffusion, not only after it, so the
