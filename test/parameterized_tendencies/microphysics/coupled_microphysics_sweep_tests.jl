@@ -2427,12 +2427,16 @@ end
                         ) * inv_dz,
                         dt,
                     )
-                    @test step.q_new[1] == warm.x_new.q_lcl
-                    @test step.q_new[3] == warm.x_new.q_rai
-                    @test step.n_new == SA.SVector(warm.x_new.n_lcl, warm.x_new.n_rai)
-                    @test step.q_out[1] == warm.x_out.q_lcl
-                    @test step.q_out[3] == warm.x_out.q_rai
-                    @test step.n_out == SA.SVector(warm.x_out.n_lcl, warm.x_out.n_rai)
+                    # To rounding: the two calls are compiled separately.
+                    rtol = 8 * eps(FT)
+                    @test step.q_new[1] ≈ warm.x_new.q_lcl rtol = rtol
+                    @test step.q_new[3] ≈ warm.x_new.q_rai rtol = rtol
+                    @test step.n_new ≈
+                          SA.SVector(warm.x_new.n_lcl, warm.x_new.n_rai) rtol = rtol
+                    @test step.q_out[1] ≈ warm.x_out.q_lcl rtol = rtol
+                    @test step.q_out[3] ≈ warm.x_out.q_rai rtol = rtol
+                    @test step.n_out ≈
+                          SA.SVector(warm.x_out.n_lcl, warm.x_out.n_rai) rtol = rtol
 
                     # Cloud ice and snow sediment only: what a species holds
                     # and passed down is what it held and received.
