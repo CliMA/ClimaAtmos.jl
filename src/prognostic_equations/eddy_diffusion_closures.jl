@@ -498,7 +498,9 @@ diffusive fluxes live, this sets
 No-op (fields remain at their previous values) unless
 `p.atmos.turbconv_model isa AbstractEDMF`, which is also the condition under
 which `Y.c.ρtke` is available. Mutates `p.precomputed.ᶠbuoygrad`, `ᶠK_h`,
-and `ᶠK_u`; returns `nothing`.
+and `ᶠK_u`; returns `nothing`. Then adds the interfacial entrainment
+(`add_interface_entrainment_diffusivity!`) and the cloud-top-driven mixing
+(`add_cloud_top_diffusivity!`) when they are on.
 
 # Extended help
 
@@ -569,8 +571,137 @@ NVTX.@annotate function set_face_diffusivities!(Y, p)
         )
         @. ᶠK_h = eddy_diffusivity(ᶠK_u, ᶠPr)
     end
+    p.atmos.edmfx_model.interface_entrainment &&
+        add_interface_entrainment_diffusivity!(Y, p)
     p.atmos.edmfx_model.cloud_top_mixing && add_cloud_top_diffusivity!(Y, p)
     return nothing
+end
+
+"""
+    add_interface_entrainment_diffusivity!(Y, p)
+
+Add the interfacial entrainment diffusivity `K_e` (`interface_entrainment_diffusivity`)
+to `ᶠK_h` and `ᶠK_u` (`edmfx_interface_entrainment`), keeping it in `ᶠK_entr`.
+
+The local closure collapses `K` on a face where an inversion caps the
+turbulence below it and the grid does not resolve the buoyancy length
+`√(c_b κ)/N`: the face TKE is large, but `N` is the whole jump divided by
+`Δz`. `K_e = w_e Δz` restores a flux `w_e Δψ` across the face, with the
+entrainment velocity `w_e = A √κ / max(Ri_b, 1)` of the eddies below it. It is
+added before the cloud-top-driven mixing, so the TKE buoyancy terms carry its
+sink `−K_e N²`, which bounds it by the TKE that drives it.
+"""
+function add_interface_entrainment_diffusivity!(Y, p)
+    (; ᶠbuoygrad, ᶠK_h, ᶠK_u, ᶠK_entr, ᶜstrain_rate_norm) = p.precomputed
+    (; ustar, obukhov_length) = p.precomputed.sfc_conditions
+    (; params) = p
+    turbconv_params = CAP.turbconv_params(params)
+    sf_params = CAP.surface_fluxes_params(params)
+    vkc = CAP.von_karman_const(params)
+    c_b = CAP.static_stab_coeff(turbconv_params)
+    A = CAP.edmfx_interface_entrainment_efficiency(turbconv_params)
+    scale_blending_method = p.atmos.edmfx_model.scale_blending_method
+
+    FT = Spaces.undertype(axes(Y.c))
+    zero_FT = FT(0)
+    ᶠΔz = Fields.Δz_field(axes(Y.f))
+    ᶠΔ_f = resolvability_filter_scale(axes(Y.f))
+    ᶠz = Fields.coordinate_field(Y.f).z
+    z_sfc = Fields.level(ᶠz, Fields.half)
+    ᶜtke = @. lazy(max(specific(Y.c.ρtke, Y.c.ρ), zero_FT))
+    sfc_tke = Fields.level(ᶜtke, 1)
+    ᶜface_below = Operators.BottomBiasedF2C()
+    ᶠcenter_below = Operators.BottomBiasedC2F(; bottom = Operators.SetValue(zero_FT))
+    ᶠcenter_above = Operators.TopBiasedC2F(; top = Operators.SetValue(zero_FT))
+    # A tuple, since broadcasting wraps a bare `Val` in a heap-allocated `Ref` per column.
+    val_energy_containing = (Val{:energy_containing}(),)
+
+    ᶠκ = @. lazy(ᶠinterp(ᶜtke))
+    ᶠstrain = @. lazy(ᶠinterp(ᶜstrain_rate_norm))
+    ᶠPr = @. lazy(turbulent_prandtl_number(turbconv_params, ᶠbuoygrad, ᶠstrain))
+    ᶠml = @. lazy(
+        mixing_length_lopez_gomez_2020(
+            turbconv_params, sf_params, vkc, ustar, ᶠz, z_sfc, ᶠΔ_f, sfc_tke,
+            ᶠbuoygrad, ᶠκ, obukhov_length, ᶠstrain, ᶠPr, scale_blending_method,
+        ),
+    )
+    # `N²` on the face below; on the lowest interior face, whose face below is
+    # the surface, the face itself, which closes the gate there.
+    ᶠN²_below = @. lazy(
+        ifelse(
+            ᶠcenter_below(ᶜface_below(ᶠz)) > z_sfc,
+            ᶠcenter_below(ᶜface_below(ᶠbuoygrad)),
+            ᶠbuoygrad,
+        ),
+    )
+    @. ᶠK_entr = interface_entrainment_diffusivity(
+        ᶠbuoygrad, ᶠN²_below, ᶠΔz, ᶠκ, ᶠcenter_below(ᶜtke), ᶠcenter_above(ᶜtke),
+        get_mixing_length_field(ᶠml, val_energy_containing), c_b, A,
+    )
+    @. ᶠK_h += ᶠK_entr
+    @. ᶠK_u += ᶠK_entr
+    return nothing
+end
+
+"""
+    interface_entrainment_diffusivity(N², N²_below, Δz, κ, κ_below, κ_above, ℓ_e, c_b, A)
+
+Return the interfacial entrainment diffusivity [m²/s] on a face,
+
+    K_e = g w_e Δz,   w_e = A √κ / max(Ri_b, 1),   Ri_b = ℓ_e Δb / κ,
+
+with `Δb = (N² Δz)₊` the buoyancy jump across the face, `κ` the face TKE,
+`ℓ_e` the energy-containing eddy scale, `A` the entrainment efficiency, and
+the gate `g` of `interface_entrainment_gate`.
+
+# Arguments
+
+  - `N²`, `N²_below`: Buoyancy gradient on the face and on the face below [1/s²].
+  - `Δz`: Face-adjacent grid spacing [m].
+  - `κ`, `κ_below`, `κ_above`: TKE on the face and in the cells below and above it [m²/s²].
+  - `ℓ_e`: Energy-containing eddy scale [m].
+  - `c_b`: Static-stability mixing-length coefficient [-].
+  - `A`: Entrainment efficiency [-].
+"""
+@inline function interface_entrainment_diffusivity(
+    N², N²_below, Δz, κ, κ_below, κ_above, ℓ_e, c_b, A,
+)
+    FT = typeof(Δz)
+    κ_safe = max(κ, eps(FT))
+    Δb = max(N² * Δz, zero(FT))
+    w_e = A * sqrt(κ_safe) / max(ℓ_e * Δb / κ_safe, one(FT))
+    g = interface_entrainment_gate(N², N²_below, Δz, κ_safe, κ_below, κ_above, c_b)
+    return g * w_e * Δz
+end
+
+"""
+    interface_entrainment_gate(N², N²_below, Δz, κ, κ_below, κ_above, c_b)
+
+Return the gate `g ∈ [0, 1]` of `interface_entrainment_diffusivity`,
+
+    g = γ (d s)²,   γ = j / (N² + j),   j = Δb² / (c_b κ),
+    d = (κ_below − κ_above)₊ / (κ_below + κ_above),
+    s = (1 − r) / (1 + r),   r = clamp(N²_below / N², 0, 1).
+
+`γ` is the part of the face stability the grid does not resolve: it goes to 1
+where `Δz` exceeds the buoyancy length `√(c_b κ)/N` and to 0 as
+`(Δz N)² / (c_b κ)` where it does not. `d`, the TKE drop across the face, is
+small inside a turbulent layer, where TKE is about the same on both sides. `s`
+is small where the stratification does not strengthen upward, as where the
+TKE decays smoothly through a stable boundary layer. Both are 1 only where
+the turbulence below stops at a stable face over a neutral or unstable one,
+so `g ≈ 1` only at an unresolved inversion that caps the turbulence.
+"""
+@inline function interface_entrainment_gate(N², N²_below, Δz, κ, κ_below, κ_above, c_b)
+    FT = typeof(Δz)
+    Δb = max(N² * Δz, zero(FT))
+    j = Δb^2 / (c_b * κ)
+    # `j > 0` implies `N² > 0`, so the divisions below need no other guard.
+    γ = ifelse(j > zero(j), j / (N² + j), zero(j))
+    d = max(κ_below - κ_above, zero(FT)) / max(κ_below + κ_above, eps(FT))
+    r = clamp(N²_below / max(N², eps(FT)), zero(FT), one(FT))
+    s = (1 - r) / (1 + r)
+    return γ * (d * s)^2
 end
 
 """
@@ -788,13 +919,24 @@ end
 Extract one length scale [m] from a `MixingLength`, selected by the `Val`
 property tag `P` (GPU-safe field access without runtime symbol lookup).
 
-Tags: `:master` (the blended scale), `:wall`, `:tke`, `:buoy`, `:l_grid`.
+Tags: `:master` (the blended scale), `:wall`, `:tke`, `:buoy`, `:l_grid`, and
+`:energy_containing` (a derived scale, see the comment below).
 """
 @inline get_mixing_length_field(ml::MixingLength, ::Val{:master}) = ml.master
 @inline get_mixing_length_field(ml::MixingLength, ::Val{:wall}) = ml.wall
 @inline get_mixing_length_field(ml::MixingLength, ::Val{:tke}) = ml.tke
 @inline get_mixing_length_field(ml::MixingLength, ::Val{:buoy}) = ml.buoy
 @inline get_mixing_length_field(ml::MixingLength, ::Val{:l_grid}) = ml.l_grid
+# Energy-containing eddy scale of the interfacial entrainment: the wall and
+# TKE-balance scales, which, unlike `l_N`, the interface does not suppress,
+# bounded by the filter scale.
+@inline function get_mixing_length_field(
+    ml::MixingLength,
+    ::Val{:energy_containing},
+)
+    ℓ_phys = ifelse(ml.tke > zero(ml.tke), min(ml.wall, ml.tke), ml.wall)
+    return min(ℓ_phys, ml.l_grid)
+end
 
 """
     ᶜmixing_length(Y, p, property::Val{P} = Val{:master}(); grid_scale)

@@ -490,6 +490,9 @@ edmfx_overshoot_cut:
 edmfx_cloud_top_mixing:
   help: "Add the cloud-top-driven scalar diffusivity of Lock et al. (2000), driven by the radiative cooling at the top of liquid clouds, from the level a cooled parcel sinks to up to the inversion base. Needs 1M (or 2M) cloud liquid and radiation; it is left out of the momentum diffusivity and the TKE buoyancy terms.  [`true` (default), `false`]"
   value: true
+edmfx_interface_entrainment:
+  help: "Add the interfacial entrainment diffusivity `K_e = g w_e Δz`, with `w_e = A √TKE / max(Ri_b, 1)`, to the eddy diffusivity and viscosity on faces where the TKE drops and the stratification strengthens upward, as at an inversion that caps the turbulence, and the grid does not resolve the buoyancy length.  [`true` (default), `false`]"
+  value: true
 updraft_number:
   help: "Sets the number of updrafts for the eddy-diffusivity mass-flux scheme"
   value: 1

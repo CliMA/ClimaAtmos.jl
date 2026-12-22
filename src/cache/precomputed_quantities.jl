@@ -177,6 +177,12 @@ function precomputed_quantities(
                     atmos.edmfx_model.cloud_top_mixing ?
                     (; ᶠK_h_tke = similar(Y.f, FT)) : (;)
                 )...,
+                # Interfacial entrainment diffusivity, written by
+                # `add_interface_entrainment_diffusivity!`.
+                (
+                    atmos.edmfx_model.interface_entrainment ?
+                    (; ᶠK_entr = similar(Y.f, FT)) : (;)
+                )...,
                 # Horizontal eddy viscosity/diffusivity of the TKE-based
                 # closure, with the mixing length limited by the horizontal
                 # node spacing; written by `set_horizontal_diffusivities!`.

@@ -600,6 +600,9 @@ function TurbulenceConvectionParameters(
         edmfx_overshoot_velocity_fraction = FT(0),
         # Cloud-top-driven mixing (`edmfx_cloud_top_mixing`, `add_cloud_top_diffusivity!`).
         edmfx_cloud_top_parcel_coefficient = FT(1),
+        # Interfacial entrainment (`edmfx_interface_entrainment`,
+        # `interface_entrainment_diffusivity`).
+        edmfx_interface_entrainment_efficiency = FT(0.4),
         # Tail entrainment (`tail_entrainment_increments`): the dynamical
         # entrainment draws the upper half, in moist static energy, of the
         # environment; fraction 1 = environment-mean air.

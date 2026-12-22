@@ -2037,6 +2037,10 @@ value. The keyword constructor accepts plain `Bool`s for all of them.
   - `cloud_top_mixing`: Whether the cloud-top-driven diffusivity of Lock et al.
     (2000) is added to the scalar eddy diffusivity (`edmfx_cloud_top_mixing`;
     see `add_cloud_top_diffusivity!`).
+  - `interface_entrainment`: Whether the interfacial entrainment diffusivity is
+    added to the eddy diffusivity and viscosity at inversions that cap the
+    turbulence (`edmfx_interface_entrainment`; see
+    `add_interface_entrainment_diffusivity!`).
 """
 struct EDMFXModel{
     EEM, EDM, ESDFH <: ValTF, EHD <: ValTF,
@@ -2055,6 +2059,7 @@ struct EDMFXModel{
     updraft_picard_rounds::Int
     overshoot_cut::Bool
     cloud_top_mixing::Bool
+    interface_entrainment::Bool
 end
 
 
@@ -2065,7 +2070,7 @@ end
                nh_pressure = false, vertical_diffusion = false,
                horizontal_diffusion = false, filter = false, scale_blending_method,
                updraft_picard_rounds = 2, overshoot_cut = true,
-               cloud_top_mixing = true)
+               cloud_top_mixing = true, interface_entrainment = true)
 
 Create an `EDMFXModel`, lifting the two cache-shaping switches to `Val` types
 and storing the rest as plain `Bool`s.
@@ -2089,6 +2094,8 @@ and storing the rest as plain `Bool`s.
     its level of neutral buoyancy and stops.
   - `cloud_top_mixing = true`: Add the cloud-top-driven diffusivity of Lock
     et al. (2000) to the scalar eddy diffusivity.
+  - `interface_entrainment = true`: Add the interfacial entrainment
+    diffusivity at inversions that cap the turbulence.
 
 Each switch may also be given as an already-wrapped `Val{true}`/`Val{false}`.
 An unrecognized keyword, such as a misspelled switch, raises a `MethodError`.
@@ -2119,6 +2126,7 @@ function EDMFXModel(;
     updraft_picard_rounds::Integer = 2,
     overshoot_cut::Union{Bool, ValTF} = true,
     cloud_top_mixing::Union{Bool, ValTF} = true,
+    interface_entrainment::Union{Bool, ValTF} = true,
 )
     parse_val_tf(x::Bool) = Val(x)
     parse_val_tf(x::ValTF) = x
@@ -2141,6 +2149,7 @@ function EDMFXModel(;
         Int(updraft_picard_rounds),
         parse_bool(overshoot_cut),
         parse_bool(cloud_top_mixing),
+        parse_bool(interface_entrainment),
     )
 end
 

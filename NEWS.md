@@ -18,6 +18,15 @@ main
   radiative cooling at the top of liquid clouds, with the provisional parameter
   `edmfx_cloud_top_parcel_coefficient` (default `1`). It changes
   `PrognosticEDMFX` results with cloud liquid and radiation.
+  Also added the `edmfx_interface_entrainment` option (default `true`): the
+  diffusivity `K_e = g w_e Δz`, `w_e = A √TKE / max(Ri_b, 1)`, added to the
+  eddy diffusivity and viscosity where an unresolved inversion caps the
+  turbulence, with the provisional parameter
+  `edmfx_interface_entrainment_efficiency` (`A`, default `0.4`). The gate `g`
+  needs the TKE to drop and the stratification to strengthen across the face,
+  so smoothly stratified stable boundary layers (GABLS) are unchanged. It
+  depends only on the local TKE, not on cloud or radiation, and changes
+  `PrognosticEDMFX` results with capping inversions.
 - [#5074](https://github.com/CliMA/ClimaAtmos.jl/pull/5074)
   ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ] `EarthTopography` clips
   bathymetry to zero before the topography diffusion, not only after it, so the
