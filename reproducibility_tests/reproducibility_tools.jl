@@ -493,6 +493,9 @@ function export_reproducibility_results(
     Base.close(hdfwriter)
     @info "Reproducibility: File $data_file_computed exported"
 
+    # Write `<job_id>.toml` for every reproducibility run (needed for publishing
+    # from `main`/merge-queue builds), but only compare and annotate on PRs.
+    # Wrapped in try/catch so pilot issues never fail a simulation job.
     try
         stats = ReferenceStatistics.write_reference_statistics(
             field_vec,

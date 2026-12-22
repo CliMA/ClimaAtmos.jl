@@ -43,5 +43,13 @@ jobs:
         with:
           fetch-depth: 0
 
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1.13'
+
       - name: Resolve Buildkite build and publish to reproducibility-references
-        run: reproducibility_tests/publish_references.sh
+        # Use a tiny ephemeral env (`@publish`) with only Downloads and JSON so
+        # we avoid instantiating `.buildkite` (ClimaCore/CairoMakie/CUDA) on GHA.
+        run: |
+          julia --project=@publish -e 'import Pkg; Pkg.add([Pkg.PackageSpec(; name = "Downloads"), Pkg.PackageSpec(; name = "JSON", version = "1")])'
+          julia --project=@publish reproducibility_tests/publish_reference_statistics.jl

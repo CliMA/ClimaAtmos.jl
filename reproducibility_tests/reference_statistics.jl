@@ -55,7 +55,9 @@ function coord_scales(coords)
 end
 
 @inline function projection_weight(coord, scales, k::Integer)
-    # Each frequency vector feeds a (cos, sin) pair: k = 1,2 -> m = 1, k = 3,4 -> m = 2, ...
+    # Projections `k = 1..2M` come in (cos, sin) pairs sharing `PROJECTION_FREQS[m]`:
+    # odd `k` uses `cos(phase)` and even `k` uses `sin(phase)`, so `m = cld(k, 2)`
+    # maps `k = 1,2 -> 1`, `k = 3,4 -> 2`, etc.
     m = cld(k, 2)
     ω = PROJECTION_FREQS[m]
     comps = Geometry.components(coord)

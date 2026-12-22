@@ -2123,3 +2123,351 @@ import .ReferenceStatistics as RS
         @test occursin("3 more (5 total)", capped_md)
     end
 end
+
+isdefined(@__MODULE__, :PublishReferenceStatistics) ||
+    include(joinpath("..", "reproducibility_tests", "publish_reference_statistics.jl"))
+import .PublishReferenceStatistics as PRef
+
+@testset "Publish references" begin
+    # valid_build_jobs filters build state, UPSTREAM_PACKAGES, retried, and non-passed jobs
+    good_build = Dict(
+        "state" => "passed",
+        "env" => Dict("UPSTREAM_PACKAGES" => ""),
+        "jobs" => [
+            Dict("id" => "j1", "type" => "script", "state" => "passed", "retried" => false),
+            Dict("id" => "j2", "type" => "script", "state" => "failed", "retried" => true),
+            Dict(
+                "id" => "j3",
+                "type" => "script",
+                "state" => "soft_failed",
+                "retried" => false,
+            ),
+            Dict("id" => "j4", "type" => "waiter", "state" => "passed"),
+        ],
+    )
+    @test PRef.valid_build_jobs(good_build) == Set(["j1"])
+    @test isnothing(PRef.valid_build_jobs(merge(good_build, Dict("state" => "failed"))))
+    @test isnothing(
+        PRef.valid_build_jobs(
+            merge(good_build, Dict("env" => Dict("UPSTREAM_PACKAGES" => "ClimaCore"))),
+        ),
+    )
+
+    # artifact_job_id requires matching `<job>/output_active/<job>.toml`
+    @test PRef.artifact_job_id("sphere_job/output_active/sphere_job.toml") == "sphere_job"
+    @test isnothing(PRef.artifact_job_id("sphere_job/output_active/other.toml"))
+    @test isnothing(PRef.artifact_job_id("a/b/output_active/b.toml"))
+    @test isnothing(PRef.artifact_job_id("sphere_job/output_active/sphere_job.hdf5"))
+
+    # select_and_download checks tree match, artifacts, and propagates API errors
+    mktempdir() do dl_dir
+        builds = Dict(
+            1 => Dict(
+                "number" => 1,
+                "commit" => "wrong_commit",
+                "state" => "passed",
+                "env" => Dict(),
+                "jobs" => [Dict("id" => "j1", "type" => "script", "state" => "passed")],
+            ),
+            2 => Dict(
+                "number" => 2,
+                "commit" => "good_commit",
+                "state" => "passed",
+                "env" => Dict(),
+                "jobs" => [Dict("id" => "j2", "type" => "script", "state" => "passed")],
+            ),
+            3 => Dict(
+                "number" => 3,
+                "commit" => "good_commit",
+                "state" => "passed",
+                "env" => Dict(),
+                "jobs" => [Dict("id" => "j3", "type" => "script", "state" => "passed")],
+            ),
+        )
+        artifacts = Dict(
+            2 => Any[],
+            3 => Any[
+                Dict(
+                "job_id" => "j3",
+                "path" => "job_a/output_active/job_a.toml",
+                "download_url" => "https://example.test/job_a.toml",
+            ),
+            ],
+        )
+        function stub_bk_get(url)
+            m = match(r"/builds/(\d+)/artifacts\?.*page=(\d+)", url)
+            if !isnothing(m)
+                bnum = parse(Int, m.captures[1])
+                page = parse(Int, m.captures[2])
+                return page == 1 ? artifacts[bnum] : Any[]
+            end
+            m2 = match(r"/builds/(\d+)$", url)
+            return builds[parse(Int, m2.captures[1])]
+        end
+        trees = Dict("wrong_commit" => "t_wrong", "good_commit" => "t_main")
+        stub_dl(url, dest) = write(dest, "val = 1\n")
+
+        picked = PRef.select_and_download(
+            [1, 2, 3],
+            "t_main",
+            dl_dir;
+            bk_get = stub_bk_get,
+            tree_for_commit = c -> get(trees, c, nothing),
+            download = stub_dl,
+        )
+        @test picked["number"] == 3
+        @test isfile(joinpath(dl_dir, "job_a.toml"))
+
+        # Download error propagates instead of silently returning nothing
+        @test_throws ErrorException PRef.select_and_download(
+            [3],
+            "t_main",
+            dl_dir;
+            bk_get = stub_bk_get,
+            tree_for_commit = c -> get(trees, c, nothing),
+            download = (url, dest) -> error("API 502"),
+        )
+    end
+
+    # End-to-end publish_references against a local bare origin repository
+    mktempdir() do tmp
+        origin = joinpath(tmp, "origin.git")
+        repo = joinpath(tmp, "repo")
+        run(`git init -q --bare -b main $origin`)
+        run(`git clone -q $origin $repo`)
+        git(args...) = run(`git -C $repo $args`)
+        git_out(args...) = readchomp(`git -C $repo $args`)
+        git("config", "user.name", "Test")
+        git("config", "user.email", "test@example.com")
+
+        write(joinpath(repo, "src.jl"), "x = 1\n")
+        git("add", "src.jl")
+        git("commit", "-q", "-m", "commit 1")
+        git("push", "-q", "origin", "main")
+        m1 = git_out("rev-parse", "HEAD")
+
+        build_db = Dict{Int, Dict{String, Any}}()
+        art_db = Dict{Int, Vector{Any}}()
+        file_db = Dict{String, String}()
+        commit_builds = Dict{String, Vector{Any}}()
+
+        function add_build(bnum, commit, files::Dict{String, String})
+            build_db[bnum] = Dict(
+                "number" => bnum,
+                "commit" => commit,
+                "state" => "passed",
+                "env" => Dict(),
+                "jobs" =>
+                    [Dict("id" => "j$bnum", "type" => "script", "state" => "passed")],
+            )
+            art_db[bnum] = [
+                Dict(
+                    "job_id" => "j$bnum",
+                    "path" => "$(job)/output_active/$(job).toml",
+                    "download_url" => "mock://$(bnum)/$(job)",
+                ) for job in keys(files)
+            ]
+            for (job, content) in files
+                file_db["mock://$(bnum)/$(job)"] = content
+            end
+            push!(get!(commit_builds, commit, Any[]), Dict("number" => bnum))
+        end
+
+        function bk_get(url)
+            m_art = match(r"/builds/(\d+)/artifacts\?.*page=(\d+)", url)
+            if !isnothing(m_art)
+                bnum = parse(Int, m_art.captures[1])
+                page = parse(Int, m_art.captures[2])
+                return page == 1 ? get(art_db, bnum, Any[]) : Any[]
+            end
+            m_build = match(r"/builds/(\d+)$", url)
+            if !isnothing(m_build)
+                return build_db[parse(Int, m_build.captures[1])]
+            end
+            m_commit = match(r"commit=([0-9a-f]+)", url)
+            if !isnothing(m_commit)
+                return get(commit_builds, m_commit.captures[1], Any[])
+            end
+            return Any[]
+        end
+        gh_get(path) = Any[]
+        dl(url, dest) = write(dest, file_db[url])
+        base_env(sha; extra...) = merge(
+            Dict(
+                "GITHUB_REF" => "refs/heads/main",
+                "GITHUB_SHA" => sha,
+                "GITHUB_REPOSITORY" => "CliMA/ClimaAtmos.jl",
+                "GITHUB_EVENT_NAME" => "push",
+            ),
+            Dict(String(k) => String(v) for (k, v) in extra),
+        )
+
+        # 1. Initial orphan publish
+        add_build(101, m1, Dict("job_a" => "v = 1\n", "job_b" => "v = 2\n"))
+        res1 = PRef.publish_references(;
+            env = base_env(m1),
+            repo_dir = repo,
+            bk_get,
+            gh_get,
+            download = dl,
+        )
+        @test res1.status == :published
+        git(
+            "fetch",
+            "-q",
+            "origin",
+            "reproducibility-references:refs/remotes/origin/reproducibility-references",
+        )
+        @test git_out("show", "origin/reproducibility-references:job_a.toml") == "v = 1"
+        @test occursin(
+            "Main-Commit: $m1",
+            git_out("log", "-1", "origin/reproducibility-references"),
+        )
+        @test occursin(
+            "Reference-Build: 101",
+            git_out("log", "-1", "origin/reproducibility-references"),
+        )
+
+        # Re-running on same main_sha with identical TOMLs is a no-op
+        res_dup = PRef.publish_references(;
+            env = base_env(m1),
+            repo_dir = repo,
+            bk_get,
+            gh_get,
+            download = dl,
+        )
+        @test res_dup.status == :up_to_date
+
+        # 2. Newer commit with identical TOMLs advances Main-Commit watermark via empty commit
+        write(joinpath(repo, "src.jl"), "x = 2\n")
+        git("add", "src.jl")
+        git("commit", "-q", "-m", "commit 2")
+        git("push", "-q", "origin", "main")
+        m2 = git_out("rev-parse", "HEAD")
+        add_build(102, m2, Dict("job_a" => "v = 1\n", "job_b" => "v = 2\n"))
+        res2 = PRef.publish_references(;
+            env = base_env(m2),
+            repo_dir = repo,
+            bk_get,
+            gh_get,
+            download = dl,
+        )
+        @test res2.status == :unchanged
+        git(
+            "fetch",
+            "-q",
+            "origin",
+            "reproducibility-references:refs/remotes/origin/reproducibility-references",
+        )
+        @test occursin(
+            "Main-Commit: $m2",
+            git_out("log", "-1", "origin/reproducibility-references"),
+        )
+
+        # 3. Out-of-order older main_sha skips on push and errors on workflow_dispatch
+        res_old = PRef.publish_references(;
+            env = base_env(m1),
+            repo_dir = repo,
+            bk_get,
+            gh_get,
+            download = dl,
+        )
+        @test res_old.status == :skipped_older
+        @test_throws ErrorException PRef.publish_references(;
+            env = base_env(m1; GITHUB_EVENT_NAME = "workflow_dispatch"),
+            repo_dir = repo,
+            bk_get,
+            gh_get,
+            download = dl,
+        )
+
+        # 4. Docs-only commit with no Buildkite build carries forward watermark
+        write(joinpath(repo, "README.md"), "docs\n")
+        git("add", "README.md")
+        git("commit", "-q", "-m", "docs only")
+        git("push", "-q", "origin", "main")
+        m3 = git_out("rev-parse", "HEAD")
+        res3 = PRef.publish_references(;
+            env = base_env(m3),
+            repo_dir = repo,
+            bk_get,
+            gh_get,
+            download = dl,
+        )
+        @test res3.status == :carried_forward
+        git(
+            "fetch",
+            "-q",
+            "origin",
+            "reproducibility-references:refs/remotes/origin/reproducibility-references",
+        )
+        @test occursin(
+            "Main-Commit: $m3",
+            git_out("log", "-1", "origin/reproducibility-references"),
+        )
+        @test !occursin(
+            "Reference-Build:",
+            git_out("log", "-1", "origin/reproducibility-references"),
+        )
+
+        # 5. Code commit with no build errors; missing baseline errors unless allow_dropped_baselines=true
+        write(joinpath(repo, "src.jl"), "x = 3\n")
+        git("add", "src.jl")
+        git("commit", "-q", "-m", "commit 4")
+        git("push", "-q", "origin", "main")
+        m4 = git_out("rev-parse", "HEAD")
+        @test_throws ErrorException PRef.publish_references(;
+            env = base_env(m4),
+            repo_dir = repo,
+            bk_get,
+            gh_get,
+            download = dl,
+        )
+
+        # Add a newer commit m5 on main so we also test INPUT_MAIN_SHA recovery for m4
+        write(joinpath(repo, "src.jl"), "x = 4\n")
+        git("add", "src.jl")
+        git("commit", "-q", "-m", "commit 5")
+        git("push", "-q", "origin", "main")
+        m5 = git_out("rev-parse", "HEAD")
+
+        add_build(104, m4, Dict("job_a" => "v = 9\n")) # drops job_b
+        @test_throws ErrorException PRef.publish_references(;
+            env = base_env(m5; INPUT_MAIN_SHA = m4, INPUT_BUILD_NUMBER = "104"),
+            repo_dir = repo,
+            bk_get,
+            gh_get,
+            download = dl,
+        )
+        res4 = PRef.publish_references(;
+            env = base_env(
+                m5;
+                INPUT_MAIN_SHA = m4,
+                INPUT_BUILD_NUMBER = "104",
+                INPUT_ALLOW_DROPPED_BASELINES = "true",
+            ),
+            repo_dir = repo,
+            bk_get,
+            gh_get,
+            download = dl,
+        )
+        @test res4.status == :published
+        git(
+            "fetch",
+            "-q",
+            "origin",
+            "reproducibility-references:refs/remotes/origin/reproducibility-references",
+        )
+        @test git_out("show", "origin/reproducibility-references:job_a.toml") == "v = 9"
+        @test !PRef.git_success(
+            repo,
+            "cat-file",
+            "-e",
+            "origin/reproducibility-references:job_b.toml",
+        )
+        @test occursin(
+            "Main-Commit: $m4",
+            git_out("log", "-1", "origin/reproducibility-references"),
+        )
+    end
+end
