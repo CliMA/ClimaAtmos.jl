@@ -484,6 +484,15 @@ edmfx_sgs_horizontal_diffusive_flux:
 edmfx_updraft_picard_rounds:
   help: "Number of velocity ↔ buoyancy-affecting-tracers Picard rounds inside `step_edmf_and_env_turbulence!` before the final u₃/ρa solves. `0` runs a single pass.  [non-negative integer; default `2`]"
   value: 2
+edmfx_overshoot_cut:
+  help: "Where the updraft overshoots its level of neutral buoyancy and stops, keep the fraction `edmfx_overshoot_velocity_fraction` of its velocity on the lowest overshoot face and set it to zero above, so the draft detrains below the stable layer it reaches.  [`true` (default), `false`]"
+  value: true
+edmfx_cloud_top_mixing:
+  help: "Add the cloud-top-driven scalar diffusivity of Lock et al. (2000), driven by the radiative cooling at the top of liquid clouds, from the level a cooled parcel sinks to up to the inversion base. Needs 1M (or 2M) cloud liquid and radiation; it is left out of the momentum diffusivity and the TKE buoyancy terms.  [`true` (default), `false`]"
+  value: true
+edmfx_cloud_top_entrainment:
+  help: "Add the cloud-top entrainment of Lock et al. (2000) across the inversion above liquid clouds: a scalar diffusivity `w_e δ` on the inversion faces (depth `δ`), with the entrainment velocity `w_e` from the cloud-top cooling and surface velocity scales against the inversion buoyancy jump. Needs 1M (or 2M) cloud liquid and radiation; it is left out of the momentum diffusivity and the TKE buoyancy terms. [`true` (default), `false`]"
+  value: true
 updraft_number:
   help: "Sets the number of updrafts for the eddy-diffusivity mass-flux scheme"
   value: 1

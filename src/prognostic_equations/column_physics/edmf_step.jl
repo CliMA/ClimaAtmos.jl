@@ -742,6 +742,8 @@ end
             opts.advection_test,
             opts.has_nh_drag,
             picard == 0,
+            opts.overshoot_cut,
+            opts.overshoot_velocity_fraction,
         )
         if picard == 0 || n_picard < 2
             _launch_column_kernel!(
@@ -1495,6 +1497,8 @@ function step_edmf_and_env_turbulence!(
     couple_updraft_conversion =
         couple_condensation && couples_updraft_conversion(p.atmos, p.params)
     f_tail = FT(CAP.edmf_tail_entr_fraction(p.params))
+    overshoot_velocity_fraction =
+        FT(CAP.edmfx_overshoot_velocity_fraction(turbconv_params))
     # `modes` holds switches that follow from the types of `Y` and `p.atmos`,
     # so that it is a compile-time constant.
     opts = (;
@@ -1518,6 +1522,8 @@ function step_edmf_and_env_turbulence!(
         is_prescribed_sfc,
         advection_test = p.atmos.advection_test,
         has_nh_drag,
+        overshoot_cut = edmfx_model.overshoot_cut,
+        overshoot_velocity_fraction,
         has_sgs_mass_flux,
         has_env_diff,
         has_updraft_diff,

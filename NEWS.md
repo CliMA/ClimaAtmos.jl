@@ -3,6 +3,27 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- [#5073](https://github.com/CliMA/ClimaAtmos.jl/pull/5073)
+  ![][badge-🔥behavioralΔ] Added the `edmfx_overshoot_cut` option
+  (default `true`): where the updraft rises past its level of neutral
+  buoyancy and stops before it is buoyant again, its velocity is set to zero
+  on the overshoot faces except on the lowest one, which keeps the fraction
+  `edmfx_overshoot_velocity_fraction` (provisional parameter, default `0`).
+  The draft then detrains in its last buoyant cell, and only that fraction of
+  its mass flux entrains the stable layer above, independently of how many
+  cells the overshoot spans. Default `PrognosticEDMFX` results change where
+  the updraft overshoots by more than one face, mainly on fine vertical grids.
+  Also added the `edmfx_cloud_top_mixing` option (default `true`): the
+  cloud-top-driven scalar diffusivity of Lock et al. (2000), driven by the
+  radiative cooling at the top of liquid clouds, with the provisional parameter
+  `edmfx_cloud_top_parcel_coefficient` (default `1`). It changes
+  `PrognosticEDMFX` results with cloud liquid and radiation.
+  Also added the `edmfx_cloud_top_entrainment` option (default `true`): the
+  cloud-top entrainment of Lock et al. (2000, eq. 1) across the inversion above
+  liquid clouds, as the scalar diffusivity `w_e δ` on the inversion faces, with
+  the provisional parameter `edmfx_cloud_top_entrainment_coefficient` (`A₁`,
+  default `0.23`). It also changes `PrognosticEDMFX` results with cloud liquid
+  and radiation.
 - [#5074](https://github.com/CliMA/ClimaAtmos.jl/pull/5074)
   ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ] `EarthTopography` clips
   bathymetry to zero before the topography diffusion, not only after it, so the

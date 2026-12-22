@@ -125,6 +125,8 @@ struct _EDMFU3SweepKernel{TurbParams, Sponge, FT}
     advection_test::Bool
     has_nh_drag::Bool
     is_first_round::Bool
+    overshoot_cut::Bool
+    overshoot_velocity_fraction::FT
 end
 
 # Assemble face quadratic coefficients `SA.SVector(a, b, c_base, g33)` for
@@ -180,6 +182,61 @@ end
     transform = _GetComponent{1}(),
 )
 
+# Overshoot cut (`edmfx_overshoot_cut`). Draft air that rises past its level of
+# neutral buoyancy and stops before it is buoyant again turns back, so it does
+# not carry its mass across the negatively buoyant faces it reaches. Scanning
+# down from each face where the draft stops (`u₃¹ ≤ 0`), the faces below it
+# where the draft is denser than the grid mean, down to the first face where it
+# is not, form an overshoot. The velocity on the lowest face of an overshoot is
+# multiplied by `ε` (`edmfx_overshoot_velocity_fraction`) and set to zero on the
+# faces above it, so the `ρa¹` solve detrains the draft in its last buoyant cell
+# except for the fraction `ε` of its mass flux, which it detrains in the cell
+# above, entraining that cell's stable air into the layer below. Negatively
+# buoyant layers that the draft crosses and the surface face are unchanged.
+struct _OvershootCutStep{FT}
+    ε::FT
+end
+
+# Top-down step over faces with input `(u₃¹, ρ_diff, ρ_diff on the face below)`
+# and accumulated value `(stopped above, in an overshoot, u₃¹ after the cut)`,
+# with the flags stored as `0` or `1`.
+@inline function (step::_OvershootCutStep{FT})(acc, input) where {FT}
+    z = zero(FT)
+    o = one(FT)
+    u, ρ_diff, ρ_diff_below = input
+    u > z || return SA.SVector(o, z, u)
+    in_overshoot = ρ_diff > z && (acc[1] > z || acc[2] > z)
+    factor = !in_overshoot ? o : ρ_diff_below > z ? z : step.ε
+    return SA.SVector(z, FT(in_overshoot), factor * u)
+end
+
+@inline function _cut_overshoot_u3!(ᶠu3_work, ᶜρ_diff1, ε::FT) where {FT}
+    z = zero(FT)
+    # Zero at the boundary faces, so the surface face never counts as negatively
+    # buoyant and is never cut.
+    ᶠinterp_bc = Operators.InterpolateC2F(;
+        bottom = Operators.SetValue(z),
+        top = Operators.SetValue(z),
+    )
+    bot_c2f = Operators.BottomBiasedC2F(; bottom = Operators.SetValue(z))
+    bot_f2c = Operators.BottomBiasedF2C()
+    ᶠρ_diff = @. lazy(ᶠinterp_bc(ᶜρ_diff1))
+    ᶠinput = @. lazy(SA.SVector(ᶠu3_work, ᶠρ_diff, bot_c2f(bot_f2c(ᶠρ_diff))))
+    Operators.column_accumulate!(
+        _OvershootCutStep(ε),
+        ᶠu3_work,
+        ᶠinput;
+        init = SA.SVector(one(FT), z, z),
+        transform = _GetComponent{3}(),
+        reverse = true,
+    )
+    return nothing
+end
+
+@inline _apply_overshoot_cut!(op::_EDMFU3SweepKernel, ᶠu3_work, edmf_vel) =
+    op.overshoot_cut &&
+    _cut_overshoot_u3!(ᶠu3_work, edmf_vel.ᶜρ_diff1, op.overshoot_velocity_fraction)
+
 @inline function (op::_EDMFU3SweepKernel{TurbParams, Sponge, FT})(
     state_u3,
     geom_vel,
@@ -201,6 +258,7 @@ end
 
     ᶠq = _edmf_u3_quad_coeffs(op, state_u3, geom_vel, edmf_vel, lvl1_vel)
     _edmf_u3_scan!(_updraft_u3_quadratic_step, ᶠu3_work, ᶠq, z)
+    _apply_overshoot_cut!(op, ᶠu3_work, edmf_vel)
     return nothing
 end
 
@@ -254,6 +312,7 @@ end
         @. ᶠr_A = ᶠr_hi
         @. ᶠm_A = ᶠm_new
         _edmf_u3_scan!(_updraft_u3_quadratic_step, ᶠu3_work, ᶠq, z)
+        _apply_overshoot_cut!(op, ᶠu3_work, edmf_vel)
         return nothing
     end
 
@@ -313,6 +372,7 @@ end
         top_c2f(ᶜm_def),
     )
     _edmf_u3_scan!(_updraft_u3_secant_step, ᶠu3_work, ᶠq_sec, z)
+    _apply_overshoot_cut!(op, ᶠu3_work, edmf_vel)
     return nothing
 end
 
