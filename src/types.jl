@@ -1753,7 +1753,7 @@ struct StrangColumnSplitting <: ColumnPhysicsSplitting end
 Base.broadcastable(x::ColumnPhysicsSplitting) = tuple(x)
 
 """
-    AtmosNumerics{GM_UP, ED_UP, DT, DTM, LIM, HD, VWB, CWR, CPS}
+    AtmosNumerics{GM_UP, ED_UP, DT, DTM, LIM, HD, VWB, CWR, CPS, JAC}
 
 Numerical options of an `AtmosModel`: upwinding schemes, the column-physics
 substep, limiter, hyperdiffusion, and debugging switches.
@@ -1799,6 +1799,9 @@ symbols or strings.
     [`LieColumnSplitting`](@ref), the splitting schedule of
     turbulence-convection and microphysics-sedimentation in
     `step_column_physics!`.
+  - `jacobian_algorithm`: [`JacobianAlgorithm`](@ref) for the wave-core implicit
+    solver; [`BlockTridiagonalJacobian`](@ref) (default) or
+    [`ManualSparseJacobian`](@ref).
 """
 struct AtmosNumerics{
     GM_UP,
@@ -1810,6 +1813,7 @@ struct AtmosNumerics{
     VWB,
     CWR <: ValTF,
     CPS <: ColumnPhysicsSplitting,
+    JAC,
 }
     # Upwinding schemes of the grid mean and of the EDMF drafts
     grid_mean_upwinding::GM_UP
@@ -1835,6 +1839,9 @@ struct AtmosNumerics{
     # Splitting schedule of turbulence-convection and microphysics-sedimentation
     # in `step_column_physics!`
     column_physics_splitting::CPS
+    # Implicit wave-core Jacobian algorithm (`ManualSparseJacobian` or
+    # `BlockTridiagonalJacobian`)
+    jacobian_algorithm::JAC
 end
 Base.broadcastable(x::AtmosNumerics) = tuple(x)
 
@@ -1851,6 +1858,7 @@ Base.broadcastable(x::AtmosNumerics) = tuple(x)
         vertical_water_borrowing_species = nothing,
         column_water_repair = true,
         column_physics_splitting = StrangColumnSplitting(),
+        jacobian_algorithm = :block_tridiagonal,
     )
 
 Create an `AtmosNumerics`, converting the upwinding options and
@@ -1896,6 +1904,9 @@ Create an `AtmosNumerics`, converting the upwinding options and
   - `column_physics_splitting = StrangColumnSplitting()`: Splitting schedule of
     `step_column_physics!`, as a [`ColumnPhysicsSplitting`](@ref) or as the
     symbol or string `strang` or `lie`.
+  - `jacobian_algorithm = :block_tridiagonal`: Implicit wave-core Jacobian algorithm
+    (`:block_tridiagonal`, `:manual_sparse`, a matching `String`, or a
+    [`JacobianAlgorithm`](@ref) instance).
 
 An unrecognized keyword, such as a misspelled option, raises a `MethodError`.
 
@@ -1926,6 +1937,7 @@ function AtmosNumerics(;
         AbstractString,
         ColumnPhysicsSplitting,
     } = StrangColumnSplitting(),
+    jacobian_algorithm = :block_tridiagonal,
 )
     # Helper to convert symbols/strings to Val types, or keep Val types as-is
     parse_upwinding(x::Union{Symbol, String}) = Val(Symbol(x))
@@ -1938,6 +1950,18 @@ function AtmosNumerics(;
         sym === :lie && return LieColumnSplitting()
         sym === :strang && return StrangColumnSplitting()
         error("`column_physics_splitting` must be `lie` or `strang`; got `$x`.")
+    end
+    function parse_jacobian(x)
+        x isa JacobianAlgorithm && return x
+        if x isa Union{Symbol, String}
+            s = Symbol(x)
+            s === :manual_sparse && return ManualSparseJacobian()
+            s === :block_tridiagonal && return BlockTridiagonalJacobian()
+        end
+        error(
+            "`jacobian_algorithm` must be `:manual_sparse`, `:block_tridiagonal`, " *
+            "or a `JacobianAlgorithm`; got `$x`.",
+        )
     end
     parse_upwinding(grid_mean_upwinding) in
     (Val(:first_order), Val(:third_order), Val(:vanleer_limiter)) ||
@@ -1969,6 +1993,7 @@ function AtmosNumerics(;
         vertical_water_borrowing_species,
         parse_val_tf(column_water_repair),
         parse_splitting(column_physics_splitting),
+        parse_jacobian(jacobian_algorithm),
     )
 end
 

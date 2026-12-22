@@ -372,10 +372,7 @@ function precomputed_quantities(
     smagorinsky_lilly_quantities =
         smagorinsky_lilly_fields(Y, atmos.smagorinsky_lilly)
     rosenbrock = if is_rosenbrock
-        water_names = (
-            (MatrixFields.has_field(Y.c, @name(ρq_tot)) ? (@name(ρq_tot),) : ())...,
-            sedimenting_mass_names(Y)...,
-        )
+        water_names = wave_core_water_names(Y)
         (;
             ᶜD_stages = ntuple(
                 _ -> zeros(axes(Y.c)),
@@ -395,8 +392,8 @@ function precomputed_quantities(
             state_type = typeof(Y),
         ),
         rosenbrock,
-        ᶠstage_entry_χ_e = ntuple(_ -> zeros(axes(Y.f)), Val(n_tableau_stages)),
-        stage_entry_χ_e_mask = Base.RefValue(UInt16(0)),
+        ᶠstage_face_quantity = ntuple(_ -> zeros(axes(Y.f)), Val(n_tableau_stages)),
+        stage_face_quantity_mask = Base.RefValue(UInt16(0)),
     )
     return (;
         implicit_precomputed_quantities(Y, atmos)...,

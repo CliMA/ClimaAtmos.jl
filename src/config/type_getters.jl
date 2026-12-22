@@ -97,7 +97,8 @@ converted to a `Symbol`), the column-physics substep `dt_physics_substep` and
 optional microphysics substep `dt_microphysics_substep` (converted to seconds
 by `time_to_seconds`), the `apply_sem_quasimonotone_limiter`,
 `test_dycore_consistency`, and `reproducible_restart` switches, the
-`column_water_repair` switch, and the hyperdiffusion model from
+`column_water_repair` switch, the implicit wave-core `jacobian_algorithm`
+(`"manual_sparse"` or `"block_tridiagonal"`), and the hyperdiffusion model from
 `get_hyperdiffusion_model`.
 `vertical_water_borrowing_species` is parsed separately, by
 `vertical_water_borrowing_species_from_config`.
@@ -140,6 +141,7 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
         vertical_water_borrowing_species,
         column_water_repair,
         column_physics_splitting,
+        jacobian_algorithm = parsed_args["jacobian_algorithm"],
     )
     @info "numerics $(summary(numerics))"
 

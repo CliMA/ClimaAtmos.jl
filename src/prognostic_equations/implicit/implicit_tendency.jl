@@ -18,14 +18,14 @@ Monotone vertical scalar transport and column physics execute post-ARK.
 
 Reads `ᶠu³`, `ᶜp`, `ᶜT`, `ᶜq_tot_nonneg`, `ᶜq_liq`, `ᶜq_ice` from
 `p.precomputed`. On explicit-diagonal stages (`a_imp[i, i] == 0`), also records
-the stage-entry specific internal-plus-kinetic energy into
-`p.precomputed.ᶠstage_entry_χ_e[i]` and sets its bit in
-`p.precomputed.stage_entry_χ_e_mask`. Returns `nothing`.
+the face quantity for post-ARK energy reconstruction in
+`p.precomputed.ᶠstage_face_quantity[i]` and sets its bit in
+`p.precomputed.stage_face_quantity_mask`. Returns `nothing`.
 """
 NVTX.@annotate function implicit_tendency!(Yₜ, Y, p, t)
     fill_with_nans!(p)
     fill!(Yₜ, zero(eltype(Yₜ)))
-    maybe_record_explicit_imp_stage_energy!(Yₜ, Y, p)
+    record_explicit_stage_if_needed!(Yₜ, Y, p)
     implicit_vertical_advection_tendency!(Yₜ, Y, p, t)
     zero_velocity_tendency!(Yₜ, Y, p, t)
     maybe_record_rosenbrock_stage!(Yₜ, Y, p)
@@ -95,7 +95,7 @@ function _implicit_wave_core_center_tendency!(Yₜ, Y, p)
     ᶜJ = Fields.local_geometry_field(axes(Y.c)).J
     ᶠJ = Fields.local_geometry_field(axes(Y.f)).J
     (; ᶠu³, ᶜp) = p.precomputed
-    mass_names = sedimenting_mass_names(Y)
+    water_names = wave_core_water_names(Y)
 
     # Pure wave-core center loop: resolved continuity, central energy plus
     # pressure work, central q_tot, and central condensate-mass transport for
@@ -108,13 +108,7 @@ function _implicit_wave_core_center_tendency!(Yₜ, Y, p)
 
         ᶜe_tot = @. lazy(specific(Yc.ρe_tot, Yc.ρ))
         add_energy_transport!(Yₜc.ρe_tot, ᶠρ, ᶠu³, ᶜe_tot, ᶜp)
-        if MatrixFields.has_field(Yc, @name(ρq_tot))
-            ᶜq_tot = @. lazy(specific(Yc.ρq_tot, Yc.ρ))
-            add_vertical_transport!(
-                Yₜc.ρq_tot, ᶠρ, ᶠu³, ᶜq_tot, nothing, Val(:none),
-            )
-        end
-        MatrixFields.unrolled_foreach(mass_names) do ρχ_name
+        MatrixFields.unrolled_foreach(water_names) do ρχ_name
             @inline
             ᶜρχ = MatrixFields.get_field(Yc, ρχ_name)
             ᶜρχₜ = MatrixFields.get_field(Yₜc, ρχ_name)

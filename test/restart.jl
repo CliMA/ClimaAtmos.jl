@@ -141,8 +141,8 @@ function test_restart(test_dict; job_id, comms_ctx, more_ignore = Symbol[])
             # Stage-entry buffers and Rosenbrock stage accumulators hold the
             # last step's stage state on the stepped run vs. zeros on a fresh
             # restart load (`reading and simulating` checks them after stepping).
-            :ᶠstage_entry_χ_e,
-            :stage_entry_χ_e_mask,
+            :ᶠstage_face_quantity,
+            :stage_face_quantity_mask,
             :rosenbrock,
             # Config-specific
             more_ignore...,
