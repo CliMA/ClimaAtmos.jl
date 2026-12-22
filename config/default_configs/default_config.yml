@@ -96,7 +96,7 @@ topography_damping_factor:
   value: 5.0
 # ODE
 ode_algo:
-  help: "ODE algorithm [`ARS343` (default), `ARS222`, `SSP333`, `IMKG343a`, etc.]. The explicit tableau of `ARS222` amplifies undamped oscillatory modes (`|R(iy)| > 1`), so it suits 1D column setups (which have no horizontal modes) and 3D configurations whose horizontal damping per step is strong."
+  help: "ODE algorithm [`ARS343` (default), `ARS222`, `SSP333`, etc.]. `ITime` requires stage times within the step, excluding `IMKG343a`. The explicit tableau of `ARS222` amplifies undamped oscillatory modes (`|R(iy)| > 1`), so it suits 1D column setups (which have no horizontal modes) and 3D configurations whose horizontal damping per step is strong."
   value: "ARS343"
 # Radiation
 rad:
@@ -154,8 +154,11 @@ dt_physics_substep:
   help: "Maximum duration of a column-physics turbulence and convection substep, given as a duration string or numeric seconds. With `PrognosticEDMFX`, `step_column_physics!` takes `ceil(dt / dt_physics_substep)` equal substeps per time step (microphysics/sedimentation cadence within those substeps is controlled separately by `dt_microphysics_substep`); all other models take one step. Examples: [`90secs` (default), `Inf` (one substep per time step)]"
   value: "90secs"
 dt_microphysics_substep:
-  help: "Maximum duration of a coupled microphysics-sedimentation substep within `step_column_physics!` under `PrognosticEDMFX` (ignored for other turbulence models, which take one step per `dt`), given as a duration string or numeric seconds. Microphysics runs every `stride = clamp(floor(dt_microphysics_substep / Δt_sub), 1, n_sub)` column-physics substeps (and on the final substep) over the accumulated interval, so each call spans at most `max(Δt_sub, dt_microphysics_substep)`. Set `~` to run microphysics on every column-physics substep (`dt_physics_substep`). Examples: [`180secs` (default), `~` (every substep), `Inf` (once per time step)]"
+  help: "Target maximum duration of a microphysics interval within `step_column_physics!` under `PrognosticEDMFX` (ignored for other turbulence models, which take one step per `dt`), given as a duration string or numeric seconds. Every `stride = clamp(floor(dt_microphysics_substep / Δt_sub), 1, n_sub)` column-physics substeps (and any remainder on the final substep) form one interval of duration at most `max(Δt_sub, dt_microphysics_substep)`; `column_physics_splitting` controls how calls are placed around those intervals. Set `~` to use one interval per column-physics substep (`dt_physics_substep`). Examples: [`180secs` (default), `~` (one interval per substep), `Inf` (one interval per time step: two calls for `strang`, one for `lie`)]"
   value: "180secs"
+column_physics_splitting:
+  help: "Schedule of the coupled microphysics-sedimentation calls within `step_column_physics!` for moist models under `PrognosticEDMFX` (ignored for other models), for microphysics intervals of durations `h_1, ..., h_K` [`strang` (default; Strang splitting: a call over `h_1/2` before the first turbulence substep, a call over `(h_j + h_{j+1})/2` after interval `j < K`, and a call over `h_K/2` after the last substep), `lie` (Lie-Trotter splitting: a call over `h_j` after interval `j`)]"
+  value: "strang"
 t_start:
   help: "Simulation start time. This is typically useful in the context of manually restarting a simulation (e.g., but reinitializing the initial state). It is overwritten when the simulation is restarted with the checkpointing system. Examples: [`0secs`, `40secs`]"
   value: "0secs"
@@ -219,6 +222,9 @@ tracer_nonnegativity_method:
 column_water_repair:
   help: "Enable conservative downward column-local water and EDMF FCT nonnegativity repair during post-ARK column physics (`repair_column_water_conservatively!` and EDMF FCT borrowing) [`true` (default), `false`]. Borrows strictly downward from the nearest donor cells below (`donor < receiver`), conserving dry-air density `ρ_d`, `∫ ρq_tot dz`, and `∫ ρe_tot dz` while leaving levels above any deficit untouched; deficits at the bottom cell (`k = 1`) or with no positive donor below remain unrepaired and are tracked in `uwdef`."
   value: true
+jacobian_algorithm:
+  help: "Implicit wave-core Jacobian algorithm [`block_tridiagonal` (default), `manual_sparse`]. `block_tridiagonal` uses `BlockTridiagonalJacobian`: the scalar diagonal blocks hold the first-order upwind vertical-advection block `P_t`, and one block-tridiagonal column solve (`3×3` blocks dry, `4×4` moist) couples them to `f.u₃`, which keeps the stage stable at large vertical Courant numbers. `manual_sparse` uses `ManualSparseJacobian` (`-I` scalar diagonal blocks, `BlockArrowheadSolve`) and is selected automatically for `RosenbrockAlgorithm`."
+  value: "block_tridiagonal"
 bubble:
   help: "Enable bubble correction for more accurate surface areas"
   value: false
@@ -377,7 +383,7 @@ nogw_beres_source:
   help: "Use Beres (2004) convective source spectrum for tropical non-orographic gravity waves (requires the eddy-diffusivity mass-flux scheme) [`false` (default), `true`]"
   value: false
 nogw_beres_heating_latent:
-  help: "Source the Beres in-cloud heating from the canonical transport-free latent-heat sum instead of the DSE flux-divergence Q1. Requires microphysics_model=1M and turbconv=prognostic_edmfx. [`false` (default), `true`]"
+  help: "Source the Beres in-cloud heating from the canonical transport-free latent-heat sum instead of the DSE flux-divergence Q1. Temporarily unavailable (`true` raises an error). [`false` (default), `true`]"
   value: false
 nogw_beres_detailed_diagnostics:
   help: "Enable Beres convective-source verification diagnostics (the `nogw_*` source-internal fields: Q0, h_heat, z_bot/z_top, a_cover, Q_conv, Q_conv_ic, half-sine, launched-spectrum summaries) and the extra per-callback computations they require. Off by default: a GCM run only needs the net drag (utendnogw/vtendnogw). [`false` (default), `true`]"

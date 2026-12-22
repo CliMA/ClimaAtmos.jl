@@ -328,6 +328,15 @@ ClimaAtmos.Hyperdiffusion
 ClimaAtmos.QuasiMonotoneLimiter
 ```
 
+Splitting schedule of the column physics, selected by the
+`column_physics_splitting` configuration key:
+
+```@docs
+ClimaAtmos.ColumnPhysicsSplitting
+ClimaAtmos.StrangColumnSplitting
+ClimaAtmos.LieColumnSplitting
+```
+
 ### Discrete operators
 
 Short names for the ClimaCore operators used throughout the tendencies. Several
@@ -384,6 +393,7 @@ See the [Implicit Solver](implicit_solver.md) page for the algorithms.
 ClimaAtmos.Jacobian
 ClimaAtmos.JacobianAlgorithm
 ClimaAtmos.ManualSparseJacobian
+ClimaAtmos.BlockTridiagonalJacobian
 ```
 
 ## Diagnostics

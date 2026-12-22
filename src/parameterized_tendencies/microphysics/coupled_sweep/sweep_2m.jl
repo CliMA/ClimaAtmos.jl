@@ -2,8 +2,8 @@
 # Per-cell helpers shared by the grid-mean and EDMFX 2-moment sweeps
 # ----------------------------------------------------------------------------
 
-# `BMT.coupled_step_2m` for the warm-rain masses, numbers, inflows, and decay
-# rates as `BMT.WarmRain2M` states. The function is compiled once per
+# 2-moment `MS.coupled_step` for the warm-rain masses, numbers, inflows, and
+# decay rates as `MS.WarmRain2M` states. The function is compiled once per
 # constraint and parameter set and called from each cell and subdomain, which
 # keeps the step out of the body of every caller.
 @noinline function _coupled_step_2m(
@@ -13,12 +13,13 @@
     ρ::FT,
     T::FT,
     q_tot::FT,
-    x::BMT.WarmRain2M{FT},
-    S_in::BMT.WarmRain2M{FT},
-    D_sed::BMT.WarmRain2M{FT},
+    x::MS.WarmRain2M{FT},
+    S_in::MS.WarmRain2M{FT},
+    D_sed::MS.WarmRain2M{FT},
     dt::FT,
 ) where {FT <: AbstractFloat}
-    step = BMT.coupled_step_2m(
+    step = MS.coupled_step(
+        MS.Microphysics2Moment(),
         constraint,
         cm2p,
         tps,
@@ -69,10 +70,10 @@ water `q_tot`. `q` holds the specific masses of cloud liquid, cloud ice, rain,
 and snow, `n` the specific numbers of cloud droplets and rain drops, `S_in` and
 `S_n_in` their sedimentation inflows [per second], `dn_act` the droplet
 activation rate [1/kg/s], and `inv_dz` the inverse layer depth. `constraint`
-is `BMT.FixedDensityEnergy()` for a grid-mean or EDMF environment cell and
-`BMT.FixedPressureEnthalpy()` for an EDMF updraft.
+is `MS.FixedDensityEnergy()` for a grid-mean or EDMF environment cell and
+`MS.FixedPressureEnthalpy()` for an EDMF updraft.
 
-Cloud liquid and rain take a `BMT.coupled_step_2m`: the microphysics and the
+Cloud liquid and rain take an `MS.coupled_step`: the microphysics and the
 sedimentation through the cell act together, with each mass and number falling
 at its own speed, evaluated for the cell content with the inflow of the step.
 The process rates are those of the means of the masses and numbers over the
@@ -156,9 +157,9 @@ of the cell), and the fall speeds `w` of the masses and `w_n` of the numbers.
         ρ,
         T,
         q_tot - q[2] - q[4],
-        BMT.WarmRain2M{FT}(q[1], n[1], q[3], n[2]),
-        BMT.WarmRain2M{FT}(S_in[1], S_n_in[1] + dn_act, S_in[3], S_n_in[2]),
-        BMT.WarmRain2M{FT}(w_l, w_nl, w_r, w_nr) * inv_dz,
+        MS.WarmRain2M{FT}(q[1], n[1], q[3], n[2]),
+        MS.WarmRain2M{FT}(S_in[1], S_n_in[1] + dn_act, S_in[3], S_n_in[2]),
+        MS.WarmRain2M{FT}(w_l, w_nl, w_r, w_nr) * inv_dz,
         dt,
     )
     # Cloud ice and snow sediment without sources in this step.
@@ -363,7 +364,7 @@ Base.@propagate_inbounds @inline function _step_updraft_2m!(
         sub_m.ρ1_k, T1, p_k, uvw1.w, qt1, q1, n1, dt,
     )
     step1 = _cell_step_2m(
-        BMT.FixedPressureEnthalpy(),
+        MS.FixedPressureEnthalpy(),
         sw.cm2p, sw.cm1p, sw.cmc, tps, sub_m.ρ1_k, T1, qt1, q1, n1,
         F_in_1 .* inv_m1, Fn_in_1 .* inv_m1, dn_act_1, inv_dz, dt,
     )
@@ -440,7 +441,7 @@ end
     cm1p = sw.cm1p
     cmc = sw.cmc
     dt = sw.dt_sub
-    constraint = BMT.FixedDensityEnergy()
+    constraint = MS.FixedDensityEnergy()
 
     col = _column_values_2m(Yc_col, pre_col)
 

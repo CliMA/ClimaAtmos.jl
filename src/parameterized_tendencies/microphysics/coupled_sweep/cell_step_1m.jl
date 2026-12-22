@@ -1,7 +1,7 @@
-@inline _svector4(q::BMT.Condensates1M{FT}) where {FT} =
+@inline _svector4(q::MS.Condensates1M{FT}) where {FT} =
     SA.SVector{4, FT}(q.q_lcl, q.q_icl, q.q_rai, q.q_sno)
 
-# `BMT.coupled_step_1m` for species, inflows, and decay rates held as
+# 1-moment `MS.coupled_step` for species, inflows, and decay rates held as
 # `SVector{4}`s ordered `(lcl, icl, rai, sno)`. The function is compiled once
 # per constraint and parameter set and called from each cell and quadrature
 # node, which keeps the step out of the body of every caller.
@@ -18,7 +18,8 @@
     D_sed::SA.SVector{4, FT},
     dt::FT,
 ) where {FT <: AbstractFloat}
-    step = BMT.coupled_step_1m(
+    step = MS.coupled_step(
+        MS.Microphysics1Moment(),
         constraint,
         mp,
         tps,
@@ -26,7 +27,7 @@
         T,
         w_air,
         q_tot,
-        BMT.Condensates1M(q[1], q[2], q[3], q[4]),
+        MS.Condensates1M(q[1], q[2], q[3], q[4]),
         S_in,
         D_sed,
         dt,
@@ -38,13 +39,13 @@ end
     _cell_step_1m(constraint, mp, tps, ρ, T, w_air, q_tot, q, S_in, D_sed, dt)
 
 Advance the four 1-moment species `q = SVector(q_lcl, q_icl, q_rai, q_sno)` of
-one cell over `dt` with `BMT.coupled_step_1m`: the microphysics and the
+one cell over `dt` with `MS.coupled_step`: the microphysics and the
 sedimentation through the cell act together, with the inflow rates `S_in`
 [kg/kg/s] from the cell above and the decay rates `D_sed = w / dz` [1/s] of the
 fall-out through the bottom face.
 
-`constraint` is `BMT.FixedDensityEnergy()` for a grid-mean or EDMF environment
-cell and `BMT.FixedPressureEnthalpy()` for an EDMF updraft. Returns `(; q_new, q_out)`:
+`constraint` is `MS.FixedDensityEnergy()` for a grid-mean or EDMF environment
+cell and `MS.FixedPressureEnthalpy()` for an EDMF updraft. Returns `(; q_new, q_out)`:
 the species at the end of the step and the mass of each that leaves through the
 bottom face [kg/kg], both per unit mass of air at the start of the step.
 
@@ -419,7 +420,7 @@ end
     )
 
 `_cell_step_1m` averaged over the subgrid distribution of temperature and total
-water of the cell: one `BMT.coupled_step_1m` step at each node of the
+water of the cell: one `MS.coupled_step` step at each node of the
 conditional quadrature rule (`_compact_conditional_rule`), with the weighted
 mean of the results as `(; q_new, q_out)`.
 

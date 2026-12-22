@@ -15,7 +15,7 @@ import StaticArrays as SA
 import Thermodynamics as TD
 import ClimaParams as CP
 import CloudMicrophysics.Parameters as CMP
-import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
+import CloudMicrophysics.MicrophysicsSolvers as MS
 
 const CA = ClimaAtmos
 
@@ -180,7 +180,7 @@ end
                 q0 = SA.SVector{4, FT}(q_lcl, FT(0), q_rai, FT(0))
                 z4 = zero(q0)
                 step(λ_eq) = CA._sgs_cell_step_1m(
-                    BMT.FixedDensityEnergy(), quad, opts, cmp, thp, ρ, T, w,
+                    MS.FixedDensityEnergy(), quad, opts, cmp, thp, ρ, T, w,
                     q_tot, q0, z4, z4, T′T′, q′q′, corr,
                     (; sigma_S = mom.sigma_S, λ_lagrange = mom.λ_lagrange, λ_eq),
                     α, FT(0.4), dt,
@@ -285,8 +285,8 @@ end
                 q_sat = TD.q_vap_saturation(thp, T, ρ)
                 q_tot = FT(0.2) * q_sat
                 for constraint in (
-                    BMT.FixedDensityEnergy(),
-                    BMT.FixedPressureEnthalpy(),
+                    MS.FixedDensityEnergy(),
+                    MS.FixedPressureEnthalpy(),
                 )
                     for λ_eq in (
                         -FT(1.5) * σ_S,
@@ -370,8 +370,8 @@ end
                 thp, ρ_mp, T_mp, q_v_mp, T′T′_mp, λ_eq_mp,
             ) == (false, q_sat_mp)
             for constraint in (
-                BMT.FixedDensityEnergy(),
-                BMT.FixedPressureEnthalpy(),
+                MS.FixedDensityEnergy(),
+                MS.FixedPressureEnthalpy(),
             )
                 fast_mp, active_mp = _run_both(
                     constraint, ρ_mp, T_mp, q_v_mp, T′T′_mp, q′q′_mp, corr_mp,
@@ -400,7 +400,7 @@ end
                 thp, ρ_mp, T_cold, q_v_cold, T′T′_cold, λ_eq_cold,
             ) == (false, q_sat_cold)
             fast_cold, active_cold = _run_both(
-                BMT.FixedDensityEnergy(), ρ_mp, T_cold, q_v_cold, T′T′_cold,
+                MS.FixedDensityEnergy(), ρ_mp, T_cold, q_v_cold, T′T′_cold,
                 FT(1e-10), FT(0), mom_cold,
             )
             @test fast_cold == active_cold

@@ -262,6 +262,15 @@ function enforce_grid_mean_microphysics_constraints!(Y, p, t)
 end
 
 """
+    negligible_updraft_ρa(FT)
+
+Updraft mass per volume `ρa` [kg/m³] below which a cell counts as draft-free:
+`ϵ_numerics(Float32) ≈ 2.3e-13` in every float type, so that runs in different
+precisions classify the same cells as draft-free.
+"""
+@inline negligible_updraft_ρa(::Type{FT}) where {FT} = FT(ϵ_numerics(Float32))
+
+"""
     enforce_edmf_updraft_constraints!(Y, p, t, turbconv_model)
 
 Clip the prognostic PROPHET (`EDMFX` in code) updraft state to a physically
@@ -274,11 +283,11 @@ For each of the `n_prognostic_mass_flux_subdomains(turbconv_model)` updrafts:
     turbconv params.
   - The covariant³ component of `Y.f.sgsʲs.:(j).u₃` is clamped to be
     non-negative (updrafts do not descend), and is set to zero where the
-    face-interpolated `ρa` is below `ϵ_numerics`.
+    face-interpolated `ρa` is below `negligible_updraft_ρa`.
   - `mse` and `q_tot` are reset to their **grid-mean** values (`ᶜh_tot - ᶜK`
-    and `specific(Y.c.ρq_tot, Y.c.ρ)`) where `ρa < ϵ_numerics`; otherwise
-    `q_tot` is floored at zero and bounded by `ρq_tot / ρa`, which enforces the
-    subdomain mass bound `ρaʲ q_totʲ ≤ ρ q_tot`.
+    and `specific(Y.c.ρq_tot, Y.c.ρ)`) where `ρa < negligible_updraft_ρa`;
+    otherwise `q_tot` is floored at zero and bounded by `ρq_tot / ρa`, which
+    enforces the subdomain mass bound `ρaʲ q_totʲ ≤ ρ q_tot`.
   - Each auto-discovered SGS tracer (microphysics species and passive tracers)
     is treated like `q_tot`: grid-mean value where `ρa` is negligible, else
     floored at zero and bounded by `ρχ / ρa`. This block is a no-op for the 0M
@@ -307,20 +316,21 @@ function enforce_edmf_updraft_constraints!(Y, p, t, turbconv_model)
     end
     DataLayouts.foreach_column(Y.c, drafts, ᶜh_tot, ᶜK) do Yc, drafts, ᶜh_tot, ᶜK
         (zero_FT, ϵ) = (zero(eltype(ᶜK)), ϵ_numerics(eltype(ᶜK)))
+        ρa_min = negligible_updraft_ρa(eltype(ᶜK))
         for (ᶜsgsʲ, ᶠu₃ʲ, ᶜρʲ) in drafts
             # Clip the area fraction ρa/ρʲ to [0, a_max] using the updraft
             # density ρʲ, and the vertical velocity to non-negative values, with zero velocity
-            # where the face-averaged ρa is below ϵ_numerics.
+            # where the face-averaged ρa is below `ρa_min`.
             ᶜρa = @. clamp(ᶜsgsʲ.ρa, zero_FT, ᶜρʲ * a_max)
             @. ᶜsgsʲ.ρa = ᶜρa
             if !advection_test
                 @. ᶠu₃ʲ = ifelse(
-                    ᶠinterp(ᶜρa) < ϵ,
+                    ᶠinterp(ᶜρa) < ρa_min,
                     C3(zero_FT),
                     C3(max(ᶠu₃ʲ.components.data.:1, zero_FT)),
                 )
             end
-            ᶜnegligible = @. ᶜρa < ϵ
+            ᶜnegligible = @. ᶜρa < ρa_min
             @. ᶜsgsʲ.mse = ifelse(ᶜnegligible, ᶜh_tot - ᶜK, ᶜsgsʲ.mse)
             if !(microphysics_model isa DryModel)
                 ᶜq_totʲ = @. ifelse(

@@ -18,7 +18,7 @@ When working in a CliMA model repo you will see these aliases repeatedly. If you
 | `CM`    | `CloudMicrophysics`                            | ClimaAtmos                              |
 | `CM0` / `CM1` / `CM2` | `CloudMicrophysics.Microphysics{0,1,2}M` | ClimaAtmos microphysics                 |
 | `CMNe`  | `CloudMicrophysics.MicrophysicsNonEq`          | ClimaAtmos non-equilibrium microphysics |
-| `BMT`   | `CloudMicrophysics.BulkMicrophysicsTendencies` | ClimaAtmos bulk microphysics wrapper    |
+| `MS`    | `CloudMicrophysics.MicrophysicsSolvers`        | ClimaAtmos microphysics cell step       |
 | `CMP`   | `CloudMicrophysics.Parameters`                 | ClimaAtmos                              |
 | `CC`    | `ClimaCore`                                    | parameter / utility code                |
 | `CAP`   | `ClimaAtmos.Parameters`                        | ClimaAtmos internal                     |

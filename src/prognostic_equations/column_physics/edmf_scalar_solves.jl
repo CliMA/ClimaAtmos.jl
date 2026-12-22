@@ -54,11 +54,11 @@ struct _GridMeanFluxFromVelocity <: _GridMeanFluxSource end
 end
 
 # Clamp a nonnegative updraft scalar `χ1` so `ρa1 χ1 ≤ ρχ` when `ρχ ≥ 0` and
-# `ρa1 > ϵ_numerics(FT)`.
+# `ρa1 > negligible_updraft_ρa(FT)`.
 @inline function _entry_updraft_clamp(χ1::FT, ρχ::FT, ρa1::FT) where {FT}
     χ1_raw = max(zero(FT), χ1)
     return ifelse(
-        (ρχ >= zero(FT)) & (ρa1 > ϵ_numerics(FT)),
+        (ρχ >= zero(FT)) & (ρa1 > negligible_updraft_ρa(FT)),
         min(χ1_raw, ρχ / ρa1),
         χ1_raw,
     )
@@ -86,9 +86,9 @@ end
     K_h_f::FT,
     updraft_kh_factor::FT,
 ) where {FT}
-    ε_num = ϵ_numerics(FT)
+    ρa_min = negligible_updraft_ρa(FT)
     ρa1_harm = ifelse(
-        (ρa1_lo > ε_num) & (ρa1_hi > ε_num),
+        (ρa1_lo > ρa_min) & (ρa1_hi > ρa_min),
         FT(2) * ρa1_lo * (ρa1_hi / (ρa1_lo + ρa1_hi)),
         zero(FT),
     )
@@ -234,6 +234,33 @@ end
     return ifelse(off, zero(FT), c)
 end
 
+# State of the transported updraft at one cell for the `CloudMicrophysics`
+# rates, at fixed moist static energy `mse1_k` [J/kg] and pressure `p_k` [Pa]:
+# the tuples `micro` and `thermo` (with the vertical velocity `w_k` [m/s]),
+# the vapor `qv_tr`, and the liquid and ice totals [kg/kg], from the effective
+# total water `qte_k = q_tot - q_rai - q_sno`, the cloud condensate `ql_tr`
+# and `qi_tr`, and the precipitation `qr_k` and `qs_k`. The temperature is
+# bounded below by `T_min_sgs` [K].
+@inline function updraft_1m_cell_state(
+    tps, T_min_sgs, mse1_k, Φ_k, p_k, qte_k, ql_tr, qi_tr, qr_k, qs_k, w_k,
+)
+    FT = typeof(T_min_sgs)
+    q_tot = qte_k + qr_k + qs_k
+    q_liq_tot = ql_tr + qr_k
+    q_ice_tot = qi_tr + qs_k
+    T = max(
+        T_min_sgs,
+        TD.air_temperature(
+            tps, TD.ph(), mse1_k - Φ_k, q_tot, q_liq_tot, q_ice_tot,
+        ),
+    )
+    ρ = max(eps(FT), TD.air_density(tps, T, p_k, q_tot, q_liq_tot, q_ice_tot))
+    micro = (; q_tot, q_lcl = ql_tr, q_icl = qi_tr, q_rai = qr_k, q_sno = qs_k)
+    thermo = (; ρ, T, w = w_k)
+    qv_tr = max(zero(FT), qte_k - ql_tr - qi_tr)
+    return (; micro, thermo, qv_tr, q_liq_tot, q_ice_tot)
+end
+
 # 1-moment updraft cloud phase-relaxation coefficients `(r_relax, q_eq)`
 # (`[1/s]`, `[kg/kg]`) at a single cell of the transported updraft state,
 # following `CloudMicrophysics.MicrophysicsNonEq`: the condensate relaxes at
@@ -263,8 +290,7 @@ end
 ) where {IsLiq, FT}
     z = zero(FT)
     ε = eps(FT)
-    ε_num = ϵ_numerics(FT)
-    ρa1_k <= ε_num && return (z, z)
+    ρa1_k <= negligible_updraft_ρa(FT) && return (z, z)
 
     R_v = FT(TD.Parameters.R_v(tps))
     procs = mp.processes
@@ -280,31 +306,11 @@ end
     qte_k = is_qte ? max(z, q_tot_arg_k) : max(z, q_tot_arg_k - qr_k - qs_k)
     ql_tr = clamp(ql_ref_k, z, qte_k)
     qi_tr = clamp(qi_ref_k, z, max(z, qte_k - ql_tr))
-    qv_tr = max(z, qte_k - ql_tr - qi_tr)
-    qt_tot_k = qte_k + qr_k + qs_k
-    h1_k = mse1_k - Φ_k
-    q_liq_tot = ql_tr + qr_k
-    q_ice_tot = qi_tr + qs_k
-    T1_tr = max(
-        T_min_sgs,
-        TD.air_temperature(
-            tps, TD.ph(), h1_k, qt_tot_k, q_liq_tot, q_ice_tot,
-        ),
+    (; micro, thermo, qv_tr, q_liq_tot, q_ice_tot) = updraft_1m_cell_state(
+        tps, T_min_sgs, mse1_k, Φ_k, p_k, qte_k, ql_tr, qi_tr, qr_k, qs_k, z,
     )
-    ρ1_tr = max(
-        ε,
-        TD.air_density(
-            tps, T1_tr, p_k, qt_tot_k, q_liq_tot, q_ice_tot,
-        ),
-    )
-    micro = (;
-        q_tot = qt_tot_k,
-        q_lcl = ql_tr,
-        q_icl = qi_tr,
-        q_rai = qr_k,
-        q_sno = qs_k,
-    )
-    thermo = (; ρ = ρ1_tr, T = T1_tr, w = z)
+    T1_tr = thermo.T
+    ρ1_tr = thermo.ρ
 
     if IsLiq
         q_sat = TD.q_vap_saturation(tps, T1_tr, ρ1_tr, TD.Liquid())
@@ -337,7 +343,7 @@ end
         q_avail_max = max(z, qte_k - ql_tr)
     end
 
-    cp_m = TD.cp_m(tps, qt_tot_k, q_liq_tot, q_ice_tot)
+    cp_m = TD.cp_m(tps, micro.q_tot, q_liq_tot, q_ice_tot)
     dqsat_dT_cm = CMNe.dqcld_dT(q_sat, L_lat, R_v, T1_tr)
     Γ_cm = CMNe.gamma_helper(L_lat, cp_m, dqsat_dT_cm)
     δ_tr = qv_tr - q_sat
@@ -353,6 +359,64 @@ end
     else
         return (c_raw * Γ_cm, clamp(q_self + δ_tr / Γ_cm, z, q_avail_max))
     end
+end
+
+const UpdraftConversionCoefficients = MS.CloudConversionCoefficients
+
+# Frozen cloud liquid `Δq_freeze_k` [kg/kg] of the liquid pass, limited to the
+# space left for cloud ice after the rain increment `Δq_rai_k`. The other
+# arguments are the updraft total water, cloud liquid, and cloud ice of
+# `updraft_1m_cloud_conversion_cell`.
+@inline function clamped_freezing_inflow(
+    q_tot_arg_k, ql_ref_k, qi_ref_k, Δq_rai_k, Δq_freeze_k,
+)
+    z = zero(q_tot_arg_k)
+    qte_k = max(z, q_tot_arg_k - Δq_rai_k)
+    ql_tr = clamp(ql_ref_k, z, qte_k)
+    q_ice_cap = max(z, qte_k - ql_tr)
+    qi_pre = clamp(qi_ref_k, z, q_ice_cap)
+    qi_tr = clamp(qi_pre + max(z, Δq_freeze_k), z, q_ice_cap)
+    return max(z, qi_tr - qi_pre)
+end
+
+# `UpdraftConversionCoefficients` of the coupled cloud source at one cell
+# (`MS.prepare_cloud_conversion`), for cloud liquid (`IsLiq = true`) or cloud
+# ice, from the transported updraft at fixed pressure `p_k` [Pa] and moist
+# static energy `mse1_k` [J/kg]:
+#   - `mp`, `tps`: 1-moment microphysics and thermodynamics parameters.
+#   - `T_min_sgs`: lower bound of the updraft temperature [K].
+#   - `ρa1_k`: updraft area-weighted density [kg/m³]; cells with negligible
+#     draft mass have zero coefficients.
+#   - `q_tot_arg_k`: updraft effective total water `q_tot - q_rai - q_sno`
+#     [kg/kg], before the rain increment of the liquid pass.
+#   - `ql_ref_k`, `qi_ref_k`: transported cloud liquid and cloud ice [kg/kg].
+#   - `qr1_k`, `qs1_k`: updraft rain and snow [kg/kg].
+#   - `w1_k`: updraft vertical velocity [m/s].
+#   - `Δq_rai_k`, `Δq_freeze_k`: rain increment and frozen cloud liquid of the
+#     liquid pass [kg/kg], the latter from `clamped_freezing_inflow`. The
+#     liquid pass passes zero for both.
+#   - `Φ_k`: geopotential [m²/s²].
+#   - `Δt`: step width [s].
+@inline function updraft_1m_cloud_conversion_cell(
+    ::Val{IsLiq}, mp, tps, T_min_sgs, ρa1_k, mse1_k, q_tot_arg_k, ql_ref_k,
+    qi_ref_k, qr1_k, qs1_k, w1_k, Δq_rai_k, Δq_freeze_k, Φ_k, p_k, Δt,
+) where {IsLiq}
+    z = zero(Δt)
+    qte_k = max(z, q_tot_arg_k - Δq_rai_k)
+    ql_tr = clamp(ql_ref_k, z, qte_k)
+    qi_tr = clamp(qi_ref_k, z, max(z, qte_k - ql_tr)) + Δq_freeze_k
+    qr_k = max(z, max(z, qr1_k) + Δq_rai_k)
+    qs_k = max(z, qs1_k)
+    (; micro, thermo) = updraft_1m_cell_state(
+        tps, T_min_sgs, mse1_k, Φ_k, p_k, qte_k, ql_tr, qi_tr, qr_k, qs_k, w1_k,
+    )
+    q = MS.Condensates1M(ql_tr, qi_tr, qr_k, qs_k)
+    coefficients = MS.prepare_cloud_conversion(
+        Val(IsLiq), MS.FixedPressureEnthalpy(), mp, tps,
+        thermo.ρ, thermo.T, thermo.w, micro.q_tot, q, Δq_freeze_k, Δt,
+    )
+    has_updraft = ρa1_k > negligible_updraft_ρa(typeof(Δt))
+    return map(x -> ifelse(has_updraft, x, z), coefficients)
 end
 
 # ----------------------------------------------------------------------------
@@ -1637,7 +1701,7 @@ end
             transform = comp2,
             reverse = false,
         )
-        ε_num = ϵ_numerics(FT)
+        ρa_min = negligible_updraft_ρa(FT)
         if !(ᶜqt_borrow === nothing)
             if has_borrow
                 @. ᶜqt_borrow +=
@@ -1652,8 +1716,8 @@ end
         @. ᶜχ1 = ifelse(
             (ᶜtake > z) | (ᶜfill > z) | (ᶜρχ < z),
             ifelse(
-                ᶜρa1 > ε_num,
-                min(max(z, ᶜχ1), max(z, ᶜρχ) / max(ᶜρa1, ε_num)),
+                ᶜρa1 > ρa_min,
+                min(max(z, ᶜχ1), max(z, ᶜρχ) / max(ᶜρa1, ρa_min)),
                 max(z, ᶜχ1),
             ),
             ᶜχ1,

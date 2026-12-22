@@ -972,9 +972,6 @@ convective heating.
     `Q_t(0)² = dc_frac · ν_min` [-].
   - `beres_L_system`: Largest system scale, which sets `k_min = 2π/L` in the
     even-folded heating profile used by the steady source [m].
-  - `heating_latent`: Whether to source the in-cloud heating from the latent
-    heating `Q_lat = Σ_p L_p R_p` (requires 1-moment microphysics with
-    `PrognosticEDMFX`) instead of the dry-static-energy budget `Q₁`.
   - `detailed_diagnostics`: Whether to expose the `nogw_*` source-internal
     extended diagnostics.
   - `n_h_avg`: Number of heating depths to average over, to smooth the resonance
@@ -994,7 +991,6 @@ convective heating.
     beres_steady_source::Bool = true # boolean flag for steady (ν=0) stationary component: deposits only if a c≈0 bin exits
     beres_steady_dc_frac::FT = FT(1.0) # artificial steady DC weight: Q_t(0)² = dc_frac·ν_min
     beres_L_system::FT = FT(1.0e6)     # m, largest system scale; sets k_min=2π/L in even-folded H; for the steady-state source
-    heating_latent::Bool = false       # source in-cloud heating from latent Q_lat=Σ L_p R_p (1M+PrognosticEDMFX) vs DSE-Q₁
     detailed_diagnostics::Bool = false # expose nogw_* source-internal extended diagnostics
 
     # --- h-averaging (resonance smoothing; default off) ---
@@ -1005,7 +1001,7 @@ end
 # The keyword constructor calls this positional constructor, which checks n_ν, ν_min and
 # ν_max before calling the generic one of `@params`
 function BeresSourceParams{FT}(
-    Q0_threshold, beres_scale_factor, σ_x, ν_min, ν_max, n_ν::Integer, args::Vararg{Any, 9},
+    Q0_threshold, beres_scale_factor, σ_x, ν_min, ν_max, n_ν::Integer, args::Vararg{Any, 8},
 ) where {FT}
     n_ν >= 5 && (n_ν - 1) % 4 == 0 || error(
         "BeresSourceParams: n_ν must satisfy n_ν >= 5 and (n_ν - 1) % 4 == 0 " *
@@ -1017,7 +1013,7 @@ function BeresSourceParams{FT}(
     )
     return invoke(
         BeresSourceParams{FT},
-        NTuple{15, Any},
+        NTuple{14, Any},
         Q0_threshold, beres_scale_factor, σ_x, ν_min, ν_max, n_ν, args...,
     )
 end
@@ -1731,7 +1727,45 @@ struct HardMinimumBlending <: AbstractScaleBlendingMethod end
 Base.broadcastable(x::AbstractScaleBlendingMethod) = tuple(x)
 
 """
-    AtmosNumerics{GM_UP, ED_UP, DT, DTM, LIM, HD, DGEF, DGVF, DGIF, DGVP, DGSF, DGLF, DGVIF, DGTP, DGFV, VWB, CWR}
+    ColumnPhysicsSplitting
+
+Operator-splitting schedule of the turbulence-convection substeps and the
+coupled microphysics-sedimentation calls in `step_column_physics!` for moist
+`PrognosticEDMFX` models. Selected by the YAML key `column_physics_splitting`.
+
+Subtypes:
+
+  - [`StrangColumnSplitting`](@ref): merged-interior Strang splitting (`"strang"`).
+  - [`LieColumnSplitting`](@ref): sequential Lie-Trotter splitting (`"lie"`).
+"""
+abstract type ColumnPhysicsSplitting end
+
+"""
+    LieColumnSplitting <: ColumnPhysicsSplitting
+
+Sequential Lie-Trotter splitting in `step_column_physics!`: each coupled
+microphysics-sedimentation call follows the turbulence-convection substeps of
+its interval and spans that interval. Selected by
+`column_physics_splitting: "lie"`. See [`ColumnPhysicsSplitting`](@ref).
+"""
+struct LieColumnSplitting <: ColumnPhysicsSplitting end
+
+"""
+    StrangColumnSplitting <: ColumnPhysicsSplitting
+
+Merged-interior Strang splitting in `step_column_physics!`. With `K`
+microphysics intervals of durations `h_1, …, h_K`, a microphysics-sedimentation
+half-step of `h_1 / 2` precedes the first turbulence-convection substep, a call
+of `(h_j + h_{j+1}) / 2` follows interval `j < K`, and a half-step of `h_K / 2`
+follows the last substep: `K + 1` calls per step. Selected by
+`column_physics_splitting: "strang"` (default). With backward Euler subsolves,
+the step is first-order accurate in time. See [`ColumnPhysicsSplitting`](@ref).
+"""
+struct StrangColumnSplitting <: ColumnPhysicsSplitting end
+Base.broadcastable(x::ColumnPhysicsSplitting) = tuple(x)
+
+"""
+    AtmosNumerics{GM_UP, ED_UP, DT, DTM, LIM, HD, DGEF, DGVF, DGIF, DGVP, DGSF, DGLF, DGVIF, DGTP, DGFV, DGMF, VWB, CWR, CPS, JAC}
 
 Numerical options of an `AtmosModel`: upwinding schemes, the column-physics
 substep, limiter, hyperdiffusion, and debugging switches.
@@ -1751,9 +1785,9 @@ symbols or strings.
     scalars and for the draft values in the EDMF subgrid-scale mass flux.
   - `dt_physics_substep`: Maximum duration [s] of a column-physics substep,
     which `PrognosticEDMFX` takes (`column_physics_substeps`).
-  - `dt_microphysics_substep`: `nothing` (run microphysics on every
-    column-physics substep) or the maximum duration [s] of a coupled
-    microphysics-sedimentation substep (`microphysics_substep_stride`).
+  - `dt_microphysics_substep`: `nothing` (one interval per column-physics
+    substep) or the target maximum duration [s] of a microphysics interval
+    (`microphysics_substep_stride`).
   - `test_dycore_consistency`: Whether to fill the cache with `NaN`s before each
     tendency evaluation, so that any quantity the dycore reads without first
     setting it shows up as a `NaN`.
@@ -1782,6 +1816,13 @@ symbols or strings.
   - `column_water_repair`: `Val{true}` (default) or `Val{false}` controlling
     `repair_column_water_conservatively!` and post-FCT downward nonnegativity
     borrowing in EDMF two-stream scalar commits.
+  - `column_physics_splitting`: [`StrangColumnSplitting`](@ref) (default) or
+    [`LieColumnSplitting`](@ref), the splitting schedule of
+    turbulence-convection and microphysics-sedimentation in
+    `step_column_physics!`.
+  - `jacobian_algorithm`: [`JacobianAlgorithm`](@ref) for the wave-core implicit
+    solver; [`BlockTridiagonalJacobian`](@ref) (default) or
+    [`ManualSparseJacobian`](@ref).
 """
 struct AtmosNumerics{
     GM_UP,
@@ -1802,6 +1843,8 @@ struct AtmosNumerics{
     DGMF,
     VWB,
     CWR <: ValTF,
+    CPS <: ColumnPhysicsSplitting,
+    JAC,
 }
     # Upwinding schemes of the grid mean and of the EDMF drafts
     grid_mean_upwinding::GM_UP
@@ -1867,6 +1910,12 @@ struct AtmosNumerics{
     # Enable conservative downward column water and EDMF FCT nonnegativity
     # repair (`Val{true}` or `Val{false}`)
     column_water_repair::CWR
+    # Splitting schedule of turbulence-convection and microphysics-sedimentation
+    # in `step_column_physics!`
+    column_physics_splitting::CPS
+    # Implicit wave-core Jacobian algorithm (`ManualSparseJacobian` or
+    # `BlockTridiagonalJacobian`)
+    jacobian_algorithm::JAC
 end
 Base.broadcastable(x::AtmosNumerics) = tuple(x)
 
@@ -1882,6 +1931,8 @@ Base.broadcastable(x::AtmosNumerics) = tuple(x)
         hyperdiff = Hyperdiffusion{Float32}(...),
         vertical_water_borrowing_species = nothing,
         column_water_repair = true,
+        column_physics_splitting = StrangColumnSplitting(),
+        jacobian_algorithm = :block_tridiagonal,
     )
 
 Create an `AtmosNumerics`, converting the upwinding options and
@@ -1906,18 +1957,15 @@ Create an `AtmosNumerics`, converting the upwinding options and
   - `dt_physics_substep = 90`: Maximum duration [s] of a column-physics
     substep, a positive number. With `PrognosticEDMFX`, `step_column_physics!`
     divides the time step `Δt` into `ceil(Δt / dt_physics_substep)` equal
-    substeps of turbulence and convection (and microphysics when
-    `dt_microphysics_substep` is `nothing`), so the substep bounds the
-    splitting error between updraft transport and microphysics; `Inf` gives one
-    substep per time step. All other turbulence-convection models take one step.
-  - `dt_microphysics_substep = 180`: Maximum duration [s] of a coupled
-    microphysics-sedimentation substep, a positive number or `nothing`. When
-    positive, microphysics runs every `stride = microphysics_substep_stride`
-    column-physics substeps (and on the last substep) over the accumulated
-    interval, so each interval has duration at most
-    `max(Δt / n_sub, dt_microphysics_substep)` (values below `Δt / n_sub` clamp
-    to `stride = 1`). When `nothing`, microphysics runs on every column-physics
-    substep.
+    substeps of turbulence and convection; `Inf` gives one substep per time
+    step. All other turbulence-convection models take one step.
+  - `dt_microphysics_substep = 180`: Target maximum duration [s] of a
+    microphysics interval, a positive number or `nothing`. Each interval
+    groups up to `microphysics_substep_stride` column-physics substeps and
+    spans at most `max(Δt / n_sub, dt_microphysics_substep)`. `nothing` gives
+    one interval per substep and `Inf` one interval per time step. For one
+    interval, `column_physics_splitting` selects two half-step calls (`strang`)
+    or one full-step call (`lie`) under moist `PrognosticEDMFX`.
   - `test_dycore_consistency = false`: Pass `true` to fill the cache with `NaN`s.
   - `reproducible_restart = false`: Pass `true` for reproducible restarts.
   - `limiter = nothing`: Pass `QuasiMonotoneLimiter()` to limit horizontal tracer
@@ -1936,6 +1984,12 @@ Create an `AtmosNumerics`, converting the upwinding options and
     horizontal DG mode, or `nothing` (no modal filter).
   - `column_water_repair = true`: Enable conservative downward column water and
     EDMF FCT nonnegativity repair (`Bool` or `Val{true}`/`Val{false}`).
+  - `column_physics_splitting = StrangColumnSplitting()`: Splitting schedule of
+    `step_column_physics!`, as a [`ColumnPhysicsSplitting`](@ref) or as the
+    symbol or string `strang` or `lie`.
+  - `jacobian_algorithm = :block_tridiagonal`: Implicit wave-core Jacobian algorithm
+    (`:block_tridiagonal`, `:manual_sparse`, a matching `String`, or a
+    [`JacobianAlgorithm`](@ref) instance).
 
 An unrecognized keyword, such as a misspelled option, raises a `MethodError`.
 
@@ -1971,12 +2025,37 @@ function AtmosNumerics(;
     dg_modal_filter_timescale = nothing,
     vertical_water_borrowing_species = nothing,
     column_water_repair::Union{Bool, ValTF} = true,
+    column_physics_splitting::Union{
+        Symbol,
+        AbstractString,
+        ColumnPhysicsSplitting,
+    } = StrangColumnSplitting(),
+    jacobian_algorithm = :block_tridiagonal,
 )
     # Helper to convert symbols/strings to Val types, or keep Val types as-is
     parse_upwinding(x::Union{Symbol, String}) = Val(Symbol(x))
     parse_upwinding(x::Val) = x
     parse_val_tf(x::Bool) = Val(x)
     parse_val_tf(x::ValTF) = x
+    parse_splitting(x::ColumnPhysicsSplitting) = x
+    function parse_splitting(x::Union{Symbol, AbstractString})
+        sym = Symbol(x)
+        sym === :lie && return LieColumnSplitting()
+        sym === :strang && return StrangColumnSplitting()
+        error("`column_physics_splitting` must be `lie` or `strang`; got `$x`.")
+    end
+    function parse_jacobian(x)
+        x isa JacobianAlgorithm && return x
+        if x isa Union{Symbol, String}
+            s = Symbol(x)
+            s === :manual_sparse && return ManualSparseJacobian()
+            s === :block_tridiagonal && return BlockTridiagonalJacobian()
+        end
+        error(
+            "`jacobian_algorithm` must be `:manual_sparse`, `:block_tridiagonal`, " *
+            "or a `JacobianAlgorithm`; got `$x`.",
+        )
+    end
     parse_upwinding(grid_mean_upwinding) in
     (Val(:first_order), Val(:third_order), Val(:vanleer_limiter)) ||
         error("`grid_mean_upwinding` must be `first_order`, `third_order`, or \
@@ -2016,6 +2095,8 @@ function AtmosNumerics(;
         dg_modal_filter_timescale,
         vertical_water_borrowing_species,
         parse_val_tf(column_water_repair),
+        parse_splitting(column_physics_splitting),
+        parse_jacobian(jacobian_algorithm),
     )
 end
 
@@ -2147,6 +2228,38 @@ function EDMFXModel(;
         Int(updraft_picard_rounds),
     )
 end
+
+"""
+    couples_updraft_condensation(atmos)
+
+Return whether the implicit EDMF updraft solve of
+`step_edmf_and_env_turbulence!` can include the 1-moment cloud sources, which
+holds for `PrognosticEDMFX` with `NonEquilibriumMicrophysics1M`.
+
+The result follows from the model types of `atmos`, so it also decides the
+allocation of the scratch fields of that solve (`temporary_quantities`).
+"""
+couples_updraft_condensation(atmos) =
+    atmos.turbconv_model isa PrognosticEDMFX &&
+    atmos.microphysics_model isa NonEquilibriumMicrophysics1M
+
+"""
+    couples_updraft_conversion(atmos, params)
+
+Return whether the coupled updraft solve includes, besides the formation of
+cloud liquid and ice (`couples_updraft_condensation`), autoconversion,
+same-phase accretion, cloud liquid freezing, and precipitation-vapor exchange.
+
+This requires first-order updraft upwinding (`atmos.numerics.edmfx_upwinding`),
+whose monotone matrix the active set of the threshold autoconversion relies
+on, and an infinite `max_latent_heating_rate` in the 1-moment parameters of
+`params`: a finite rate limits the combined heating of the sources of one cell
+step, which keeps them in the updraft microphysics sweep.
+"""
+couples_updraft_conversion(atmos, params) =
+    couples_updraft_condensation(atmos) &&
+    atmos.numerics.edmfx_upwinding === Val(:first_order) &&
+    isinf(CAP.microphysics_1m_params(params).max_latent_heating_rate)
 
 # Grouped structs to reduce AtmosModel type parameters
 

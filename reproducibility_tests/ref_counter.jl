@@ -1,4 +1,4 @@
-498
+503
 
 # **README**
 #
@@ -32,6 +32,43 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+503
+- Make `BlockTridiagonalJacobian` the default implicit wave-core solver: the
+  stage solve couples first-order upwind vertical advection of density,
+  energy, and water to the acoustic-gravity blocks, and the post-ARK transport
+  step restores pressure work from the stage work potential. Changes the
+  output of every job that uses an implicit solver. (2026-12-20, PR #5071,
+  https://buildkite.com/clima/climaatmos-ci/builds/33479)
+
+502
+- 2026-12-19 (PR #5064): Enable Strang splitting of turbulence-convection and
+  microphysics-sedimentation (`column_physics_splitting: "strang"`) by default
+  for moist `PrognosticEDMFX` models. Couple 1M updraft conversion to the
+  implicit cloud-species solve with either splitting schedule.
+
+501
+- `PrognosticEDMFX`: replace the undamped fixed-point updraft `u₃¹` update with
+  a gate-free two-point bracketed rational-secant solver solved with
+  `RootSolvers.NewtonsMethodAD` from Picard round 2 onward (for
+  `edmfx_updraft_picard_rounds >= 2`). Changes the output of `PrognosticEDMFX`
+  jobs (`prognostic_edmfx_aquaplanet`, `prognostic_edmfx_dycoms_rf02_column`,
+  `prognostic_edmfx_rico_column`, `prognostic_edmfx_trmm_column`). (2026-12-19,
+  PR #5066, https://buildkite.com/clima/climaatmos-ci/builds/33464)
+
+500
+- 0M: falling snow melts into rain where the wet-bulb temperature is above
+  freezing. Changes the output of 0M jobs with snow.
+
+499
+- Blend the unresolved in-cloud relative-variance floor of the shortwave
+  effective-thickness factor between liquid
+  (`cloud_liquid_relative_variance_floor`, default `0.20`, was `0.25`) and
+  ice (`cloud_ice_relative_variance_floor`, new parameter,
+  default `0.54`) by cloud-condensate mass fraction in the environment and in
+  each updraft, tapered with horizontal grid spacing (`rv_floor_scale_factor`).
+  Changes the output of jobs with `QuadratureCloud` and interactive clouds in
+  all-sky radiation.
+
 498
 - Post-ARK Lie-split column physics (`step_column_physics!`), wave-core-only ARK Jacobian,
   Zalesak vertical FCT transport, relative two-stream EDMFX, and top-down coupled

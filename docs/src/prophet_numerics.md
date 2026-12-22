@@ -228,6 +228,47 @@ capping the physical vertical speed at ``w_{\max} = 50\ \mathrm{m\,s^{-1}}``
 before advancing ``\kappa_{v,f}^1`` to the next face, and setting ``u_3^1 = 0``
 on boundaries.
 
+Across sharp cloud-top inversions, where an updraft entering an empty or nearly
+empty capping cell turns negatively buoyant (``\rho_{\mathrm{diff}}^1`` rises
+sharply with ``u_3^1``), repeated plain quadratic sweeps can lock onto a
+two-cycle. For `edmfx_updraft_picard_rounds >= 2`, rounds `0` and `1` run the
+plain quadratic scan and seed two face-stored iterates ``(u_A, r_A, m_A)`` and
+``(u_B, r_B, m_B)`` in `ᶠtemp_UVWxUVW` (`:2..:5`, `:7..:8`), where
+``r = \rho_{\mathrm{diff}}^1`` in the upper cell ``k = f + 1/2`` and
+``m = J_k (\hat{\rho}^1_{\mathrm{in},k} / \Delta t + \max(0, \hat{\rho}^1_k)\max(0, \varepsilon_{\mathrm{tot},k}))``
+is the paired non-upward cell mass supply rate. From round `2` onward,
+`_pack_u3_secant_coeffs` orders the pair to ``u_1 < u_2`` (keeping ``m_2``
+paired with ``u_2``). The upward draft mass flux through the face is
+``F'_f \max(0, u + u_{h,0})`` with
+``F'_f = \langle J \rho^1 \rangle_f g_f^{33} \hat{\rho}^1_{k-1} / \rho^1_{k-1}``
+and ``u_{h,0} = u_{h,f}^3 / g_f^{33}``, so over sloped terrain with
+``u_{h,0} < 0`` the upper cell receives no inflow for ``u \le -u_{h,0}`` and
+``r_1`` holds up to that onset; the lower point is raised to
+``u_1 \leftarrow \max(u_1, -u_{h,0})``. Faces are eligible when
+``F'_f > \mathrm{tiny}``, ``u_2 > u_1``, and
+``c_{\mathrm{base},2} > c_{\mathrm{base},1}`` (negative buoyancy feedback).
+Whenever the ordered pair strictly brackets a root of the face quadratic
+(``h(u_1) < 0 < h(u_2)``), `_rational_secant_root` interpolates
+``c_{\mathrm{base},f}(u)`` linearly in the shifted inflow fraction
+``\theta(u) = (u + u_{h,0}) / (u_s + u + u_{h,0})`` (with ``u_s = m_2 / F'_f``),
+rescales to ``t = (u - u_1) / (u_2 - u_1) \in [0, 1]``, and solves the
+resulting strictly convex cubic using `RootSolvers.NewtonsMethodAD` initialized
+from the quadratic upper bound (falling back to the plain quadratic root where
+no bracket exists). Rounds `3` and above update the stored pair in place via
+sign-preserving bracket shrinking (`_update_u3_secant_history`, rolling
+``A \leftarrow B, B \leftarrow \mathrm{new}`` outside the bracket). When a
+bracket straddles the conservative empty-cell threshold
+``u_{\mathrm{emp}} = \max(0, \delta u - u_{h,0})`` for `_updraft_cell_is_empty`
+(with ``\delta u = m_{\mathrm{def}} / F'_f`` and
+``m_{\mathrm{def}} = \max(0, \epsilon^2 J_k \rho_k / \Delta t - J_k \hat{\rho}^1_{\mathrm{in},k} / \Delta t)``,
+omitting non-negative downward inflow and the surface source), the trial is
+floored at
+``\min\bigl(u_2, \max(2 \delta u - u_{h,0}, \mathrm{nextfloat}(u_{\mathrm{emp}}))\bigr)``
+so only the inflow deficit is doubled over sloped terrain. With the default
+`edmfx_updraft_picard_rounds = 2`, the final ``u_3^1`` solve is the first
+rational-secant step, which closes the two-cycle at cloud-top faces. Each
+further round adds one predictor pass and one bracket-shrinking step.
+
 ### Subgrid-scale fluxes onto the grid mean
 
 Vertically, when `edmfx_sgs_mass_flux` is active (with a single draft, a prognostic flow, and an IMEX or Rosenbrock
@@ -408,7 +449,27 @@ substep advances the PROPHET column state before the shared post-ARK steps:
     substep)—
     `refresh_pre_microphysics_thermo!`,
     `step_coupled_microphysics_sedimentation!`, `_step_slab_ocean_precipitation!`, and
-    a second `repair_column_water_conservatively!`. Both
+    a second `repair_column_water_conservatively!`. With
+    `column_physics_splitting: "strang"` (the default), the
+    microphysics-sedimentation calls are split symmetrically around the
+    turbulence–convection substeps: for microphysics intervals of durations
+    ``h_1, \dots, h_K``, a call over ``h_1 / 2`` precedes substep 1, a call over
+    ``(h_j + h_{j+1}) / 2`` follows interval ``j < K``, and a call over
+    ``h_K / 2`` follows substep ``n_{\mathrm{sub}}``. With
+    `column_physics_splitting: "lie"`, a call over ``h_j`` follows interval
+    ``j``. With first-order updraft transport and 1-moment microphysics, the
+    implicit updraft solve includes cloud formation, autoconversion, liquid–rain
+    and ice–snow accretion, cloud liquid freezing, snow deposition and
+    sublimation, and rain evaporation. The sweep retains ice melting and
+    liquid–snow and ice–rain collisions to enforce a common melt-energy bound.
+    For `Kessler1M` and `NoSupersaturation`, autoconversion acts above a hard
+    threshold `q_threshold` in place of the logistic onset. The solve starts
+    with every candidate active and removes cells below threshold until the
+    active set stabilizes. Other options linearize the rate in the donor
+    (`q_threshold = 0`). The sweep skips the coupled processes in the updraft.
+    Their increments appear in the `:turb` tendency diagnostics. With centered
+    transport or a finite latent-heating cap, the solve includes cloud
+    formation only, and the sweep handles the other sources. Both
     `refresh_pre_microphysics_thermo!` and `refresh_closures_between_substeps!`
     reuse the start-of-step DSSed horizontal-gradient invariants stored by
     `set_precomputed_quantities!` in `step_post_ark_physics!`.
@@ -418,9 +479,9 @@ the full post-ARK step sequence and inter-substep refreshes.
 
 ## Jacobian
 
-In the ARK wave-core stage, `ManualSparseJacobian` assigns `-I` diagonal blocks
-to every `sgsʲs` and `ρtke` variable (`implicit_tendency!` leaves them zero),
-so `BlockArrowheadSolve` eliminates only the resolved wave-core blocks.
+Both [wave-core solvers](implicit_solver.md#Jacobian-algorithms) assign `-I`
+diagonal blocks to `sgsʲs` and `ρtke` because `implicit_tendency!` leaves
+those tendencies zero. Only the resolved fields enter the coupled solve.
 
 ## Regularizations and state filters
 
@@ -464,7 +525,10 @@ every column-physics substep, and, for each draft:
   - sets ``h_s^j``, ``q_t^j``, and every draft tracer to the grid-mean value
     where ``\hat{\rho}^j`` is negligible, and otherwise bounds ``q_t^j`` and
     each draft tracer so
-    that ``\hat{\rho}^j \chi^j \le \rho \chi``;
+    that ``\hat{\rho}^j \chi^j \le \rho \chi``. A draft is negligible where
+    ``\hat{\rho}^j`` is below `negligible_updraft_ρa`, about
+    ``2.3 \times 10^{-13}\,\mathrm{kg\,m^{-3}}`` in every float type, so that
+    single- and double-precision runs reset the same cells;
   - rescales the draft condensate species so that their sum does not exceed
     ``q_t^j``, mirroring the grid-mean constraint.
 

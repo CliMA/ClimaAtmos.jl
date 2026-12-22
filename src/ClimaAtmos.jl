@@ -44,6 +44,7 @@ import ClimaUtilities
 import ClimaCore: ColumnSolvers, Domains, Grids, Spaces, Topologies
 import ClimaDiagnostics
 import RRTMGP
+import RootSolvers as RS
 
 include(joinpath("parameters", "Parameters.jl"))
 import .Parameters as CAP
@@ -100,6 +101,9 @@ include(joinpath("prognostic_equations", "implicit", "implicit_tendency.jl"))
 include(joinpath("prognostic_equations", "implicit", "jacobian.jl"))
 include(
     joinpath("prognostic_equations", "implicit", "manual_sparse_jacobian.jl"),
+)
+include(
+    joinpath("prognostic_equations", "implicit", "block_tridiagonal_jacobian.jl"),
 )
 
 include(joinpath("prognostic_equations", "remaining_tendency.jl"))

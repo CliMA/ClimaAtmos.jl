@@ -4,6 +4,54 @@ using Revise; include("test/prognostic_equations/vertical_transport_scalars_test
 =#
 include("vertical_transport_test_helpers.jl")
 
+@testset "Specific pressure work uses a bounded upstream face value" begin
+    for FT in (Float32, Float64)
+        for c in FT.((-5, -0.25, 0, 0.25, 5))
+            u³ = CA.CT3(c)
+            work =
+                @inferred CA.upstream_specific_work(FT(900), FT(920), FT(870), u³, one(FT))
+            donor = c > 0 ? FT(920) : FT(870)
+            @test work isa FT
+            @test work ≈ (FT(900) + abs(c) * donor) / (one(FT) + abs(c))
+        end
+    end
+end
+
+@testset "Stage work uses three upstream sweeps in either direction" begin
+    FT = Float64
+    grid = CA.ColumnGrid(FT; context = ClimaComms.SingletonCommsContext(),
+        z_elem = 12, z_max = 1200.0, z_stretch = false)
+    model = CA.AtmosModel(grid; disable_surface_flux_tendency = true)
+    integrator = _make_ssprk_integrator(model, CTS.ARS343(), 10.0, 10.0)
+    Y, p = integrator.u, integrator.p
+    z = Fields.coordinate_field(Y.f).z
+    @. Y.f.u₃ = Geometry.Covariant3Vector(Geometry.WVector(10 * sinpi(z / 1200)))
+    CA.set_precomputed_quantities!(Y, p, integrator.t)
+    z_c = Fields.coordinate_field(Y.c).z
+    @. p.precomputed.ᶜp = Y.c.ρ * (80000 + 500 * sinpi(z_c / 600))
+    # The zero-duration value supplies the face ratio before advection.
+    work = p.precomputed.ᶠstage_face_quantity[2]
+    CA.write_work_potential!(work, Y, p, 0.0)
+    Φ = vec(_host_arr(CA.ᶠinterp.(p.core.ᶜΦ)))
+    entry = vec(_host_arr(work)) .- Φ
+    velocity = vec(_host_arr(p.precomputed.ᶠu³))
+    for τ in (-10.0, 10.0)
+        C = τ .* velocity
+        expected = copy(entry)
+        previous = similar(entry)
+        for _ in 1:3
+            copyto!(previous, expected)
+            for i in 2:(length(C) - 1)
+                donor = C[i] > 0 ? i - 1 : i + 1
+                expected[i] = (entry[i] + abs(C[i]) * previous[donor]) / (1 + abs(C[i]))
+            end
+        end
+        @test maximum(abs, expected .- previous) > 1e-6
+        CA.write_work_potential!(work, Y, p, τ)
+        @test vec(_host_arr(work)) ≈ expected .+ Φ rtol = 1e-13
+    end
+end
+
 @testset "Hydrostatic moist-step ΔT (C ∈ [0.1, 5]) and column energy conservation" begin
     FT = Float64
     ctx = ClimaComms.SingletonCommsContext()
@@ -22,11 +70,12 @@ include("vertical_transport_test_helpers.jl")
     cp_d = FT(CA.CAP.cp_d(params))
 
     # 1. Isothermal (`T_0 = 288 K`) hydrostatically balanced moist column with a
-    # sharp moisture step (`1 g/kg -> 7 g/kg` at `z = 3500 m`) under uniform
+    # sharp moisture step (`7 g/kg -> 1 g/kg` at `z = 4 km`) under uniform
     # interior vertical velocity across `C ∈ [0.1, 5]` on `ARS343` and `SSP333`.
-    model_moist = CA.AtmosModel(
+    moist_model(grid, numerics) = CA.AtmosModel(
         grid;
         params,
+        numerics,
         microphysics_model = CA.EquilibriumMicrophysics0M(),
         advection_test = true,
         disable_surface_flux_tendency = true,
@@ -154,23 +203,21 @@ include("vertical_transport_test_helpers.jl")
         z_max = z_max_1b,
         z_stretch = false,
     )
-    model_moist_1b = CA.AtmosModel(
-        grid_1b;
-        params,
-        microphysics_model = CA.EquilibriumMicrophysics0M(),
-        advection_test = true,
-        disable_surface_flux_tendency = true,
-    )
 
-    for (alg_label, ode_config) in (
-        ("ARS343", _imex_alg(CTS.ARS343())),
-        ("SSP333", _imex_alg(CTS.SSP333())),
-    )
+    for jacobian_algorithm in JACOBIAN_ALGORITHMS,
+        (alg_label, ode_config) in (
+            ("ARS343", _imex_alg(CTS.ARS343())),
+            ("SSP333", _imex_alg(CTS.SSP333())),
+        )
+
+        numerics = CA.AtmosNumerics(; jacobian_algorithm)
+        model_moist = moist_model(grid, numerics)
+        model_moist_1b = moist_model(grid_1b, numerics)
         mktempdir() do tmpdir
             recorded_mask = Ref(UInt16(0))
             hook_5! =
                 (Y_h, p_h, _t_h, Δt_h, cache_h) -> begin
-                    recorded_mask[] = p_h.precomputed.stage_entry_χ_e_mask[]
+                    recorded_mask[] = p_h.precomputed.stage_face_quantity_mask[]
                     CA.step_vertical_scalar_transport!(Y_h, p_h, Δt_h, cache_h)
                 end
             sim = CA.AtmosSimulation(
@@ -187,7 +234,7 @@ include("vertical_transport_test_helpers.jl")
             p = integrator.p
 
             # 1a. Multi-stage `CTS.step!` (`C ∈ [0.1, 0.5]`), verifying
-            # `stage_entry_χ_e_mask` on every `C_val`. Interior `33:48`
+            # `stage_face_quantity_mask` on every `C_val`. Interior `33:48`
             # (`z ∈ [3.2, 4.8 km]`) spans the `z = 4.0 km` moisture step.
             dyn_cache = CA.dynamics_cache(integrator)
             a_imp_tab = dyn_cache.tableau.a_imp
@@ -241,6 +288,12 @@ include("vertical_transport_test_helpers.jl")
                 int_1b = sim_1b.integrator
                 Y_1b = int_1b.u
                 p_1b = int_1b.p
+                # A single forward tendency, with no implicit correction.
+                tableau = CTS.IMEXTableau(;
+                    a_exp = zeros(FT, 1, 1),
+                    a_imp = zeros(FT, 1, 1),
+                    b_imp = FT[1],
+                )
                 for C_val in FT.((0.1, 0.5, 1.0, 2.5, 5.0))
                     e_col_init, qt_col_init, ρ_col_init = init_hydrostatic_moist!(
                         int_1b,
@@ -261,16 +314,8 @@ include("vertical_transport_test_helpers.jl")
                         p_1b,
                         int_1b.t,
                     )
-                    p_1b.precomputed.stage_entry_χ_e_mask[] = UInt16(0)
-                    CA.foreach_b_imp_stage(int_1b.cache) do i, _w_i, T_imp_i
-                        T_imp_i .= Yₜ_wave
-                        CA._write_stage_entry_χ_e!(
-                            p_1b.precomputed.ᶠstage_entry_χ_e[i],
-                            Y_1b,
-                            p_1b.core.ᶜΦ,
-                        )
-                        p_1b.precomputed.stage_entry_χ_e_mask[] |= UInt16(1) << (i - 1)
-                    end
+                    p_1b.precomputed.stage_face_quantity_mask[] = UInt16(0)
+                    CA.record_stage_face_quantity!(Y_1b, p_1b, 1)
                     @. Y_1b.c.ρ += dt_m * Yₜ_wave.c.ρ
                     @. Y_1b.c.ρe_tot += dt_m * Yₜ_wave.c.ρe_tot
                     @. Y_1b.c.ρq_tot += dt_m * Yₜ_wave.c.ρq_tot
@@ -278,7 +323,7 @@ include("vertical_transport_test_helpers.jl")
                         Y_1b,
                         p_1b,
                         dt_m,
-                        int_1b.cache,
+                        (; tableau, T_imp = (Yₜ_wave,)),
                     )
                     CA.set_precomputed_quantities!(Y_1b, p_1b, int_1b.t)
                     check_hydrostatic_moist!(
@@ -298,7 +343,7 @@ include("vertical_transport_test_helpers.jl")
 
     # 2. Live compressible acoustics (`advection_test = false`) on a stratified
     # moist column over 3 steps (`ARS343` `Float64` and `SSP333` `Float32`):
-    # stage-entry `ê_i` evolves per stage, conserving column energy to roundoff.
+    # stage work potentials evolve, conserving column energy to roundoff.
     for (FT_e, ode_cfg) in (
         (Float64, _imex_alg(CTS.ARS343())),
         (Float32, _imex_alg(CTS.SSP333())),
@@ -441,16 +486,7 @@ end
         )
         @. Yₜ_cont.c.ρq_tot = -CA.ᶜadvdivᵥ(ᶠρ * p.precomputed.ᶠu³ * FT(5e-3))
 
-        p.precomputed.stage_entry_χ_e_mask[] = UInt16(0)
-        CA.foreach_b_imp_stage(integrator.cache) do i, _w_i, T_imp_i
-            T_imp_i .= Yₜ_cont
-            CA._write_stage_entry_χ_e!(
-                p.precomputed.ᶠstage_entry_χ_e[i],
-                Y,
-                p.core.ᶜΦ,
-            )
-            p.precomputed.stage_entry_χ_e_mask[] |= UInt16(1) << (i - 1)
-        end
+        set_stage_tendencies!(integrator.cache, Yₜ_cont, Y, p)
 
         tke_init = _column_integral(Y.c.ρtke)
         ρa_init = _column_integral(Y.c.sgsʲs.:(1).ρa)
@@ -477,14 +513,20 @@ end
 
         # 2. Zero-allocation checks on CPU (`CUDADevice` wraps kernel launches).
         if ClimaComms.device(Y.c) isa ClimaComms.AbstractCPUDevice
-            p.precomputed.post_step.stage_imp_idx = 0
-            CA.record_implicit_stage_entry_energy!(Y, p)
-            p.precomputed.post_step.stage_imp_idx = 0
-            @test _alloc_record_imp(Y, p) == 0
-
-            T_imp_2 = CA.dynamics_cache(integrator).T_imp[2]
-            CA.maybe_record_explicit_imp_stage_energy!(T_imp_2, Y, p)
-            @test _alloc_record_exp_imp(T_imp_2, Y, p) == 0
+            # Exercise the actual implicit hook on the bound stage buffer.
+            cache = CA.dynamics_cache(integrator)
+            copyto!(cache.U, Y)
+            dtγ = Δt * cache.tableau.a_imp[2, 2]
+            stage_recording_bytes(cache.U, p, dtγ, integrator.t)
+            @test stage_recording_bytes(cache.U, p, dtγ, integrator.t) == 0
+            @test p.precomputed.stage_face_quantity_mask[] == UInt16(0x0002)
+            entry = copy(_host_arr(p.precomputed.ᶠstage_face_quantity[2]))
+            @. cache.U.c.ρe_tot += FT(100) * cache.U.c.ρ
+            CA.refresh_implicit_stage_cache!(cache.U, p, integrator.t)
+            @test _host_arr(p.precomputed.ᶠstage_face_quantity[2]) == entry
+            CA.reset_post_step_stage_index!(p)
+            p.precomputed.stage_face_quantity_mask[] = UInt16(0)
+            CA.set_precomputed_quantities!(Y, p, integrator.t)
 
             CA.step_vertical_scalar_transport!(Y, p, Δt, integrator.cache)
             @test _alloc_vt(Y, p, Δt, integrator.cache) == 0
@@ -570,17 +612,8 @@ end
             ),
             tableau = dyn_base.tableau,
         )
-        # Record the stage-entry energies, as `record_implicit_stage_entry_energy!`.
-        pp.precomputed.stage_entry_χ_e_mask[] = UInt16(0)
-        CA.foreach_b_imp_stage(cache_mp) do i, _w_i, T_imp_i
-            T_imp_i .= Yₜ_p3
-            CA._write_stage_entry_χ_e!(
-                pp.precomputed.ᶠstage_entry_χ_e[i],
-                Yp,
-                pp.core.ᶜΦ,
-            )
-            pp.precomputed.stage_entry_χ_e_mask[] |= UInt16(1) << (i - 1)
-        end
+        # Populate the stage buffers from the synthetic entry state.
+        set_stage_tendencies!(cache_mp, Yₜ_p3, Yp, pp)
 
         nl_init = _column_integral(Yp.c.ρn_lcl)
         qrim_init = _column_integral(Yp.c.ρq_rim)
@@ -645,8 +678,8 @@ end
             Yb = sim_box.integrator.u
             pb = sim_box.integrator.p
             cb = CA.dynamics_cache(sim_box.integrator)
-            CA.maybe_record_explicit_imp_stage_energy!(cb.T_imp[1], Yb, pb)
-            @test _alloc_record_exp_imp(cb.T_imp[1], Yb, pb) == 0
+            CA.record_explicit_stage_if_needed!(cb.T_imp[1], Yb, pb)
+            @test explicit_stage_recording_bytes(cb.T_imp[1], Yb, pb) == 0
             CA.step_vertical_scalar_transport!(Yb, pb, FT(10), cb)
             @test _alloc_vt(Yb, pb, FT(10), cb) == 0
             @test CA.post_ark_step!(
@@ -771,7 +804,7 @@ end
 
         ρa_pre = copy(_host_arr(Yed.c.sgsʲs.:(1).ρa))
         mse_pre = copy(_host_arr(Yed.c.sgsʲs.:(1).mse))
-        mask_ed_pre = ped.precomputed.stage_entry_χ_e_mask[]
+        mask_ed_pre = ped.precomputed.stage_face_quantity_mask[]
         Yed_none = deepcopy(Yed)
         qt1_pre = copy(_host_arr(Yed.c.sgsʲs.:(1).q_tot))
         ql1_pre = copy(_host_arr(Yed.c.sgsʲs.:(1).q_lcl))
@@ -809,7 +842,7 @@ end
                 ),
             ),
         )
-        p_none.precomputed.stage_entry_χ_e_mask[] = mask_ed_pre
+        p_none.precomputed.stage_face_quantity_mask[] = mask_ed_pre
         qt_before_none = copy(_host_arr(Yed_none.c.sgsʲs.:(1).q_tot))
         CA.step_vertical_scalar_transport!(Yed_none, p_none, FT(10), ced)
         @test _host_arr(Yed_none.c.sgsʲs.:(1).q_tot) == qt_before_none
@@ -862,5 +895,39 @@ end
         CTS.step!(sim32.integrator)
         @test all(isfinite, _host_arr(sim32.integrator.u.c.sgsʲs.:(1).mse))
         @test minimum(_host_arr(sim32.integrator.u.c.sgsʲs.:(1).q_tot)) >= -FT32(1e-7)
+    end
+end
+
+@testset "Local pressure work in a compressing dry column" begin
+    # Column totals cannot detect pressure work redistributed between levels.
+    ctx = ClimaComms.SingletonCommsContext()
+    grid = CA.ColumnGrid(
+        Float64;
+        context = ctx,
+        z_elem = 32,
+        z_max = 16000.0,
+        z_stretch = false,
+    )
+    model = CA.AtmosModel(
+        grid;
+        params = CA.ClimaAtmosParameters(Float64),
+        microphysics_model = CA.DryModel(),
+        disable_surface_flux_tendency = true,
+    )
+    reference, coarse, fine = map((0.125, 2.0, 1.0)) do dt
+        integ = _make_ssprk_integrator(model, CTS.ARS343(), dt, 16.0)
+        Y, p = integ.u, integ.p
+        z = vec(_host_arr(Fields.coordinate_field(Y.f).z))
+        _set_col_w!(Y.f.u₃, 5 .* sinpi.(2 .* z ./ 16000))
+        CA.set_precomputed_quantities!(Y, p, integ.t)
+        for _ in 1:Int(16 / dt)
+            CTS.step!(integ)
+        end
+        CA.set_precomputed_quantities!(Y, p, integ.t)
+        (_host_arr(p.precomputed.ᶜT), _host_arr(p.precomputed.ᶜp))
+    end
+    # Halving dt reduces both maximum errors about fourfold on this profile.
+    for (r, c, f) in zip(reference, coarse, fine)
+        @test 3 * maximum(abs, f .- r) < maximum(abs, c .- r)
     end
 end

@@ -162,7 +162,7 @@ Common diagnostics sets for [PROPHET](prophet.md) single-column runs. Each file 
 
   - **[`diagnostics_column_progedmf_0M.yml`](https://github.com/CliMA/ClimaAtmos.jl/blob/main/config/common_configs/diagnostics_column_progedmf_0M.yml)**: Standard diagnostics for PROPHET columns with 0-moment microphysics (`microphysics_model: "0M"`). Includes atmospheric state, surface fluxes and precipitation, updraft/environment profiles, and entrainment/detrainment variables.
 
-  - **[`diagnostics_column_progedmf_1M.yml`](https://github.com/CliMA/ClimaAtmos.jl/blob/main/config/common_configs/diagnostics_column_progedmf_1M.yml)**: Standard diagnostics for PROPHET columns with 1-moment microphysics (`microphysics_model: "1M"`). Mirrors the 0M set (without the static-energy variables `ha`/`haup`/`haen`) and adds rain/snow specific humidities, supersaturations, updraft/environment precipitation variables, and the full suite of 1M bulk microphysics process rates for the grid mean, updraft, and environment (`mp1m_*`, `mp1mup_*`, `mp1men_*`).
+  - **[`diagnostics_column_progedmf_1M.yml`](https://github.com/CliMA/ClimaAtmos.jl/blob/main/config/common_configs/diagnostics_column_progedmf_1M.yml)**: Standard diagnostics for PROPHET columns with 1-moment microphysics (`microphysics_model: "1M"`). Mirrors the 0M set (without the static-energy variables `ha`/`haup`/`haen`) and adds rain/snow specific humidities, supersaturations, and updraft/environment precipitation variables.
 
 ### Using common configurations
 

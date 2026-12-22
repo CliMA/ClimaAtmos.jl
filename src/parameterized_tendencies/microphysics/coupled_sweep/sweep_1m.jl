@@ -4,7 +4,7 @@
 Top-down column sweep of the coupled 1-moment microphysics and sedimentation
 for the grid mean (`HasUpdraft = false`) or a `PrognosticEDMFX` column with one
 updraft (`HasUpdraft = true`). Each cell takes the sedimentation flux from the
-cell above, advances its species with `BMT.coupled_step_1m` (`FixedDensityEnergy`
+cell above, advances its species with `MS.coupled_step` (`FixedDensityEnergy`
 for the grid mean and EDMFX environment; `FixedPressureEnthalpy` for EDMFX
 updrafts), and passes its
 outflow to the cell below. The sweep updates the conserved state, fall speeds,
@@ -517,15 +517,13 @@ Base.@propagate_inbounds @inline function _step_updraft_1m!(
         ρe1_post = sub_m.ρa1_old * (e_int1_post + norm_sqr(uvw1) / 2 + Φ_k)
         return _idle_updraft_step(q1_0, sub_m.ρa1_old, qt1_0, ρe1_post)
     end
-    constraint = BMT.FixedPressureEnthalpy()
+    constraint = MS.FixedPressureEnthalpy()
     uniform = Concentrated(one(FT))
     S_in_1 = F_in_1 .* (one(FT) / (sub_m.ρa1_old * V_k))
-    # `_fall_speeds_1m` reads only autoconversion, melting, and accretion
-    # (never cloud formation), so sharing `sw.mp` avoids compiling a duplicate
-    # specialization for `up.mp_up`.
+    # Fall speeds and the cell solve use the same updraft process mask.
     fall1 = _fall_speeds_1m(
         constraint,
-        sw.mp,
+        up.mp_up,
         tps,
         sw.vc,
         sub_m.ρ1_k,
@@ -609,7 +607,7 @@ end
 ) where {HasUpdraft, HasSGS, HasPrecipFrac, HasEnvAcnvVel}
     FT = typeof(sw.dt)
     tps = sw.tps
-    constraint = BMT.FixedDensityEnergy()
+    constraint = MS.FixedDensityEnergy()
 
     ρ_fv = Yc_col.ρ
     ρe_fv = Yc_col.ρe_tot

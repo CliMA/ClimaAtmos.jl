@@ -3,6 +3,43 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- [#5071](https://github.com/CliMA/ClimaAtmos.jl/pull/5071)
+  ![][badge-🔥behavioralΔ] ![][badge-✨feature/enhancement] Made
+  `BlockTridiagonalJacobian` the default implicit wave-core solver. It couples
+  vertical advection to acoustic and gravity waves to stabilize columns with
+  large vertical Courant numbers. Select `jacobian_algorithm: "manual_sparse"`
+  for the previous solver (Rosenbrock methods select it automatically).
+- [#5066](https://github.com/CliMA/ClimaAtmos.jl/pull/5066)
+  ![][badge-🔥behavioralΔ] Replaced undamped fixed-point EDMFX updraft `u₃¹`
+  Picard updates (for `edmfx_updraft_picard_rounds >= 2`) with a gate-free
+  two-point bracketed rational-secant solver backed by
+  `RootSolvers.NewtonsMethodAD`, using paired mass-rate tracking,
+  sign-preserving bracket shrinking, and a conservative empty-cell floor, and
+  removed the fixed-point update path (no separate solver config key).
+  Eliminates inflow-blocked two-cycles across sharp cloud-top inversions;
+  default `PrognosticEDMFX` results change accordingly. Added `RootSolvers`
+  (`compat = "1.1.1"`) as a direct dependency.
+- [#5072](https://github.com/CliMA/ClimaAtmos.jl/pull/5072)
+  ![][badge-🐛bugfix] The PROPHET updraft filter
+  (`enforce_edmf_updraft_constraints!`), the updraft scalar solves, and the 0M,
+  1M, and 2M updraft microphysics treat a cell as draft-free where `ρa` is below
+  `negligible_updraft_ρa`, about `2.3e-13 kg/m³` in every float type, in place
+  of `ϵ_numerics(FT)` (`2.8e-103` in Float64), so that Float32 and Float64 runs
+  classify the same cells as draft-free. In Float64, a trace draft mass above a
+  cumulus top kept its draft scalars and could hold the face below it closed
+  where a Float32 run let the draft rise. Float32 results are unchanged;
+  Float64 results with `PrognosticEDMFX` change.
+- ![][badge-✨feature/enhancement] ![][badge-🔥behavioralΔ] Split turbulence
+  and convection from microphysics and sedimentation in `step_column_physics!`
+  with Strang splitting by default for moist `PrognosticEDMFX` models
+  (`column_physics_splitting: "strang"`, `StrangColumnSplitting()`);
+  `column_physics_splitting: "lie"` (`LieColumnSplitting()`) selects the
+  sequential Lie splitting. With CloudMicrophysics 0.53 and first-order
+  updraft transport, the 1-moment solver couples cloud formation,
+  autoconversion, same-phase accretion, freezing, and precipitation–vapor
+  exchange to transport. With centered updraft transport or a finite
+  latent-heating cap, it couples cloud formation only. PR
+  [#5064](https://github.com/CliMA/ClimaAtmos.jl/pull/5064).
 - ![][badge-🐛bugfix] ![][badge-💥breaking] Remove `dg_vertical_cross_term`. On
   DG horizontal spaces the horizontal-velocity part of the vertical mass flux
   is `ᶠwinterp(ρJ, CT3(uₕ))`, as on CG (the former `kpep`). With the former
@@ -41,6 +78,31 @@ main
   implicit-stage predictor, outside the implicit stage tendencies that the
   post-ARK vertical transport rewinds, and on the end-of-step state in
   `constrain_state!`.
+
+0.44.0
+------
+- ![][badge-🔥behavioralΔ] 0M: snow falling into a cell whose wet-bulb
+  temperature is above freezing melts into rain, up to the heat that brings the
+  air from its wet-bulb temperature to freezing, and the energy of fusion comes
+  from that cell. Without it, snow formed aloft reached warm ground and built up
+  a snowpack on tropical land.
+- ![][badge-💥breaking] Update to CloudMicrophysics 0.52 (module
+  `MicrophysicsSolvers`). Remove the `mp1m_`, `mp1mup_`, and `mp1men_`
+  diagnostics and the `heating_latent` field of `BeresSourceParams`;
+  `nogw_beres_heating_latent: true` raises an error (temporarily unavailable).
+- ![][badge-💥breaking] ![][badge-🔥behavioralΔ] ![][badge-✨feature/enhancement]
+  Blend the unresolved in-cloud relative-variance floor of the shortwave
+  effective-thickness factor (`set_sw_cloud_optical_depth_factor!`,
+  `phase_blended_rv_floor`) linearly by cloud-condensate ice mass fraction
+  between liquid (`cloud_liquid_relative_variance_floor`, default changed from
+  `0.25` to `0.20`) and ice (`cloud_ice_relative_variance_floor`, new
+  provisional parameter, default `0.54`), evaluated separately for the
+  environment and for each cloudy updraft under `PrognosticEDMFX`, and taper the
+  floors with horizontal grid spacing (`rv_floor_scale_factor`) below the
+  `~16.7 km` mesoscale turnover scale of Boutle et al. (2014). Results with
+  `QuadratureCloud` and interactive clouds in all-sky radiation change. The
+  provisional parameter `cloud_condensate_relative_variance_floor` is renamed
+  `cloud_liquid_relative_variance_floor`; TOML overrides must use the new name.
 - ![][badge-💥breaking] Remove the `vapor_relaxation` configuration key;
   1-moment microphysics always uses joint vapor relaxation.
 - ![][badge-💥breaking] Fix the Newton method of the IMEX-ARK stages to one

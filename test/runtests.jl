@@ -77,6 +77,7 @@ if TEST_GROUP in ("dynamics", "all")
     @safetestset "DG SIPG horizontal SGS diffusion" begin @time include("prognostic_equations/dg_sipg_horizontal_diffusion_tests.jl") end
     @safetestset "Zhang–Shu limiter" begin @time include("prognostic_equations/zhang_shu_limiter_tests.jl") end
     @safetestset "Moist wave-core Jacobian" begin @time include("prognostic_equations/moist_jacobian_tests.jl") end
+    @safetestset "Block-tridiagonal Jacobian" begin @time include("prognostic_equations/block_tridiagonal_jacobian_tests.jl") end
     @safetestset "Pure wave-core implicit solver" begin @time include("prognostic_equations/pure_wave_core_tests.jl") end
     @safetestset "Hyperdiffusion" begin @time include("prognostic_equations/hyperdiffusion_tests.jl") end
     @safetestset "Tendency computations" begin @time include("prognostic_equations/tendency_tests.jl") end
@@ -107,6 +108,7 @@ end
 # ============================================================================
 if TEST_GROUP in ("dynamics_split_col", "all")
     @safetestset "Column physics step" begin @time include("prognostic_equations/column_physics_step_tests.jl") end
+    @safetestset "Column physics Strang splitting and coupled updraft conversion" begin @time include("prognostic_equations/column_physics_strang_tests.jl") end
 end
 
 # ============================================================================
@@ -128,6 +130,7 @@ end
 # ============================================================================
 if TEST_GROUP in ("dynamics_edmfx", "all")
     @safetestset "EDMFX updraft reference density" begin @time include("prognostic_equations/updraft_reference_density_tests.jl") end
+    @safetestset "EDMFX updraft Picard solver" begin @time include("prognostic_equations/updraft_picard_solver_tests.jl") end
     @safetestset "EDMFX horizontal diffusive flux" begin @time include("prognostic_equations/edmfx_horizontal_diffusion_tests.jl") end
     @safetestset "Vertical water borrowing limiter" begin @time include("prognostic_equations/vertical_water_borrowing_tests.jl") end
     @safetestset "Enforce physical constraints" begin @time include("prognostic_equations/enforce_physical_constraints_tests.jl") end
@@ -161,7 +164,6 @@ if TEST_GROUP in ("parameterizations", "all")
     @safetestset "Displacement condensate tests" begin @time include("parameterized_tendencies/microphysics/displacement_condensate.jl") end
     @safetestset "Conditional node rule tests" begin @time include("parameterized_tendencies/microphysics/conditional_nodes.jl") end
     @safetestset "Truncated displacement tests" begin @time include("parameterized_tendencies/microphysics/truncated_displacement.jl") end
-    @safetestset "BMT integration tests" begin @time include("parameterized_tendencies/microphysics/bmt_integration.jl") end
     @safetestset "Coupled microphysics sweep tests" begin @time include("parameterized_tendencies/microphysics/coupled_microphysics_sweep_tests.jl") end
     @safetestset "Allocation tests" begin @time include("parameterized_tendencies/microphysics/allocations.jl") end
 

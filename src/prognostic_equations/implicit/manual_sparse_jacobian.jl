@@ -99,6 +99,11 @@ function jacobian_row_types(FT)
     )
 end
 
+# State names in block order. Condensate masses couple to velocity but are
+# eliminated separately from the block-tridiagonal system.
+wave_core_scalar_names(Y) = unrolled_map(center_state_name, advected_gs_scalar_names(Y))
+condensate_state_names(Y) = unrolled_map(center_state_name, sedimenting_mass_names(Y))
+
 """
     advection_jacobian_blocks(Y, topography_flag)
 
@@ -124,10 +129,7 @@ function advection_jacobian_blocks(Y, topography_flag)
         BidiagonalRow_C3xACT12,
         TridiagonalRow_C3xACT3,
     ) = jacobian_row_types(FT)
-    active_scalar_names =
-        unrolled_map(center_state_name, advected_gs_scalar_names(Y))
-    mass_names = unrolled_map(center_state_name, sedimenting_mass_names(Y))
-    transported_names = (active_scalar_names..., mass_names...)
+    transported_names = (wave_core_scalar_names(Y)..., condensate_state_names(Y)...)
     return (
         (
             use_derivative(topography_flag) ?
@@ -144,11 +146,7 @@ function advection_jacobian_blocks(Y, topography_flag)
         )...,
         map(
             name -> (@name(f.u₃), name) => similar(Y.f, BidiagonalRow_C3),
-            active_scalar_names,
-        )...,
-        map(
-            name -> (@name(f.u₃), name) => similar(Y.f, BidiagonalRow_C3),
-            mass_names,
+            transported_names,
         )...,
         (@name(f.u₃), @name(c.uₕ)) => similar(Y.f, BidiagonalRow_C3xACT12),
         (@name(f.u₃), @name(f.u₃)) => similar(Y.f, TridiagonalRow_C3xACT3),
@@ -231,6 +229,27 @@ function jacobian_solver_algorithm(Y)
 end
 
 """
+    wave_core_matrix(Y)
+
+Allocate the sparse wave-core matrix that both Jacobian algorithms fill: the
+blocks of `advection_jacobian_blocks` completed with
+`fallback_identity_blocks`. Returns the `MatrixFields.FieldMatrix` and the
+flags of `_derivative_flags`. Called from `jacobian_cache`.
+"""
+function wave_core_matrix(Y)
+    derivative_flags = _derivative_flags(Y)
+    (; topography_flag) = derivative_flags
+    FT = Spaces.undertype(axes(Y.c))
+
+    process_block_pairs = advection_jacobian_blocks(Y, topography_flag)
+    block_pairs = (
+        process_block_pairs...,
+        fallback_identity_blocks(process_block_pairs, Y, FT)...,
+    )
+    return MatrixFields.FieldMatrix(block_pairs...), derivative_flags
+end
+
+"""
     jacobian_cache(alg::ManualSparseJacobian, Y, atmos)
 
 Allocate the sparse `∂R/∂Y` matrix and its solver for a
@@ -246,16 +265,7 @@ The nonzero blocks come from `advection_jacobian_blocks` and are completed with
 `update_jacobian!` passes back to `update_advection_jacobian!`).
 """
 function jacobian_cache(alg::ManualSparseJacobian, Y, atmos)
-    derivative_flags = _derivative_flags(Y)
-    (; topography_flag) = derivative_flags
-    FT = Spaces.undertype(axes(Y.c))
-
-    process_block_pairs = advection_jacobian_blocks(Y, topography_flag)
-    block_pairs = (
-        process_block_pairs...,
-        fallback_identity_blocks(process_block_pairs, Y, FT)...,
-    )
-    matrix = MatrixFields.FieldMatrix(block_pairs...)
+    matrix, derivative_flags = wave_core_matrix(Y)
     full_alg = jacobian_solver_algorithm(Y)
 
     return (;
@@ -267,10 +277,14 @@ end
 # ============================================================================
 # Jacobian matrix entries
 # ============================================================================
-#
-# `update_jacobian!` populates the wave-core vertical advection blocks, identity
-# diagonal blocks for remaining prognostic scalars, and the Schur-complement
-# arrow factorization in `MatrixFields.FieldMatrixWithSolver`.
+
+@inline function ᶜspecific_water_masses(Yc, water_names)
+    return unrolled_map(water_names) do name
+        @inline
+        ᶜρχ = MatrixFields.get_field(Yc, name)
+        return @. lazy(specific(ᶜρχ, Yc.ρ))
+    end
+end
 
 """
     update_advection_jacobian!(matrix, Y, p, dtγ, topography_flag)
@@ -325,15 +339,10 @@ function update_advection_jacobian!(
     ᶠJ = Fields.local_geometry_field(Y.f).J
     ᶜgⁱʲ = Fields.local_geometry_field(Y.c).gⁱʲ
     ᶠgⁱʲ = Fields.local_geometry_field(Y.f).gⁱʲ
-    has_q_tot = MatrixFields.has_field(Y, @name(c.ρq_tot))
 
-    # Scalar rows with respect to u₃ and, in a second loop when terrain is
-    # active, to uₕ (through the terrain-following contravariant velocity).
-    sedimenting_names = sedimenting_mass_names(Y)
-    central_tracer_names = (
-        (has_q_tot ? (@name(c.ρq_tot),) : ())...,
-        unrolled_map(center_state_name, sedimenting_names)...,
-    )
+    # Horizontal velocity enters the scalar fluxes only over terrain.
+    water_names = wave_core_water_names(Y)
+    central_tracer_names = unrolled_map(center_state_name, water_names)
     ∂ᶜρχ_err_∂ᶠu₃s =
         unrolled_map(n -> matrix[n, @name(f.u₃)], central_tracer_names)
     DataLayouts.foreach_column(
@@ -353,17 +362,7 @@ function update_advection_jacobian!(
     ᶠJ,
     ᶠgⁱʲ,
     u₃_blocks
-        ᶜχs = (
-            (
-                MatrixFields.has_field(Yc, @name(ρq_tot)) ?
-                ((@. lazy(specific(Yc.ρq_tot, Yc.ρ))),) : ()
-            )...,
-            unrolled_map(sedimenting_names) do n
-                @inline
-                ᶜρχ = MatrixFields.get_field(Yc, n)
-                return @. lazy(specific(ᶜρχ, Yc.ρ))
-            end...,
-        )
+        ᶜχs = ᶜspecific_water_masses(Yc, water_names)
         ᶠρ = @. lazy(ᶠinterp(Yc.ρ * ᶜJ) / ᶠJ)
         ᶜe_tot = @. lazy(specific(Yc.ρe_tot, Yc.ρ))
         ᶜadv_mat = @. -(ᶜadvdivᵥ_matrix()) * DiagonalMatrixRow(ᶠρ)
@@ -399,17 +398,7 @@ function update_advection_jacobian!(
         ᶠJ,
         ᶜgⁱʲ,
         uₕ_blocks
-            ᶜχs = (
-                (
-                    MatrixFields.has_field(Yc, @name(ρq_tot)) ?
-                    ((@. lazy(specific(Yc.ρq_tot, Yc.ρ))),) : ()
-                )...,
-                unrolled_map(sedimenting_names) do n
-                    @inline
-                    ᶜρχ = MatrixFields.get_field(Yc, n)
-                    return @. lazy(specific(ᶜρχ, Yc.ρ))
-                end...,
-            )
+            ᶜχs = ᶜspecific_water_masses(Yc, water_names)
             ᶠρ = @. lazy(ᶠinterp(Yc.ρ * ᶜJ) / ᶠJ)
             ᶜe_tot = @. lazy(specific(Yc.ρe_tot, Yc.ρ))
             ᶜadv_mat = @. -(ᶜadvdivᵥ_matrix()) * DiagonalMatrixRow(ᶠρ)
@@ -639,6 +628,15 @@ function _update_u₃_advection_jacobian!(
     return nothing
 end
 
+# Both solvers use the same velocity couplings and advection-test override.
+function update_wave_core_matrix!(cache, Y, p, dtγ, t)
+    (; topography_flag) = cache.derivative_flags
+    (; matrix) = cache
+    update_advection_jacobian!(matrix, Y, p, dtγ, topography_flag)
+    zero_velocity_jacobian!(matrix, Y, p, t)
+    return nothing
+end
+
 """
     update_jacobian!(alg::ManualSparseJacobian, cache, Y, p, dtγ, t)
 
@@ -647,13 +645,8 @@ Update all blocks of the sparse `∂R/∂Y = dtγ ∂Yₜ/∂Y - I` in `cache.ma
 Reads the precomputed quantities set by `set_implicit_precomputed_quantities!`,
 mutates `cache.matrix` and `p.scratch`, and returns `nothing`.
 """
-function update_jacobian!(alg::ManualSparseJacobian, cache, Y, p, dtγ, t)
-    (; topography_flag) = cache.derivative_flags
-    (; matrix) = cache
-    update_advection_jacobian!(matrix, Y, p, dtγ, topography_flag)
-    zero_velocity_jacobian!(matrix, Y, p, t)
-    return nothing
-end
+update_jacobian!(::ManualSparseJacobian, cache, Y, p, dtγ, t) =
+    update_wave_core_matrix!(cache, Y, p, dtγ, t)
 
 """
     invert_jacobian!(alg::ManualSparseJacobian, cache, ΔY, R)

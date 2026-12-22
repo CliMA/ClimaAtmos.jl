@@ -2,7 +2,7 @@
 Component-level GPU timing and equivalence harness for the 3D cubed-sphere AMIP
 target configuration (`numerics_sphere_he16ze79.yml` + `amip_target.yml`:
 `HELEM = 16`, `Nq = 4`, `Nv = 79`, `NonEquilibriumMicrophysics1M`,
-`PrognosticEDMFX`, `ManualSparseJacobian`).
+`PrognosticEDMFX`, and the configured wave-core Jacobian).
 
 Usage:
     CLIMACOMMS_DEVICE=CUDA julia --project=.buildkite perf/benchmark_components.jl [Float32|Float64] [run|save|compare] [dir]
@@ -86,6 +86,7 @@ function get_bench_items(
 )
     (; topography_flag) = jac_cache.derivative_flags
     (; matrix) = jac_cache
+    ΔY = similar(Yₜ)
     # Matches the flag passed by `set_covariance_cache_and_cloud_fraction!`.
     store_θ_li =
         CA.uses_covariances(p.atmos) &&
@@ -185,6 +186,10 @@ function get_bench_items(
                 p.dt,
                 topography_flag,
             ),
+        ),
+        (
+            "invert_jacobian! (total)",
+            () -> CA.invert_jacobian!(jac_alg, jac_cache, ΔY, Yₜ),
         ),
     ]
 end
@@ -362,7 +367,7 @@ function main()
     (; Y, Yₜ, p, t) = state
     @assert eltype(Y) == BENCH_FT
     thermo_params = CA.CAP.thermodynamics_params(p.params)
-    jac_alg = CA.ManualSparseJacobian()
+    jac_alg = p.atmos.numerics.jacobian_algorithm
     jac_cache = CA.jacobian_cache(jac_alg, Y, p.atmos)
     Y₀ = save_state(Y)
 

@@ -206,6 +206,13 @@ advected_gs_scalar_names(Y) = (
     (MatrixFields.has_field(Y.c, @name(ρq_tot)) ? (@name(ρq_tot),) : ())...,
 )
 
+# Water masses transported in the wave core, relative to `Y.c`. Number and
+# rime tracers belong to `microphysics_tracer_names` but not to this tuple.
+wave_core_water_names(Y) = (
+    (MatrixFields.has_field(Y.c, @name(ρq_tot)) ? (@name(ρq_tot),) : ())...,
+    sedimenting_mass_names(Y)...,
+)
+
 """
     microphysics_tracer_names(Y)
 

@@ -70,10 +70,9 @@ get_precipitation_evaporation_0m(parsed_args) =
 Parse the config keys for 1-moment microphysics into a `NamedTuple` of keyword
 arguments for [`NonEquilibriumMicrophysics1M`](@ref).
 
-The keys select the process-option type that controls dispatch inside
-`coupled_step_1m` (time stepping) and `bulk_microphysics_tendencies`
-(diagnostics and Beres GWD); a value of `~` (null) disables the process
-(`nothing`).
+The keys select the process-option type that controls dispatch inside the
+1-moment `coupled_step` of `CloudMicrophysics.MicrophysicsSolvers`; a value of
+`~` (null) disables the process (`nothing`).
 Values are looked up with `parse_option`, so an unknown string raises an error listing
 the valid choices. Each option string names the `CM.Parameters` type it maps to:
 
@@ -412,10 +411,10 @@ and return `nothing` when it is `false` (no other value is allowed).
 
 Spectrum and source parameters are taken from `params.non_orographic_gravity_wave_params`.
 When `nogw_beres_source` is `true`, a `BeresSourceParams` convective source built from
-`params.beres_source_params` is attached; this requires `turbconv = "prognostic_edmfx"`,
-and, if `nogw_beres_heating_latent` is also `true`, `microphysics_model = "1M"`. A
-warning is emitted when the phase-speed grid has no exact `c = 0` bin (`cmax / dc` not an
-integer), because the steady Beres component is then skipped.
+`params.beres_source_params` is attached; this requires `turbconv = "prognostic_edmfx"`
+and `nogw_beres_heating_latent = false`. A warning is emitted when the phase-speed grid
+has no exact `c = 0` bin (`cmax / dc` not an integer), because the steady Beres component
+is then skipped.
 """
 function get_non_orographic_gravity_wave_model(
     parsed_args,
@@ -436,19 +435,10 @@ function get_non_orographic_gravity_wave_model(
                 "(got: $turbconv)",
             )
         end
-        # Canonical latent heating (Q_lat = Σ_p L_p R_p) needs explicit per-phase
-        # conversion rates (1-moment microphysics) AND per-draft in-cloud state
-        # (PrognosticEDMFX).
-        if get(parsed_args, "nogw_beres_heating_latent", false)
-            mp_model = get(parsed_args, "microphysics_model", "dry")
-            if mp_model != "1M" || turbconv != "prognostic_edmfx"
-                error(
-                    "nogw_beres_heating_latent requires microphysics_model=\"1M\" " *
-                    "and turbconv=\"prognostic_edmfx\" (got microphysics_model=" *
-                    "\"$mp_model\", turbconv=\"$turbconv\")",
-                )
-            end
-        end
+        get(parsed_args, "nogw_beres_heating_latent", false) && error(
+            "nogw_beres_heating_latent is temporarily unavailable: " *
+            "CloudMicrophysics does not provide instantaneous 1-moment bulk tendencies",
+        )
     end
     return if nogw_name == true
         (;
@@ -493,11 +483,6 @@ function get_non_orographic_gravity_wave_model(
                 # beres_steady_source defaults true on the struct (no YAML switch); it
                 # is toggled implicitly by the phase-speed grid (deposits only with a c=0
                 # bin, see the warning below).
-                heating_latent = get(
-                    parsed_args,
-                    "nogw_beres_heating_latent",
-                    false,
-                ),
                 detailed_diagnostics = get(
                     parsed_args,
                     "nogw_beres_detailed_diagnostics",

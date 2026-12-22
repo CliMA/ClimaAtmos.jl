@@ -86,7 +86,6 @@ ClimaComms.@import_required_backends
 import ClimaAtmos as CA
 import ClimaAtmos.Parameters as CAP
 import ClimaCore: Fields, Spaces, Grids
-import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -535,11 +534,7 @@ VALID_CASES = [
 
     # ---------------------------------------------------------------------------
     # microphysics_diagnostics.jl
-    # Grid-mean (mp1m_) needs 1M; updraft/environment need 1M + PrognosticEDMFX
     # ---------------------------------------------------------------------------
-    cases(vec("mp1m_" .* string.(first.(CA.Diagnostics.MP1M_SOURCE_TERMS))), :m1)...,
-    cases(vec("mp1mup_" .* string.(first.(CA.Diagnostics.MP1M_SOURCE_TERMS))), :m1_pedmfx)...,
-    cases(vec("mp1men_" .* string.(first.(CA.Diagnostics.MP1M_SOURCE_TERMS))), :m1_pedmfx)...,
     case("uwdef", (:m0, :m1)),
 ]
 #! format: on
@@ -591,16 +586,6 @@ SKIP_CASES = Set([
     unexpected_ = setdiff(covered, all_names)
     @test isempty(missing_)    # new diagnostic added without a test entry
     @test isempty(unexpected_) # stale entry (diagnostic was removed)
-end
-
-@testset "MP1M_SOURCE_TERMS lists every 1M process rate" begin
-    rates = BMT.bulk_microphysics_tendencies(
-        BMT.InstantaneousVerbose(), BMT.Microphysics1Moment(),
-        CAP.microphysics_1m_params(params), CAP.thermodynamics_params(params),
-        FT(1), FT(250), FT(0), FT(0.01), FT(1e-3), FT(1e-4), FT(1e-4), FT(1e-4),
-    )
-    rate_names = filter(name -> startswith(string(name), "S_"), collect(keys(rates)))
-    @test sort(first.(CA.Diagnostics.MP1M_SOURCE_TERMS)) == sort(rate_names)
 end
 
 # ---------------------------------------------------------------------------

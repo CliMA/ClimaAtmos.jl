@@ -5,7 +5,6 @@
 import CloudMicrophysics.MicrophysicsNonEq as CMNe
 import CloudMicrophysics.Microphysics1M as CM1
 import CloudMicrophysics.Microphysics2M as CM2
-import CloudMicrophysics.BulkMicrophysicsTendencies as BMT
 import CloudMicrophysics.P3Scheme as CMP3
 
 import Thermodynamics as TD
@@ -736,29 +735,6 @@ from which `λ_eq` is fitted.
 end
 
 """
-    draft_mean_updraft_velocity(sgsʲs, ρʲs, uʲs, lg, a_min)
-
-Area-weighted mean upward velocity of the drafts [m/s],
-
-    w_up = Σⱼ aʲ max(wʲ, 0) / max(Σⱼ aʲ, a_min),
-
-with the draft areas `aʲ = max(0, draft_area(ρaʲ, ρʲ))` and the vertical
-velocities `wʲ` of the draft velocities `uʲs` at the local geometry `lg`. The
-floor `a_min` on the total draft area takes `w_up` to zero as the drafts
-vanish.
-"""
-@inline function draft_mean_updraft_velocity(sgsʲs, ρʲs, uʲs, lg, a_min)
-    aʲs = unrolled_map(sgsʲs, ρʲs) do sgsʲ, ρʲ
-        max(zero(ρʲ), draft_area(sgsʲ.ρa, ρʲ))
-    end
-    w⁺ʲs = unrolled_map(uʲs) do uʲ
-        wʲ = get_physical_w(uʲ, lg)
-        max(zero(wʲ), wʲ)
-    end
-    return unrolled_dotproduct(aʲs, w⁺ʲs) / max(unrolled_sum(aʲs), a_min)
-end
-
-"""
     env_autoconversion_velocity(w⁰, w_up, f_neq, c_w, w_d)
 
 Vertical velocity [m/s] at which the `Kessler1M` rain autoconversion of the
@@ -772,7 +748,7 @@ updrafts rise, so at its own velocity `w⁰`, condensate that updrafts detrained
 into it converts at the quiescent values. That condensate, the fraction `f_neq`
 of the environment condensate (`env_detrained_condensate_fraction`), takes the
 velocity of the drafts that formed it: the mean updraft velocity `w_up` of the
-cell (`draft_mean_updraft_velocity`) with the weight `c_w`
+cell with the weight `c_w`
 (`sgs_env_autoconversion_updraft_velocity_weight`), plus the velocity `w_d`
 (`sgs_env_autoconversion_detrained_velocity`) for condensate that has outlived
 its drafts. The velocity scales with `f_neq`: a stratocumulus deck in
@@ -805,35 +781,3 @@ uses_env_autoconversion_velocity(cmp, params) =
         CAP.sgs_env_autoconversion_updraft_velocity_weight(params) > 0 ||
         CAP.sgs_env_autoconversion_detrained_velocity(params) > 0
     )
-
-"""
-    ᶜenv_autoconversion_velocity(Y, p, ᶜq_lcl⁰, ᶜq_icl⁰)
-
-Lazy field of `env_autoconversion_velocity` for the environment cloud liquid
-`ᶜq_lcl⁰` and cloud ice `ᶜq_icl⁰`, with the SGS moments `ᶜsgs_moments` and the
-draft states of `Y` and `p.precomputed`. The draft velocities are evaluated from
-`Y` (`ᶜdraft_velocities`), so point loops cannot read the result.
-"""
-function ᶜenv_autoconversion_velocity(Y, p, ᶜq_lcl⁰, ᶜq_icl⁰)
-    (; ᶜρʲs, ᶜsgs_moments) = p.precomputed
-    ᶜu⁰ = ᶜenv_velocity(Y, p)
-    # (a lazy field of tuples over the drafts, as `draft_mean_updraft_velocity` reads)
-    ᶜuʲs = lazy.(tuple.(ᶜdraft_velocities(Y, p)...))
-    FT = eltype(p.params)
-    c_w = FT(CAP.sgs_env_autoconversion_updraft_velocity_weight(p.params))
-    w_d = FT(CAP.sgs_env_autoconversion_detrained_velocity(p.params))
-    a_min = FT(CAP.min_area(CAP.turbconv_params(p.params)))
-    ᶜsgsʲs = Y.c.sgsʲs
-    ᶜlg = Fields.local_geometry_field(Y.c)
-    ᶜσ_S = ᶜsgs_moments.sigma_S
-    ᶜλ_eq = ᶜsgs_moments.λ_eq
-    return @. lazy(
-        env_autoconversion_velocity(
-            w_component(WVec(ᶜu⁰)),
-            draft_mean_updraft_velocity(ᶜsgsʲs, ᶜρʲs, ᶜuʲs, ᶜlg, a_min),
-            env_detrained_condensate_fraction(ᶜq_lcl⁰, ᶜq_icl⁰, ᶜσ_S, ᶜλ_eq),
-            c_w,
-            w_d,
-        ),
-    )
-end

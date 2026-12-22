@@ -97,8 +97,10 @@ converted to a `Symbol`), the column-physics substep `dt_physics_substep` and
 optional microphysics substep `dt_microphysics_substep` (converted to seconds
 by `time_to_seconds`), the limiter (`apply_zhang_shu_limiter` or
 `apply_sem_quasimonotone_limiter`), the `test_dycore_consistency`,
-`reproducible_restart`, and `column_water_repair` switches, the hyperdiffusion
-model from `get_hyperdiffusion_model`, and the horizontal DG options (`dg_*`).
+`reproducible_restart`, and `column_water_repair` switches, the implicit
+wave-core `jacobian_algorithm` (`"manual_sparse"` or `"block_tridiagonal"`),
+the hyperdiffusion model from `get_hyperdiffusion_model`, and the horizontal DG
+options (`dg_*`).
 `vertical_water_borrowing_species` is parsed separately, by
 `vertical_water_borrowing_species_from_config`.
 """
@@ -208,6 +210,7 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
             "dg_modal_filter_timescale must be a positive duration with horizontal_discretization DG, got $raw_τ_filter",
         )
     column_water_repair = parsed_args["column_water_repair"]::Bool
+    column_physics_splitting = parsed_args["column_physics_splitting"]
 
     numerics = AtmosNumerics(;
         grid_mean_upwinding,
@@ -230,6 +233,8 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
         dg_modal_filter_timescale,
         vertical_water_borrowing_species,
         column_water_repair,
+        column_physics_splitting,
+        jacobian_algorithm = parsed_args["jacobian_algorithm"],
     )
     @info "numerics $(summary(numerics))"
 

@@ -15,11 +15,17 @@ const TD = CA.TD
 @noinline _alloc_vt(Y, p, Δt, cache) =
     @allocated CA.step_vertical_scalar_transport!(Y, p, Δt, cache)
 
-@noinline _alloc_record_imp(Y, p) =
-    @allocated CA.record_implicit_stage_entry_energy!(Y, p)
+@noinline function stage_recording_bytes(Y, p, dtγ, t)
+    CA.reset_post_step_stage_index!(p)
+    p.precomputed.stage_face_quantity_mask[] = UInt16(0)
+    return @allocated begin
+        CA.initialize_implicit_stage_problem!(Y, p, dtγ)
+        CA.refresh_implicit_stage_cache!(Y, p, t)
+    end
+end
 
-@noinline _alloc_record_exp_imp(Yₜ, Y, p) =
-    @allocated CA.maybe_record_explicit_imp_stage_energy!(Yₜ, Y, p)
+@noinline explicit_stage_recording_bytes(Yₜ, Y, p) =
+    @allocated CA.record_explicit_stage_if_needed!(Yₜ, Y, p)
 
 function _stretched_z_mesh(::Type{FT}, z_elem::Int, z_max::Real) where {FT}
     domain = Domains.IntervalDomain(
@@ -96,6 +102,18 @@ end
 
 function _column_integral(ᶜf)
     return sum(ᶜf)
+end
+
+const JACOBIAN_ALGORITHMS = (:block_tridiagonal, :manual_sparse)
+
+# Fill every `b_imp` stage of `integrator_cache` with the tendency `Yₜ` and
+# record the stage face quantity from `Y`, as a wave-core stage entered at `Y`.
+function set_stage_tendencies!(integrator_cache, Yₜ, Y, p)
+    p.precomputed.stage_face_quantity_mask[] = UInt16(0)
+    CA.foreach_b_imp_stage(integrator_cache) do i, _, T_imp_i
+        T_imp_i .= Yₜ
+        CA.record_stage_face_quantity!(Y, p, i)
+    end
 end
 
 function _with_cache_atmos(p::CA.AtmosCache, atmos)

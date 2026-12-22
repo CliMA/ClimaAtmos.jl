@@ -124,5 +124,13 @@ function temporary_quantities(Y, atmos)
         ᶠtemp_UVW = Fields.Field(typeof(uvw_vec), face_space), # ᶠΔu, vertical velocity differences
         ᶜtemp_UVWxUVW = Fields.Field(typeof(uvw_vec * uvw_vec'), center_space), # ᶜstrain_rate
         ᶠtemp_UVWxUVW = Fields.Field(typeof(uvw_vec * uvw_vec'), face_space), # ᶠτ_smag
+        # Coefficients and active-set mask of the coupled updraft cloud sources
+        ᶜedmf_cloud_conversion = couples_updraft_condensation(atmos) ?
+                                 Fields.Field(
+            UpdraftConversionCoefficients{FT},
+            center_space,
+        ) : (),
+        ᶜedmf_autoconversion_inactive = couples_updraft_condensation(atmos) ?
+                                        Fields.Field(Bool, center_space) : (),
     )
 end
