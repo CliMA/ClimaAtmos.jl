@@ -58,6 +58,7 @@ function generate_spaces(;
         "z",
         h_space,
     )
+    @. elev_from_file = max(elev_from_file, FT(0))
     # Fractional damping of smallest resolved scale
     # Approximated as k₀ ≈ 1/Δx, with n_attenuation
     # the factor by which we wish to damp wavenumber

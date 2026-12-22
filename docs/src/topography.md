@@ -62,8 +62,9 @@ n_{iter} = \mathrm{round}\left[ \frac{\log f_d}{0.05} \right] ,
 ```
 
 which is 32 iterations at the default ``f_d = 5``. Raising the factor damps the
-smallest resolved scales more. Negative elevations are then clipped to zero, so
-the ocean floor does not warp the grid below sea level.
+smallest resolved scales more. Negative elevations are clipped to zero both
+before and after the diffusion, so the ocean floor neither drags coastal land
+down nor warps the grid below sea level.
 
 Analytic profiles are smoothed only when `topo_smoothing` is set, and then with
 the ClimaCore defaults rather than the Courant-number rule above. Setting
