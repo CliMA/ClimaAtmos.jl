@@ -67,8 +67,11 @@ const WL_STATUS_COLUMNS = 3
 @inline env_counter_slot(k) = 2 * k - 1
 @inline updraft_counter_slot(k) = 2 * k
 
-# The staging row of environment node `node` of column `col`.
-@inline staging_row(col, node) = WL_MAX_NODES * (col - 1) + node
+# The staging row of environment node `node` of column `col`, of `Ncols`
+# columns: node `node` of every column, in the order of the columns, before the
+# next node of any. Cells stage their nodes from the first one, so the rows in
+# use are next to those of neighboring columns.
+@inline staging_row(col, node, Ncols) = col + Ncols * (node - 1)
 
 """
     Coupled1MWorklistWorkspace
@@ -312,7 +315,7 @@ Base.@propagate_inbounds @inline function stage_env_nodes!(
                 acc_out = acc_out + cand.q_fall .* w_cand
             else
                 n += 1
-                row = staging_row(col, n)
+                row = staging_row(col, n, worklist.Ncols)
                 write_step_inputs!(
                     worklist.env_in, row, ρ, T_cand, w_air, cand.q_tot_cand, cand.q_hat,
                     cand.S_in_cand, D_sed_p,
@@ -430,7 +433,8 @@ Adapt.@adapt_structure WL1MPrepare
                 atomic_fetch_add!(worklist.counter, env_counter_slot(k), n_env),
             )
             for node in 1:n_env
-                worklist.env_list[n_before + node] = Int32(staging_row(col, node))
+                worklist.env_list[n_before + node] =
+                    Int32(staging_row(col, node, worklist.Ncols))
             end
         end
 
@@ -505,7 +509,7 @@ Adapt.@adapt_structure WL1MCommit
 
         # Environment: add the stepped nodes to the dry ones in node order.
         for node in 1:n_env
-            row = staging_row(col, node)
+            row = staging_row(col, node, worklist.Ncols)
             w_node = worklist.env_weight[row]
             (q_new, q_out) = read_step_outputs(worklist.env_out, row)
             acc_new = acc_new + q_new .* w_node
