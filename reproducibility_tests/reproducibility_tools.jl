@@ -5,6 +5,8 @@ import PrettyTables
 import Test: @testset, @test, @test_broken
 
 include("reproducibility_utils.jl")
+isdefined(@__MODULE__, :ReferenceStatistics) ||
+    include(joinpath(@__DIR__, "reference_statistics.jl"))
 
 # ────────────────────────────────────────────────────────────────────
 # RMS result type alias (used throughout)
@@ -490,6 +492,28 @@ function export_reproducibility_results(
     InputOutput.write!(hdfwriter, field_vec, name)
     Base.close(hdfwriter)
     @info "Reproducibility: File $data_file_computed exported"
+
+    # Write `<job_id>.toml` for every reproducibility run (needed for publishing
+    # from `main`/merge-queue builds), but only compare and annotate on PRs.
+    # Wrapped in try/catch so pilot issues never fail a simulation job.
+    try
+        stats = ReferenceStatistics.write_reference_statistics(
+            field_vec,
+            comms_ctx;
+            job_id,
+            out_dir = computed_dir,
+        )
+        if ClimaComms.iamroot(comms_ctx) &&
+           haskey(ENV, "BUILDKITE") &&
+           get(ENV, "BUILDKITE_BRANCH", "") != "main" &&
+           !startswith(get(ENV, "BUILDKITE_BRANCH", ""), "gh-readonly-queue/") &&
+           isempty(get(ENV, "UPSTREAM_PACKAGES", ""))
+            ReferenceStatistics.check_job_statistics(stats; job_id)
+        end
+    catch err
+        @warn "Reference statistics failed" job_id exception =
+            (err, catch_backtrace())
+    end
 
     (dirs, rms_results_vec, how) = reproducibility_results(
         comms_ctx;

@@ -1,0 +1,55 @@
+name: Publish reference statistics
+# Publishes `<job_id>.toml` reference statistics from the merged PR's passing
+# Buildkite build onto the `reproducibility-references` branch.
+# Requires `BUILDKITE_API_TOKEN` (`read_builds`, `read_artifacts`).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      main_sha:
+        description: "Commit on main to publish (optional; defaults to HEAD of main)"
+        required: false
+        type: string
+      build_number:
+        description: "Buildkite build number to publish (optional; auto-resolved if omitted)"
+        required: false
+        type: string
+      allow_dropped_baselines:
+        description: "Allow removing existing baselines missing from this build"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: publish-references
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILDKITE_API_TOKEN: ${{ secrets.BUILDKITE_API_TOKEN }}
+      INPUT_MAIN_SHA: ${{ inputs.main_sha }}
+      INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+      INPUT_ALLOW_DROPPED_BASELINES: ${{ inputs.allow_dropped_baselines }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1.13'
+
+      - name: Resolve Buildkite build and publish to reproducibility-references
+        # Use a tiny ephemeral env (`@publish`) with only Downloads and JSON so
+        # we avoid instantiating `.buildkite` (ClimaCore/CairoMakie/CUDA) on GHA.
+        run: |
+          julia --project=@publish -e 'import Pkg; Pkg.add([Pkg.PackageSpec(; name = "Downloads"), Pkg.PackageSpec(; name = "JSON", version = "1")])'
+          julia --project=@publish reproducibility_tests/publish_reference_statistics.jl

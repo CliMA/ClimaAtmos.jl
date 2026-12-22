@@ -58,6 +58,57 @@ Add `--test_broken_report_flakiness true` to the `test_reproducibility.jl` comma
 
 The job ID is discovered automatically from the presence of `[job_id]/output_active/reproducibility_bundle/prog_state.hdf5` after the run.
 
+## Reference statistics
+
+Alongside the HDF5 reference files above, every reproducibility job saves a
+small summary file (`<out_dir>/<job_id>.toml`) of its final prognostic state
+(10 significant digits):
+
+- volume-weighted `mean`, `mean_abs`, `rms`, plus `min` and `max`
+- `profile`: horizontal-mean vertical profile (for 3D and column fields)
+- `projections`: 8 unweighted inner products with fixed smooth spatial patterns
+  (for 2D/3D horizontal fields, so local changes are caught even when global
+  averages cancel)
+
+Saved references live on the `reproducibility-references` git branch (one
+`<job_id>.toml` per job) and update automatically whenever a PR is merged to
+`main` via the **Publish reference statistics** GitHub Action
+(`.github/workflows/publish-references.yml`).
+
+On PR builds, each job compares its results against the saved reference from
+the commit on `main` that the PR branched from. Differences outside tolerance
+(`eps_factor * eps(Float32) * max(mean_abs, abs(ref_val))`) show up as a
+warning box on Buildkite and do **not** fail the build. Any `NaN` or `Inf` in
+either the reference or computed statistics always counts as a failure.
+
+### Fixing or resetting saved references
+
+If the **Publish reference statistics** GitHub Action fails or saved references
+fall behind, go to **GitHub → Actions → Publish reference statistics → Run
+workflow** (always leave the branch set to `main`):
+
+- **A network or API hiccup happened:** click **Re-run jobs** on the failed
+  run. (If the merged PR didn't change simulation results, the next merged PR
+  will also fix it automatically.)
+- **A PR was merged without running Buildkite CI:** start a manual Buildkite
+  build on `main` with environment variable `FORCE_FULL_CI=1`. Once it passes,
+  run the workflow above with its `build_number` (and its commit as `main_sha`
+  if newer PRs have merged since).
+- **A reproducibility job was removed or renamed** (error says
+  `missing existing baseline(s)`): run the workflow above with
+  `allow_dropped_baselines` checked.
+- **Start fresh / reset all references:** delete the branch with
+  `git push origin --delete reproducibility-references`, run a
+  `FORCE_FULL_CI=1` Buildkite build on `main`, and run the workflow above. It
+  will recreate the branch automatically.
+
+### Comparing two files locally
+
+```
+git show origin/reproducibility-references:<job_id>.toml > /tmp/ref.toml
+julia --project=.buildkite reproducibility_tests/inspect_statistics.jl /tmp/ref.toml <job_id>/output_active/<job_id>.toml [--all]
+```
+
 ## Developer details
 
 ### Procedure
