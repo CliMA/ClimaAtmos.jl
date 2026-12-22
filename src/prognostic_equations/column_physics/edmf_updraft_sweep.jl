@@ -1747,7 +1747,7 @@ end
     z = zero(FT)
     o = one(FT)
     tiny = floatmin(FT)
-    has_draft = ρa1 > ϵ_numerics(FT)
+    has_draft = ρa1 > negligible_updraft_ρa(FT)
     ρa1_safe = ifelse(has_draft, ρa1, o)
     q_r_u, q_s_u = χ1_p[1], χ1_p[2]
     ρq_r_u, ρq_s_u = ρχ_low_p[1], ρχ_low_p[2]

@@ -470,9 +470,9 @@ end
         )
     else
         (; ᶜΔq_rai, ᶜΔq_freeze) = conversion_increments(ᶜuvwx)
-        ε_num = ϵ_numerics(FT)
+        ρa_min = negligible_updraft_ρa(FT)
         @. ᶜΔq_freeze = ifelse(
-            ᶜρa1 > ε_num,
+            ᶜρa1 > ρa_min,
             clamped_freezing_inflow(ᶜqt1, ᶜql1, ᶜqi1, ᶜΔq_rai, ᶜΔq_freeze),
             z,
         )

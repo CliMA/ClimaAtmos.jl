@@ -415,7 +415,7 @@ end
         Val(IsLiq), MS.FixedPressureEnthalpy(), mp, tps,
         thermo.ρ, thermo.T, thermo.w, micro.q_tot, q, Δq_freeze_k, Δt,
     )
-    has_updraft = ρa1_k > ϵ_numerics(typeof(Δt))
+    has_updraft = ρa1_k > negligible_updraft_ρa(typeof(Δt))
     return map(x -> ifelse(has_updraft, x, z), coefficients)
 end
 
