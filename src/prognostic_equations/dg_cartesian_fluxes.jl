@@ -58,21 +58,83 @@ function divergence_cartesian_flux(nvec_a, nvec_b, y_a, y_b)
 end
 
 """
+    kpep_force_amplitude(cp_d, y_a, y_b)
+
+`{ρ} A_ab` with `A_ab = ⟦ψ⟧/2 + c_pd {θ} ⟦Π⟧/2`, the two-point Exner-split
+pressure-gradient and gravity force of `kg_kpep` (antisymmetric in `a ↔ b`).
+"""
+@inline kpep_force_amplitude(cp_d, y_a, y_b) =
+    (y_a.ρ + y_b.ρ) / 2 * (
+        (y_b.ψ - y_a.ψ) / 2 + cp_d * (y_a.θ + y_b.θ) / 2 * (y_b.Π - y_a.Π) / 2
+    )
+
+"""
+    KPEPConsistentAdvectiveFlux(cp_d)
+
+Pressure-free two-point flux of (ρ, ρe, Cartesian ρu) whose energy slot is
+paired term by term with the Kennedy-Gruber mass and momentum fluxes and the
+`kg_kpep` force, so that the implied nodal internal-energy equation has no
+spurious kinetic- or potential-energy exchange and preserves pressure
+equilibrium (uniform `p`, `u` with arbitrary `ρ`):
+
+    F^ρe = m (½ u_a⋅u_b + {K_v} + {Φ}) + ({ρ e_int} + {p}) {u_n} − ½ {ρ} A_ab ⟦u_n⟧
+
+with `m = {ρ}{u_n}`, `K_v = K − ½|u_h|²` (the non-horizontal kinetic energy,
+carried as before), and `{ρ} A_ab` from [`kpep_force_amplitude`](@ref). Compared
+with `({ρ}{e} + {p}){u_n}` of [`kennedy_gruber_advective_cartesian_flux`](@ref):
+`{ρ e_int}` replaces `{ρ}{e_int}` (pressure equilibrium), `½ u_a⋅u_b` replaces
+`{½|u|²}` (the nodal kinetic-energy flux of the KG momentum flux), and the last
+term is the local work of the two-point force at the node it acts on. All three
+are symmetric in `a ↔ b`, so `ρe` stays conservative. Central flux of
+`dg_volume_flux = kg_kpep` (volume and interface).
+"""
+struct KPEPConsistentAdvectiveFlux{FT}
+    cp_d::FT
+end
+function (f::KPEPConsistentAdvectiveFlux)(nvec_a, nvec_b, y_a, y_b)
+    ρ̄ = (y_a.ρ + y_b.ρ) / 2
+    p̄ = (y_a.p + y_b.p) / 2
+    un_a = y_a.uv' * nvec_a
+    un_b = y_b.uv' * nvec_b
+    ūn = (un_a + un_b) / 2
+    m = ρ̄ * ūn
+    ū1 = (y_a.u1 + y_b.u1) / 2
+    ū2 = (y_a.u2 + y_b.u2) / 2
+    ū3 = (y_a.u3 + y_b.u3) / 2
+    uh_a² = y_a.u1^2 + y_a.u2^2 + y_a.u3^2
+    uh_b² = y_b.u1^2 + y_b.u2^2 + y_b.u3^2
+    uh_ab = y_a.u1 * y_b.u1 + y_a.u2 * y_b.u2 + y_a.u3 * y_b.u3
+    # non-horizontal kinetic energy K − ½|u_h|² = e − e_int − Φ − ½|u_h|²
+    K̄v = (
+        (y_a.e - y_a.e_int - y_a.φ - uh_a² / 2) +
+        (y_b.e - y_b.e_int - y_b.φ - uh_b² / 2)
+    ) / 2
+    Φ̄ = (y_a.φ + y_b.φ) / 2
+    ρe_int_bar = (y_a.ρ * y_a.e_int + y_b.ρ * y_b.e_int) / 2
+    g = kpep_force_amplitude(f.cp_d, y_a, y_b)
+    return (
+        ρ = m,
+        ρe = m * (uh_ab / 2 + K̄v + Φ̄) + (ρe_int_bar + p̄) * ūn -
+             g * (un_b - un_a) / 2,
+        ρu1 = m * ū1,
+        ρu2 = m * ū2,
+        ρu3 = m * ū3,
+    )
+end
+
+"""
     KennedyGruberKPEPFlux(cp_d)
 
-Kennedy-Gruber advective flux plus the `{ρ}`-weighted two-point Exner and
-geopotential force in the momentum slots. Volume flux of `dg_volume_flux = kg_kpep`.
+[`KPEPConsistentAdvectiveFlux`](@ref) plus the `{ρ}`-weighted two-point Exner
+and geopotential force in the momentum slots. Volume flux of
+`dg_volume_flux = kg_kpep`.
 """
 struct KennedyGruberKPEPFlux{FT}
     cp_d::FT
 end
 function (f::KennedyGruberKPEPFlux)(nvec_a, nvec_b, y_a, y_b)
-    F = kennedy_gruber_advective_cartesian_flux(nvec_a, nvec_b, y_a, y_b)
-    g =
-        (y_a.ρ + y_b.ρ) / 2 * (
-            (y_b.ψ - y_a.ψ) / 2 +
-            f.cp_d * (y_a.θ + y_b.θ) / 2 * (y_b.Π - y_a.Π) / 2
-        )
+    F = KPEPConsistentAdvectiveFlux(f.cp_d)(nvec_a, nvec_b, y_a, y_b)
+    g = kpep_force_amplitude(f.cp_d, y_a, y_b)
     return (
         ρ = F.ρ,
         ρe = F.ρe,
