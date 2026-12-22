@@ -78,7 +78,8 @@ Saved references live on the `reproducibility-references` git branch (one
 On PR builds, each job compares its results against the saved reference from
 the commit on `main` that the PR branched from. Differences outside tolerance
 (`eps_factor * eps(Float32) * max(mean_abs, abs(ref_val))`) show up as a
-warning box on Buildkite and do **not** fail the build.
+warning box on Buildkite and do **not** fail the build. Any `NaN` or `Inf` in
+either the reference or computed statistics always counts as a failure.
 
 ### Fixing or resetting saved references
 

@@ -33,7 +33,6 @@ const MAX_ANNOTATION_ROWS = 20
 
 computed_path(out_dir, job_id) = joinpath(out_dir, "$job_id.toml")
 variable_key(prop_chain) = join(string.(prop_chain), ".")
-lazy(f, args...) = Base.Broadcast.broadcasted(f, args...)
 
 has_levels(::Spaces.AbstractSpace) = false
 has_levels(::Spaces.FiniteDifferenceSpace) = true
@@ -56,7 +55,8 @@ function coord_scales(coords)
 end
 
 @inline function projection_weight(coord, scales, k::Integer)
-    m = (k + 1) >>> 1
+    # Each frequency vector feeds a (cos, sin) pair: k = 1,2 -> m = 1, k = 3,4 -> m = 2, ...
+    m = cld(k, 2)
     ω = PROJECTION_FREQS[m]
     comps = Geometry.components(coord)
     phase = 0.0
@@ -69,7 +69,7 @@ end
 function projection_sum(coords, x, wj, scales, k)
     term(coord, xi, wji) =
         projection_weight(coord, scales, k) * Float64(xi) / Float64(wji)
-    return sum(lazy(term, coords, x, wj))
+    return sum(Base.Broadcast.broadcasted(term, coords, x, wj))
 end
 
 # Unweighted smooth projections normalized by `sqrt(N)` so that at any single
@@ -81,7 +81,7 @@ function projections(x)
     coords = Fields.coordinate_field(axes(x))
     wj = Fields.local_geometry_field(axes(x)).WJ
     scales = coord_scales(coords)
-    norm = sqrt(sum(lazy(inv ∘ Float64, wj)))
+    norm = sqrt(sum(Base.Broadcast.broadcasted(inv ∘ Float64, wj)))
     return [
         projection_sum(coords, x, wj, scales, k) / norm for
         k in 1:N_PROJECTIONS
@@ -146,6 +146,9 @@ tolerance(scale; eps_factor = DEFAULT_EPS_FACTOR) =
     iszero(scale) ? eps_factor * eps(Float32) :
     eps_factor * eps(Float32) * scale
 
+# Return `(diff, tol, at, ref_val, computed_val)` for computed value `a` vs
+# reference value `b`, where `at` is the index suffix (e.g. `"[2]"` for vectors,
+# `""` for scalars). Missing or mismatched entries return `diff = NaN`.
 worst_difference(::Nothing, b::Number, base_scale; eps_factor) =
     (NaN, tolerance(max(base_scale, abs(b)); eps_factor), "", Float64(b), NaN)
 worst_difference(a::Number, ::Nothing, base_scale; eps_factor) =
@@ -213,8 +216,21 @@ function statistic_changes(computed, reference; eps_factor = DEFAULT_EPS_FACTOR)
     return changes
 end
 
+change_ratio(c) = c.diff / c.tol
+
+# Sort changes with NaN/non-finite ratios (schema mismatches, NaNs, Infs) first,
+# then by descending `diff / tol`.
+sort_changes(changes) = sort(
+    changes;
+    by = c -> isnan(change_ratio(c)) ? -Inf : -change_ratio(c),
+)
+
+# Require finite `diff` and `tol` so both `NaN` and `Inf` (in either reference
+# or computed values) always fail instead of passing via `Inf <= Inf`.
+within_tolerance(c) = isfinite(c.diff) && isfinite(c.tol) && c.diff ≤ c.tol
+
 compare_statistics(computed, reference; eps_factor = DEFAULT_EPS_FACTOR) =
-    filter(c -> !(c.diff ≤ c.tol), statistic_changes(computed, reference; eps_factor))
+    filter(!within_tolerance, statistic_changes(computed, reference; eps_factor))
 
 # Pick the newest baseline commit whose `Main-Commit` is an ancestor of
 # `base_ref`, so mid-build merges to `main` do not break in-flight PRs.
@@ -264,10 +280,7 @@ function format_job_markdown(
         io,
         "#### `$job_id` (baseline `$short_sha`$stale_note)\n\n| Variable | Statistic | Ref | Computed | Diff | Tol | Ratio |\n|---|---|---:|---:|---:|---:|---:|",
     )
-    sorted = sort(
-        failures;
-        by = c -> isnan(c.diff / c.tol) ? -Inf : -(c.diff / c.tol),
-    )
+    sorted = sort_changes(failures)
     shown = min(length(sorted), max_rows)
     for f in @view sorted[1:shown]
         println(
@@ -280,7 +293,7 @@ function format_job_markdown(
                 f.computed,
                 f.diff,
                 f.tol,
-                f.diff / f.tol,
+                change_ratio(f),
             ),
         )
     end

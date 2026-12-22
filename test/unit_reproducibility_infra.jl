@@ -1960,9 +1960,14 @@ import .ReferenceStatistics as RS
         @test (removed_fail.var, removed_fail.stat) == ("c.ρ", "extra")
         @test removed_fail.ref == 1.5 && isnan(removed_fail.computed)
 
-        # NaN values fail tolerance instead of matching
+        # NaN and Inf values fail tolerance instead of matching
         nan_stats = Dict("c.ρ" => Dict("mean_abs" => 1.0, "mean" => NaN))
         @test !isempty(RS.compare_statistics(nan_stats, nan_stats))
+        inf_ref = Dict("c.ρ" => Dict("mean_abs" => 1.0, "mean" => Inf))
+        finite_comp = Dict("c.ρ" => Dict("mean_abs" => 1.0, "mean" => 1.0))
+        @test !isempty(RS.compare_statistics(finite_comp, inf_ref))
+        @test !isempty(RS.compare_statistics(inf_ref, finite_comp))
+        @test !isempty(RS.compare_statistics(inf_ref, inf_ref))
 
         # Sparse fields where max >> mean_abs tolerate Float32 rounding in max
         sparse_ref = Dict("c.q" => Dict("mean_abs" => 1e-4, "max" => 1.0))

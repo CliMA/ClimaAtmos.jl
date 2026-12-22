@@ -30,8 +30,7 @@ function print_changes(
             return
         end
     end
-    ratio(c) = c.diff / c.tol
-    sort!(changes; by = c -> isnan(ratio(c)) ? -Inf : -ratio(c))
+    changes = RS.sort_changes(changes)
     rows = [
         (;
             variable = c.var,
@@ -40,11 +39,11 @@ function print_changes(
             computed = c.computed,
             diff = c.diff,
             tol = c.tol,
-            ratio = ratio(c),
+            ratio = RS.change_ratio(c),
         ) for c in changes
     ]
     outside = PrettyTables.TextHighlighter(
-        (d, i, j) -> j == 7 && !(d[i].ratio ≤ 1),
+        (d, i, j) -> j == 7 && !RS.within_tolerance(changes[i]),
         PrettyTables.crayon"red bold",
     )
     PrettyTables.pretty_table(
