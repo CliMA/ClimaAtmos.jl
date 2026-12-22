@@ -174,7 +174,10 @@ function precomputed_quantities(
                 # `ᶠK_h` without the cloud-top-driven part, for the TKE
                 # buoyancy terms (see `add_cloud_top_diffusivity!`).
                 (
-                    atmos.edmfx_model.cloud_top_mixing ?
+                    (
+                        atmos.edmfx_model.cloud_top_mixing ||
+                        atmos.edmfx_model.cloud_top_entrainment
+                    ) ?
                     (; ᶠK_h_tke = similar(Y.f, FT)) : (;)
                 )...,
                 # Horizontal eddy viscosity/diffusivity of the TKE-based

@@ -569,26 +569,33 @@ NVTX.@annotate function set_face_diffusivities!(Y, p)
         )
         @. ᶠK_h = eddy_diffusivity(ᶠK_u, ᶠPr)
     end
-    p.atmos.edmfx_model.cloud_top_mixing && add_cloud_top_diffusivity!(Y, p)
+    (; cloud_top_mixing, cloud_top_entrainment) = p.atmos.edmfx_model
+    (cloud_top_mixing || cloud_top_entrainment) && add_cloud_top_diffusivity!(Y, p)
     return nothing
 end
 
 """
     add_cloud_top_diffusivity!(Y, p)
 
-Add the cloud-top-driven diffusivity of Lock et al. (2000) to `ᶠK_h`
-(`edmfx_cloud_top_mixing`). The radiative cooling at the top of a liquid cloud
-drives eddies that mix the cloud layer with the air below it, which keeps the
-cloud coupled to the surface when the surface-driven drafts stall below it.
+Add the cloud-top-driven diffusivities of Lock et al. (2000) to `ᶠK_h`:
 
-The mixing acts on scalars only: `ᶠK_u` is left unchanged, and the TKE
-buoyancy terms use `ᶠK_h_tke`, a copy of `ᶠK_h` without it, since the TKE
-closure does not represent these eddies. It needs `Y.c.ρq_lcl` and the net
-upward radiative flux `p.radiation.ᶠradiation_flux`, and does nothing without
-them. See `_cloud_top_diffusivity_column!` for the profile.
+  - with `edmfx_cloud_top_mixing`, the mixing below the inversion: the
+    radiative cooling at the top of a liquid cloud drives eddies that mix the
+    cloud layer with the air below it, which keeps the cloud coupled to the
+    surface when the surface-driven drafts stall below it;
+  - with `edmfx_cloud_top_entrainment`, the entrainment across the inversion
+    that the same eddies, and the surface-driven ones when they reach the cloud,
+    drive against its buoyancy jump.
+
+Both act on scalars only: `ᶠK_u` is left unchanged, and the TKE buoyancy terms
+use `ᶠK_h_tke`, a copy of `ᶠK_h` without them, since the TKE closure does not
+represent these eddies. They need `Y.c.ρq_lcl` and the net upward radiative
+flux `p.radiation.ᶠradiation_flux`, and do nothing without them. See
+`_cloud_top_diffusivity_column!` for the profiles.
 """
 function add_cloud_top_diffusivity!(Y, p)
-    (; ᶠbuoygrad, ᶠK_h, ᶠK_h_tke, ᶜT) = p.precomputed
+    (; ᶠbuoygrad, ᶠK_h, ᶠK_h_tke, ᶜT, ᶠ∂θli∂z, ᶠ∂qt∂z) = p.precomputed
+    (; ustar, buoyancy_flux) = p.precomputed.sfc_conditions
     @. ᶠK_h_tke = ᶠK_h
     (
         hasproperty(Y.c, :ρq_lcl) && hasproperty(p, :radiation) &&
@@ -596,11 +603,16 @@ function add_cloud_top_diffusivity!(Y, p)
     ) || return nothing
     FT = Spaces.undertype(axes(Y.c))
     params = p.params
+    turbconv_params = CAP.turbconv_params(params)
+    (; cloud_top_mixing, cloud_top_entrainment) = p.atmos.edmfx_model
     consts = (;
-        c_b = FT(CAP.edmfx_cloud_top_parcel_coefficient(CAP.turbconv_params(params))),
+        c_b = FT(CAP.edmfx_cloud_top_parcel_coefficient(turbconv_params)),
+        A₁ = FT(CAP.edmfx_cloud_top_entrainment_coefficient(turbconv_params)),
         vkc = FT(CAP.von_karman_const(params)),
         grav = FT(CAP.grav(params)),
         cp_d = FT(CAP.cp_d(params)),
+        mixing = cloud_top_mixing,
+        entrainment = cloud_top_entrainment,
     )
     ᶠz = Fields.coordinate_field(Y.f).z
     ᶜz = Fields.coordinate_field(Y.c).z
@@ -608,9 +620,16 @@ function add_cloud_top_diffusivity!(Y, p)
     ᶜq_lcl = @. lazy(specific(Y.c.ρq_lcl, Y.c.ρ))
     ᶜρT = @. lazy(Y.c.ρ * ᶜT)
     DataLayouts.foreach_column(
-        ᶠK_h, ᶠbuoygrad, ᶠF, ᶜq_lcl, ᶜρT, ᶠz, ᶜz,
-    ) do ᶠK_h, ᶠN², ᶠF, ᶜq_lcl, ᶜρT, ᶠz, ᶜz
-        _cloud_top_diffusivity_column!(ᶠK_h, ᶠN², ᶠF, ᶜq_lcl, ᶜρT, ᶠz, ᶜz, consts)
+        ᶠK_h, ᶠbuoygrad, ᶠF, ᶜq_lcl, ᶜρT, ᶜT, ᶠ∂θli∂z, ᶠ∂qt∂z, ᶠz, ᶜz,
+        ustar, buoyancy_flux,
+    ) do ᶠK_h, ᶠN², ᶠF, ᶜq_lcl, ᶜρT, ᶜT, ᶠ∂θli∂z, ᶠ∂qt∂z, ᶠz, ᶜz,
+    ustar, buoyancy_flux
+        u_star = @inbounds Fields.field_values(ustar)[]
+        B_sfc = @inbounds Fields.field_values(buoyancy_flux)[]
+        _cloud_top_diffusivity_column!(
+            ᶠK_h, ᶠN², ᶠF, ᶜq_lcl, ᶜρT, ᶜT, ᶠ∂θli∂z, ᶠ∂qt∂z, ᶠz, ᶜz,
+            u_star, B_sfc, consts,
+        )
     end
     return nothing
 end
@@ -619,14 +638,14 @@ end
 # (or top-down) in order, since they are not associative.
 
 # Cells: (has cloud, bottom face of the lowest cloudy cell, top face of the
-# lowest cloudy cell, top face of the highest cloudy cell, ρT in that cell).
+# lowest cloudy cell, top face of the highest cloudy cell, ρT and T in that cell).
 struct _CloudLayerStep end
 @inline function (::_CloudLayerStep)(acc, input)
-    is_cloudy, z_bot, z_top, ρT = input
+    is_cloudy, z_bot, z_top, ρT, T = input
     is_cloudy > 0 || return acc
     found = acc[1] > 0
     return SA.SVector(
-        one(z_bot), found ? acc[2] : z_bot, found ? acc[3] : z_top, z_top, ρT,
+        one(z_bot), found ? acc[2] : z_bot, found ? acc[3] : z_top, z_top, ρT, T,
     )
 end
 
@@ -692,6 +711,21 @@ end
     return S >= b₀ ? SA.SVector(S, z_f, one(z_f)) : SA.SVector(S, acc[2], acc[3])
 end
 
+# Faces, bottom-up from the inversion base `z_inv`: (`∫ N²_vl dz` and depth `δ`
+# of the inversion, the contiguous faces with `N²_vl ≥ N²_inv`, its top face,
+# whether it ended).
+struct _InversionJumpStep{FT}
+    z_inv::FT
+    N²_inv::FT
+end
+@inline function (step::_InversionJumpStep)(acc, input)
+    z_f, N², Δz = input
+    (; z_inv, N²_inv) = step
+    (acc[4] == 0 && z_f >= z_inv) || return acc
+    N² >= N²_inv && return SA.SVector(acc[1] + N² * Δz, acc[2] + Δz, z_f, acc[4])
+    return SA.SVector(acc[1], acc[2], acc[3], one(z_f))
+end
+
 # `(K³ + K_sc³)^{1/3}` with the Lock et al. (2000) profile
 # `K_sc = 0.85 κ V z_ml x² √(1 - x)`, `x = (z - z_b) / z_ml`, over `z_b < z < z_inv`.
 @inline function _add_cloud_top_K(K, z_f, z_b, z_inv, V, vkc)
@@ -719,10 +753,28 @@ end
 #    cloud-top interface that fine grids resolve. It sinks to the face `z_b`
 #    where `∫ N² dz` reaches `b₀`, or to the surface. The blended (saturated or
 #    unsaturated) `N²` accounts for evaporation as it descends.
-#  - Over `z_b < z < z_inv`, with `z_ml = z_inv - z_b`, it combines `K_sc`
-#    (`_add_cloud_top_K`) with `ᶠK_h` as `(K³ + K_sc³)^{1/3}`.
-function _cloud_top_diffusivity_column!(ᶠK_h, ᶠN², ᶠF, ᶜq_lcl, ᶜρT, ᶠz, ᶜz, consts)
-    (; c_b, vkc, grav, cp_d) = consts
+#  - With `consts.mixing`, over `z_b < z < z_inv`, with `z_ml = z_inv - z_b`, it
+#    combines `K_sc` (`_add_cloud_top_K`) with `ᶠK_h` as `(K³ + K_sc³)^{1/3}`.
+#  - With `consts.entrainment`, it adds `K_e = w_e δ` on the inversion faces: the
+#    contiguous faces from `z_inv` up whose unsaturated stability
+#    `N²_vl = g (∂θ_li/∂z / θ + 0.61 ∂q_tot/∂z)` (the `θ_vl` gradient of Lock et
+#    al.) is at least `N²_jump = 10⁻³ s⁻²`, about ten times the
+#    free-tropospheric value, of depth `δ` and buoyancy jump `Δb = ∫ N²_vl dz`.
+#    The blended `N²` does not measure the jump: a trace of cloud above the
+#    inversion base mixes in the saturated stability, which the drop of `q_tot`
+#    across the inversion makes small. `θ ≈ T + g z / c_p` at cloud top. The flux
+#    across the inversion is then about `w_e` times the jump of each scalar, on
+#    any grid: one face (`K_e = w_e Δz`, as in Lock et al.) on coarse grids, and
+#    the whole resolved inversion on fine ones. The entrainment velocity is their
+#    eq. (1), `w_e = A₁ (V³/z_ml + a_t B) / (Δb + c_T V²/z_ml)` with `a_t = 0.2`
+#    and `c_T = 1`. `V³ = B z_ml` is the cloud-top velocity scale, plus the
+#    surface one `w*³ + 25 u*³` (`w*³ = B_sfc z_ml` for an upward surface
+#    buoyancy flux `B_sfc`) when the parcel reaches the surface (`z_b = z_sfc`),
+#    so the surface-driven eddies reach the cloud.
+function _cloud_top_diffusivity_column!(
+    ᶠK_h, ᶠN², ᶠF, ᶜq_lcl, ᶜρT, ᶜT, ᶠ∂θli∂z, ᶠ∂qt∂z, ᶠz, ᶜz, u_star, B_sfc, consts,
+)
+    (; c_b, A₁, vkc, grav, cp_d, mixing, entrainment) = consts
     FT = typeof(c_b)
     z = zero(FT)
     o = one(FT)
@@ -733,16 +785,18 @@ function _cloud_top_diffusivity_column!(ᶠK_h, ᶠN², ᶠF, ᶜq_lcl, ᶜρT, 
     ᶠcenter_above = Operators.TopBiasedC2F(; top = Operators.SetValue(z))
     ᶜz_1 = Fields.level(ᶜz, 1)
 
-    s_cloud = Operators.register_similar(ᶜz_1, SA.SVector{5, FT})
+    s_cloud = Operators.register_similar(ᶜz_1, SA.SVector{6, FT})
     ᶜcloud_input = @. lazy(
         SA.SVector(
             ifelse(ᶜq_lcl > FT(1e-5), o, z), ᶜface_below(ᶠz), ᶜface_above(ᶠz), ᶜρT,
+            ᶜT,
         ),
     )
     Operators.column_reduce!(
-        _CloudLayerStep(), s_cloud, ᶜcloud_input; init = SA.SVector(z, z, z, z, z),
+        _CloudLayerStep(), s_cloud, ᶜcloud_input; init = SA.SVector(z, z, z, z, z, z),
     )
-    (has_cloud, z_cb_bot, z_cb_top, z_ct, ρT) = @inbounds Fields.field_values(s_cloud)[]
+    (has_cloud, z_cb_bot, z_cb_top, z_ct, ρT, T_ct) =
+        @inbounds Fields.field_values(s_cloud)[]
     has_cloud > z || return nothing
 
     ᶠinput = @. lazy(SA.SVector(ᶠz, ᶠN², ᶠF))
@@ -777,8 +831,31 @@ function _cloud_top_diffusivity_column!(ᶠK_h, ᶠN², ᶠF, ᶜq_lcl, ᶜρT, 
         init = SA.SVector(z, z_sfc, z), reverse = true,
     )
     z_b = (@inbounds Fields.field_values(s_descent)[])[2]
-    V = cbrt(B * (z_inv - z_b))
-    @. ᶠK_h = _add_cloud_top_K(ᶠK_h, ᶠz, z_b, z_inv, V, vkc)
+    z_ml = z_inv - z_b
+    V = cbrt(B * z_ml)
+    mixing && @. ᶠK_h = _add_cloud_top_K(ᶠK_h, ᶠz, z_b, z_inv, V, vkc)
+    entrainment || return nothing
+
+    θ_ref = T_ct + grav * z_ct / cp_d
+    ᶠjump_input = @. lazy(
+        SA.SVector(
+            ᶠz,
+            grav * (ᶠ∂θli∂z / θ_ref + FT(0.61) * ᶠ∂qt∂z),
+            ᶠcenter_above(ᶜz) - ᶠcenter_below(ᶜz),
+        ),
+    )
+    s_jump = Operators.register_similar(ᶜz_1, SA.SVector{4, FT})
+    Operators.column_reduce!(
+        _InversionJumpStep(z_inv, FT(1e-3)), s_jump, ᶠjump_input;
+        init = SA.SVector(z, z, z_inv, z),
+    )
+    (Δb, δ, z_inv_top, _) = @inbounds Fields.field_values(s_jump)[]
+    δ > z || return nothing
+    V_surf³ = z_b <= z_sfc ? max(B_sfc, z) * z_ml + 25 * u_star^3 : z
+    V³ = B * z_ml + V_surf³
+    w_e = A₁ * (V³ / z_ml + FT(0.2) * B) / (Δb + cbrt(V³)^2 / z_ml)
+    K_e = w_e * δ
+    @. ᶠK_h += ifelse(z_inv <= ᶠz <= z_inv_top, K_e, z)
     return nothing
 end
 

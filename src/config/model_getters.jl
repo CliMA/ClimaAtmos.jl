@@ -1340,6 +1340,7 @@ function AtmosTurbconv(config::AtmosConfig, params, ::Type{FT}) where {FT}
         updraft_picard_rounds = pa["edmfx_updraft_picard_rounds"],
         overshoot_cut = pa["edmfx_overshoot_cut"],
         cloud_top_mixing = pa["edmfx_cloud_top_mixing"],
+        cloud_top_entrainment = pa["edmfx_cloud_top_entrainment"],
     )
 
     n = pa["smagorinsky_lilly"]
