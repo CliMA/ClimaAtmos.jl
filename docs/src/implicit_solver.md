@@ -140,9 +140,8 @@ post-step sequence in `post_step_physics.jl`:
     stage entry.
 
  2. **Precomputed cache refresh (`set_precomputed_quantities!`).** Updates
-    thermodynamics, surface conditions, closures, and face diffusivities of the
-    state step 1 produced, which the column physics holds fixed over its
-    (sub)step.
+    thermodynamics, surface conditions, closures, and face diffusivities for
+    the state produced by step 1.
 
  3. **Column physics (`step_column_physics!`).**
 
@@ -160,23 +159,48 @@ post-step sequence in `post_step_physics.jl`:
         `repair_column_water_conservatively!` (when `column_water_repair` is
         enabled) ``\to``
         `enforce_edmf_updraft_constraints!` (with `edmfx_filter: true`). For
-        moist models, coupled microphysics and sedimentation run every
-        ``s = \text{microphysics\_substep\_stride}`` substeps (and on the last
-        substep), set by `dt_microphysics_substep` (`180secs` by default; `null`
-        gives ``s = 1``), so each interval has duration at most
-        ``\max(\Delta t_{\mathrm{sub}}, \text{dt\_microphysics\_substep})``:
-        thermodynamics and cloud-fraction refresh
-        (`refresh_pre_microphysics_thermo!`) ``\to``
-        `step_coupled_microphysics_sedimentation!` (spanning the accumulated
-        substep interval) ``\to`` `_step_slab_ocean_precipitation!` ``\to``
-        `repair_column_water_conservatively!`. Between substeps, the state
-        constraints are applied (`enforce_physical_constraints!`) and
-        thermodynamics, the slab surface temperature, column-local closures,
-        and face diffusivities are refreshed
+        moist models, `dt_microphysics_substep` (`180secs` by default) groups
+        up to ``s = \text{microphysics\_substep\_stride}`` turbulence substeps
+        into each of ``K`` intervals with durations ``h_1, \dots, h_K``. The
+        last interval may be shorter. `null` gives one interval per substep;
+        `Inf` gives one interval per time step.
+
+        `column_physics_splitting` sets the schedule of the
+        microphysics-sedimentation calls. With `"strang"`
+        (`StrangColumnSplitting()`, the default), a call over ``h_1 / 2``
+        precedes the first turbulence substep, a call over
+        ``(h_j + h_{j+1}) / 2`` follows interval ``j < K``, and a call over
+        ``h_K / 2`` follows the last substep (``K + 1`` calls). With `"lie"`
+        (`LieColumnSplitting()`), a call over ``h_j`` follows interval ``j``
+        (``K`` calls). Each call refreshes thermodynamics and cloud fraction
+        (`refresh_pre_microphysics_thermo!`) and runs
+        `step_coupled_microphysics_sedimentation!` ``\to``
+        `_step_slab_ocean_precipitation!` ``\to``
+        `repair_column_water_conservatively!`. The Strang opening follows
+        water repair and updraft filtering; closures refresh before the first
+        turbulence substep. With backward Euler subsolves, the step is
+        first-order accurate in time under either schedule. Both schedules use
+        `LieTrotterGodunov` between dynamics and column physics.
+
+        Under either schedule, the 1-moment implicit updraft solve couples
+        cloud formation, autoconversion, liquid–rain and ice–snow accretion,
+        liquid freezing, and precipitation–vapor exchange to transport.
+        The updraft microphysics sweep skips these processes. Cloud ice melt
+        and liquid–snow and ice–rain collisions remain in the sweep to share
+        its melt-energy bound. With a finite `max_latent_heating_rate`, the
+        solve couples cloud formation only, and the sweep handles the other
+        sources together so the limit applies to their combined heating. The
+        same holds for centered updraft transport, because the active set of
+        the threshold autoconversion requires a monotone transport matrix.
+
+        Between substeps, the state constraints are applied
+        (`enforce_physical_constraints!`) and thermodynamics, the slab surface
+        temperature, column-local closures, and face diffusivities are refreshed
         (`refresh_closures_between_substeps!`). Surface conditions keep their
         start-of-step values across substeps, and surface precipitation,
         momentum stress, moisture, and enthalpy fluxes are averaged across
         substeps (time-weighted for precipitation).
+
       + For all other turbulence configurations, runs a single pass over ``\Delta t``:
         `step_vertical_diffusion_and_surface!` ``\to`` `step_prognostic_tke!`
         ``\to`` `_step_slab_ocean_turbulent!` ``\to``
@@ -186,6 +210,7 @@ post-step sequence in `post_step_physics.jl`:
         `step_coupled_microphysics_sedimentation!` ``\to``
         `_step_slab_ocean_precipitation!` ``\to``
         `repair_column_water_conservatively!`.
+
       + Across both paths, `refresh_pre_microphysics_thermo!` and
         `refresh_closures_between_substeps!` reuse the DSSed horizontal-gradient
         invariants of the geometric SGS variance stored by

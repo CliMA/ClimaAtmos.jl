@@ -35,7 +35,7 @@ include(joinpath("coupled_sweep", "driver_1m.jl"))
         p,
         dt;
         dt_sub_2m = 30,
-        skip_updraft_cloud_formation = false,
+        skip_coupled_updraft_sources = false,
         diag_weight = 1,
         diag_reset = true,
     )
@@ -65,11 +65,13 @@ collects cloud liquid and evaporates in the cell that it enters. The rates are
 evaluated once per substep, so `dt_sub_2m` bounds the time after which rain
 that forms in a cell collects cloud liquid there.
 
-When `skip_updraft_cloud_formation` is `true` under
-`NonEquilibriumMicrophysics1M` with `PrognosticEDMFX`, updraft cloud liquid and
-ice phase relaxation is omitted because it is coupled into the updraft scalar
-transport solve in `column_physics/edmf_species_picard.jl` and
-`column_physics/edmf_scalar_solves.jl`.
+With `PrognosticEDMFX` and `NonEquilibriumMicrophysics1M`, set
+`skip_coupled_updraft_sources` when `step_edmf_and_env_turbulence!` has run
+with `couple_updraft_condensation = true`. The updraft step then omits the
+sources of that solve: the formation of cloud liquid and ice, and, where
+`couples_updraft_conversion` holds, also autoconversion, liquid–rain and
+ice–snow accretion, cloud liquid freezing, and precipitation–vapor exchange.
+The sweep retains melting and cross-phase collisions.
 
 Under `EquilibriumMicrophysics0M`, the below-cloud evaporation diagnostics
 (`p.precomputed.ᶜprecip_evap`, `col_integrated_precip_evap_rai` and `_sno`)
@@ -88,7 +90,7 @@ function step_coupled_microphysics_sedimentation!(
     p,
     dt;
     dt_sub_2m::Real = 30,
-    skip_updraft_cloud_formation::Bool = false,
+    skip_coupled_updraft_sources::Bool = false,
     diag_weight::Real = 1,
     diag_reset::Bool = true,
 )
@@ -97,7 +99,7 @@ function step_coupled_microphysics_sedimentation!(
     dt_ft <= zero(FT) && return nothing
     options = (;
         dt_sub_2m = FT(dt_sub_2m),
-        skip_updraft_cloud_formation,
+        skip_coupled_updraft_sources,
         diag_weight = FT(diag_weight),
         diag_reset,
     )
