@@ -390,6 +390,8 @@ function hypsography_function_from_topography(
         end
 
         if topography isa EarthTopography
+            # Clip bathymetry first so that diffusion does not drag coastal land down
+            @. z_surface = max(z_surface, 0)
             # Diffuse Earth topography to remove small-scale features, using a
             # diffusion Courant number (CFL = νΔt/Δx²) to control smoothing
             diff_courant = FT(0.05)
@@ -401,7 +403,7 @@ function hypsography_function_from_topography(
             # Topography documentation found here:
             # https://acme-climate.atlassian.net/wiki/spaces/DOC/pages/1456603764/V1+Topography+GLL+grids
             Hypsography.diffuse_surface_elevation!(z_surface; κ, dt = FT(1), maxiter)
-            @. z_surface = max(z_surface, 0)
+            @. z_surface = max(z_surface, 0)  # diffusion can undershoot zero near coasts
         elseif topo_smoothing
             Hypsography.diffuse_surface_elevation!(z_surface)
         end

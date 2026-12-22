@@ -1,4 +1,4 @@
-503
+504
 
 # **README**
 #
@@ -32,6 +32,10 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+504
+- 2026-12-21 (PR #5074): Clip `EarthTopography` bathymetry to sea level before
+  the topography diffusion, not only after it.
+
 503
 - Make `BlockTridiagonalJacobian` the default implicit wave-core solver: the
   stage solve couples first-order upwind vertical advection of density,

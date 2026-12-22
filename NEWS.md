@@ -3,6 +3,13 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- [#5074](https://github.com/CliMA/ClimaAtmos.jl/pull/5074)
+  ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ] `EarthTopography` clips
+  bathymetry to zero before the topography diffusion, not only after it, so the
+  ocean floor no longer drags coastal land down. At the default
+  `topography_damping_factor`, this restores 13% (`h_elem = 30`) to 65%
+  (`h_elem = 6`) of the global-mean surface elevation. Runs with Earth
+  topography change.
 - [#5071](https://github.com/CliMA/ClimaAtmos.jl/pull/5071)
   ![][badge-🔥behavioralΔ] ![][badge-✨feature/enhancement] Made
   `BlockTridiagonalJacobian` the default implicit wave-core solver. It couples
