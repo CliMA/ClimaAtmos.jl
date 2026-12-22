@@ -13,6 +13,11 @@ main
   its mass flux entrains the stable layer above, independently of how many
   cells the overshoot spans. Default `PrognosticEDMFX` results change where
   the updraft overshoots by more than one face, mainly on fine vertical grids.
+  Also added the `edmfx_cloud_top_mixing` option (default `true`): the
+  cloud-top-driven scalar diffusivity of Lock et al. (2000), driven by the
+  radiative cooling at the top of liquid clouds, with the provisional parameter
+  `edmfx_cloud_top_parcel_coefficient` (default `1`). It changes
+  `PrognosticEDMFX` results with cloud liquid and radiation.
 - [#5074](https://github.com/CliMA/ClimaAtmos.jl/pull/5074)
   ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ] `EarthTopography` clips
   bathymetry to zero before the topography diffusion, not only after it, so the

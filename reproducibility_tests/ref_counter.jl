@@ -1,4 +1,4 @@
-504
+505
 
 # **README**
 #
@@ -32,6 +32,13 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+505
+- `PrognosticEDMFX`: cut the updraft velocity where it overshoots and stops
+  (`edmfx_overshoot_cut`), and add the cloud-top-driven diffusivity
+  (`edmfx_cloud_top_mixing`) and cloud-top entrainment
+  (`edmfx_cloud_top_entrainment`) of Lock et al. (2000), all on by default.
+  Changes the output of `PrognosticEDMFX` jobs. (2026-12-22, PR #5073)
+
 504
 - 2026-12-21 (PR #5074): Clip `EarthTopography` bathymetry to sea level before
   the topography diffusion, not only after it.

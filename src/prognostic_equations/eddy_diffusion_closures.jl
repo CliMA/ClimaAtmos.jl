@@ -569,6 +569,216 @@ NVTX.@annotate function set_face_diffusivities!(Y, p)
         )
         @. ᶠK_h = eddy_diffusivity(ᶠK_u, ᶠPr)
     end
+    p.atmos.edmfx_model.cloud_top_mixing && add_cloud_top_diffusivity!(Y, p)
+    return nothing
+end
+
+"""
+    add_cloud_top_diffusivity!(Y, p)
+
+Add the cloud-top-driven diffusivity of Lock et al. (2000) to `ᶠK_h`
+(`edmfx_cloud_top_mixing`). The radiative cooling at the top of a liquid cloud
+drives eddies that mix the cloud layer with the air below it, which keeps the
+cloud coupled to the surface when the surface-driven drafts stall below it.
+
+The mixing acts on scalars only: `ᶠK_u` is left unchanged, and the TKE
+buoyancy terms use `ᶠK_h_tke`, a copy of `ᶠK_h` without it, since the TKE
+closure does not represent these eddies. It needs `Y.c.ρq_lcl` and the net
+upward radiative flux `p.radiation.ᶠradiation_flux`, and does nothing without
+them. See `_cloud_top_diffusivity_column!` for the profile.
+"""
+function add_cloud_top_diffusivity!(Y, p)
+    (; ᶠbuoygrad, ᶠK_h, ᶠK_h_tke, ᶜT) = p.precomputed
+    @. ᶠK_h_tke = ᶠK_h
+    (
+        hasproperty(Y.c, :ρq_lcl) && hasproperty(p, :radiation) &&
+        hasproperty(p.radiation, :ᶠradiation_flux)
+    ) || return nothing
+    FT = Spaces.undertype(axes(Y.c))
+    params = p.params
+    consts = (;
+        c_b = FT(CAP.edmfx_cloud_top_parcel_coefficient(CAP.turbconv_params(params))),
+        vkc = FT(CAP.von_karman_const(params)),
+        grav = FT(CAP.grav(params)),
+        cp_d = FT(CAP.cp_d(params)),
+    )
+    ᶠz = Fields.coordinate_field(Y.f).z
+    ᶜz = Fields.coordinate_field(Y.c).z
+    ᶠF = @. lazy(w_component(p.radiation.ᶠradiation_flux))
+    ᶜq_lcl = @. lazy(specific(Y.c.ρq_lcl, Y.c.ρ))
+    ᶜρT = @. lazy(Y.c.ρ * ᶜT)
+    DataLayouts.foreach_column(
+        ᶠK_h, ᶠbuoygrad, ᶠF, ᶜq_lcl, ᶜρT, ᶠz, ᶜz,
+    ) do ᶠK_h, ᶠN², ᶠF, ᶜq_lcl, ᶜρT, ᶠz, ᶜz
+        _cloud_top_diffusivity_column!(ᶠK_h, ᶠN², ᶠF, ᶜq_lcl, ᶜρT, ᶠz, ᶜz, consts)
+    end
+    return nothing
+end
+
+# Column passes of `_cloud_top_diffusivity_column!`. They are applied bottom-up
+# (or top-down) in order, since they are not associative.
+
+# Cells: (has cloud, bottom face of the lowest cloudy cell, top face of the
+# lowest cloudy cell, top face of the highest cloudy cell, ρT in that cell).
+struct _CloudLayerStep end
+@inline function (::_CloudLayerStep)(acc, input)
+    is_cloudy, z_bot, z_top, ρT = input
+    is_cloudy > 0 || return acc
+    found = acc[1] > 0
+    return SA.SVector(
+        one(z_bot), found ? acc[2] : z_bot, found ? acc[3] : z_top, z_top, ρT,
+    )
+end
+
+# Faces: (largest `N²` from the top face of the lowest cloudy cell to cloud top,
+# smallest `F` from cloud base to cloud top, `F` at cloud top, `F` on the face
+# above it, whether that face was reached).
+struct _CloudTopFluxStep{FT}
+    z_cb_bot::FT
+    z_cb_top::FT
+    z_ct::FT
+end
+@inline function (step::_CloudTopFluxStep)(acc, input)
+    z_f, N², F = input
+    (; z_cb_bot, z_cb_top, z_ct) = step
+    is_next = z_f > z_ct && acc[5] == 0
+    return SA.SVector(
+        z_cb_top <= z_f <= z_ct ? max(acc[1], N²) : acc[1],
+        z_cb_bot <= z_f <= z_ct ? min(acc[2], F) : acc[2],
+        z_f == z_ct ? F : acc[3],
+        is_next ? F : acc[4],
+        is_next ? one(z_f) : acc[5],
+    )
+end
+
+# Faces: (inversion base, whether it was found, parcel start face, whether it
+# was found, surface face, second face, number of faces passed).
+struct _CloudTopLevelsStep{FT}
+    z_cb_top::FT
+    z_ct::FT
+    N²_inv::FT
+    F_half::FT
+end
+@inline function (step::_CloudTopLevelsStep)(acc, input)
+    z_f, N², F = input
+    (; z_cb_top, z_ct, N²_inv, F_half) = step
+    o = one(z_f)
+    is_inv = acc[2] == 0 && z_cb_top <= z_f <= z_ct && N² >= N²_inv
+    is_start = z_f <= z_ct && F <= F_half
+    return SA.SVector(
+        is_inv ? z_f : acc[1],
+        is_inv ? o : acc[2],
+        is_start ? z_f : acc[3],
+        is_start ? o : acc[4],
+        acc[7] == 0 ? z_f : acc[5],
+        acc[7] == 1 ? z_f : acc[6],
+        acc[7] + o,
+    )
+end
+
+# Faces, top-down: (`∫ N² dz` below the parcel start, the face where it reaches
+# `b₀`, whether it did).
+struct _ParcelDescentStep{FT}
+    z_hi::FT
+    z_inv::FT
+    z_sfc::FT
+    b₀::FT
+end
+@inline function (step::_ParcelDescentStep)(acc, input)
+    z_f, N², Δz = input
+    (; z_hi, z_inv, z_sfc, b₀) = step
+    (acc[3] == 0 && z_sfc < z_f <= z_hi && z_f < z_inv) || return acc
+    S = acc[1] + N² * Δz
+    return S >= b₀ ? SA.SVector(S, z_f, one(z_f)) : SA.SVector(S, acc[2], acc[3])
+end
+
+# `(K³ + K_sc³)^{1/3}` with the Lock et al. (2000) profile
+# `K_sc = 0.85 κ V z_ml x² √(1 - x)`, `x = (z - z_b) / z_ml`, over `z_b < z < z_inv`.
+@inline function _add_cloud_top_K(K, z_f, z_b, z_inv, V, vkc)
+    FT = typeof(K)
+    z_b < z_f < z_inv || return K
+    z_ml = z_inv - z_b
+    x = (z_f - z_b) / z_ml
+    K_sc = FT(0.85) * vkc * V * z_ml * x^2 * sqrt(1 - x)
+    return cbrt(K^3 + K_sc^3)
+end
+
+# Adds the cloud-top-driven diffusivity to one column of `ᶠK_h`, in place:
+#  - The cloud layer spans the cells with `q_lcl > 1e-5`. Its top `z_inv` is
+#    the inversion base: the lowest face, from the top face of the lowest cloudy
+#    cell to that of the highest, whose `N²` is at least a quarter of the largest
+#    there. The profile vanishes at `z_inv`, so it does not mix into an inversion
+#    spread over several faces, such as when the cell above the jump holds some
+#    liquid.
+#  - `ΔF` is the rise of the net upward radiative flux `F` from its minimum in
+#    the cloud to cloud top, giving the buoyancy flux `B = g ΔF / (ρ c_p T)`
+#    (at the highest cloudy cell) and the velocity scale `V = (B z_ml)^{1/3}`.
+#  - A parcel with buoyancy deficit `b₀ = c_b (B z)^{2/3} / z`, with
+#    `z = z_inv - z_sfc`, starts at the base of the radiatively cooled layer, the
+#    highest face where `F` is at most `F_top - ΔF / 2`, below the stable
+#    cloud-top interface that fine grids resolve. It sinks to the face `z_b`
+#    where `∫ N² dz` reaches `b₀`, or to the surface. The blended (saturated or
+#    unsaturated) `N²` accounts for evaporation as it descends.
+#  - Over `z_b < z < z_inv`, with `z_ml = z_inv - z_b`, it combines `K_sc`
+#    (`_add_cloud_top_K`) with `ᶠK_h` as `(K³ + K_sc³)^{1/3}`.
+function _cloud_top_diffusivity_column!(ᶠK_h, ᶠN², ᶠF, ᶜq_lcl, ᶜρT, ᶠz, ᶜz, consts)
+    (; c_b, vkc, grav, cp_d) = consts
+    FT = typeof(c_b)
+    z = zero(FT)
+    o = one(FT)
+    big = floatmax(FT)
+    ᶜface_below = Operators.BottomBiasedF2C()
+    ᶜface_above = Operators.TopBiasedF2C()
+    ᶠcenter_below = Operators.BottomBiasedC2F(; bottom = Operators.SetValue(z))
+    ᶠcenter_above = Operators.TopBiasedC2F(; top = Operators.SetValue(z))
+    ᶜz_1 = Fields.level(ᶜz, 1)
+
+    s_cloud = Operators.register_similar(ᶜz_1, SA.SVector{5, FT})
+    ᶜcloud_input = @. lazy(
+        SA.SVector(
+            ifelse(ᶜq_lcl > FT(1e-5), o, z), ᶜface_below(ᶠz), ᶜface_above(ᶠz), ᶜρT,
+        ),
+    )
+    Operators.column_reduce!(
+        _CloudLayerStep(), s_cloud, ᶜcloud_input; init = SA.SVector(z, z, z, z, z),
+    )
+    (has_cloud, z_cb_bot, z_cb_top, z_ct, ρT) = @inbounds Fields.field_values(s_cloud)[]
+    has_cloud > z || return nothing
+
+    ᶠinput = @. lazy(SA.SVector(ᶠz, ᶠN², ᶠF))
+    s_flux = Operators.register_similar(ᶜz_1, SA.SVector{5, FT})
+    Operators.column_reduce!(
+        _CloudTopFluxStep(z_cb_bot, z_cb_top, z_ct), s_flux, ᶠinput;
+        init = SA.SVector(-big, big, -big, -big, z),
+    )
+    (N²_max, F_min, F_ct, F_above, _) = @inbounds Fields.field_values(s_flux)[]
+    F_top = max(F_ct, F_above)
+    ΔF = F_top - F_min
+    (N²_max > z && ΔF > z && isfinite(ΔF)) || return nothing
+
+    s_levels = Operators.register_similar(ᶜz_1, SA.SVector{7, FT})
+    Operators.column_reduce!(
+        _CloudTopLevelsStep(z_cb_top, z_ct, N²_max / 4, F_top - ΔF / 2),
+        s_levels, ᶠinput; init = SA.SVector(z, z, z, z, z, z, z),
+    )
+    (z_inv, _, z_start, has_start, z_sfc, z_2, _) =
+        @inbounds Fields.field_values(s_levels)[]
+    z_hi = has_start > z ? z_start : z_2
+    z_full = z_inv - z_sfc
+    B = grav * ΔF / (ρT * cp_d)
+    b₀ = c_b * cbrt(B * z_full)^2 / z_full
+
+    s_descent = Operators.register_similar(ᶜz_1, SA.SVector{3, FT})
+    ᶠdescent_input = @. lazy(
+        SA.SVector(ᶠz, ᶠN², ᶠcenter_above(ᶜz) - ᶠcenter_below(ᶜz)),
+    )
+    Operators.column_reduce!(
+        _ParcelDescentStep(z_hi, z_inv, z_sfc, b₀), s_descent, ᶠdescent_input;
+        init = SA.SVector(z, z_sfc, z), reverse = true,
+    )
+    z_b = (@inbounds Fields.field_values(s_descent)[])[2]
+    V = cbrt(B * (z_inv - z_b))
+    @. ᶠK_h = _add_cloud_top_K(ᶠK_h, ᶠz, z_b, z_inv, V, vkc)
     return nothing
 end
 

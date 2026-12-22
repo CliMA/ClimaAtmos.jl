@@ -205,6 +205,10 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     kept on the lowest face of an overshoot when `edmfx_overshoot_cut` is on
     (`_cut_overshoot_u3!`): the fraction of the updraft mass flux that reaches
     the stable layer above its last buoyant cell and entrains it [-].
+  - `edmfx_cloud_top_parcel_coefficient`: Coefficient `c_b` of the buoyancy
+    deficit `b₀ = c_b (B z)^{2/3} / z` of the radiatively cooled parcel that sets
+    the depth of the cloud-top-driven mixing when `edmfx_cloud_top_mixing` is on
+    (`add_cloud_top_diffusivity!`) [-].
   - `edmf_tail_entr_fraction`: Fraction `f` in `(0, 1]` of the environment's
     subgrid `(T, q_tot)` distribution, ranked by moist static energy, whose
     mean the dynamical EDMF entrainment draws (`tail_entrainment_increments`):
@@ -275,6 +279,7 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     sfc_mass_flux_cap_fraction::FT
     edmfx_updraft_kh_diffusion_factor::FT
     edmfx_overshoot_velocity_fraction::FT
+    edmfx_cloud_top_parcel_coefficient::FT
     edmf_tail_entr_fraction::FT
     edmf_buoyancy_clear_env_weight::FT
     entr_subsat_coeff::FT

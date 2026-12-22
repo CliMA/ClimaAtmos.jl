@@ -675,7 +675,8 @@ end
         ᶠlg_1,
         z_sfc,
         p.precomputed.ᶠK_u,
-        p.precomputed.ᶠK_h,
+        # Without the cloud-top-driven part (see `add_cloud_top_diffusivity!`).
+        get(p.precomputed, :ᶠK_h_tke, p.precomputed.ᶠK_h),
         p.precomputed.ᶠbuoygrad,
         p.precomputed.ᶜl_mix,
         p.precomputed.ρtke_flux,

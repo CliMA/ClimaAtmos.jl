@@ -598,6 +598,8 @@ function TurbulenceConvectionParameters(
         edmfx_updraft_kh_diffusion_factor = FT(1),
         # Overshoot cut (`edmfx_overshoot_cut`, `_cut_overshoot_u3!`).
         edmfx_overshoot_velocity_fraction = FT(0),
+        # Cloud-top-driven mixing (`edmfx_cloud_top_mixing`, `add_cloud_top_diffusivity!`).
+        edmfx_cloud_top_parcel_coefficient = FT(1),
         # Tail entrainment (`tail_entrainment_increments`): the dynamical
         # entrainment draws the upper half, in moist static energy, of the
         # environment; fraction 1 = environment-mean air.
