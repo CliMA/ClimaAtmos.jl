@@ -3,6 +3,9 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+
+0.44.1
+------
 - [#5074](https://github.com/CliMA/ClimaAtmos.jl/pull/5074)
   ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ] `EarthTopography` clips
   bathymetry to zero before the topography diffusion, not only after it, so the
