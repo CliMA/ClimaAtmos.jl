@@ -3,6 +3,15 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- [#5075](https://github.com/CliMA/ClimaAtmos.jl/pull/5075)
+  ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ] `EarthTopography` holds ocean
+  at sea level during the topography diffusion, using the ETOPO-derived
+  land-sea mask that ClimaCoupler uses for its land fraction (the new
+  `landsea_mask_60arcseconds` artifact). Free diffusion spread land out over
+  the ocean, leaving 18–42% of the ocean area above 1 m (`h_elem = 16` and
+  `30`) and up to 1.7 km of elevation off Peru and Chile. Ocean nodes are now
+  exactly at sea level, and coastal land slopes down to them, which lowers the
+  mean land elevation by 2–8%. Runs with Earth topography change.
 
 0.44.1
 ------

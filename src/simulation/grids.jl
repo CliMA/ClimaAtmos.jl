@@ -352,8 +352,9 @@ to warp its levels onto the surface elevation.
 The returned closure gives `Grids.Flat()` for `NoTopography`. Otherwise it evaluates the
 surface elevation on the horizontal space — read from the orography artifact for
 `EarthTopography`, and from the analytic profile of the topography type otherwise — and
-smooths it: Earth topography is always diffused, with the number of iterations set by
-`topography_damping_factor`, and analytic topography only when `topo_smoothing` is set.
+smooths it: Earth topography is always diffused over land, with ocean held at sea level
+and the number of iterations set by `topography_damping_factor`, and analytic topography
+only when `topo_smoothing` is set.
 The elevation is then turned into a `SLEVEAdaption` or a `LinearAdaption` according to
 `mesh_warp_type`.
 """
@@ -390,8 +391,8 @@ function hypsography_function_from_topography(
         end
 
         if topography isa EarthTopography
-            # Clip bathymetry first so that diffusion does not drag coastal land down
-            @. z_surface = max(z_surface, 0)
+            land = earth_land_mask(h_space)
+            @. z_surface = land * max(z_surface, 0)
             # Diffuse Earth topography to remove small-scale features, using a
             # diffusion Courant number (CFL = νΔt/Δx²) to control smoothing
             diff_courant = FT(0.05)
@@ -402,7 +403,17 @@ function hypsography_function_from_topography(
             # determined from the empirical parameters suggested by E3SM v1/v2
             # Topography documentation found here:
             # https://acme-climate.atlassian.net/wiki/spaces/DOC/pages/1456603764/V1+Topography+GLL+grids
-            Hypsography.diffuse_surface_elevation!(z_surface; κ, dt = FT(1), maxiter)
+            # Step one iteration at a time to hold ocean at sea level, so that land
+            # slopes down to the coast instead of spreading out over the ocean
+            for _ in 1:maxiter
+                Hypsography.diffuse_surface_elevation!(
+                    z_surface;
+                    κ,
+                    dt = FT(1),
+                    maxiter = 1,
+                )
+                @. z_surface = land * z_surface
+            end
             @. z_surface = max(z_surface, 0)  # diffusion can undershoot zero near coasts
         elseif topo_smoothing
             Hypsography.diffuse_surface_elevation!(z_surface)
@@ -423,6 +434,22 @@ function hypsography_function_from_topography(
         end
         return hypsography
     end
+end
+
+"""
+    earth_land_mask(h_space)
+
+Return a field on `h_space` that is 1 at land nodes and 0 at ocean nodes, from the
+ETOPO-derived land-sea mask. Nodes are ocean where the regridded land fraction is at
+most `eps`, which is how ClimaCoupler classifies pure-ocean nodes, so that the
+surface elevation is zero wherever the coupler places an ocean.
+"""
+function earth_land_mask(h_space)
+    FT = Spaces.undertype(h_space)
+    context = ClimaComms.context(h_space)
+    land_fraction =
+        SpaceVaryingInput(AA.landsea_mask_file_path(; context), "landsea", h_space)
+    return @. ifelse(isfinite(land_fraction) & (land_fraction > eps(FT)), FT(1), FT(0))
 end
 
 """

@@ -1,4 +1,4 @@
-505
+506
 
 # **README**
 #
@@ -32,6 +32,10 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+506
+- 2026-12-25 (PR #5075): Hold ocean at sea level during the `EarthTopography`
+  diffusion, using the coupler's land-sea mask.
+
 505
 - 2026-12-24: `prognostic_edmfx_aquaplanet` runs with `dt: 120secs`.
 

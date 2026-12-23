@@ -62,9 +62,12 @@ n_{iter} = \mathrm{round}\left[ \frac{\log f_d}{0.05} \right] ,
 ```
 
 which is 32 iterations at the default ``f_d = 5``. Raising the factor damps the
-smallest resolved scales more. Negative elevations are clipped to zero both
-before and after the diffusion, so the ocean floor neither drags coastal land
-down nor warps the grid below sea level.
+smallest resolved scales more. The diffusion acts on land only: nodes that the
+ETOPO-derived land-sea mask (the `landsea_mask_60arcseconds` artifact, which
+ClimaCoupler also uses for its land fraction) marks as ocean are held at sea
+level, so smoothed land slopes down to zero at the coast instead of spreading
+out over the ocean. Negative land elevations are clipped to zero before and
+after the diffusion.
 
 Analytic profiles are smoothed only when `topo_smoothing` is set, and then with
 the ClimaCore defaults rather than the Courant-number rule above. Setting
