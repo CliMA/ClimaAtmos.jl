@@ -52,10 +52,13 @@ deformed. Both are sources of noise, so the elevation is smoothed by Laplacian
 diffusion of the surface field before it is handed to the warp
 ([`ClimaCore.Hypsography.diffuse_surface_elevation!`](@extref)).
 
-Earth topography is always smoothed. The diffusivity follows a fixed diffusion
-Courant number of 0.05, ``\kappa = 0.05 \, \Delta h^2`` with ``\Delta h`` the
-horizontal node spacing, and the iteration count is set by the
-`topography_damping_factor` configuration key ``f_d``,
+Earth topography is always smoothed. This section describes the default method,
+`topography_smoother: "diffusion"`; the
+[crest-preserving fit](@ref "Crest-preserving fit") below is an experimental
+alternative. The diffusivity follows a fixed diffusion Courant number of 0.05,
+``\kappa = 0.05 \, \Delta h^2`` with ``\Delta h`` the horizontal node spacing, and
+the iteration count is set by the `topography_damping_factor` configuration key
+``f_d``,
 
 ```math
 n_{iter} = \mathrm{round}\left[ \frac{\log f_d}{0.05} \right] ,
@@ -79,6 +82,160 @@ The plots below show the regridded Earth elevation on a cubed sphere with 16 and
 
   - Elevation data (elems per panel = 64)
     ![](assets/smoothing_64elem.png)
+
+## Crest-preserving fit
+
+!!! warning "Experimental"
+
+    The fit has been evaluated offline, on the elevation field, and a three-step
+    run with `h_elem = 6` completes. No simulation with it has been compared with
+    observations or with the diffused topography.
+
+Setting `topography_smoother: "crest_preserving_fit"` replaces the diffusion of
+Earth topography on the sphere with a constrained fit
+([`ClimaAtmos.CrestPreservingFit`](@ref)). The code is in
+`src/topography/crest_preserving_fit.jl`.
+
+### Motivation
+
+Water vapor crosses a mountain range mainly over its lowest crests, and the
+vapor flux falls off with height over about 2 km. A barrier that is 1 km too
+low therefore lets through much more vapor. Diffusion lowers barriers for two
+reasons:
+
+  - It smooths everywhere by the same amount, although only a few steep regions
+    generate noise that needs smoothing. With `h_elem = 30` and the default
+    damping factor, the Andes between 35°S and 5°S end up about 2600 m too low as
+    a barrier, and the Himalaya about 1300 m.
+  - It spreads mountains over the adjacent ocean. In the same case, 12% of the
+    ocean area lies above 10 m.
+
+Even without smoothing, averages over grid cells underestimate a barrier,
+because a crest is narrower than a cell.
+
+### Formulation
+
+The fit rests on two choices. Numerical noise is a constraint, imposed node by
+node, so that terrain changes only where the discretization cannot carry it. And
+the quantity to preserve on a ridge is the crest height that it sustains along
+its length, which determines how much vapor passes over it.
+
+**Data.** The elevation above sea level is projected onto the nodal basis, which
+gives the cell mean ``\bar h_n`` and the land fraction at each node ``n``.
+Sampling the 2 km data at the nodes, as the diffusion path does, aliases
+unresolved terrain. Nodes with a land fraction below 0.1 are ocean.
+
+**Targets.** Ridge nodes are those where ``\bar h`` is a maximum along at least
+one of the two grid lines through the node. There, a window of one node spacing
+along the flow and two across it is cut into strips parallel to the flow. Air in
+strip ``s`` must rise to the highest elevation ``z_s`` in the strip. The target
+is the height of the uniform crest that passes the same vapor flux,
+
+```math
+t_n = \max_{\text{directions}} \left[ - H \log \left\langle
+    e^{-z_s / H} \right\rangle_s \right] ,
+\qquad H = 2 \, \mathrm{km},
+```
+
+so passes count as leaks, and isolated summits contribute little. At all other
+nodes, the target is ``\bar h_n``.
+
+**Noise bound.** Two measures of noise are evaluated at each node with the
+operators of the dynamical core:
+
+  - the weak Laplacian of the elevation times ``\Delta h^2``, which measures
+    grid-scale curvature;
+  - the acceleration that the split-form pressure-gradient force produces at the
+    lowest level in an atmosphere at rest, which should vanish.
+
+The bound on each is the 99.9th percentile of that measure in the cell-mean
+elevation after diffusion with the same `topography_damping_factor`. The factor
+thus keeps its role: smaller values admit more noise and retain more terrain.
+
+**Fit.** With the mass matrix ``M`` and stiffness matrix ``K`` of the
+spectral-element discretization, the elevation ``h`` minimizes
+
+```math
+\tfrac{1}{2} (h - t)^T W M (h - t)
++ \tfrac{1}{2} (K h)^T M^{-1} \Lambda \, (K h)
++ \tfrac{\mu_J}{2} \| J h \|^2 + \tfrac{\mu_B}{2} \| B (h - \bar h) \|^2 ,
+```
+
+subject to ``h \ge 0``, and ``h = 0`` at ocean nodes. The terms are:
+
+  - Misfit: the weights ``W`` are 10 at ridge nodes and 1 elsewhere.
+  - Squared Laplacian: for uniform ``\Lambda = \ell^4``, the first two terms
+    define a smoothing spline with smoothing length ``\ell``, expressed in the
+    model's own basis. Here ``\ell`` varies from node to node.
+  - Slope jumps: ``J h`` is the jump of the normal slope across element edges.
+    ClimaCore computes the terrain slope element by element, so a jump makes the
+    slope double-valued on the edge. A large ``\mu_J`` drives the fit toward
+    continuously differentiable terrain.
+  - Volume: ``B`` averages over blocks of 3×3 elements. This term keeps raised
+    crests from raising the regional mean elevation.
+
+``\Lambda`` acts as a multiplier for the noise bound. Starting from
+``\ell = 0.6 \Delta h``, each of 40 iterations solves the quadratic problem with
+a primal-dual active-set method, then increases ``\ell`` where the noise exceeds
+its bound and decreases it, down to ``0.3 \Delta h``, where there is slack.
+
+The root process solves the problem once, on a serial CPU copy of the horizontal
+grid, while the grid is built. With `h_elem = 30`, this takes 1 to 1.5 minutes on
+8 threads. The cost of the sparse factorizations grows faster than the number of
+nodes, so finer grids will need the result to be cached.
+
+### Offline evaluation
+
+The table compares both methods for `h_elem = 30`. The barrier error is the RMS
+error of the flux-equivalent crest height of ten mountain ranges, relative to
+the 2 km data along straight lines. The noise is the rest-state acceleration,
+as an RMS over the globe and as the largest nodal value.
+
+| `topography_smoother`    | Damping factor | Barrier error | Andes   | Himalaya | Ocean above 10 m | Noise, RMS (m/s per hour) | Noise, maximum | RMS slope jump (m/km) |
+|:------------------------ |:-------------- |:------------- |:------- |:-------- |:---------------- |:------------------------- |:-------------- |:--------------------- |
+| `"diffusion"`            | 5              | 1580 m        | −2646 m | −1324 m  | 12.1%            | 0.008                     | 0.42           | 0.04                  |
+| `"crest_preserving_fit"` | 5              | 1299 m        | −2504 m | −889 m   | 0%               | 0.016                     | 0.19           | 0.31                  |
+| `"diffusion"`            | 1.15           | 1020 m        | −1336 m | −801 m   | 1.7%             | 0.156                     | 10.1           | 1.41                  |
+| `"crest_preserving_fit"` | 1.15           | 546 m         | −1017 m | −148 m   | 0%               | 0.165                     | 2.8            | 0.39                  |
+
+At the default noise bound, the gain is modest. At the looser bound, the fit
+halves the barrier error for similar RMS noise and smaller extremes. How much
+noise the model tolerates therefore decides how useful the fit is.
+
+![Barrier profiles and cross-sections of the Andes and the Himalaya](assets/crest_preserving_fit_30elem.png)
+
+### Limitations and open work
+
+  - **Tolerated noise.** Which damping factor the model tolerates with this
+    surface has to be established in simulations. Two dry tests isolate it: an
+    atmosphere at rest over terrain, and steady flow across it.
+  - **Lowlands next to ridges.** Raising crests while holding the regional volume
+    lowers the surrounding terrain. With a damping factor of 1.15, the terrain
+    north of Tibet at 85°E, 40°N drops from about 1000 m to near sea level, and
+    the plateau at 32.5°N lies about 450 m below the diffused surface. Options
+    are a smaller `volume_weight`, more weight on lowland nodes, or a one-sided
+    volume constraint. With `volume_weight = 0`, mean elevation rises by about
+    20%.
+  - **Ranges close to the coast.** The noise bound limits how steeply terrain can
+    rise from an ocean held at zero. With a damping factor of 5, the crest of
+    the Andes at 20°S lies about 2° east of its position in the diffused surface.
+  - **Noise bound.** It holds approximately: 0.1% to 0.4% of the nodes exceed it
+    by more than 5% after 40 iterations.
+  - **Between the nodes.** ``h \ge 0`` holds at the nodes. The interpolating
+    polynomial can dip slightly below zero between them.
+  - **Orographic drag.** The orographic gravity wave drag is computed from the
+    elevation data minus their local mean, independently of the resolved
+    surface. Raised crests may count the same blocking twice.
+  - **Land-sea mask.** Nodes with a land fraction below 0.1 are at sea level.
+    Coupled runs need to check that this agrees with the land-sea mask.
+  - **Tuning.** The weights and thresholds in `CrestPreservingFit` are first
+    choices for `h_elem = 30`. They have not been calibrated or tested at other
+    resolutions, and the configuration file does not expose them.
+
+A single surface cannot match both the mean elevation, which sets surface
+temperature, and the crest height, which sets blocking. A porous barrier would
+separate the two: the surface stays near the mean elevation, and the flow between
+the surface and the crest is reduced by the open fraction at each level.
 
 ## The terrain-following vertical coordinate
 

@@ -43,6 +43,9 @@ Create an ExtrudedCubedSphereGrid with topography support.
   - `mesh_warp_type = SLEVEWarp{FT}()`: mesh warping type ([`SLEVEWarp`](@ref) or
     [`LinearWarp`](@ref))
   - `topo_smoothing = false`: apply topography smoothing
+  - `topography_smoother = DiffusionSmoother()`: how `EarthTopography` is
+    brought onto the grid, [`DiffusionSmoother`](@ref) or
+    [`CrestPreservingFit`](@ref)
 """
 function SphereGrid(
     ::Type{FT};
@@ -62,11 +65,13 @@ function SphereGrid(
     topography_damping_factor = 5.0,
     mesh_warp_type::MeshWarpType = SLEVEWarp{FT}(),
     topo_smoothing = false,
+    topography_smoother::AbstractTopographySmoother = DiffusionSmoother(),
     z_mesh = get_z_mesh(FT; z_max, z_elem, z_stretch, dz_bottom, dz_top, z_pbl),
 ) where {FT}
     n_quad_points = nh_poly + 1
     hypsography_fun = hypsography_function_from_topography(
-        FT, topography, topography_damping_factor, mesh_warp_type, topo_smoothing,
+        FT, topography, topography_damping_factor, mesh_warp_type, topo_smoothing;
+        topography_smoother,
     )
 
     global_geometry = if deep_atmosphere
@@ -344,7 +349,8 @@ end
 
 """
     hypsography_function_from_topography(
-        FT, topography, topography_damping_factor, mesh_warp_type, topo_smoothing)
+        FT, topography, topography_damping_factor, mesh_warp_type, topo_smoothing;
+        topography_smoother = DiffusionSmoother())
 
 Create the `(h_grid, z_grid) -> hypsography` function that a ClimaCore extruded grid uses
 to warp its levels onto the surface elevation.
@@ -352,8 +358,10 @@ to warp its levels onto the surface elevation.
 The returned closure gives `Grids.Flat()` for `NoTopography`. Otherwise it evaluates the
 surface elevation on the horizontal space — read from the orography artifact for
 `EarthTopography`, and from the analytic profile of the topography type otherwise — and
-smooths it: Earth topography is always diffused, with the number of iterations set by
-`topography_damping_factor`, and analytic topography only when `topo_smoothing` is set.
+smooths it. For Earth topography, `topography_smoother` selects the method, and
+`topography_damping_factor` its strength: the number of diffusion steps for a
+`DiffusionSmoother`, and the noise bound for a `CrestPreservingFit`. Analytic
+topography is diffused only when `topo_smoothing` is set.
 The elevation is then turned into a `SLEVEAdaption` or a `LinearAdaption` according to
 `mesh_warp_type`.
 """
@@ -362,8 +370,12 @@ function hypsography_function_from_topography(
     topography::AbstractTopography,
     topography_damping_factor,
     mesh_warp_type::MeshWarpType,
-    topo_smoothing,
+    topo_smoothing;
+    topography_smoother::AbstractTopographySmoother = DiffusionSmoother(),
 ) where {FT}
+    fit_crests = topography_smoother isa CrestPreservingFit
+    fit_crests && !(topography isa Union{NoTopography, EarthTopography}) &&
+        error("CrestPreservingFit applies only to EarthTopography")
     return function hypsography(h_grid, z_grid)
         topography isa NoTopography && return Grids.Flat()
 
@@ -379,32 +391,35 @@ function hypsography_function_from_topography(
         # Load topography data
         if topography isa EarthTopography
             context = ClimaComms.context(h_space)
-            z_surface = SpaceVaryingInput(
-                AA.earth_orography_file_path(; context),
-                "z",
-                h_space,
-            )
+            file_path = AA.earth_orography_file_path(; context)
+            z_surface = if fit_crests
+                crest_preserving_elevation(
+                    topography_smoother, h_space, topography_damping_factor, file_path,
+                )
+            else
+                SpaceVaryingInput(file_path, "z", h_space)
+            end
         else
             z_surface = SpaceVaryingInput(topography_function(topography), h_space)
             @info "Using $(nameof(typeof(topography))) orography"
         end
 
-        if topography isa EarthTopography
+        if topography isa EarthTopography && !fit_crests
             # Clip bathymetry first so that diffusion does not drag coastal land down
             @. z_surface = max(z_surface, 0)
             # Diffuse Earth topography to remove small-scale features, using a
             # diffusion Courant number (CFL = νΔt/Δx²) to control smoothing
-            diff_courant = FT(0.05)
+            diff_courant = FT(TOPOGRAPHY_DIFFUSION_COURANT)
             Δh_scale = Spaces.node_horizontal_length_scale(h_space)
             κ = FT(diff_courant * Δh_scale^2)
-            maxiter = Int(round(log(topography_damping_factor) / diff_courant))
+            maxiter = topography_diffusion_iterations(topography_damping_factor)
             # Coefficient for horizontal diffusion may alternatively be
             # determined from the empirical parameters suggested by E3SM v1/v2
             # Topography documentation found here:
             # https://acme-climate.atlassian.net/wiki/spaces/DOC/pages/1456603764/V1+Topography+GLL+grids
             Hypsography.diffuse_surface_elevation!(z_surface; κ, dt = FT(1), maxiter)
             @. z_surface = max(z_surface, 0)  # diffusion can undershoot zero near coasts
-        elseif topo_smoothing
+        elseif topo_smoothing && !(topography isa EarthTopography)
             Hypsography.diffuse_surface_elevation!(z_surface)
         end
 

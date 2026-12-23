@@ -167,10 +167,11 @@ Earth orography, regridded from the ETOPO2022 ice-surface elevation dataset.
 
 Unlike the analytic profiles, this one has no `topography_function`: the
 elevation is read from the `earth_orography` artifact onto the horizontal space
-when the grid is built, then smoothed by horizontal diffusion (the number of
-iterations follows the `topography_damping_factor` configuration) and clipped
-at zero. See the [Topography in ClimaAtmos](@ref "Topography in ClimaAtmos")
-page.
+when the grid is built, by the method that `topography_smoother` selects:
+[`DiffusionSmoother`](@ref) (default) diffuses it, with the number of iterations
+set by `topography_damping_factor`, and [`CrestPreservingFit`](@ref) fits it
+subject to a bound on numerical noise. Neither gives negative elevations. See the
+[Topography in ClimaAtmos](@ref "Topography in ClimaAtmos") page.
 """
 struct EarthTopography <: AbstractTopography end
 

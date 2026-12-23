@@ -61,6 +61,9 @@ topo_smoothing:
 topography_damping_factor:
   help: "Factor by which smallest resolved length-scale is to be damped"
   value: 5.0
+topography_smoother:
+  help: "How Earth topography is brought onto the sphere grid [`diffusion` (default), `crest_preserving_fit` (noise-bounded fit that retains crest heights; `topography_damping_factor` sets the noise bound)]"
+  value: "diffusion"
 # ODE
 ode_algo:
   help: "ODE algorithm [`ARS343` (default), `ARS222`, `SSP333`, etc.]. `ITime` requires stage times within the step, excluding `IMKG343a`. The explicit tableau of `ARS222` amplifies undamped oscillatory modes (`|R(iy)| > 1`), so it suits 1D column setups (which have no horizontal modes) and 3D configurations whose horizontal damping per step is strong."

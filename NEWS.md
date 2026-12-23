@@ -3,6 +3,12 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] Added `topography_smoother:
+  "crest_preserving_fit"`, an experimental alternative to diffusing Earth
+  topography on the sphere. It fits the elevation in the spectral-element basis
+  subject to a local bound on numerical noise, targets the crest heights that
+  ridges sustain, and holds the ocean at sea level. The default, `"diffusion"`,
+  is unchanged. `SparseArrays` is a new direct dependency.
 
 0.44.1
 ------

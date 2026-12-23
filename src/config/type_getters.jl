@@ -417,6 +417,23 @@ function get_comms_context(parsed_args)
 end
 
 """
+    get_topography_smoother(parsed_args)
+
+Return the smoother of Earth topography selected by the `topography_smoother` config
+key: `"diffusion"` gives a `DiffusionSmoother`, and `"crest_preserving_fit"` a
+`CrestPreservingFit` with default parameters. Any other value raises an error.
+"""
+function get_topography_smoother(parsed_args)
+    smoother = parsed_args["topography_smoother"]
+    smoother == "diffusion" && return DiffusionSmoother()
+    smoother == "crest_preserving_fit" && return CrestPreservingFit()
+    return error(
+        "Unknown topography_smoother: $smoother. Supported values are \
+         'diffusion' and 'crest_preserving_fit'",
+    )
+end
+
+"""
     get_mesh_warp_type(FT, parsed_args)
 
 Build the interior mesh warping selected by the `mesh_warp_type` config key: `"SLEVE"`
@@ -451,10 +468,10 @@ columns when `n_columns` is not 1), `"box"` a `BoxGrid`, and `"plane"` a
 All grids read the vertical discretization keys `z_elem`, `z_max`, `z_stretch`,
 `dz_bottom`, `dz_top`, and `z_pbl`. Every grid except the column also reads the
 topography keys `topography`, `topography_damping_factor`, `mesh_warp_type`, and
-`topo_smoothing`. The sphere reads `h_elem`, `nh_poly`, `bubble`, and
-`deep_atmosphere`, with the planet radius taken from `params`; the box and plane read
-`x_elem`/`x_max` (and, for the box, `y_elem`/`y_max`) and are periodic in the
-horizontal.
+`topo_smoothing`. The sphere reads `h_elem`, `nh_poly`, `bubble`,
+`topography_smoother`, and `deep_atmosphere`, with the planet radius taken from
+`params`; the box and plane read `x_elem`/`x_max` (and, for the box,
+`y_elem`/`y_max`) and are periodic in the horizontal.
 """
 get_grid(config::AtmosConfig, params) =
     get_grid(config.parsed_args, params, config.comms_ctx)
@@ -494,6 +511,7 @@ function get_grid(parsed_args, params, context)
             nh_poly = parsed_args["nh_poly"],
             bubble = parsed_args["bubble"],
             deep_atmosphere = parsed_args["deep_atmosphere"],
+            topography_smoother = get_topography_smoother(parsed_args),
             kwargs...,
         )
     elseif config == "column"

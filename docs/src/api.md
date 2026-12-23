@@ -63,6 +63,15 @@ ClimaAtmos.DCMIP200Topography
 ClimaAtmos.Hughes2023Topography
 ```
 
+A smoother brings the Earth elevation data onto the horizontal grid; see
+[Topography in ClimaAtmos](@ref "Topography in ClimaAtmos").
+
+```@docs
+ClimaAtmos.AbstractTopographySmoother
+ClimaAtmos.DiffusionSmoother
+ClimaAtmos.CrestPreservingFit
+```
+
 Mesh warping determines how the vertical coordinate is deformed to follow the
 terrain:
 

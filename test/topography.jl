@@ -3,6 +3,7 @@ import ClimaComms
 ClimaComms.@import_required_backends
 import ClimaAtmos as CA
 import ClimaCore.Geometry as Geometry
+import ClimaCore: Domains, Fields, Meshes, Operators, Quadratures, Spaces, Topologies
 
 include("test_helpers.jl")
 
@@ -88,6 +89,60 @@ include("test_helpers.jl")
         for x in FT.(0:100:2000)
             @test CA.topography_function(topo, (; x)) >= FT(0)
         end
+    end
+
+    # The operators of the fit must match those of the dynamics, or the noise
+    # bound would not measure the noise that the model generates. The fit itself
+    # runs on a synthetic ridge and basin, so the test needs no elevation dataset.
+    @testset "CrestPreservingFit" begin
+        mesh = Meshes.EquiangularCubedSphere(Domains.SphereDomain(6.371e6), 6)
+        quad = Quadratures.GLL{4}()
+        sem = CA.SerialSphereDiscretization(mesh, quad)
+        N = length(sem.M)
+        @test N == 6 * (6 * 3)^2 + 2
+        @test sum(sem.M) ≈ 4π * 6.371e6^2 rtol = 1e-3
+
+        # The Laplacian agrees with the ClimaCore operator after DSS
+        context = ClimaComms.SingletonCommsContext(ClimaComms.CPUSingleThreaded())
+        space = Spaces.SpectralElementSpace2D(Topologies.Topology2D(context, mesh), quad)
+        coords = Fields.coordinate_field(space)
+        field = @. sind(coords.long) * cosd(coords.lat)^2
+        wdiv = Operators.Divergence{Operators.WeakForm}()
+        grad = Operators.Gradient()
+        laplacian = @. wdiv(grad(field))
+        Spaces.weighted_dss!(laplacian)
+        nodal = @. sind(sem.lon) * cosd(sem.lat)^2
+        expected = (-(sem.K * nodal) ./ sem.M)[sem.node]
+        @test vec(parent(laplacian)) ≈ vec(expected) rtol = 1e-8
+
+        # A uniform elevation has no slope jumps and no spurious acceleration,
+        # and the block means reproduce it
+        @test maximum(abs, sem.J * ones(N)) < 1e-15
+        # A smooth field has jumps only from truncation error, here 2% of its
+        # slope on elements 15° wide
+        @test maximum(abs, sem.J * nodal) < 0.05 / 6.371e6
+        @test sem.B * ones(N) ≈ ones(size(sem.B, 1))
+        thermo_params = CA.TD.Parameters.ThermodynamicsParameters(Float64)
+        flat = CA.rest_state_acceleration(sem, fill(1000.0, N), thermo_params)
+        ridge_noise = CA.rest_state_acceleration(sem, 1000 .* abs.(nodal), thermo_params)
+        @test maximum(flat) < 1e-6 * maximum(ridge_noise)
+
+        # A 4 km ridge along 60°E on a 500 m continent, with ocean elsewhere
+        lon, lat = -179.5:1.0:179.5, -89.5:1.0:89.5
+        elevation(λ, φ) =
+            abs(φ) < 40 && 20 < λ < 100 ? 500 + 3500 * exp(-((λ - 60) / 4)^2) : -4000.0
+        z = [elevation(λ, φ) for λ in lon, φ in lat]
+        fit = CA.CrestPreservingFit(; iterations = 10)
+        h = CA.fit_elevation(fit, sem, lon, lat, z, 5.0)
+        h_mean, land_fraction = CA.cell_means(sem, lon, lat, z)
+        @test all(>=(0), h)
+        @test all(iszero, h[land_fraction .< fit.ocean_land_fraction])
+
+        diffused = max.(h_mean, 0)
+        for _ in 1:CA.topography_diffusion_iterations(5.0)
+            diffused .-= 0.05 * sem.Δh^2 .* (sem.K * diffused) ./ sem.M
+        end
+        @test maximum(diffused) < maximum(h) < 4500
     end
 
     @testset "MeshWarpType constructors" begin
