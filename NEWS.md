@@ -3,6 +3,10 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- [#5077](https://github.com/CliMA/ClimaAtmos.jl/pull/5077)
+  ![][badge-🐛bugfix] Simulations that run at the same time with the same
+  `WeatherModel` start date no longer race to write the interpolated ERA5 initial
+  condition. One simulation writes the file and the others wait for it.
 
 0.44.1
 ------

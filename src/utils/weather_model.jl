@@ -35,7 +35,8 @@ Copernicus Climate Data Store by `ClimaInitialConditions.ERA5`.
     ERA5 files; `nothing` selects the artifact, then the
     `ClimaInitialConditions` cache.
   - `comms_ctx = ClimaComms.context()`: The download and the interpolation run
-    on the root rank only, with a barrier before the path is returned.
+    on the root rank only, with a barrier before the path is returned. Separate
+    runs that share the directory take turns, and only the first one interpolates.
 
 # Keyword Arguments
 
@@ -118,18 +119,20 @@ function weather_model_data_path(
 
     if on_model_levels
         if ClimaComms.iamroot(comms_ctx)
-            @info "Interpolating ERA5 model levels onto the target altitudes" (
-                raw = raw_data_path,
-                dest = ic_data_path,
-                n_target_levels = length(target_levels),
-            )
-            to_z_levels_3d_model(
-                raw_data_path,
-                ic_data_path,
-                target_levels,
-                Float32;
-                interp_w,
-            )
+            create_file_once(ic_data_path) do tmp_path
+                @info "Interpolating ERA5 model levels onto the target altitudes" (
+                    raw = raw_data_path,
+                    dest = ic_data_path,
+                    n_target_levels = length(target_levels),
+                )
+                to_z_levels_3d_model(
+                    raw_data_path,
+                    tmp_path,
+                    target_levels,
+                    Float32;
+                    interp_w,
+                )
+            end
         end
         ClimaComms.barrier(comms_ctx)
         return ic_data_path
@@ -144,18 +147,20 @@ function weather_model_data_path(
         if isfile(ic_data_path_1d)
             @info "Using existing interpolated IC file: $ic_data_path_1d"
         else
-            @info "Processed 3D IC not found; falling back to 1D interpolation" (
-                raw = raw_data_path,
-                dest = ic_data_path_1d,
-                n_target_levels = length(target_levels),
-            )
-            to_z_levels_1d(
-                raw_data_path,
-                ic_data_path_1d,
-                target_levels,
-                Float32;
-                interp_w = interp_w,
-            )
+            create_file_once(ic_data_path_1d) do tmp_path
+                @info "Processed 3D IC not found; falling back to 1D interpolation" (
+                    raw = raw_data_path,
+                    dest = ic_data_path_1d,
+                    n_target_levels = length(target_levels),
+                )
+                to_z_levels_1d(
+                    raw_data_path,
+                    tmp_path,
+                    target_levels,
+                    Float32;
+                    interp_w = interp_w,
+                )
+            end
         end
     end
     ClimaComms.barrier(comms_ctx)
