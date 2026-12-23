@@ -44,6 +44,9 @@ known_dependencies = Set([
     # ArgParse is used to read --config_file and --job_id from command line
     "ArgParse",
     "Artifacts",
+    # Atomix is used for the atomic counters of the level-synchronous 1M
+    # microphysics sweep, which GPU kernels and CPU threads append to
+    "Atomix",
     "ClimaComms",
     "ClimaCore",
     "ClimaDiagnostics",

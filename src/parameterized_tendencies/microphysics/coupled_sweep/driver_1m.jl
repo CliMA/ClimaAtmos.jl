@@ -60,6 +60,12 @@ end
     )
 end
 
+# The device workspace `name` of `p.scratch`, or `nothing` in a cache without
+# one.
+scratch_workspace(p, name::Symbol) =
+    hasproperty(p, :scratch) && hasproperty(p.scratch, name) ?
+    getproperty(p.scratch, name) : nothing
+
 function _launch_coupled_1m_sweep!(Y, p, dt::FT, turbconv_model, mp, _) where {FT}
     s = _sweep_1m_settings(p, FT)
     vc = VelocityConfig1M(p.atmos.water, p.params, mp)
@@ -97,10 +103,7 @@ function _launch_coupled_1m_sweep!(Y, p, dt::FT, turbconv_model, mp, _) where {F
     geom = _sweep_geometry(Y, p)
     sfc = _sweep_surface(p)
 
-    ws =
-        hasproperty(p, :scratch) &&
-        hasproperty(p.scratch, :coupled_1m_compact) ?
-        p.scratch.coupled_1m_compact : nothing
+    ws = scratch_workspace(p, :coupled_1m_compact)
     if isnothing(ws)
         foreach_column_sweep(sw, Y.c, geom, pre, sfc)
     else
@@ -190,11 +193,17 @@ function _launch_coupled_1m_edmfx_sweep!(
             fill!(parent(pre.ᶜprecip_frac), z)
         end
     end
-    ws =
-        hasproperty(p, :scratch) &&
-        hasproperty(p.scratch, :coupled_1m_compact) ?
-        p.scratch.coupled_1m_compact : nothing
-    if !isnothing(ws) && zero_empty_w
+    ws = scratch_workspace(p, :coupled_1m_compact)
+    worklist = scratch_workspace(p, :coupled_1m_worklist)
+    # The cache builds `worklist` only for sweeps with an updraft and SGS
+    # quadrature; the type of `sw` is checked for the dispatch, and for caches
+    # that are put together by hand.
+    if !isnothing(worklist) &&
+       !isnothing(ws) &&
+       zero_empty_w &&
+       sw isa Coupled1MColumnSweep{true, true}
+        run_coupled_1m_edmfx_worklist!(worklist, ws, sw, Y.c, geom, pre, edmf, sfc)
+    elseif !isnothing(ws) && zero_empty_w
         _run_coupled_1m_edmfx_compacted!(ws, sw, Y.c, geom, pre, edmf, sfc)
     else
         foreach_column_sweep(
