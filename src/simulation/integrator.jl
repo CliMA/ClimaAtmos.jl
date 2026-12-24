@@ -136,7 +136,9 @@ operators, advanced in sequence by
     `finish_post_ark_step!` refreshes the cache after the post-ARK physics.
     `constrain_state!` does not run inside the ARK step (`NeverUpdateHandler`),
     except under `prescribed_flow`, where it imposes the prescribed velocity
-    and density at every stage (`StageOnlyUpdateHandler`).
+    and density at every stage (`StageOnlyUpdateHandler`). With a Zhang–Shu
+    limiter, `zhang_shu_predictor_limiter!` takes its place on each
+    implicit-stage predictor (`PredictorOnlyUpdateHandler`).
  2. `StepFunction(post_ark_step!)`, the post-ARK vertical transport and column
     physics, advanced by `DirectStep`.
 
@@ -229,11 +231,20 @@ function args_integrator(Y, p, tspan, ode_algo, callback,
         stage_constrain_handler =
             isnothing(prescribed_flow) ? NeverUpdateHandler() :
             StageOnlyUpdateHandler()
+        # The Zhang–Shu limiter keeps each implicit-stage predictor admissible;
+        # acting before the stage copies it keeps it out of the rewound implicit
+        # tendencies.
+        use_zhang_shu_predictor =
+            !isnothing(p.numerics.zhang_shu_limiter) && isnothing(prescribed_flow)
+        stage_constrain! =
+            use_zhang_shu_predictor ? zhang_shu_predictor_limiter! : constrain_state!
+        use_zhang_shu_predictor &&
+            (stage_constrain_handler = PredictorOnlyUpdateHandler())
         tendency_function = CTS.ClimaODEFunction(;
             T_exp_T_lim!, T_imp!, T_post_imp!,
             cache! = set_precomputed_quantities!, cache_imp!,
             lim! = limiters_func!,
-            dss!, constrain_state!,
+            dss!, constrain_state! = stage_constrain!,
             update_cache = StageOnlyUpdateHandler(),
             update_constrain_state = stage_constrain_handler,
             initialize_imp! =

@@ -1,0 +1,19 @@
+# Dry baroclinic wave (Ullrich et al. 2014) on the sphere with
+# flux-form DG: Kennedy-Gruber KPEP volume flux, Roe interface flux with the
+# model equation of state.
+horizontal_discretization: "DG"
+dg_interface_flux: "roe"
+hyperdiff: ~
+curl_form_metric: true
+config: "sphere"
+h_elem: 16
+z_elem: 30
+z_max: 30000.0
+dz_bottom: 100.0
+dt: "120secs"
+t_end: "10days"
+disable_surface_flux_tendency: true
+initial_condition: "DryBaroclinicWave"
+diagnostics:
+  - short_name: [pfull, ua, wa, va, rv, ta, ke]
+    period: 1days

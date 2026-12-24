@@ -1,6 +1,190 @@
 import ClimaCore: Limiters
 
 """
+    ZhangShuPressureBound(R_d, cv_d, cv_v, T_0, e_int_v0, κ_min)
+
+Concave lower bound [Pa] on the pressure of one node's conserved state `U`,
+with all water taken as vapor and `off` the specific energy held unscaled.
+"""
+struct ZhangShuPressureBound{FT}
+    R_d::FT
+    cv_d::FT
+    cv_v::FT
+    T_0::FT
+    e_int_v0::FT
+    κ_min::FT
+end
+function ZhangShuPressureBound(params, ::Type{FT}) where {FT}
+    R_d = FT(CAP.R_d(params))
+    cv_d = FT(CAP.cv_d(params))
+    cv_v = FT(CAP.cv_v(params))
+    κ_min = min(R_d / cv_d, FT(CAP.R_v(params)) / cv_v)
+    return ZhangShuPressureBound{FT}(
+        R_d, cv_d, cv_v, FT(CAP.T_0(params)), FT(CAP.e_int_v0(params)), κ_min,
+    )
+end
+@inline function (g::ZhangShuPressureBound)(U, off)
+    ρq = haskey(U, :ρq_tot) ? U.ρq_tot : zero(U.ρ)
+    ρe_int = U.ρe_tot - (U.ρu1^2 + U.ρu2^2) / (2 * U.ρ) - U.ρ * off
+    ρcv_mT =
+        ρe_int - ρq * g.e_int_v0 +
+        (U.ρ - ρq) * (g.R_d + g.cv_d) * g.T_0 + ρq * g.cv_v * g.T_0
+    return g.κ_min * ρcv_mT
+end
+
+"""
+    ZhangShuAdmissibility(pressure_bound, ρ_min, p_min)
+
+Concave admissibility constraint
+`min(ρ − ρ_min, pressure_bound(U, off) − p_min) ≥ 0`.
+"""
+struct ZhangShuAdmissibility{G, FT}
+    pressure_bound::G
+    ρ_min::FT
+    p_min::FT
+end
+@inline (g::ZhangShuAdmissibility)(U, off) =
+    min(U.ρ - g.ρ_min, g.pressure_bound(U, off) - g.p_min)
+
+"""
+    ZhangShuLimiterCache(Y, params, FT, ρ_min, p_min)
+
+Cache of `zhang_shu_limiter!`: the ClimaCore positivity limiters for the tracer
+floors and the density [kg/m³] and pressure [Pa] floors, and the vapor density.
+"""
+struct ZhangShuLimiterCache{L1, L2, V}
+    tracer_limiter::L1
+    admissibility_limiter::L2
+    ρq_vap::V
+    ρq_vap_prev::V
+end
+Adapt.@adapt_structure ZhangShuLimiterCache
+
+function ZhangShuLimiterCache(Y, params, ::Type{FT}, ρ_min, p_min) where {FT}
+    water = hasproperty(Y.c, :ρq_tot)
+    ρq_vap = water ? similar(Y.c.ρ) : nothing
+    floored = zhang_shu_floor_states(Y, ρq_vap)
+    tracer_limiter =
+        isempty(floored) ? nothing :
+        Limiters.PositivityLimiter(FT; floors = map(_ -> FT(0), floored))
+    g = ZhangShuAdmissibility(ZhangShuPressureBound(params, FT), FT(ρ_min), FT(p_min))
+    admissibility_limiter = Limiters.PositivityLimiter(FT; g, g_min = FT(0))
+    ρq_vap_prev = water ? similar(Y.c.ρ) : nothing
+    return ZhangShuLimiterCache(
+        tracer_limiter,
+        admissibility_limiter,
+        ρq_vap,
+        ρq_vap_prev,
+    )
+end
+
+# The condensate species present in the grid-mean state `Y.c`.
+condensate_names(Y) =
+    filter(in((:ρq_lcl, :ρq_rai, :ρq_icl, :ρq_sno)), propertynames(Y.c))
+
+"""
+    zhang_shu_floor_states(Y, ρq_vap)
+
+`NamedTuple` of the fields the Zhang–Shu floors act on: the non-water grid-mean
+tracers and the vapor density.
+"""
+zhang_shu_floor_states(Y, ρq_vap) =
+    isnothing(ρq_vap) ? zhang_shu_tracers(Y) :
+    (;
+        Base.structdiff(
+            zhang_shu_tracers(Y),
+            NamedTuple{(:ρq_tot, condensate_names(Y)...)},
+        )...,
+        ρq_vap,
+    )
+
+"""
+    zhang_shu_limiter!(Y, p, lim)
+
+Apply the Zhang–Shu (2010) positivity limiter to the grid-mean state in place,
+keeping condensates, vapor, and tracers nonnegative and `ρ ≥ ρ_min`, `p ≥ p_min`
+at every node while conserving element means. No-op when `lim` is `nothing`.
+"""
+zhang_shu_limiter!(Y, p, ::Nothing) = nothing
+NVTX.@annotate function zhang_shu_limiter!(Y, p, lim::ZhangShuLimiterCache)
+    thermo_params = CAP.thermodynamics_params(p.params)
+    (; ᶜT, ᶜK) = p.precomputed
+    (; ᶜΦ) = p.core
+    ᶜρu1 = p.scratch.ᶜtemp_scalar
+    ᶜρu2 = p.scratch.ᶜtemp_scalar_2
+    ᶜaux = p.scratch.ᶜtemp_scalar_3
+    @. ᶜρu1 = Y.c.ρ * Geometry.UVVector(Y.c.uₕ).components.data.:1
+    @. ᶜρu2 = Y.c.ρ * Geometry.UVVector(Y.c.uₕ).components.data.:2
+
+    if !isnothing(lim.tracer_limiter)
+        if !isnothing(lim.ρq_vap)
+            # a negative condensate is diagnosed as zero, so zeroing it
+            # changes nothing else
+            lim.ρq_vap .= Y.c.ρq_tot
+            for name in condensate_names(Y)
+                ᶜρq = getproperty(Y.c, name)
+                @. ᶜρq = max(zero(ᶜρq), ᶜρq)
+                @. lim.ρq_vap -= ᶜρq
+            end
+            lim.ρq_vap_prev .= lim.ρq_vap
+        end
+        Limiters.apply_limiter!(
+            zhang_shu_floor_states(Y, lim.ρq_vap),
+            nothing,
+            lim.tracer_limiter,
+        )
+        if !isnothing(lim.ρq_vap)
+            # the vapor moved carries its mass and the element-mean energy
+            # I_v + K + Φ, so every element mean stays exact
+            ᶜδ = lim.ρq_vap_prev
+            @. ᶜδ = lim.ρq_vap - ᶜδ
+            @. Y.c.ρq_tot += ᶜδ
+            @. Y.c.ρe_tot +=
+                element_meanₕ(
+                    TD.internal_energy_vapor(thermo_params, ᶜT) + ᶜK + ᶜΦ,
+                ) * ᶜδ
+            @. ᶜaux = element_meanₕ(ᶜρu1 / Y.c.ρ)
+            @. ᶜρu1 += ᶜaux * ᶜδ
+            @. ᶜaux = element_meanₕ(ᶜρu2 / Y.c.ρ)
+            @. ᶜρu2 += ᶜaux * ᶜδ
+            @. Y.c.ρ += ᶜδ
+        end
+        @. Y.c.uₕ = Geometry.Covariant12Vector(
+            Geometry.UVVector(ᶜρu1 / Y.c.ρ, ᶜρu2 / Y.c.ρ),
+        )
+    end
+
+    ᶜaux .= compute_kinetic(Y.c.uₕ, Y.f.u₃)
+    @. ᶜaux += ᶜΦ - (ᶜρu1^2 + ᶜρu2^2) / (2 * Y.c.ρ^2)
+    (; ρ, ρe_tot) = Y.c
+    states = (; ρ, ρe_tot, ρu1 = ᶜρu1, ρu2 = ᶜρu2, zhang_shu_tracers(Y)...)
+    Limiters.apply_limiter!(states, ᶜaux, lim.admissibility_limiter)
+    @. Y.c.uₕ = Geometry.Covariant12Vector(
+        Geometry.UVVector(ᶜρu1 / Y.c.ρ, ᶜρu2 / Y.c.ρ),
+    )
+    return nothing
+end
+
+"""
+    zhang_shu_predictor_limiter!(Y, p, t)
+
+Apply `zhang_shu_limiter!` to the implicit-stage predictor `Y` in place. `t` is
+unused. Returns `nothing`.
+"""
+zhang_shu_predictor_limiter!(Y, p, t) =
+    zhang_shu_limiter!(Y, p, p.numerics.zhang_shu_limiter)
+
+"""
+    zhang_shu_tracers(Y)
+
+`NamedTuple` of the grid-mean tracer fields of `Y.c`.
+"""
+function zhang_shu_tracers(Y)
+    names = filter(is_tracer_var, propertynames(Y.c))
+    return NamedTuple{names}(map(name -> getproperty(Y.c, name), names))
+end
+
+"""
     _should_apply_limiter_to_tracer(ρχ_name, species) -> Bool
 
 Return whether the vertical mass borrowing limiter applies to the tracer
@@ -31,8 +215,8 @@ end
 
 Apply the configured tracer limiters to the prognostic state `Y` in place.
 
-Two limiters may be active, in this order, each skipped when its entry in
-`p.numerics` is `nothing`:
+Two tracer limiters may be active, in this order, each skipped when its entry
+in `p.numerics` is `nothing`:
 
  1. **SEM quasimonotone limiter** (`sem_quasimonotone_limiter`): computes bounds
     from the reference state `ref_Y` and applies spectral-element limiting to every

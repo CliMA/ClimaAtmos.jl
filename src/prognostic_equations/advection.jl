@@ -76,8 +76,12 @@ Add the tendencies of `horizontal_dynamics_tendency!` to `Yₜ` and those of
 `horizontal_tracer_advection_tendency!` to `Yₜ_lim` in one fused slab loop, which
 reads `Y.c` and the precomputed fields once. Either tendency vector can be
 `nothing`, which skips its tendencies. `t` is unused. Returns `nothing`.
+
+On DG spaces, calls `dg_fddg_horizontal_advection_tendency!`.
 """
 NVTX.@annotate function horizontal_advection_tendency!(Yₜ, Yₜ_lim, Y, p, t)
+    is_dg_horizontal(axes(Y.c)) &&
+        return dg_fddg_horizontal_advection_tendency!(Yₜ, Yₜ_lim, Y, p, t)
     (; turbconv_model) = p.atmos
     (; ᶜu) = p.precomputed
     thermo_params = CAP.thermodynamics_params(p.params)
@@ -175,6 +179,30 @@ NVTX.@annotate function horizontal_advection_tendency!(Yₜ, Yₜ_lim, Y, p, t)
 end
 
 """
+    dg_fddg_horizontal_advection_tendency!(Yₜ, Yₜ_lim, Y, p, t)
+
+Add the flux-form DG horizontal dynamics, the Coriolis term `f³ × u`, and the
+horizontal transport of `ρtke` and the updraft `ρa` and `mse` to `Yₜ`, and the
+horizontal tracer transport to `Yₜ_lim`. Either tendency vector can be
+`nothing`, which skips its terms.
+"""
+function dg_fddg_horizontal_advection_tendency!(Yₜ, Yₜ_lim, Y, p, t)
+    setup = dg_fddg_flux_setup(Y, p)
+    if !isnothing(Yₜ)
+        (; ᶜu) = p.precomputed
+        dg_fddg_horizontal_dynamics!(Yₜ, Y, p, t, setup)
+        @. Yₜ.c.uₕ -= p.core.ᶜf³ × CT12(ᶜu)
+        # ρtke and the updraft ρaʲ and mseʲ ride the density flux of the
+        # dynamics like the grid-mean tracers
+        dg_fddg_tke_and_sgs_transport!(Yₜ, Y, p, setup)
+    end
+    if !isnothing(Yₜ_lim)
+        dg_fddg_tracer_transport!(Yₜ_lim, Y, p, setup)
+    end
+    return nothing
+end
+
+"""
     ᶜρq_tot_vertical_transport_bc(flow, thermo_params, t, ᶠu³)
 
 Return the `ρq_tot` tendency from the prescribed surface moisture flux of a
@@ -236,17 +264,26 @@ NVTX.@annotate function explicit_vertical_advection_tendency!(Yₜ, Y, p, t)
 
     ᶠω¹²ₕ = p.scratch.ᶠtemp_CT12
 
+    # On DG spaces the flux-form dynamics carry the momentum advection, so
+    # only the Coriolis terms stay below.
+    fddg = is_dg_horizontal(axes(Y.c))
+
     # The horizontal curls of the grid-mean and draft u₃. The column loop below adds the
     # vertical curl of uₕ, which every vorticity shares. Without the CT12(), the right-hand
     # sides would be CT1 or CT2 vectors in 2D space.
-    DataLayouts.foreach_slab(
-        ᶠω¹²ₕ, n > 0 ? p.scratch.ᶠtemp_CT12ʲs : (), Y.f,
-    ) do ᶠω¹²ₕ, ᶠω¹²ₕʲs, Yf
-        @. ᶠω¹²ₕ = CT12(wcurlₕ(Yf.u₃))
-        for j in 1:n_prognostic_mass_flux_subdomains(turbconv_model)
-            ᶠω¹²ₕʲ = getproperty(ᶠω¹²ₕʲs, j)
-            ᶠu₃ʲ = getproperty(Yf.sgsʲs, j).u₃
-            @. ᶠω¹²ₕʲ = CT12(wcurlₕ(ᶠu₃ʲ))
+    if fddg
+        fill!(parent(ᶠω¹²ₕ), 0)
+        n > 0 && fill!(parent(p.scratch.ᶠtemp_CT12ʲs), 0)
+    else
+        DataLayouts.foreach_slab(
+            ᶠω¹²ₕ, n > 0 ? p.scratch.ᶠtemp_CT12ʲs : (), Y.f,
+        ) do ᶠω¹²ₕ, ᶠω¹²ₕʲs, Yf
+            @. ᶠω¹²ₕ = CT12(wcurlₕ(Yf.u₃))
+            for j in 1:n_prognostic_mass_flux_subdomains(turbconv_model)
+                ᶠω¹²ₕʲ = getproperty(ᶠω¹²ₕʲs, j)
+                ᶠu₃ʲ = getproperty(Yf.sgsʲs, j).u₃
+                @. ᶠω¹²ₕʲ = CT12(wcurlₕ(ᶠu₃ʲ))
+            end
         end
     end
 
@@ -271,8 +308,16 @@ NVTX.@annotate function explicit_vertical_advection_tendency!(Yₜ, Y, p, t)
         # In a deep atmosphere, the vorticity carries the horizontal Coriolis term.
         ᶠω¹²_tot = ᶠf¹² === () ? ᶠω¹² : (@. lazy(ᶠf¹² + ᶠω¹²))
         ᶜu¹² = @. CT12(ᶜu)
-        @. Yₜc.uₕ -= ᶜinterp(ᶠω¹²_tot × (ᶠinterp(ᶜρ * ᶜJ) * ᶠu³)) / (ᶜρ * ᶜJ)
-        @. Yₜf.u₃ -= ᶠω¹²_tot × ᶠinterp(ᶜu¹²) + ᶠgradᵥ(ᶜK)
+        if fddg
+            if ᶠf¹² !== ()
+                @. Yₜc.uₕ -=
+                    ᶜinterp(ᶠf¹² × (ᶠinterp(ᶜρ * ᶜJ) * ᶠu³)) / (ᶜρ * ᶜJ)
+                @. Yₜf.u₃ -= ᶠf¹² × ᶠinterp(ᶜu¹²)
+            end
+        else
+            @. Yₜc.uₕ -= ᶜinterp(ᶠω¹²_tot × (ᶠinterp(ᶜρ * ᶜJ) * ᶠu³)) / (ᶜρ * ᶜJ)
+            @. Yₜf.u₃ -= ᶠω¹²_tot × ᶠinterp(ᶜu¹²) + ᶠgradᵥ(ᶜK)
+        end
         isempty(drafts) && return
         (ᶠω¹²ₕʲs, ᶠsgsʲs) = register_copy(drafts)
         for j in 1:n_prognostic_mass_flux_subdomains(turbconv_model)
@@ -282,12 +327,21 @@ NVTX.@annotate function explicit_vertical_advection_tendency!(Yₜ, Y, p, t)
             # The draft velocity and kinetic energy, and the vertical part of
             # the kinetic energy at faces.
             ᶜuʲ = ᶜdraft_velocity(Yc.uₕ, ᶠu₃ʲ)
-            ᶜKʲ = compute_kinetic(Yc.uₕ, ᶠu₃ʲ)
-            ᶠKᵥʲ = @. lazy((adjoint(CT3(ᶠu₃ʲ)) * ᶠu₃ʲ) / 2)
-            ᶠω¹²ʲ = @. lazy(ᶠcurlᵥuₕ + ᶠω¹²ₕʲ)
-            ᶠω¹²ʲ_tot = ᶠf¹² === () ? ᶠω¹²ʲ : (@. lazy(ᶠf¹² + ᶠω¹²ʲ))
-            @. ᶠu₃ʲₜ -=
-                ᶠω¹²ʲ_tot × ᶠinterp(CT12(ᶜuʲ)) + ᶠgradᵥ(ᶜKʲ - ᶜinterp(ᶠKᵥʲ))
+            if fddg
+                # As for the grid-mean u₃ above, drop the vertical-shear pair
+                # ᶠcurlᵥuₕ × uʲ + ∇ᵥ(Kʲ − Kᵥʲ) and keep only the Coriolis term.
+                # The pair cancels exactly on flat grids but not over
+                # terrain, where keeping it for u₃ʲ alone would force wʲ − w.
+                ᶠf¹² !== () && (@. ᶠu₃ʲₜ -= ᶠf¹² × ᶠinterp(CT12(ᶜuʲ)))
+            else
+                ᶜKʲ = compute_kinetic(Yc.uₕ, ᶠu₃ʲ)
+                ᶠKᵥʲ = @. lazy((adjoint(CT3(ᶠu₃ʲ)) * ᶠu₃ʲ) / 2)
+                ᶠω¹²ʲ = @. lazy(ᶠcurlᵥuₕ + ᶠω¹²ₕʲ)
+                ᶠω¹²ʲ_tot = ᶠf¹² === () ? ᶠω¹²ʲ : (@. lazy(ᶠf¹² + ᶠω¹²ʲ))
+                @. ᶠu₃ʲₜ -=
+                    ᶠω¹²ʲ_tot × ᶠinterp(CT12(ᶜuʲ)) +
+                    ᶠgradᵥ(ᶜKʲ - ᶜinterp(ᶠKᵥʲ))
+            end
         end
     end
 end

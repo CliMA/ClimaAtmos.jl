@@ -1675,6 +1675,18 @@ neighborhood. Selected by `apply_sem_quasimonotone_limiter: true`.
 struct QuasiMonotoneLimiter end # For dispatching to use the ClimaCore QuasiMonotoneLimiter.
 
 """
+    ZhangShuLimiter{FT}(ρ_min, p_min)
+
+Zhang–Shu (2010) positivity limiter for DG horizontal discretizations, with
+density floor `ρ_min` [kg/m³] and pressure floor `p_min` [Pa]. Selected by
+`apply_zhang_shu_limiter: true`.
+"""
+struct ZhangShuLimiter{FT}
+    ρ_min::FT
+    p_min::FT
+end
+
+"""
     ValTF
 
 `Union{Val{true}, Val{false}}`, the type of a boolean flag lifted to the type
@@ -1753,7 +1765,7 @@ struct StrangColumnSplitting <: ColumnPhysicsSplitting end
 Base.broadcastable(x::ColumnPhysicsSplitting) = tuple(x)
 
 """
-    AtmosNumerics{GM_UP, ED_UP, DT, DTM, LIM, HD, VWB, CWR, CPS, JAC}
+    AtmosNumerics{GM_UP, ED_UP, DT, DTM, LIM, HD, DGIF, DGSF, DGLF, DGTP, DGMF, VWB, CWR, CPS, JAC}
 
 Numerical options of an `AtmosModel`: upwinding schemes, the column-physics
 substep, limiter, hyperdiffusion, and debugging switches.
@@ -1786,9 +1798,16 @@ symbols or strings.
     Picard iteration). The end-of-step realized surface fluxes are set by the
     column physics during a step and by the surface-conditions update at
     restart load. Should be disabled for production runs.
-  - `limiter`: `nothing`, or `QuasiMonotoneLimiter` for horizontal tracer
+  - `limiter`: `nothing`, `ZhangShuLimiter` for positivity of the conserved
+    vector, or `QuasiMonotoneLimiter` for horizontal tracer
     transport.
   - `hyperdiff`: `nothing`, or a `Hyperdiffusion` model.
+  - `dg_interface_flux`: interface dissipation of the flux-form DG dynamics.
+  - `dg_shear_floor`: floor ε of the shear speed `max(|u_n|, ε c)`.
+  - `dg_lmars_floor`: floor ε of the LMARS contact speed and upwind rate.
+  - `dg_tracer_penalty`: rate of the DG tracer jump penalties.
+  - `dg_modal_filter_timescale`: e-folding time [s] of the highest horizontal DG
+    mode under the modal filter, or `nothing` (no filter).
   - `vertical_water_borrowing_species`: `nothing` (all tracers), `()` (none), or
     a `Tuple` of `Symbol`s naming the tracers that the vertical water borrowing
     limiter applies to.
@@ -1810,6 +1829,11 @@ struct AtmosNumerics{
     DTM,
     LIM,
     HD,
+    DGIF,
+    DGSF,
+    DGLF,
+    DGTP,
+    DGMF,
     VWB,
     CWR <: ValTF,
     CPS <: ColumnPhysicsSplitting,
@@ -1830,6 +1854,18 @@ struct AtmosNumerics{
     limiter::LIM
     # Hyperdiffusion model: nothing or Hyperdiffusion()
     hyperdiff::HD
+    # DG interface dissipation: Val(:roe), Val(:lmars), or Val(:rusanov);
+    # Val-typed because AtmosNumerics rides into GPU kernels.
+    dg_interface_flux::DGIF
+    # Floor ε on the shear speed of the DG jump penalties, as a fraction of c.
+    dg_shear_floor::DGSF
+    # Floor ε on the LMARS contact speed and upwind rate, as a fraction of c.
+    dg_lmars_floor::DGLF
+    # Rate of the DG tracer jump penalties: Val(:acoustic) (|u| + c) or
+    # Val(:advective) (max(|u|, ε c), ε = dg_shear_floor).
+    dg_tracer_penalty::DGTP
+    # DG modal filter e-folding time [s], or nothing (no filter)
+    dg_modal_filter_timescale::DGMF
     # Tracers the vertical water borrowing limiter applies to:
     # `nothing` (all tracers), `()` (none), or a Tuple of Symbols
     vertical_water_borrowing_species::VWB
@@ -1895,10 +1931,17 @@ Create an `AtmosNumerics`, converting the upwinding options and
   - `test_dycore_consistency = false`: Pass `true` to fill the cache with `NaN`s.
   - `reproducible_restart = false`: Pass `true` for reproducible restarts.
   - `limiter = nothing`: Pass `QuasiMonotoneLimiter()` to limit horizontal tracer
-    transport.
+    transport, or `ZhangShuLimiter{FT}(ρ_min, p_min)` for positivity of the
+    conserved vector.
   - `hyperdiff`: Hyperdiffusion model; defaults to a `Float32` `Hyperdiffusion`
     with the CAM-SE vorticity coefficient, `divergence_damping_factor = 5`, and
     `prandtl_number = 1.0`. Pass `nothing` to disable hyperdiffusion.
+  - `dg_interface_flux = :roe`: `:roe`, `:lmars`, or `:rusanov`.
+  - `dg_shear_floor = 0.05`: floor ε of the shear speed `max(|u_n|, ε c)`.
+  - `dg_lmars_floor = 0.05`: floor ε of the LMARS contact speed.
+  - `dg_tracer_penalty = :acoustic`: `:acoustic` or `:advective`.
+  - `dg_modal_filter_timescale = nothing`: e-folding time [s] of the highest
+    horizontal DG mode, or `nothing` (no modal filter).
   - `column_water_repair = true`: Enable conservative downward column water and
     EDMF FCT nonnegativity repair (`Bool` or `Val{true}`/`Val{false}`).
   - `column_physics_splitting = StrangColumnSplitting()`: Splitting schedule of
@@ -1930,6 +1973,11 @@ function AtmosNumerics(;
         divergence_damping_factor = 5,
         prandtl_number = 1.0,
     ),
+    dg_interface_flux = :roe,
+    dg_shear_floor = 0.05,
+    dg_lmars_floor = 0.05,
+    dg_tracer_penalty = :acoustic,
+    dg_modal_filter_timescale = nothing,
     vertical_water_borrowing_species = nothing,
     column_water_repair::Union{Bool, ValTF} = true,
     column_physics_splitting::Union{
@@ -1990,6 +2038,11 @@ function AtmosNumerics(;
         reproducible_restart,
         limiter,
         hyperdiff,
+        Val(Symbol(dg_interface_flux)),
+        dg_shear_floor,
+        dg_lmars_floor,
+        Val(Symbol(dg_tracer_penalty)),
+        dg_modal_filter_timescale,
         vertical_water_borrowing_species,
         parse_val_tf(column_water_repair),
         parse_splitting(column_physics_splitting),

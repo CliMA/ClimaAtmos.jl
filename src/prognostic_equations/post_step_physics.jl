@@ -20,6 +20,18 @@ CTS.needs_update!(::StageOnlyUpdateHandler, ::CTS.EndOfStage) = true
 CTS.needs_update!(::StageOnlyUpdateHandler, ::CTS.EndOfStep) = false
 
 """
+    PredictorOnlyUpdateHandler
+
+`ClimaTimeSteppers.UpdateSignalHandler` that returns `true` only on the DSS
+signal before an implicit stage solve (`WithDSSSignal`), and `false` on
+stage-ready (`EndOfStageSignal`) and end-of-step (`EndOfStepSignal`) signals.
+"""
+struct PredictorOnlyUpdateHandler <: CTS.UpdateSignalHandler end
+
+CTS.needs_update!(::PredictorOnlyUpdateHandler, ::CTS.WithDSS) = true
+CTS.needs_update!(::PredictorOnlyUpdateHandler, ::CTS.EndOfStage) = false
+
+"""
     NeverUpdateHandler
 
 `ClimaTimeSteppers.UpdateSignalHandler` without a `needs_update!` method of its

@@ -95,11 +95,13 @@ Build the `AtmosNumerics` group from the numerics config keys.
 Reads the upwinding schemes (`grid_mean_upwinding` and `edmfx_upwinding`, each
 converted to a `Symbol`), the column-physics substep `dt_physics_substep` and
 optional microphysics substep `dt_microphysics_substep` (converted to seconds
-by `time_to_seconds`), the `apply_sem_quasimonotone_limiter`,
-`test_dycore_consistency`, and `reproducible_restart` switches, the
-`column_water_repair` switch, the implicit wave-core `jacobian_algorithm`
-(`"manual_sparse"` or `"block_tridiagonal"`), and the hyperdiffusion model from
-`get_hyperdiffusion_model`.
+by `time_to_seconds`), the limiter (`apply_zhang_shu_limiter` or
+`apply_sem_quasimonotone_limiter`), the `test_dycore_consistency`,
+`reproducible_restart`, and `column_water_repair` switches, the
+`column_physics_splitting` schedule, the implicit wave-core
+`jacobian_algorithm` (`"manual_sparse"` or `"block_tridiagonal"`), the
+hyperdiffusion model from `get_hyperdiffusion_model`, and the horizontal DG
+options (`dg_*`).
 `vertical_water_borrowing_species` is parsed separately, by
 `vertical_water_borrowing_species_from_config`.
 """
@@ -122,10 +124,64 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
         raw_dt_micro isa Real ? FT(raw_dt_micro) :
         FT(time_to_seconds(raw_dt_micro))
 
-    limiter =
-        parsed_args["apply_sem_quasimonotone_limiter"] ? QuasiMonotoneLimiter() : nothing
+    limiter = if parsed_args["apply_zhang_shu_limiter"]
+        parsed_args["apply_sem_quasimonotone_limiter"] && error(
+            "apply_zhang_shu_limiter and apply_sem_quasimonotone_limiter are \
+             mutually exclusive: both rescale nodal values within each \
+             element and would fight over the same state",
+        )
+        ZhangShuLimiter{FT}(
+            FT(parsed_args["zhang_shu_rho_min"]),
+            FT(parsed_args["zhang_shu_p_min"]),
+        )
+    elseif parsed_args["apply_sem_quasimonotone_limiter"]
+        QuasiMonotoneLimiter()
+    else
+        nothing
+    end
 
     hyperdiff = get_hyperdiffusion_model(parsed_args, FT)
+    # CG hyperdiffusion is DSS-based; on a DG space it degenerates to an
+    # element-local (uncoupled) ∇⁴. The DG core relies on its interface
+    # (Rusanov) dissipation instead.
+    if get_horizontal_discretization(parsed_args) isa Grids.DG &&
+       !isnothing(hyperdiff)
+        @warn "hyperdiff is DSS-based and not meaningful with \
+               horizontal_discretization = DG; set `hyperdiff: ~` (DG uses \
+               interface dissipation)."
+    end
+    # The viscous sponge Laplacian uses the same DSS-based weak operators.
+    if get_horizontal_discretization(parsed_args) isa Grids.DG &&
+       parsed_args["viscous_sponge"]
+        @warn "viscous_sponge is DSS-based and not meaningful with \
+               horizontal_discretization = DG; use `rayleigh_sponge` instead."
+    end
+
+    dg_interface_flux = Symbol(parsed_args["dg_interface_flux"])
+    dg_interface_flux in (:roe, :lmars, :rusanov) || error(
+        "dg_interface_flux must be roe, lmars, or rusanov, got $dg_interface_flux",
+    )
+    dg_shear_floor = FT(parsed_args["dg_shear_floor"])
+    dg_shear_floor >= 0 ||
+        error("dg_shear_floor must be nonnegative, got $dg_shear_floor")
+    dg_lmars_floor = FT(parsed_args["dg_lmars_floor"])
+    dg_lmars_floor >= 0 ||
+        error("dg_lmars_floor must be nonnegative, got $dg_lmars_floor")
+    dg_tracer_penalty = Symbol(parsed_args["dg_tracer_penalty"])
+    dg_tracer_penalty in (:acoustic, :advective) || error(
+        "dg_tracer_penalty must be acoustic or advective, got $dg_tracer_penalty",
+    )
+    raw_τ_filter = parsed_args["dg_modal_filter_timescale"]
+    dg_modal_filter_timescale =
+        isnothing(raw_τ_filter) ? nothing :
+        raw_τ_filter isa Real ? FT(raw_τ_filter) :
+        FT(time_to_seconds(raw_τ_filter))
+    isnothing(dg_modal_filter_timescale) ||
+        get_horizontal_discretization(parsed_args) isa Grids.DG &&
+        dg_modal_filter_timescale > 0 ||
+        error(
+            "dg_modal_filter_timescale must be a positive duration with horizontal_discretization DG, got $raw_τ_filter",
+        )
     column_water_repair = parsed_args["column_water_repair"]::Bool
     column_physics_splitting = parsed_args["column_physics_splitting"]
 
@@ -138,6 +194,11 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
         test_dycore_consistency,
         reproducible_restart,
         hyperdiff,
+        dg_interface_flux,
+        dg_shear_floor,
+        dg_lmars_floor,
+        dg_tracer_penalty,
+        dg_modal_filter_timescale,
         vertical_water_borrowing_species,
         column_water_repair,
         column_physics_splitting,
@@ -440,6 +501,20 @@ function get_mesh_warp_type(FT, parsed_args)
 end
 
 """
+    get_horizontal_discretization(parsed_args)
+
+Return `Grids.CG()`, `Grids.DG()`, or `nothing` (the default) for the
+`horizontal_discretization` config key.
+"""
+function get_horizontal_discretization(parsed_args)
+    val = get(parsed_args, "horizontal_discretization", nothing)
+    isnothing(val) && return nothing
+    val == "CG" && return Grids.CG()
+    val == "DG" && return Grids.DG()
+    error("horizontal_discretization must be CG or DG, got $val")
+end
+
+"""
     get_grid(config::AtmosConfig, params)
     get_grid(parsed_args, params, context)
 
@@ -454,7 +529,7 @@ topography keys `topography`, `topography_damping_factor`, `mesh_warp_type`, and
 `topo_smoothing`. The sphere reads `h_elem`, `nh_poly`, `bubble`, and
 `deep_atmosphere`, with the planet radius taken from `params`; the box and plane read
 `x_elem`/`x_max` (and, for the box, `y_elem`/`y_max`) and are periodic in the
-horizontal.
+horizontal. `horizontal_discretization` selects a CG or DG horizontal grid.
 """
 get_grid(config::AtmosConfig, params) =
     get_grid(config.parsed_args, params, config.comms_ctx)
@@ -481,6 +556,7 @@ function get_grid(parsed_args, params, context)
             topography_damping_factor = parsed_args["topography_damping_factor"],
             mesh_warp_type = get_mesh_warp_type(FT, parsed_args),
             topo_smoothing = parsed_args["topo_smoothing"],
+            discretization = get_horizontal_discretization(parsed_args),
         )
     end
 
@@ -494,6 +570,7 @@ function get_grid(parsed_args, params, context)
             nh_poly = parsed_args["nh_poly"],
             bubble = parsed_args["bubble"],
             deep_atmosphere = parsed_args["deep_atmosphere"],
+            curl_form_metric = parsed_args["curl_form_metric"],
             kwargs...,
         )
     elseif config == "column"

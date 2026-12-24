@@ -69,15 +69,28 @@ function set_covariance_cache_and_cloud_fraction!(
     # halo exchange. The slab loop requests the shared memory of the `:medium`
     # level, which its lumped restrictions need, so that it is not first
     # compiled without it.
-    if refresh
+    if refresh && is_dg_horizontal(axes(Y.c))
+        # On DG the element-local strong gradient misses the face jumps, so the
+        # invariants use the lifted gradient and stay discontinuous (no DSS).
+        ᶜθ_li = p.scratch.ᶜtemp_scalar
+        (; ᶜhgrad_inv_q, ᶜhgrad_inv_θ, ᶜhgrad_inv_θq) = p.precomputed
+        ᶜ∇q = dg_gradient_horizontal(ᶜq_tot_nonneg)
+        ᶜ∇θ = dg_gradient_horizontal(ᶜθ_li)
+        @. ᶜhgrad_inv_q = lumpedₕ(norm_sqr(ᶜ∇q))
+        @. ᶜhgrad_inv_θ = lumpedₕ(norm_sqr(ᶜ∇θ))
+        @. ᶜhgrad_inv_θq = lumpedₕ(dot(Geometry.Contravariant12Vector(ᶜ∇θ), ᶜ∇q))
+    elseif refresh
         ᶜθ_li = p.scratch.ᶜtemp_scalar
         (; ᶜhgrad_inv_q, ᶜhgrad_inv_θ, ᶜhgrad_inv_θq) = p.precomputed
         DataLayouts.foreach_slab(
             ᶜhgrad_inv_q, ᶜhgrad_inv_θ, ᶜhgrad_inv_θq, ᶜq_tot_nonneg, ᶜθ_li;
             shmem = Val(:medium),
         ) do ᶜinv_q, ᶜinv_θ, ᶜinv_θq, ᶜq, ᶜθ
-            ᶜ∇q = @. gradₕ(ᶜq)
-            ᶜ∇θ = @. gradₕ(ᶜθ)
+            # `local`: the DG branch above binds `ᶜ∇q`/`ᶜ∇θ` in the enclosing
+            # function, so without it the closure captures them as `Core.Box`
+            # (non-isbits GPU kernel argument).
+            local ᶜ∇q = @. gradₕ(ᶜq)
+            local ᶜ∇θ = @. gradₕ(ᶜθ)
             @. ᶜinv_q = lumpedₕ(norm_sqr(ᶜ∇q))
             @. ᶜinv_θ = lumpedₕ(norm_sqr(ᶜ∇θ))
             @. ᶜinv_θq = lumpedₕ(dot(Geometry.Contravariant12Vector(ᶜ∇θ), ᶜ∇q))
