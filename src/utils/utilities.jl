@@ -44,23 +44,26 @@ end
     is_energy_var(symbol)
     is_momentum_var(symbol)
     is_sgs_var(symbol)
+    is_precip_shaft_var(symbol)
     is_tracer_var(symbol)
 
 Classify a top-level field name of `Y.c` or `Y.f` by the role it plays in the
 state.
 
 `is_tracer_var` is the complement: every name that is not `ρ`, `ρtke`, an energy,
-a momentum, or an SGS variable.
+a momentum, an SGS variable, or a mass of the protected precipitation shafts.
 """
 is_energy_var(symbol) = symbol in (:ρe_tot,)
 is_momentum_var(symbol) = symbol in (:uₕ, :u₃)
 is_sgs_var(symbol) = symbol in (:sgsʲs,)
+is_precip_shaft_var(symbol) = symbol in (:shaft_ρq_rai, :shaft_ρq_sno)
 is_tracer_var(symbol) = !(
     symbol == :ρ ||
     symbol == :ρtke ||
     is_energy_var(symbol) ||
     is_momentum_var(symbol) ||
-    is_sgs_var(symbol)
+    is_sgs_var(symbol) ||
+    is_precip_shaft_var(symbol)
 )
 
 # we may be hitting a slow path:

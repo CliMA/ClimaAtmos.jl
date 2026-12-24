@@ -162,6 +162,8 @@ end
     @test CA.is_sgs_var(:sgsʲs) == true
     @test CA.is_tracer_var(:ρq_tot) == true
     @test CA.is_tracer_var(:ρ) == false
+    @test CA.is_precip_shaft_var(:shaft_ρq_rai) == true
+    @test CA.is_tracer_var(:shaft_ρq_sno) == false
 end
 
 #####

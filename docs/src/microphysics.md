@@ -528,6 +528,130 @@ Droplet activation therefore occurs only in physically meaningful regions —
 typically near cloud base — even though the activation routine can be applied
 throughout the domain.
 
+### Protected convective precipitation shafts
+
+With `PrognosticEDMFX` and 1-moment microphysics, rain and snow that form in a
+cloudy updraft fall out of it laterally into a rain shaft and a snow shaft
+(`coupled_sweep/precip_shaft_1m.jl`). The shafts descend through the convective
+cloud next to the updraft, shielded from the environment microphysics, and
+their fluxes join the environment precipitation below the cloud. The shaft
+masses ``\rho q_{r,\mathrm{sh}}`` and ``\rho q_{s,\mathrm{sh}}`` are part of
+the grid-mean rain and snow ``\rho q_r`` and ``\rho q_s``. They are prognostic
+variables (`Y.c.shaft_ρq_rai`, `Y.c.shaft_ρq_sno`) that only the microphysics
+step changes: transport acts on ``\rho q_r`` and ``\rho q_s``, and the shaft
+step limits each shaft mass to the environment rain or snow of its cell. The
+shafts are on by default; setting both export timescales to zero turns them
+off.
+
+**Export from the updraft.** A cell belongs to the convective cloud where the
+updraft cloud condensate after the updraft step exceeds the threshold ``q_*``.
+There, the fractions
+
+```math
+f_r = 1 - \exp\!\left(-\frac{\Delta t}{\tau_{\mathrm{sh}}}\,
+\frac{v_r}{v_r + w^{1+}}\right),
+\qquad
+f_s = 1 - \exp\!\left(-g_{\mathrm{sno}}\,
+\frac{\Delta t}{\tau_{\mathrm{sno,sh}}}\,
+\frac{v_s}{v_s + w^{1+}}\right)
+```
+
+of the updraft rain and snow enter the shafts over a microphysics step
+``\Delta t``, where ``v_r`` and ``v_s`` are the fall speeds of the updraft rain
+and snow and ``w^{1+} = \max(w^1, 0)`` is the updraft velocity: precipitation
+leaves at the rate ``1/\tau`` where it falls faster than the updraft rises and
+stays in the updraft where the updraft lofts it. The updraft loses the exported
+mass with its static energy at the updraft temperature ``T^1``, so its
+temperature, dry air, cloud condensate, and passive tracers are unchanged and
+its buoyancy increases. The exported mass is at most the total water of the
+updraft.
+
+**Shaft step.** In a cell of the convective cloud, each shaft takes an
+exponential sedimentation step with the 1-moment fall speed at the in-shaft
+content, where the shaft covers the area fraction
+``a_{\mathrm{sh}} = \min(\max(a^1, a_{p,\min}), 1)`` (updraft area ``a^1``,
+precipitation fraction floor ``a_{p,\min}``, `sgs_precip_fraction_floor`). The
+air in the rain shaft has the vapor content
+``q_{v,\mathrm{sh}} = q_{\mathrm{sat}} - \varepsilon_{\mathrm{sh}} (q_{\mathrm{sat}} - q_v^0)``,
+between saturation over liquid (``\varepsilon_{\mathrm{sh}} = 0``) and the
+environment vapor ``q_v^0`` (``\varepsilon_{\mathrm{sh}} = 1``), in which shaft
+rain evaporates at the 1-moment rate. The evaporation is limited to the mass per
+unit environment mass
+
+```math
+\Delta q_{\max} = \frac{q_{\mathrm{sat}} - q_v^0}
+{1 + (\Delta I / c_v^0)\, \partial q_{\mathrm{sat}} / \partial T}
+```
+
+that saturates the environment as the evaporation, of latent internal energy
+``\Delta I``, cools it. The air in the snow shaft is saturated over ice, so the
+snow does not sublimate. Above freezing, shaft snow melts at the 1-moment rate
+into the rain shaft, limited to the mass
+``c_v^0 (T^0 - T_{\mathrm{freeze}}) / (I_l - I_i)`` that cools the environment
+to freezing.
+
+The phase changes of a cell act in sequence: the snow shaft, the rain shaft,
+and then the environment microphysics each start from the environment
+temperature and vapor that the one before leaves, so the environment
+microphysics acts on air that the shafts have moistened and cooled.
+
+The environment step of the cell acts on the environment rain and snow outside
+the shafts: the resident shaft masses leave ``q_r^0``, ``q_s^0``, and ``q_t^0``
+together before the SGS nodes are set, which leaves the cloud water
+``q_t - q_r - q_s`` unchanged. The grid-mean energy balance of the cell
+includes the shaft precipitation at the environment temperature and the
+enthalpy, potential energy, and kinetic energy of the shaft fluxes.
+
+**Below and outside the cloud.** In a cell outside the convective cloud, the
+shaft fluxes from above enter the environment sedimentation inflow, and the
+shaft masses of the cell return to the environment.
+
+**Gate on the snow export.** The snow export rate has the factor
+
+```math
+g_{\mathrm{sno}} = S\!\left(\frac{H_{\mathrm{cld}} / 2R}
+{\Pi_{\mathrm{lo}}} - 1\right)
+\frac{1}{1 + (2R / \Delta_h)^2},
+```
+
+with the smoothstep ``S(t) = 3 t^2 - 2 t^3`` on ``t \in [0, 1]``, the plume
+radius ``R`` (`plume_radius`), and the connected cloud depth
+``H_{\mathrm{cld}}``. The first factor opens the snow shaft where the aspect
+ratio ``H_{\mathrm{cld}} / 2R`` of the cloud rises from
+``\Pi_{\mathrm{lo}}`` to ``2 \Pi_{\mathrm{lo}}``, which limits it to deep
+convection. The second factor is the unresolved fraction of a plume of diameter
+``2R`` at the horizontal grid scale ``\Delta_h`` (`horizontal_filter_scale`): it
+is ``1`` on grids much coarser than the plume and in single columns, ``1/2`` at
+``\Delta_h = 2R``, and ``(\Delta_h / 2R)^2`` where the grid resolves the plume.
+The rain export has no such factor.
+
+The connected cloud depth of cell ``k`` is
+
+```math
+H_{\mathrm{cld},k} = \sum_j \Delta z_j \min_{m \in [k, j]} b_m,
+\qquad
+b_m = S\!\left(\frac{q_{l,m}^1 + q_{i,m}^1}{q_*} - 1\right),
+```
+
+the depth of the layers that connect to ``k`` through cells with updraft cloud
+condensate above ``q_*``, with the cloud support ``b`` rising from 0 to 1
+between ``q_*`` and ``2 q_*``. It is computed once per microphysics step from
+the updraft state at the start of the step (`set_connected_cloud_depth!`), so a
+cloud enters the gate one step after it forms.
+
+**Restarts and diagnostic.** The shaft masses are part of the state `Y`, so
+restart files hold them, and a restarted run continues the shafts from the
+checkpoint. The diagnostic `psnsh` is the downward snow flux of the shaft
+through the bottom face of a cell [kg m⁻² s⁻¹].
+
+| Parameter                           | Symbol                        | Default | Units   | Meaning                                                          |
+|:----------------------------------- |:----------------------------- |:------- |:------- |:---------------------------------------------------------------- |
+| `edmf_rain_shaft_export_timescale`  | ``\tau_{\mathrm{sh}}``        | `900`   | s       | Rain export timescale (`0` = off)                                |
+| `edmf_rain_shaft_exposure`          | ``\varepsilon_{\mathrm{sh}}`` | `0.1`   | —       | Fraction of the environment saturation deficit in the rain shaft |
+| `edmf_snow_shaft_export_timescale`  | ``\tau_{\mathrm{sno,sh}}``    | `300`   | s       | Snow export timescale (`0` = off)                                |
+| `edmf_snow_shaft_asp_lo`            | ``\Pi_{\mathrm{lo}}``         | `1`     | —       | Aspect ratio at which the snow export opens (``> 0``)            |
+| `edmf_precip_shaft_cloud_threshold` | ``q_*``                       | `1e-5`  | kg kg⁻¹ | Updraft cloud condensate of the convective cloud (``> 0``)       |
+
 ## Symbols
 
 | Symbol                            | Meaning                                                                                                   | Units         |

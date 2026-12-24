@@ -612,6 +612,13 @@ function TurbulenceConvectionParameters(
         turb_entr_tke_coeff = FT(0),
         pressure_drag_plume_radius_slope = FT(0),
         pressure_drag_plume_radius_max = FT(0),
+        # Protected convective precipitation shafts of the coupled 1M sweep
+        # (zero timescales turn them off).
+        edmf_rain_shaft_export_timescale = FT(900),
+        edmf_rain_shaft_exposure = FT(0.1),
+        edmf_snow_shaft_export_timescale = FT(300),
+        edmf_snow_shaft_asp_lo = FT(1),
+        edmf_precip_shaft_cloud_threshold = FT(1e-5),
     )
     provisional_present = filter(collect(keys(provisional_defaults))) do name
         haskey(toml_dict.data, string(name))
@@ -644,6 +651,18 @@ function TurbulenceConvectionParameters(
     entr_subsat_power >= 1 || throw(
         ArgumentError("entr_subsat_power must be at least 1; got $entr_subsat_power"),
     )
+    for name in (:edmf_rain_shaft_export_timescale, :edmf_snow_shaft_export_timescale)
+        value = getproperty(parameters, name)
+        value >= 0 || throw(ArgumentError("$name must be nonnegative; got $value"))
+    end
+    ε_sh = parameters.edmf_rain_shaft_exposure
+    0 <= ε_sh <= 1 || throw(
+        ArgumentError("edmf_rain_shaft_exposure must lie in [0, 1]; got $ε_sh"),
+    )
+    for name in (:edmf_snow_shaft_asp_lo, :edmf_precip_shaft_cloud_threshold)
+        value = getproperty(parameters, name)
+        value > 0 || throw(ArgumentError("$name must be positive; got $value"))
+    end
     parameters = to_tuple(parameters)
     # Held in the type, which keeps it out of GPU kernel arguments.
     parameters = merge(

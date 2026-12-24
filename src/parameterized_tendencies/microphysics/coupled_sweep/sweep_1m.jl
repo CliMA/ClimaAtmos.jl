@@ -31,7 +31,8 @@ The static flags select the code paths at compile time:
   - `sgs_opts`: `SGSMicrophysicsOptions` of the node condensate and the
     precipitation shaft.
   - `updraft`: `nothing` when `!HasUpdraft`; otherwise a `NamedTuple` holding
-    `mp_up`, `passive_names`, `turbconv_model`, `c_w`, `w_d`, and `a_min`.
+    `mp_up`, `passive_names`, `turbconv_model`, `c_w`, `w_d`, `a_min`, and the
+    parameters of the protected precipitation shafts (`step_edmfx_precip_shaft!`).
   - `dt`: time step [s].
   - `f_decay`: overlap factor of the precipitation fraction with the cell above.
   - `q_precip_min`: precipitation content above which a cell has a precipitation
@@ -258,7 +259,8 @@ end
 end
 
 # Whether cell `k` of a 1M EDMFX sweep is dry, clear, and receives no inflow
-# from above. Returns `(is_inert, w1_empty, w0_empty)`.
+# from above, where `sh_above` holds the fluxes of the precipitation shafts of
+# the cell above (`shaft_carry_below`). Returns `(is_inert, w1_empty, w0_empty)`.
 Base.@propagate_inbounds @inline function _check_inert_cell_1m_edmfx(
     sw::Coupled1MColumnSweep{true, HasSGS},
     pre_col,
@@ -275,6 +277,7 @@ Base.@propagate_inbounds @inline function _check_inert_cell_1m_edmfx(
     sub_m,
     F_mass_in_1,
     F_mass_in_0,
+    sh_above,
 ) where {HasSGS}
     FT = typeof(sw.dt)
     z = zero(FT)
@@ -286,7 +289,10 @@ Base.@propagate_inbounds @inline function _check_inert_cell_1m_edmfx(
         (ρqs_k == z) &
         (ρqt_old >= z) &
         (sum(F_mass_in_1) <= z) &
-        (sum(F_mass_in_0) <= z)
+        (sum(F_mass_in_0) <= z) &
+        (edmf_fvs.ρq_sh_fvs[1][k] == z) &
+        (edmf_fvs.ρq_sh_fvs[2][k] == z) &
+        (sum(sh_above.F) <= z)
     )
         return (false, z4, z4)
     end
@@ -496,6 +502,9 @@ end
         T0_env_fv = edmf_col.ᶜT⁰,
         p_fv = edmf_col.ᶜp,
         u0_fv = edmf_col.ᶜu⁰,
+        ρq_sh_fvs = (Yc_col.shaft_ρq_rai, Yc_col.shaft_ρq_sno),
+        P_sno_sh_fv = edmf_col.ᶜP_sno_sh,
+        H_cld_fv = edmf_col.ᶜH_cld,
     )
     return (; up_fvs, edmf_fvs)
 end
@@ -776,7 +785,10 @@ end
 # `(q0_ode, q0_out)`, and the fluxes `F_in` from above. Sets the environment
 # temperature, scales the updraft species where the grid-mean condensate is
 # capped, and returns the grid-mean state and fall speeds for the caller to
-# store, with the energy fluxes that leave through the bottom face.
+# store, with the energy fluxes that leave through the bottom face. `entry`,
+# `up_res`, and the state `shaft` of the protected precipitation shafts are those
+# that `step_edmfx_precip_shaft!` returns; the shaft masses after the step are
+# stored in `Y.c.shaft_ρq_rai` and `Y.c.shaft_ρq_sno`.
 Base.@propagate_inbounds @inline function edmfx_grid_mean_cell_update!(
     sw::Coupled1MColumnSweep{true},
     up_fvs,
@@ -795,11 +807,12 @@ Base.@propagate_inbounds @inline function edmfx_grid_mean_cell_update!(
     F_in,
     Φ_k,
     V_k,
+    shaft,
 ) where {FT}
     ρa0_old = sub_m.ρa0_old
     (;
         ρ_new, ρqt_new, ρq_new, ρq_keep, ρe_new, T0_post, F_e_out_0,
-        F_K_out_0, F_e_out_1,
+        F_K_out_0, F_e_out_1, F_e_out_sh,
     ) = _sweep_grid_mean_update(
         sw.tps,
         ρ_old,
@@ -828,20 +841,25 @@ Base.@propagate_inbounds @inline function edmfx_grid_mean_cell_update!(
         Φ_k,
         V_k,
         sw.dt,
+        shaft,
     )
     edmf_fvs.T0_env_fv[k] = T0_post
+    edmf_fvs.ρq_sh_fvs[1][k] = shaft.ρq_new[3] * ρq_keep[3]
+    edmf_fvs.ρq_sh_fvs[2][k] = shaft.ρq_new[4] * ρq_keep[4]
     if sub_m.has_updraft && !all(==(one(FT)), ρq_keep)
         _scale4!(up_fvs.q1_fvs, k, ρq_keep)
     end
     ρw_gs =
         (
             (q0_ode .* w0_k) .* ρa0_old +
-            (up_res.q1_ode .* up_res.w1_k) .* sub_m.ρa1_old
+            (up_res.q1_ode .* up_res.w1_k) .* sub_m.ρa1_old +
+            shaft.ρq_new .* shaft.w
         ) .* ρq_keep
     w_empty_gs = _empty_fall_speeds_1m(sw.vc, ρ_new)
     w_gs = grid_mean_fall_speed.(ρw_gs, ρq_new, w_empty_gs)
     return (;
         ρ_new, ρqt_new, ρq_new, ρe_new, w_gs, F_e_out_0, F_K_out_0, F_e_out_1,
+        F_e_out_sh,
     )
 end
 
@@ -899,6 +917,7 @@ end
     F_K_in_0 = HasUpdraft ? z : nothing
     w_above_1 = HasUpdraft ? z4 : nothing
     a1_above = HasUpdraft ? z : nothing
+    sh_above = HasUpdraft ? no_shaft_carry(FT) : nothing
 
     @inbounds for step_idx in 0:(k_start - 1)
         k = k_start - step_idx
@@ -916,7 +935,7 @@ end
             is_inert, w1_empty, w0_empty = _check_inert_cell_1m_edmfx(
                 sw, pre_col, up_fvs, edmf_fvs, k,
                 ρ_old, ρqt_old, ρql_k, ρqi_k, ρqr_k, ρqs_k,
-                ρa1_k_raw, sub_m, F_mass_in_1, F_mass_in_0,
+                ρa1_k_raw, sub_m, F_mass_in_1, F_mass_in_0, sh_above,
             )
             if is_inert
                 zero_empty_w = _has_zero_empty_fall_speeds(sw.vc)
@@ -937,6 +956,7 @@ end
                 w_above_0 = w0_empty
                 a1_above = sub_m.a1_eff
                 a_p_above = z
+                sh_above = no_shaft_carry(FT)
                 if k == 1 && !zero_empty_w
                     _write_surface!(sfc_col, (z, z, z))
                 end
@@ -945,8 +965,8 @@ end
         end
 
         ρe_old = ρe_fv[k]
-        (; lg_k, Φ_k, V_k, A_bot, dz_eff, inv_dz) =
-            sweep_cell_geometry(geom_col, k, FT)
+        geom_k = sweep_cell_geometry(geom_col, k, FT)
+        (; lg_k, Φ_k, V_k, A_bot, dz_eff, inv_dz) = geom_k
         is_top = k == nz
 
         if HasUpdraft
@@ -955,8 +975,6 @@ end
                 SA.SVector{4, FT}(ρql_k, ρqi_k, ρqr_k, ρqs_k), ρa1_k_raw, sub_m,
                 F_mass_in_1, F_mass_in_0, F_hΦ_in_1, F_e_in_0, a1_above,
             )
-            (; q0_env, qt0_env, F_in_0, uvw0, T0_env, ρ0_env) = entry
-
             uₕ_k = uₕ_fv[k]
             up_res = _step_updraft_1m!(
                 sw, up_fvs, edmf_fvs, uₕ_k, k, ρa1_k_raw, sub_m, entry.qt1_0,
@@ -967,8 +985,13 @@ end
             ρa0_old = sub_m.ρa0_old
             w_mp0 = _edmfx_env_acnv_velocity(
                 sw, pre_col, edmf_fvs, uₕ_k, lg_k, k, ρa1_k_raw, sub_m,
-                q0_env, uvw0,
+                entry.q0_env, entry.uvw0,
             )
+            (; entry, w_above_0, up_res, shaft) = step_edmfx_precip_shaft!(
+                sw, up_fvs, edmf_fvs, geom_k, geom_col.ᶠlg[1].coordinates.z, k,
+                sub_m, entry, up_res, uₕ_k, w_above_0, sh_above,
+            )
+            (; q0_env, qt0_env, F_in_0, uvw0, T0_env, ρ0_env) = entry
         else
             inv_ρ_old = one(FT) / ρ_old
             qt0_env = ρqt_old * inv_ρ_old
@@ -1010,7 +1033,8 @@ end
         q̄_precip = if HasUpdraft
             (
                 ρa0_old * (q̄0[3] + q̄0[4]) +
-                sub_m.ρa1_old * (up_res.q̄1[3] + up_res.q̄1[4])
+                sub_m.ρa1_old * (up_res.q̄1[3] + up_res.q̄1[4]) +
+                ρ0_env * sum(shaft.q̄)
             ) / max(ρ_old, floatmin(FT))
         else
             q̄0[3] + q̄0[4]
@@ -1049,7 +1073,7 @@ end
                     hΦ_0 = F_e_in_0,
                     K_0 = F_K_in_0,
                 ),
-                Φ_k, V_k,
+                Φ_k, V_k, shaft,
             )
             (; ρ_new, ρqt_new, ρq_new, ρe_new, w_gs, F_e_out_0) = update
         else
@@ -1103,14 +1127,18 @@ end
             F_K_in_0 = update.F_K_out_0
             w_above_1 = up_res.w1_k
             a1_above = sub_m.a1_eff
+            sh_above = shaft_carry_below(shaft, update)
         else
             F_e_in_0 = F_e_out_0
         end
 
         if k == 1
             F_mass_sfc =
-                HasUpdraft ? (F_mass_out_0 + up_res.F_mass_out_1) : F_mass_out_0
-            F_e_sfc = HasUpdraft ? (F_e_out_0 + update.F_e_out_1) : F_e_out_0
+                HasUpdraft ? F_mass_out_0 + up_res.F_mass_out_1 + shaft.F_out :
+                F_mass_out_0
+            F_e_sfc =
+                HasUpdraft ? F_e_out_0 + update.F_e_out_1 + update.F_e_out_sh :
+                F_e_out_0
             _write_surface!(sfc_col, _surface_fluxes(F_mass_sfc, F_e_sfc, A_bot))
         end
     end

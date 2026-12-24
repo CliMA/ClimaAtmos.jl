@@ -3,6 +3,24 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] ![][badge-🔥behavioralΔ] The coupled 1M
+  `PrognosticEDMFX` microphysics sweep moves rain and snow of cloudy updrafts
+  into protected convective precipitation shafts, which fall through the
+  convective cloud shielded from the environment microphysics and join the
+  environment precipitation below the cloud
+  (`edmf_rain_shaft_export_timescale = 900` s,
+  `edmf_rain_shaft_exposure = 0.1`, `edmf_snow_shaft_export_timescale = 300` s).
+  Snow enters its shaft in clouds that are deep relative to the plume diameter
+  (`edmf_snow_shaft_asp_lo = 1`) and that the grid leaves unresolved, where the
+  convective cloud is the updraft cloud condensate above
+  `edmf_precip_shaft_cloud_threshold = 1e-5`. The diagnostic `psnsh` is the
+  snow flux of the shaft. The shaft masses are the prognostic variables
+  `shaft_ρq_rai` and `shaft_ρq_sno` of 1M `PrognosticEDMFX` states, which
+  restart files hold; restart files of such runs written without them cannot
+  be read. `sgs_precip_fraction_floor` is also the smallest shaft area.
+  Setting both export timescales to `0` turns the shafts off; dry, 0M, 2M,
+  grid-mean 1M, and `DiagnosticEDMFX` runs are unchanged. PR
+  [#5081](https://github.com/CliMA/ClimaAtmos.jl/pull/5081)
 - ![][badge-💥breaking] ![][badge-🔥behavioralΔ] With 1M and 2M microphysics, the
   SGS variances and T–q covariance, the moist buoyancy gradient, and the mixing
   length are diagnosed unconditionally from the gradients of cloud water

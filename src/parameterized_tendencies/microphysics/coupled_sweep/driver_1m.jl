@@ -124,13 +124,23 @@ function _launch_coupled_1m_edmfx_sweep!(
     s = _sweep_1m_settings(p, FT)
     (; precomputed) = p
     vc = VelocityConfig1M(p.atmos.water, p.params, mp)
+    tcp = CAP.turbconv_params(p.params)
     updraft = (;
         mp_up,
         passive_names = passive_sgs_tracer_names(Y),
         turbconv_model,
         c_w = FT(CAP.sgs_env_autoconversion_updraft_velocity_weight(p.params)),
         w_d = FT(CAP.sgs_env_autoconversion_detrained_velocity(p.params)),
-        a_min = FT(CAP.min_area(CAP.turbconv_params(p.params))),
+        a_min = FT(CAP.min_area(tcp)),
+        # Protected precipitation shafts (`step_edmfx_precip_shaft!`).
+        τ_rai_sh = CAP.edmf_rain_shaft_export_timescale(tcp),
+        ε_rai_sh = CAP.edmf_rain_shaft_exposure(tcp),
+        τ_sno_sh = CAP.edmf_snow_shaft_export_timescale(tcp),
+        asp_lo = CAP.edmf_snow_shaft_asp_lo(tcp),
+        q_cloud_min = CAP.edmf_precip_shaft_cloud_threshold(tcp),
+        a_sh_min = CAP.sgs_precip_fraction_floor(p.params),
+        Δ_h = horizontal_filter_scale(axes(Y.c)),
+        closure_consts = updraft_closure_consts(p.params),
     )
     sw = Coupled1MColumnSweep{true, s.has_sgs, s.has_precip_frac, HasEnvAcnvVel}(
         mp,
@@ -165,6 +175,9 @@ function _launch_coupled_1m_edmfx_sweep!(
             Val(HasEnvAcnvVel),
         )...,
     )
+    ᶜH_cld = p.scratch.ᶜtemp_scalar_5
+    set_connected_cloud_depth!(ᶜH_cld, Y, p, sw.updraft.q_cloud_min)
+    fill!(parent(precomputed.ᶜP_sno_sh), zero(FT))
     edmf = (;
         ᶜρ¹ = precomputed.ᶜρʲs.:(1),
         ᶜT¹ = precomputed.ᶜTʲs.:(1),
@@ -176,6 +189,8 @@ function _launch_coupled_1m_edmfx_sweep!(
         precomputed.ᶜT⁰,
         precomputed.ᶜp,
         precomputed.ᶜu⁰,
+        precomputed.ᶜP_sno_sh,
+        ᶜH_cld,
     )
     geom = _sweep_geometry(Y, p)
     sfc = _sweep_surface(p)

@@ -227,6 +227,26 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
   - `pressure_drag_plume_radius_slope`, `pressure_drag_plume_radius_max`: Slope
     `c_R` [-] and cap `R_max` [m] of the minimum updraft radius
     `min(c_R (z − z_sfc), R_max)` in `plume_radius`; `0` (default) is off.
+  - `edmf_rain_shaft_export_timescale`: Timescale `τ_sh ≥ 0` [s] at which
+    rain leaves a cloudy updraft laterally into the protected rain shaft of
+    the coupled 1M sweep (`shaft_export_fraction`); `900` by default, and `0`
+    turns the rain export off.
+  - `edmf_rain_shaft_exposure`: Fraction `ε_sh ∈ [0, 1]` [-] of the environment
+    saturation deficit that the air in the rain shaft has, which sets the
+    evaporation of shaft rain: saturated air at `0`, environment air at `1`;
+    `0.1` by default.
+  - `edmf_snow_shaft_export_timescale`: Timescale `τ_sno,sh ≥ 0` [s] at which
+    snow leaves a cloudy updraft laterally into the protected snow shaft;
+    `300` by default, and `0` turns the snow export off.
+  - `edmf_snow_shaft_asp_lo`: Aspect ratio `Π_lo > 0` [-] of the convective
+    cloud (connected depth over plume diameter, `H_cld / 2R`) above which the
+    snow export opens; it is fully open at `2 Π_lo` (`snow_shaft_export_gate`).
+    `1` by default.
+  - `edmf_precip_shaft_cloud_threshold`: Updraft cloud condensate `q_* > 0`
+    [kg/kg] above which a cell belongs to the convective cloud that the
+    protected precipitation shafts fall through (`step_edmfx_precip_shaft!`);
+    the cloud support of the connected cloud depth rises from `0` at `q_*` to
+    `1` at `2 q_*` (`connected_cloud_depth!`). `1e-5` by default.
 """
 @params struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     max_surface_area::FT
@@ -278,6 +298,11 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     turb_entr_tke_coeff::FT
     pressure_drag_plume_radius_slope::FT
     pressure_drag_plume_radius_max::FT
+    edmf_rain_shaft_export_timescale::FT
+    edmf_rain_shaft_exposure::FT
+    edmf_snow_shaft_export_timescale::FT
+    edmf_snow_shaft_asp_lo::FT
+    edmf_precip_shaft_cloud_threshold::FT
 end
 
 """
@@ -361,8 +386,10 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     `a_p` from the cloud cover above (`set_precip_fraction!`), in `[0, 1]`; `1`
     is maximum overlap, `0` re-seeds the shaft from each level's own cover [-].
   - `sgs_precip_fraction_floor`: Smallest precipitation fraction `a_p` the
-    placement uses, in `(0, 1]`; the default `0.1` keeps the shaft at least
-    a tenth of the cell. It must be positive when `sgs_precip_incloud_fraction > 0` [-].
+    placement uses, in `(0, 1]`, and smallest area fraction of the protected
+    precipitation shafts (`step_edmfx_precip_shaft!`); the default `0.21`
+    keeps the shaft at least about a fifth of the cell. It must be positive
+    when `sgs_precip_incloud_fraction > 0` [-].
   - `sgs_cloud_sedimentation_cf_floor`: Lower bound `c_min` on the cloud
     fraction `c_eff = clamp(CF, c_min, 1)` that concentrates the mean cloud
     liquid and cloud ice `q` into the in-cloud value `q / c_eff` at which
