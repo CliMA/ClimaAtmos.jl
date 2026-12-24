@@ -326,6 +326,17 @@ function _assert_column_conservation(
     return nothing
 end
 
+# The synthetic 1M states test the sweep without the protected precipitation
+# shaft, which `protected_precip_shaft_tests.jl` tests.
+const NO_SHAFT_TOML = """
+[edmf_rain_shaft_export_timescale]
+value = 0.0
+type = "float"
+[edmf_snow_shaft_export_timescale]
+value = 0.0
+type = "float"
+"""
+
 function _build_synthetic_1m_state(
     cspace,
     fspace;
@@ -342,6 +353,7 @@ function _build_synthetic_1m_state(
     extra_toml::AbstractString = "",
 )
     FT = Spaces.undertype(cspace)
+    extra_toml = NO_SHAFT_TOML * extra_toml
     params = if !isnothing(fixed_w_rai) || !isnothing(fixed_w_sno) || !isempty(extra_toml)
         mktemp() do path, io
             if !isnothing(fixed_w_rai)

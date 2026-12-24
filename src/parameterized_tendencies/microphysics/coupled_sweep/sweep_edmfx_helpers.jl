@@ -385,6 +385,7 @@ end
         tps, ρ_old, ρqt_old, ρe_old, ρq_gs_pos, ρa0_old, ρa1_old,
         q0_env, q0_ode, q0_out, q1_0, q1_ode, F_in, F_out,
         ρa1_new_eff, qt1_new_eff, ρe1_post, w0_k, uvw0, Φ_k, V_k, dt,
+        shaft = nothing,
     )
 
 Grid-mean update of one cell from its subdomain steps, with the environment
@@ -411,6 +412,13 @@ kinetic part `F_K_out_0`.
 `F_in` and `F_out` hold the fluxes through the top and bottom faces: the
 condensate mass fluxes `mass_1`, `mass_0` and the static-energy and
 kinetic-energy fluxes `hΦ_1`, `K_1` (and `hΦ_0`, `K_0` in `F_in`).
+
+`shaft` is `nothing` without the protected precipitation shaft; otherwise it
+holds the shaft rain and snow fluxes through the top and bottom faces
+(`F_sh_in`, `F_sh_out`, `F_sno_sh_in`, `F_sno_sh_out`), their incoming energy
+fluxes (`F_e_sh_in`, `F_e_sno_sh_in`), the resident shaft masses before and
+after the step (`ρq_sh_0`, `ρq_sh_new`, `ρq_sno_sh_0`, `ρq_sno_sh_new`), and
+the shaft fall speeds (`w_sh_k`, `w_sno_sh_k`).
 """
 @inline function _sweep_grid_mean_update(
     tps,
@@ -435,21 +443,43 @@ kinetic-energy fluxes `hΦ_1`, `K_1` (and `hΦ_0`, `K_0` in `F_in`).
     Φ_k,
     V_k,
     dt,
+    shaft = nothing,
 )
     FT = typeof(dt)
-    F_in_tot = sum(F_in.mass_1) + sum(F_in.mass_0)
-    F_out_tot = sum(F_out.mass_1) + sum(F_out.mass_0)
+    z = zero(FT)
+    (;
+        F_sh_in, F_sh_out, F_e_sh_in, ρq_sh_0, ρq_sh_new, w_sh_k,
+        F_sno_sh_in, F_sno_sh_out, F_e_sno_sh_in, ρq_sno_sh_0, ρq_sno_sh_new,
+        w_sno_sh_k,
+    ) = shaft_cell_state(shaft, z)
+    F_in_tot =
+        F_sh_in > z ? sum(F_in.mass_1) + sum(F_in.mass_0) + F_sh_in :
+        sum(F_in.mass_1) + sum(F_in.mass_0)
+    if F_sno_sh_in > z
+        F_in_tot += F_sno_sh_in
+    end
+    F_out_tot =
+        F_sh_out > z ? sum(F_out.mass_1) + sum(F_out.mass_0) + F_sh_out :
+        sum(F_out.mass_1) + sum(F_out.mass_0)
+    if F_sno_sh_out > z
+        F_out_tot += F_sno_sh_out
+    end
     Δρ_sed = (dt / V_k) * (F_in_tot - F_out_tot)
 
-    z = zero(FT)
     ρ_new = ρ_old + Δρ_sed
     ρqt_new = ρqt_old + Δρ_sed
     # The floor removes round-off of a fully depleted pool.
-    ρq_new = max.(
-        z,
+    ρq_raw =
         ρq_gs_pos .+ ρa0_old .* (q0_ode .- q0_env) .+
-        ρa1_old .* (q1_ode .- q1_0),
-    )
+        ρa1_old .* (q1_ode .- q1_0)
+    if (ρq_sh_new != z) | (ρq_sh_0 != z)
+        ρq_raw = ρq_raw + SA.SVector{4, FT}(z, z, ρq_sh_new - ρq_sh_0, z)
+    end
+    if (ρq_sno_sh_new != z) | (ρq_sno_sh_0 != z)
+        ρq_raw =
+            ρq_raw + SA.SVector{4, FT}(z, z, z, ρq_sno_sh_new - ρq_sno_sh_0)
+    end
+    ρq_new = max.(z, ρq_raw)
     # `_cap_condensate_to_budget` returns the excess to vapor; `ρ_new`,
     # `ρqt_new`, and the energy are unchanged, while `ρq0_new` is scaled by
     # `ρq_keep` when active so the environment condensate passed to
@@ -463,11 +493,26 @@ kinetic-energy fluxes `hΦ_1`, `K_1` (and `hΦ_0`, `K_0` in `F_in`).
 
     ρa0_new = max(eps(FT), ρ_new - ρa1_new_eff)
     ρqt0_new = max(zero(FT), ρqt_new - ρa1_new_eff * qt1_new_eff)
-    ρq0_new = (q0_ode .* ρa0_old) .* ρq_keep
+    ρq0_base = q0_ode .* ρa0_old
+    if ρq_sh_new > z
+        ρq0_base = ρq0_base + SA.SVector{4, FT}(z, z, ρq_sh_new, z)
+    end
+    if ρq_sno_sh_new > z
+        ρq0_base = ρq0_base + SA.SVector{4, FT}(z, z, z, ρq_sno_sh_new)
+    end
+    ρq0_new = ρq0_base .* ρq_keep
     F_e_in_tot = F_in.hΦ_1 + F_in.K_1 + F_in.hΦ_0 + F_in.K_0
+    if F_e_sh_in != z
+        F_e_in_tot += F_e_sh_in
+    end
+    if F_e_sno_sh_in != z
+        F_e_in_tot += F_e_sno_sh_in
+    end
     F_e_out_1 = F_out.hΦ_1 + F_out.K_1
     ρe_rem = ρe_old + (dt / V_k) * (F_e_in_tot - F_e_out_1)
     ρe0_avail = ρe_rem - ρe1_post
+    m_out_sh = F_sh_out > z ? (dt / V_k) * F_sh_out : z
+    m_out_sno_sh = F_sno_sh_out > z ? (dt / V_k) * F_sno_sh_out : z
     T0_post, F_e_out_0, F_K_out_0 = _donor_post_microphysics_temperature_and_energy_out(
         tps,
         ρa0_old,
@@ -482,10 +527,32 @@ kinetic-energy fluxes `hΦ_1`, `K_1` (and `hΦ_0`, `K_0` in `F_in`).
         w0_k,
         uvw0,
         Φ_k,
+        m_out_sh,
+        w_sh_k,
+        m_out_sno_sh,
+        w_sno_sh_k,
     )
-    ρe_new = ρe_rem - (dt / V_k) * F_e_out_0
+    F_e_out_sh =
+        F_sh_out > z ?
+        F_sh_out * (
+            TD.internal_energy_liquid(tps, T0_post) +
+            Φ_k +
+            sedimentation_kinetic_energy(w_sh_k, uvw0)
+        ) : z
+    F_e_out_sno_sh =
+        F_sno_sh_out > z ?
+        F_sno_sh_out * (
+            TD.internal_energy_ice(tps, T0_post) +
+            Φ_k +
+            sedimentation_kinetic_energy(w_sno_sh_k, uvw0)
+        ) : z
+    F_e_out_tot = F_sh_out > z ? F_e_out_0 + F_e_out_sh : F_e_out_0
+    if F_sno_sh_out > z
+        F_e_out_tot += F_e_out_sno_sh
+    end
+    ρe_new = ρe_rem - (dt / V_k) * F_e_out_tot
     return (;
         ρ_new, ρqt_new, ρq_new, ρq_keep, ρe_new, T0_post, F_e_out_0, F_K_out_0,
-        F_e_out_1,
+        F_e_out_1, F_e_out_sh, F_e_out_sno_sh,
     )
 end

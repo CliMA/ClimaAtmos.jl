@@ -612,6 +612,16 @@ function TurbulenceConvectionParameters(
         turb_entr_tke_coeff = FT(0),
         pressure_drag_plume_radius_slope = FT(0),
         pressure_drag_plume_radius_max = FT(0),
+        # Protected convective precipitation shafts of the coupled 1M sweep
+        # (zero timescales turn them off).
+        edmf_rain_shaft_export_timescale = FT(900),
+        edmf_rain_shaft_velocity_weight = FT(1),
+        edmf_rain_shaft_exposure = FT(0.1),
+        edmf_snow_shaft_export_timescale = FT(300),
+        edmf_snow_shaft_exposure = FT(0),
+        edmf_snow_shaft_asp_lo = FT(1),
+        edmf_snow_shaft_asp_width = FT(1),
+        edmf_snow_shaft_scale_c_op = FT(1),
     )
     provisional_present = filter(collect(keys(provisional_defaults))) do name
         haskey(toml_dict.data, string(name))
@@ -644,6 +654,28 @@ function TurbulenceConvectionParameters(
     entr_subsat_power >= 1 || throw(
         ArgumentError("entr_subsat_power must be at least 1; got $entr_subsat_power"),
     )
+    for name in (
+        :edmf_rain_shaft_export_timescale,
+        :edmf_rain_shaft_velocity_weight,
+        :edmf_snow_shaft_export_timescale,
+        :edmf_snow_shaft_asp_lo,
+    )
+        value = getproperty(parameters, name)
+        (isfinite(value) && value >= 0) || throw(
+            ArgumentError("$name must be finite and nonnegative; got $value"),
+        )
+    end
+    for name in (:edmf_rain_shaft_exposure, :edmf_snow_shaft_exposure)
+        value = getproperty(parameters, name)
+        (isfinite(value) && 0 <= value <= 1) ||
+            throw(ArgumentError("$name must lie in [0, 1]; got $value"))
+    end
+    for name in (:edmf_snow_shaft_asp_width, :edmf_snow_shaft_scale_c_op)
+        value = getproperty(parameters, name)
+        (isfinite(value) && value > 0) || throw(
+            ArgumentError("$name must be finite and positive; got $value"),
+        )
+    end
     parameters = to_tuple(parameters)
     # Held in the type, which keeps it out of GPU kernel arguments.
     parameters = merge(

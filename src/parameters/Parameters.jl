@@ -227,6 +227,34 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
   - `pressure_drag_plume_radius_slope`, `pressure_drag_plume_radius_max`: Slope
     `c_R` [-] and cap `R_max` [m] of the minimum updraft radius
     `min(c_R (z − z_sfc), R_max)` in `plume_radius`; `0` (default) is off.
+  - `edmf_rain_shaft_export_timescale`: Timescale `τ_sh ≥ 0` [s] at which
+    rain leaves a cloudy updraft laterally into the protected rain shaft of
+    the coupled 1M sweep (`shaft_export_fraction`); `900` by default, and `0`
+    turns the rain export off.
+  - `edmf_rain_shaft_velocity_weight`: Weight `c_w,sh ≥ 0` [-] of the updraft
+    velocity in the factor `v / (v + c_w,sh max(w¹, 0))` on the export rates
+    of rain and snow with fall speed `v`; `1` by default, and `0` exports all
+    falling precipitation at the rate `1 / τ`.
+  - `edmf_rain_shaft_exposure`: Fraction `ε_sh ∈ [0, 1]` [-] of the environment
+    saturation deficit that the air in the rain shaft has, which sets the
+    evaporation of shaft rain: saturated air at `0`, environment air at `1`;
+    `0.1` by default.
+  - `edmf_snow_shaft_export_timescale`: Timescale `τ_sno,sh ≥ 0` [s] at which
+    snow leaves a cloudy updraft laterally into the protected snow shaft;
+    `300` by default, and `0` turns the snow export off.
+  - `edmf_snow_shaft_exposure`: Fraction `ε_sno,sh ∈ [0, 1]` [-] of the
+    environment saturation deficit over ice that the air in the snow shaft
+    has, which sets the sublimation of shaft snow at or below freezing; `0`
+    by default.
+  - `edmf_snow_shaft_asp_lo`, `edmf_snow_shaft_asp_width`: Onset `Π_lo ≥ 0`
+    and width `ΔΠ > 0` [-] of the smoothstep in the aspect ratio
+    `H_cld / 2R` of the convective cloud (connected depth over plume diameter)
+    that opens the snow export (`snow_shaft_export_gate`); both `1` by
+    default.
+  - `edmf_snow_shaft_scale_c_op`: Ratio `c_op > 0` [-] of the filter scale
+    `Δ_eff = c_op Δ_h` to the horizontal grid scale `Δ_h`
+    (`horizontal_filter_scale`) in the factor `1 / (1 + (2R / Δ_eff)²)` that
+    tapers the snow export where the grid resolves the plume; `1` by default.
 """
 @params struct TurbulenceConvectionParameters{FT, VFT1, VFT2, VTF3} <: ATCP
     max_surface_area::FT
@@ -278,6 +306,14 @@ type that holds the cloud-fraction parameter vector as a `Tuple`.
     turb_entr_tke_coeff::FT
     pressure_drag_plume_radius_slope::FT
     pressure_drag_plume_radius_max::FT
+    edmf_rain_shaft_export_timescale::FT
+    edmf_rain_shaft_velocity_weight::FT
+    edmf_rain_shaft_exposure::FT
+    edmf_snow_shaft_export_timescale::FT
+    edmf_snow_shaft_exposure::FT
+    edmf_snow_shaft_asp_lo::FT
+    edmf_snow_shaft_asp_width::FT
+    edmf_snow_shaft_scale_c_op::FT
 end
 
 """

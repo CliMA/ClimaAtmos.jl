@@ -200,6 +200,10 @@ end
     Φ_k,
     V_k,
     dt,
+    m_out_sh = zero(ρ_old),
+    w_sh = zero(ρ_old),
+    m_out_sno_sh = zero(ρ_old),
+    w_sno_sh = zero(ρ_old),
 )
     FT = typeof(ρ_old)
     T_0 = FT(TD.Parameters.T_0(tps))
@@ -214,7 +218,9 @@ end
     c_air = _heat_capacity(constraint, tps, q_tot_post, q_liq_post, q_ice_post)
     m_out = ρ_old .* q_out
     m_out_tot = sum(m_out)
-    if m_out_tot <= zero(FT)
+    has_sh = m_out_sh > zero(FT)
+    has_sno_sh = m_out_sno_sh > zero(FT)
+    if (m_out_tot <= zero(FT)) & !(has_sh | has_sno_sh)
         E_ref_T0 = ρ_new * (e_air_T0 + Φ_k)
         T_k = T_0 + (E_avail - E_ref_T0) / max(ρ_new * c_air, floatmin(FT))
         return (; T_k, F_hΦ_out = zero(FT), F_K_out = zero(FT))
@@ -227,14 +233,26 @@ end
         m_out[3] * sedimentation_kinetic_energy(w_sed[3], uvw_air) +
         m_out[4] * sedimentation_kinetic_energy(w_sed[4], uvw_air)
 
-    ke_in_balance = constraint isa MS.FixedDensityEnergy ? sum_mK : zero(FT)
+    m_out_tot_bal = has_sh ? m_out_tot + m_out_sh : m_out_tot
+    m_out_tot_bal = has_sno_sh ? m_out_tot_bal + m_out_sno_sh : m_out_tot_bal
+    m_out_liq_bal = has_sh ? m_out_liq + m_out_sh : m_out_liq
+    m_out_ice_bal = has_sno_sh ? m_out_ice + m_out_sno_sh : m_out_ice
+    sum_mK_bal =
+        has_sh ? sum_mK + m_out_sh * sedimentation_kinetic_energy(w_sh, uvw_air) :
+        sum_mK
+    sum_mK_bal =
+        has_sno_sh ?
+        sum_mK_bal +
+        m_out_sno_sh * sedimentation_kinetic_energy(w_sno_sh, uvw_air) :
+        sum_mK_bal
+    ke_in_balance = constraint isa MS.FixedDensityEnergy ? sum_mK_bal : zero(FT)
     E_ref_T0 =
         ρ_new * (e_air_T0 + Φ_k) +
-        m_out_tot * Φ_k +
+        m_out_tot_bal * Φ_k +
         ke_in_balance +
-        m_out_liq * e_liq_T0 +
-        m_out_ice * e_ice_T0
-    C_tot = muladd(ρ_new, c_air, muladd(m_out_liq, cv_l, m_out_ice * cv_i))
+        m_out_liq_bal * e_liq_T0 +
+        m_out_ice_bal * e_ice_T0
+    C_tot = muladd(ρ_new, c_air, muladd(m_out_liq_bal, cv_l, m_out_ice_bal * cv_i))
     T_k = T_0 + (E_avail - E_ref_T0) / max(C_tot, floatmin(FT))
 
     e_int_liq = TD.internal_energy_liquid(tps, T_k)
@@ -277,6 +295,10 @@ kinetic-energy part `Σ_s m_out,s K_s` of `F_e_out`.
     w_sed::SA.SVector{4},
     uvw_air,
     Φ_k,
+    m_out_sh = zero(ρ_old),
+    w_sh = zero(ρ_old),
+    m_out_sno_sh = zero(ρ_old),
+    w_sno_sh = zero(ρ_old),
 )
     FT = typeof(ρ_old)
     inv_ρ_new = one(FT) / max(ρ_new, floatmin(FT))
@@ -299,6 +321,10 @@ kinetic-energy part `Σ_s m_out,s K_s` of `F_e_out`.
         Φ_k,
         V_k,
         dt,
+        m_out_sh,
+        w_sh,
+        m_out_sno_sh,
+        w_sno_sh,
     )
     return (T_k, F_hΦ_out + F_K_out, F_K_out)
 end
