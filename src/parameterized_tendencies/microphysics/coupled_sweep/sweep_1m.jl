@@ -252,10 +252,7 @@ end
         p_e,
     )
     if HasSGS
-        is_dry, _ = _clear_sgs_mixed_phase_dry(
-            tps, ρ0_e, T0_e, qt0_e, TT_k, FT(sgs_m_k.λ_eq),
-        )
-        return is_dry
+        return clear_projected_cell_dry(tps, ρ0_e, T0_e, qt0_e, zero(FT), TT_k)
     end
     return _is_inert_cell_1m(sw.mp, tps, ρ0_e, T0_e, qt0_e, z4, z4, z4)
 end

@@ -251,7 +251,10 @@ is present. In saturated air the condensate itself responds to temperature throu
 ``q_c = q_{tot} - q_{sat}(T)``, and the Clausius-Clapeyron denominator
 ``\\partial q_{sat}/\\partial T \\approx q_{sat} L_v /(R_v T^2)`` damps that
 amplification. The derivative is treated as unsaturated (denominator 1) wherever
-`q_tot < q_sat`. For condensate-free air the factor reduces to `Π`.
+`q_tot < q_sat`. For condensate-free air the factor reduces to `Π`. With
+prognostic rain and snow, which take no part in the phase change, `q_tot` is the
+cloud water `q_tot − q_rai − q_sno` and `q_liq` and `q_ice` are the cloud
+condensate.
 
 The latent heat and heat capacity are the fixed reference values `LH_v0` and
 `cp_d`, so this is a linearization, adequate for mapping SGS (co)variances between

@@ -28,6 +28,18 @@ function generate_test_simulation(config)
     return (; Y = Y, p = p, params = p.params, simulation = simulation)
 end
 
+# A copy of the cache `p` whose `AtmosWater` has the models in `models`, given
+# by field name, in place of its own.
+function with_water_models(p; models...)
+    (; water) = p.atmos
+    names = fieldnames(typeof(water))
+    water = CA.AtmosWater(; (n => get(models, n, getfield(water, n)) for n in names)...)
+    atmos = CA.AtmosModel(p.atmos; water)
+    return CA.AtmosCache(
+        (n == :atmos ? atmos : getfield(p, n) for n in fieldnames(typeof(p)))...,
+    )
+end
+
 function periodic_line_mesh(; x_max, x_elem)
     domain = Domains.IntervalDomain(
         Geometry.XPoint(zero(x_max)),
