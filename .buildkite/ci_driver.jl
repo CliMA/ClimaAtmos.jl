@@ -86,22 +86,21 @@ if CA.is_distributed(config.comms_ctx)
     end
 end
 
-# Check if selected output has changed from the previous recorded output (bit-wise comparison)
+# Write summary statistics for reproducibility verification
 if config.parsed_args["reproducibility_test"]
-    # Test results against main branch
     include(
         joinpath(
             @__DIR__,
             "..",
             "reproducibility_tests",
-            "reproducibility_tools.jl",
+            "reference_statistics.jl",
         ),
     )
-    export_reproducibility_results(
+    ReferenceStatistics.write_reference_statistics(
         sol.u[end],
         config.comms_ctx;
         job_id = simulation.job_id,
-        computed_dir = simulation.output_dir,
+        out_dir = simulation.output_dir,
     )
 end
 
@@ -181,36 +180,8 @@ end
 
 # Visualize the solution
 if ClimaComms.iamroot(config.comms_ctx)
-    include(
-        joinpath(
-            pkgdir(CA),
-            "reproducibility_tests",
-            "reproducibility_utils.jl",
-        ),
-    )
     @info "Plotting"
-    reference_dirs = latest_comparable_dirs() # __build__ paths (not job paths)
-    paths = [simulation.output_dir]
-    if !isempty(reference_dirs)
-        reference_tar =
-            joinpath(first(reference_dirs), reference_job_id, "nc_files.tar")
-        if isfile(reference_tar)
-            # Extract next to, not inside, the output directory: files left
-            # inside it would land in this job's own `nc_files.tar` below.
-            reference_nc_dir = joinpath(
-                dirname(rstrip(simulation.output_dir, '/')),
-                "reference_nc_files",
-            )
-            rm(reference_nc_dir; recursive = true, force = true)
-            Tar.extract(reference_tar, reference_nc_dir)
-            push!(paths, reference_nc_dir)
-            @info "Comparing against reference $(first(reference_dirs))"
-        else
-            @warn "No reference nc_files.tar found; plotting without a \
-                   comparison" reference_tar
-        end
-    end
-    make_plots(Val(Symbol(reference_job_id)), paths)
+    make_plots(Val(Symbol(reference_job_id)), [simulation.output_dir])
     @info "Plotting done"
 
     if islink(simulation.output_dir)
@@ -220,11 +191,7 @@ if ClimaComms.iamroot(config.comms_ctx)
     end
 
     @info "Creating tarballs"
-    # These NC files are used by our reproducibility tests,
-    # and need to be found later when comparing against the
-    # main branch. If "nc_files.tar" is renamed, then please
-    # search for "nc_files.tar" globally and rename it in the
-    # reproducibility test folder.
+    # Tar NetCDF diagnostics (unpacked by downstream SCM intercomparison steps).
     Tar.create(
         f -> endswith(f, ".nc"),
         symlink_to_fullpath(simulation.output_dir),

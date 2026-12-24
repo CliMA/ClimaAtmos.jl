@@ -6,10 +6,10 @@ and write the report.
         [--baseline <metrics file, or a directory of them>]
 
 Baseline: `--baseline` if given; otherwise, on Buildkite, the newest suite results
-published in the reproducibility reference store. Writes, under `--results_dir`:
+published on `origin/numerics-baselines`. Writes, under `--results_dir`:
 
-  - `reproducibility_bundle/numerics_metrics.json`: the merged results, which
-    `reproducibility_tests/stage_output.jl` stages for publishing when the PR merges;
+  - `numerics_metrics.json`: the merged results, uploaded as a Buildkite artifact
+    and published to `numerics-baselines` on merge to `main`;
   - `numerics_report.pdf`: the summary of all experiments (each experiment's report,
     with its figures, is `<experiment>/numerics_report.pdf`), with the history figure.
 
@@ -58,14 +58,13 @@ function main()
     ])
     isempty(files) && error("No numerics results found in $results_dir.")
     current = NM.merge_results(files)
-    bundle = joinpath(results_dir, "reproducibility_bundle", NM.METRICS_FILENAME)
-    NM.write_json(bundle, current)
+    NM.write_json(joinpath(results_dir, NM.METRICS_FILENAME), current)
 
     candidates, baseline = baseline_results(args["baseline"], get(current, "commit", ""))
     @info "Numerics suite: baseline" baseline_label(baseline)
     history = [
         (short(get(r, "commit", "")), NM.flat_metrics(r))
-        for r in reverse(map(NM.read_json, candidates[1:min(30, end)]))
+        for r in reverse(candidates[1:min(30, end)])
     ]
     push!(history, ("this", NM.flat_metrics(current)))
     suite = NM.load_suite(args["experiments_file"])

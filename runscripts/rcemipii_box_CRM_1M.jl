@@ -153,11 +153,14 @@ CA.verify_callbacks(sol.t)
 
 ## Postprocessing
 
-# Check if selected output has changed from the previous recorded output (bit-wise comparison)
+# Write summary statistics for reproducibility verification
 if haskey(ENV, "CI")
-    include(joinpath(@__DIR__, "..", "reproducibility_tests", "reproducibility_tools.jl"))
-    export_reproducibility_results(sol.u[end], context;
-        simulation.job_id, computed_dir = simulation.output_dir,
+    include(joinpath(@__DIR__, "..", "reproducibility_tests", "reference_statistics.jl"))
+    ReferenceStatistics.write_reference_statistics(
+        sol.u[end],
+        context;
+        job_id = simulation.job_id,
+        out_dir = simulation.output_dir,
     )
 end
 # --> Make ci plots

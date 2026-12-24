@@ -1,6 +1,7 @@
 name: Publish reference statistics
-# Publishes `<job_id>.toml` reference statistics from the merged PR's passing
-# Buildkite build onto the `reproducibility-references` branch.
+# Publishes `<job_id>.toml` reference statistics onto `reproducibility-references`
+# and `numerics_metrics.json` onto `numerics-baselines` from the merged PR's
+# passing Buildkite build.
 # Requires `BUILDKITE_API_TOKEN` (`read_builds`, `read_artifacts`).
 on:
   push:

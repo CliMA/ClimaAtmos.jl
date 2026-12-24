@@ -4,8 +4,8 @@
 # Exit 0  => skip full CI (reuse). Exit non-zero => run full CI.
 #
 # All of the following must hold to skip. ANY uncertainty (unparseable branch,
-# failed fetch, missing staging) falls through to running the full pipeline, so
-# a wrong guess can never merge untested code:
+# failed fetch, API error, non-green status) falls through to running the full
+# pipeline, so a wrong guess can never merge untested code:
 #
 #   1. This is a GitHub merge-queue build. Its branch has the form
 #          gh-readonly-queue/main/pr-<pr_number>-<base_sha>
@@ -27,22 +27,17 @@
 #      multiple PRs fail this check and are never reused.
 #
 #   3. The merge group's tree equals the PR head's tree, i.e. the merged code is
-#      identical to what the PR build tested and staged. Needed to reject a stale
-#      PR: if `main` advanced past what the PR contains, the merged code differs
-#      from the staged bundle, the trees differ, and full CI runs. Compares tree
-#      content, not commit structure, so it works for the squash, rebase, and
+#      identical to what the PR build tested. Needed to reject a stale PR: if
+#      `main` advanced past what the PR contains, the trees differ and full CI
+#      runs. Compares tree content, so it works for squash, rebase, and
 #      merge-commit queue methods alike.
 #
-#   4. That PR already has a non-empty staged reproducibility bundle from its PR
-#      build. stage_pr_data() overwrites this on every push, so it reflects the
-#      PR head now being merged.
-#
-# Note there is NO stale-`main` correctness gap: condition 3 skips only when the
-# merged code matches the staged code exactly, so the merge-queue reproducibility
-# test is skipped only when re-running it is provably a no-op.
-#
-# NOTE: staging_root must match reproducibility_tests/reproducibility_utils.jl
-# (STAGING_ROOT / pr_staging_dir); keep the two in sync.
+#   4. The PR head commit already has a passing GitHub commit status for this
+#      Buildkite pipeline (`buildkite/<slug>` == `success`), proving the PR
+#      build ran to green (including reference-statistics checks / any unblock)
+#      on the exact tree being merged. On merge, `.github/workflows/publish-references.yml`
+#      publishes that PR build's `.toml` and `numerics_metrics.json` artifacts
+#      onto `reproducibility-references`.
 set -euo pipefail
 
 branch="${BUILDKITE_BRANCH:-}"
@@ -56,20 +51,41 @@ base_sha="${BASH_REMATCH[2]}"
 git fetch -q origin main || exit 1
 git merge-base --is-ancestor "$base_sha" FETCH_HEAD || exit 1
 
-# (3) the merge-group code must equal the PR head that was staged. Fetch the PR
-#     head (GitHub exposes it at refs/pull/<n>/head) and require its tree to
-#     match the checked-out merge commit (HEAD). This compares content, so it
-#     holds for the squash, rebase, and merge-commit queue methods alike. Fails
-#     (-> full CI) if pull refs are not fetchable.
+# (3) the merge-group code must equal the PR head. Fetch the PR head
+#     (GitHub exposes it at refs/pull/<n>/head) and require its tree to
+#     match the checked-out merge commit (HEAD).
 git fetch -q origin "refs/pull/${pr_number}/head" || exit 1
 pr_head="$(git rev-parse FETCH_HEAD)" || exit 1
 git diff --quiet "$pr_head" HEAD || exit 1
 
-# (4) staged reproducibility bundle for this PR exists and is non-empty.
-#     SKIP_CI_STAGING_ROOT overrides the path for tests; production uses the
-#     default below.
-staging_root="${SKIP_CI_STAGING_ROOT:-/resnick/scratch/esm/slurm-buildkite/climaatmos-main-staging}"
-bundle="${staging_root}/pr-${pr_number}/reproducibility_bundle"
-{ [ -d "$bundle" ] && [ -n "$(ls -A "$bundle" 2>/dev/null)" ]; } || exit 1
+# (4) the PR head already has a passing status for this Buildkite pipeline.
+#     SKIP_CI_STATUS_JSON overrides the GitHub API response for offline tests.
+status_context="buildkite/${BUILDKITE_PIPELINE_SLUG:-climaatmos-ci}"
+if [[ -n "${SKIP_CI_STATUS_JSON:-}" ]]; then
+    status_json="$SKIP_CI_STATUS_JSON"
+else
+    repo="${GITHUB_REPOSITORY:-}"
+    if [[ -z "$repo" ]]; then
+        remote_url="${BUILDKITE_REPO:-$(git remote get-url origin 2>/dev/null || true)}"
+        if [[ "$remote_url" =~ github\.com[:/]([^/]+/[^/.]+)(\.git)?$ ]]; then
+            repo="${BASH_REMATCH[1]}"
+        else
+            repo="CliMA/ClimaAtmos.jl"
+        fi
+    fi
+    token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+    curl_args=(-fsS --connect-timeout 10 --max-time 30
+        -H "Accept: application/vnd.github+json"
+        -H "User-Agent: ClimaAtmos-CI")
+    if [[ -n "$token" ]]; then
+        curl_args+=(-H "Authorization: Bearer ${token}")
+    fi
+    status_json="$(curl "${curl_args[@]}" \
+        "https://api.github.com/repos/${repo}/commits/${pr_head}/status")" || exit 1
+fi
+
+jq -e --arg ctx "$status_context" \
+    '[.statuses[] | select(.context == $ctx and .state == "success")] | length > 0' \
+    <<<"$status_json" >/dev/null || exit 1
 
 exit 0

@@ -36,7 +36,8 @@ steps:
       - 'if [ "$$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then git fetch -q --unshallow --filter=blob:none origin 2>/dev/null || git fetch -q --unshallow origin || true; fi'
       - git fetch -q --filter=blob:none origin main:refs/remotes/origin/main 2>/dev/null || git fetch -q origin main:refs/remotes/origin/main || true
       - git config --unset remote.origin.partialclonefilter 2>/dev/null || true
-      - git fetch -q origin reproducibility-references:refs/remotes/origin/reproducibility-references 2>/dev/null || true
+      - git fetch -q origin reproducibility-references:refs/remotes/origin/reproducibility-references
+      - git fetch -q --depth=35 origin numerics-baselines:refs/remotes/origin/numerics-baselines 2>/dev/null || true
       - echo "--- Instantiate .buildkite"
       - julia --project=.buildkite -e 'using Pkg; Pkg.instantiate(;verbose=true); Pkg.precompile(;strict=true); Pkg.status()'
       # Downstream test hook: upstream packages (e.g. ClimaCore) trigger this
@@ -347,10 +348,6 @@ steps:
           --config_file $COMMON_CONFIG_PATH/diagnostics_column_progedmf_1M.yml
           --config_file $CONFIG_PATH/prognostic_edmfx_dycoms_rf02_column.yml
           --job_id prognostic_edmfx_dycoms_rf02_column
-
-          julia --color=yes --project=.buildkite reproducibility_tests/test_reproducibility.jl
-          --job_id prognostic_edmfx_dycoms_rf02_column
-          --out_dir prognostic_edmfx_dycoms_rf02_column/output_active
         artifact_paths: "prognostic_edmfx_dycoms_rf02_column/output_active/*"
         agents:
           slurm_mem: 20GB
@@ -364,10 +361,6 @@ steps:
           --config_file $COMMON_CONFIG_PATH/diagnostics_column_progedmf_1M.yml
           --config_file $CONFIG_PATH/prognostic_edmfx_rico_column.yml
           --job_id prognostic_edmfx_rico_column
-
-          julia --color=yes --project=.buildkite reproducibility_tests/test_reproducibility.jl
-          --job_id prognostic_edmfx_rico_column
-          --out_dir prognostic_edmfx_rico_column/output_active
         artifact_paths: "prognostic_edmfx_rico_column/output_active/*"
         agents:
           slurm_mem: 30GB
@@ -391,10 +384,6 @@ steps:
           --config_file $COMMON_CONFIG_PATH/diagnostics_column_progedmf_1M.yml
           --config_file $CONFIG_PATH/prognostic_edmfx_trmm_column.yml
           --job_id prognostic_edmfx_trmm_column
-
-          julia --color=yes --project=.buildkite reproducibility_tests/test_reproducibility.jl
-          --job_id prognostic_edmfx_trmm_column
-          --out_dir prognostic_edmfx_trmm_column/output_active
         artifact_paths: "prognostic_edmfx_trmm_column/output_active/*"
         agents:
           slurm_mem: 35GB
@@ -744,7 +733,7 @@ steps:
         artifact_paths:
           - "numerics_suite/output_active/*.pdf"
           - "numerics_suite/output_active/*.png"
-          - "numerics_suite/output_active/reproducibility_bundle/*.json"
+          - "numerics_suite/output_active/numerics_metrics.json"
 
   - group: "Non-spherical Examples"
     steps:
@@ -755,10 +744,6 @@ steps:
           --config_file $COMMON_CONFIG_PATH/numerics_column_ze79.yml
           --config_file $CONFIG_PATH/single_column_hydrostatic_balance_ft64.yml
           --job_id single_column_hydrostatic_balance_ft64
-
-          julia --color=yes --project=.buildkite reproducibility_tests/test_reproducibility.jl
-          --job_id single_column_hydrostatic_balance_ft64
-          --out_dir single_column_hydrostatic_balance_ft64/output_active
         artifact_paths: "single_column_hydrostatic_balance_ft64/output_active/*"
         agents:
           slurm_constraint: icelake|cascadelake|skylake|epyc
@@ -888,10 +873,6 @@ steps:
           --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze10.yml
           --config_file $CONFIG_PATH/baroclinic_wave_equil.yml
           --job_id baroclinic_wave_equil
-
-          julia --color=yes --project=.buildkite reproducibility_tests/test_reproducibility.jl
-          --job_id baroclinic_wave_equil
-          --out_dir baroclinic_wave_equil/output_active
         artifact_paths: "baroclinic_wave_equil/output_active/*"
         agents:
           slurm_constraint: icelake|cascadelake|skylake|epyc
@@ -903,10 +884,6 @@ steps:
           --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $CONFIG_PATH/held_suarez_equil.yml
           --job_id held_suarez_equil
-
-          julia --color=yes --project=.buildkite reproducibility_tests/test_reproducibility.jl
-          --job_id held_suarez_equil
-          --out_dir held_suarez_equil/output_active
         artifact_paths: "held_suarez_equil/output_active/*"
         agents:
           slurm_constraint: icelake|cascadelake|skylake|epyc
@@ -929,10 +906,6 @@ steps:
       #     --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
       #     --config_file $CONFIG_PATH/aquaplanet_nonequil_allsky_gw_res_2M.yml
       #     --job_id aquaplanet_nonequil_allsky_gw_res_2M
-
-      #     julia --color=yes --project=.buildkite reproducibility_tests/test_reproducibility.jl
-      #     --job_id aquaplanet_nonequil_allsky_gw_res_2M
-      #     --out_dir aquaplanet_nonequil_allsky_gw_res_2M/output_active
       #   artifact_paths: "aquaplanet_nonequil_allsky_gw_res_2M/output_active/*"
       #   agents:
       #     slurm_mem: 20GB
@@ -945,10 +918,6 @@ steps:
           --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $CONFIG_PATH/aquaplanet_equil_allsky_gw_raw.yml
           --job_id aquaplanet_equil_allsky_gw_raw
-
-          julia --color=yes --project=.buildkite reproducibility_tests/test_reproducibility.jl
-          --job_id aquaplanet_equil_allsky_gw_raw
-          --out_dir aquaplanet_equil_allsky_gw_raw/output_active
         artifact_paths: "aquaplanet_equil_allsky_gw_raw/output_active/*"
         agents:
           slurm_mem: 20GB
@@ -961,10 +930,6 @@ steps:
           --config_file $COMMON_CONFIG_PATH/numerics_sphere_he6ze31.yml
           --config_file $CONFIG_PATH/prognostic_edmfx_aquaplanet.yml
           --job_id prognostic_edmfx_aquaplanet
-
-          julia --color=yes --project=.buildkite reproducibility_tests/test_reproducibility.jl
-          --job_id prognostic_edmfx_aquaplanet
-          --out_dir prognostic_edmfx_aquaplanet/output_active
         artifact_paths: "prognostic_edmfx_aquaplanet/output_active/*"
         agents:
           slurm_mem: 20GB
@@ -1427,29 +1392,14 @@ steps:
   - wait: ~
     continue_on_failure: true
 
-  - label: ":robot_face: Print new rms tables"
-    retry: *retry_policy
-    command: "julia --color=yes --project=.buildkite reproducibility_tests/rms_summary.jl"
-
-  - label: ":robot_face: Print new reference counter"
-    retry: *retry_policy
-    command: "julia --color=yes --project=.buildkite reproducibility_tests/print_new_ref_counter.jl"
-
   - label: ":bar_chart: Tabulate performance summary"
     retry: *retry_policy
     command: "julia --color=yes --project=.buildkite perf/tabulate_perf_summary.jl"
 
-  # - label: ":chart_with_downwards_trend: build history"
-  #   command:
-  #     - build_history main
-  #   artifact_paths:
-  #     - "build_history.html"
-
   - wait
 
-  - label: ":robot_face: Stage reproducibility results"
-    # Never stage from `main` (e.g. FORCE_FULL_CI=1 recovery builds) or
-    # downstream (UPSTREAM_PACKAGES) builds.
-    if: 'build.branch != "main" && build.env("UPSTREAM_PACKAGES") == null'
+  - label: ":robot_face: Check reference statistics"
+    # Gate PR builds only; skip `main` (FORCE_FULL_CI=1), merge-queue, and downstream builds.
+    if: 'build.branch != "main" && build.branch !~ /^gh-readonly-queue\// && build.env("UPSTREAM_PACKAGES") == null'
     retry: *retry_policy
-    command: "julia --color=yes --project=.buildkite reproducibility_tests/stage_output.jl"
+    command: "julia --color=yes --project=.buildkite reproducibility_tests/check_reference_statistics.jl"

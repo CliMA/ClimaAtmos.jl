@@ -2,8 +2,6 @@
 # `run_suite.jl` (one experiment, as soon as it finishes) and `compare.jl` (the whole
 # suite). Expects `NM` (NumericsMetrics) and `NumericsPlots` to be loaded.
 
-include(joinpath(dirname(@__DIR__), "reproducibility_tests", "reproducibility_utils.jl"))
-
 on_buildkite() = get(ENV, "BUILDKITE_PIPELINE_SLUG", nothing) == "climaatmos-ci"
 
 short(commit) = isempty(commit) ? "?" : commit[1:min(8, end)]
@@ -11,14 +9,14 @@ short(commit) = isempty(commit) ? "?" : commit[1:min(8, end)]
 """
     baseline_results(baseline, current_commit)
 
-The candidate baseline files (newest first) and the newest one's results (`nothing` if
-there is none): `baseline` if given, otherwise, on Buildkite, the suite results
-published in the reference store.
+The candidate baseline result dicts (newest first) and the newest one (`nothing`
+if there is none): `baseline` if given, otherwise, on Buildkite, the suite
+results published on `origin/numerics-baselines`.
 """
 function baseline_results(baseline, current_commit)
-    store = on_buildkite() ? REFERENCE_STORE : nothing
-    candidates = NM.baseline_candidates(baseline, current_commit; store)
-    return candidates, isempty(candidates) ? nothing : NM.read_json(first(candidates))
+    repo_dir = on_buildkite() ? dirname(@__DIR__) : nothing
+    candidates = NM.baseline_candidates(baseline, current_commit; repo_dir)
+    return candidates, isempty(candidates) ? nothing : first(candidates)
 end
 
 baseline_label(baseline) =

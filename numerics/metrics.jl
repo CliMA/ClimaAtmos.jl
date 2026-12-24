@@ -709,55 +709,112 @@ end
 # ──────────────────────────────────────────────────────────────────────────────
 
 """
-    baseline_files(store; relative = joinpath("reproducibility_bundle", "numerics_suite", METRICS_FILENAME))
+    baseline_results_from_git(
+        repo_dir;
+        ref_branch = "origin/numerics-baselines",
+        filename = METRICS_FILENAME,
+        current_commit = "",
+        limit = 30,
+    )
 
-Numerics results published in a reference store (`store/<commit>/<relative>`), newest
-first by the modification time of their `store/<commit>` directory. That directory is
-made when the commit's results are published, on merge; the results file keeps the time
-of the PR's last build, which is not the order of the merges.
+Read up to `limit` published numerics results (newest first) from the history of
+`filename` on `ref_branch`, excluding entries matching `current_commit`. Returns
+an empty vector if `ref_branch` does not exist or has no `filename` commits.
 """
-function baseline_files(
-    store;
-    relative = joinpath("reproducibility_bundle", "numerics_suite", METRICS_FILENAME),
+function baseline_results_from_git(
+    repo_dir::AbstractString;
+    ref_branch::AbstractString = "origin/numerics-baselines",
+    filename::AbstractString = METRICS_FILENAME,
+    current_commit::AbstractString = "",
+    limit::Integer = 30,
 )
-    isdir(store) || return String[]
-    published = Tuple{Float64, String}[]
-    for entry in readdir(store; join = true)
-        f = joinpath(entry, relative)
-        isfile(f) && push!(published, (mtime(entry), f))
+    success(
+        pipeline(
+            `git -C $repo_dir rev-parse --verify --quiet $ref_branch`;
+            stdout = devnull,
+            stderr = devnull,
+        ),
+    ) || return Dict{String, Any}[]
+    commits = try
+        readlines(
+            pipeline(
+                `git -C $repo_dir log -n $(limit + 1) --format=%H $ref_branch -- $filename`;
+                stderr = devnull,
+            ),
+        )
+    catch
+        return Dict{String, Any}[]
     end
-    return last.(sort(published; by = first, rev = true))
+    out = Dict{String, Any}[]
+    for sha in commits
+        length(out) >= limit && break
+        isempty(sha) && continue
+        r = try
+            raw = read(
+                pipeline(`git -C $repo_dir show $(sha):$(filename)`; stderr = devnull),
+                String,
+            )
+            JSON.parse(raw; dicttype = Dict{String, Any})
+        catch
+            continue
+        end
+        get(r, "commit", "") == current_commit && continue
+        push!(out, r)
+    end
+    return out
 end
 
 """
-    baseline_candidates(baseline, current_commit; store)
+    baseline_candidates(
+        baseline,
+        current_commit;
+        repo_dir = nothing,
+        ref_branch = "origin/numerics-baselines",
+        limit = 30,
+    )
 
-Baseline results files, newest first, excluding results of the current commit:
-`baseline` (a file, or a directory searched for them) if given, otherwise the results
-published in the reference `store` (`nothing` off Buildkite).
+Parsed baseline results dicts, newest first, excluding results of `current_commit`:
+from `baseline` (a file, or a directory searched for `numerics_metrics.json`) if
+given, otherwise from `ref_branch` in `repo_dir` (`nothing` off Buildkite).
 """
-function baseline_candidates(baseline, current_commit; store)
-    files = if !isnothing(baseline)
+function baseline_candidates(
+    baseline,
+    current_commit;
+    repo_dir = nothing,
+    ref_branch::AbstractString = "origin/numerics-baselines",
+    limit::Integer = 30,
+)
+    if isnothing(baseline)
+        isnothing(repo_dir) && return Dict{String, Any}[]
+        return baseline_results_from_git(
+            repo_dir;
+            ref_branch,
+            current_commit,
+            limit,
+        )
+    end
+    files =
         isfile(baseline) ? [baseline] :
         sort(
             [
                 joinpath(r, f) for (r, _, fs) in walkdir(baseline) for
                 f in fs if f == METRICS_FILENAME
             ];
-            by = mtime, rev = true)
-    elseif isnothing(store)
-        String[]
-    else
-        baseline_files(store)
-    end
-    return filter(files) do f
+            by = mtime,
+            rev = true,
+        )
+    out = Dict{String, Any}[]
+    for f in files
+        length(out) >= limit && break
         r = try
             read_json(f)
         catch
-            return false
+            continue
         end
-        get(r, "commit", "") != current_commit
+        get(r, "commit", "") == current_commit && continue
+        push!(out, r)
     end
+    return out
 end
 
 # ──────────────────────────────────────────────────────────────────────────────

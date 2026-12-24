@@ -61,8 +61,7 @@ julia +1.13 --project=.buildkite numerics/compare.jl --baseline path/to/numerics
 Results go to `numerics_suite/output_active/<experiment>/` (metrics file, figures, and
 the experiment's report); `compare.jl` writes
 `numerics_suite/output_active/numerics_report.pdf`, comparison figures, and
-the merged results in
-`numerics_suite/output_active/reproducibility_bundle/numerics_metrics.json`.
+the merged results in `numerics_suite/output_active/numerics_metrics.json`.
 
 To compare two branches locally, run the suite on each (for example in two worktrees),
 then pass the merged results of one as `--baseline` to `compare.jl` of the other.
@@ -242,13 +241,13 @@ that, and the absolute gates (`max`, `min`) never move.
 
 ## Baselines and publishing
 
-The merged results of a PR build go into a `numerics_suite` bundle that
-`reproducibility_tests/stage_output.jl` stages together with the reproducibility
-bundles; when the PR merges, `reproducibility_tests/publish_reference.jl` moves them
-into the reference store under the merge commit. `compare.jl` takes the newest
-published results (by modification time) as the baseline, independently of the
-reproducibility reference counter, since numerics metrics stay comparable when the
-physics changes.
+`compare.jl` writes the merged results to
+`numerics_suite/output_active/numerics_metrics.json`, uploaded as a Buildkite
+artifact. When the PR merges to `main`, `.github/workflows/publish-references.yml`
+(`reproducibility_tests/publish_reference_statistics.jl`) publishes it to the
+`numerics-baselines` orphan branch. `compare.jl` and `run_suite.jl` read the
+newest published results (and up to 30 historical entries for
+`numerics_history.png`) directly from `origin/numerics-baselines`.
 
 ## Adding an experiment
 

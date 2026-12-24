@@ -24,7 +24,7 @@ This file contains everything specific to the ClimaAtmos.jl repository: director
   - `docs/make.jl` and `docs/src/`: Documenter entry point plus user/contributor docs. Good references for API usage and config recipes.
   - `perf/`: allocation and performance benchmarks, run as Buildkite jobs in `.buildkite/full_pipeline.yml`, separately from unit tests.
   - `numerics/`: numerics suite (convergence in `dt`, stability, step-to-step oscillations and robustness, rest state), run in every PR build as the Buildkite `Numerics` group and compared with the results of the last merged commit. Experiments and gates are in `numerics/experiments.yml`; see `numerics/README.md`.
-  - `reproducibility_tests/`: reproducibility test infrastructure. `ref_counter.jl` holds a single integer counter that partitions commit history into reference bins — increment it when simulation output intentionally changes.
+  - `reproducibility_tests/`: git-tracked reproducibility reference statistics (`reference_statistics.jl`, `check_reference_statistics.jl`, `publish_reference_statistics.jl`, `inspect_statistics.jl`). Baselines live on the `reproducibility-references` branch.
   - `post_processing/`, `calibration/`, `runscripts/`, `examples/`: analysis scripts, calibration workflows, launch scripts, and smaller usage examples.
 
 ## Mapping the architectural layers to ClimaAtmos directories
@@ -91,16 +91,15 @@ When reviewing or writing changes, name the validation surface explicitly:
 
   - **`test/runtests.jl` test groups** for unit-level coverage.
   - **`.buildkite/ci_driver.jl` jobs** for config or runtime-workflow changes. Check `.buildkite/pipeline.yml` to identify the affected jobs.
-  - **`reproducibility_tests/`** for changes that may shift simulation output. The reference counter in `reproducibility_tests/ref_counter.jl` must be incremented when output intentionally changes; do not edit it without explicit direction from the user.
+  - **`reproducibility_tests/`** for changes that may shift simulation output. Intentional output changes are accepted via `Update-References: <reason>` in the PR description or by unblocking the Buildkite `Accept reference statistics changes` step; do not add `Update-References:` without explicit direction from the user.
   - **`numerics/` suite** for changes to time stepping, splitting, implicit solves, limiters, or anything that may change accuracy or stability. It reports time-step errors (thickness- and draft-area-weighted), convergence orders, the largest stable step, and step-to-step oscillations against the last merged commit; for now every gate is a warning or report-only, so the suite does not fail the build.
   - **`perf/` allocation benchmarks** run on Buildkite only. For code not covered there, catch allocation regressions during review using the `@allocated` pattern.
 
-## MSE / reproducibility
+## Reproducibility
 
-  - The reference counter lives in `reproducibility_tests/ref_counter.jl`. Increment it when intentionally changing simulation output. Never edit it without explicit user direction (see [agent_autonomy.md](agent_autonomy.md)).
-  - Float32 simulations may have looser MSE thresholds. Document this explicitly when setting a new threshold.
-  - `reproducibility_tests/reference_statistics.jl` writes per-variable summary statistics to `<out_dir>/<job_id>.toml` (from `export_reproducibility_results`), compares them against the `reproducibility-references` branch at the PR's merge-base, and writes diffs to a per-job Buildkite annotation without blocking. `.github/workflows/publish-references.yml` updates `reproducibility-references` on merge to `main`.
-  - References are published **on merge** via a two-step **stage → publish** flow, not by a full `main` build. **Stage:** a green PR build's final step (`reproducibility_tests/stage_output.jl` → `stage_pr_data`) copies the bundle to `…/climaatmos-main-staging/pr-<n>/`. **Publish:** on `main`, `.buildkite/pipeline.yml` runs `reproducibility_tests/publish_reference.jl`, which moves it into the reference store. `move_data_to_save_dir` is the direct-publish path used only by a merge-queue build (dormant while a merge queue is off). See `reproducibility_tests/README.md`.
+  - `reproducibility_tests/reference_statistics.jl` writes per-variable summary statistics to `<out_dir>/<job_id>.toml`.
+  - After simulation steps finish, `reproducibility_tests/check_reference_statistics.jl` compares every `<job_id>.toml` against `origin/reproducibility-references` at the PR's merge-base. Drift passes if the PR description contains `Update-References: <reason>`; otherwise it uploads a Buildkite `block` step for reviewer unblock. Never add `Update-References:` without explicit user direction (see [agent_autonomy.md](agent_autonomy.md)).
+  - On merge to `main`, `.github/workflows/publish-references.yml` (`reproducibility_tests/publish_reference_statistics.jl`) publishes the merged PR build's `.toml` artifacts onto `reproducibility-references` and `numerics_metrics.json` onto `numerics-baselines`. See `reproducibility_tests/README.md`.
 
 ## Local commands
 

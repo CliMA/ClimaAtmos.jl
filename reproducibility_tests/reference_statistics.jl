@@ -265,6 +265,25 @@ function find_baseline(
     return nothing
 end
 
+function baseline_job_ids(repo_dir::AbstractString, commit::AbstractString)
+    names = readlines(`git -C $repo_dir ls-tree --name-only $commit`)
+    return sort([String(chop(n; tail = 5)) for n in names if endswith(n, ".toml")])
+end
+
+"""
+    parse_update_references(body)
+
+Extract the non-empty reason from an `Update-References: <reason>` line in a
+PR description, or return `nothing` if absent or blank.
+"""
+function parse_update_references(body)
+    isnothing(body) && return nothing
+    m = match(r"(?im)^[ \t]*Update-References:[ \t]*([^\r\n]*)$", String(body))
+    isnothing(m) && return nothing
+    reason = strip(m.captures[1])
+    return isempty(reason) ? nothing : String(reason)
+end
+
 function format_job_markdown(
     job_id,
     baseline,
@@ -307,72 +326,6 @@ function format_job_markdown(
     end
     println(io)
     return String(take!(io))
-end
-
-function write_annotation(job_id, body)
-    (isempty(body) || !haskey(ENV, "BUILDKITE")) && return
-    try
-        open(
-            `buildkite-agent annotate --style warning --context reference-statistics-$job_id`,
-            "w",
-        ) do io
-            write(io, body)
-        end
-    catch err
-        @warn "buildkite-agent annotate failed" exception = err
-    end
-end
-
-"""
-    check_job_statistics(stats; job_id, repo_dir, ref_branch, base_ref, eps_factor, annotate)
-
-Compare `stats` against `<job_id>.toml` on `ref_branch` at the PR's merge-base
-with `base_ref`. On drift, log the diff and (when `annotate` is true) write a
-Markdown table to a per-job Buildkite annotation (report-only).
-"""
-function check_job_statistics(
-    stats;
-    job_id,
-    repo_dir = dirname(@__DIR__),
-    ref_branch = "origin/reproducibility-references",
-    base_ref = "origin/main",
-    eps_factor = DEFAULT_EPS_FACTOR,
-    annotate = true,
-)
-    merge_base = try
-        readchomp(`git -C $repo_dir merge-base $base_ref HEAD`)
-    catch err
-        @warn "Skipping reference statistics check for `$job_id`: failed to resolve merge-base with `$base_ref`." exception =
-            err
-        return nothing
-    end
-    baseline = find_baseline(repo_dir; base_ref = merge_base, ref_branch)
-    if isnothing(baseline)
-        @warn "Skipping reference statistics check for `$job_id`: no baseline on `$ref_branch` for merge-base `$(merge_base[1:min(10, end)])`."
-        return nothing
-    end
-    short_base = baseline.commit[1:min(10, end)]
-    if baseline.main_commit != merge_base
-        @warn "Reference statistics baseline for `$job_id` is stale: `$short_base` is from main `$(baseline.main_commit[1:min(10, end)])`, behind merge-base `$(merge_base[1:min(10, end)])`."
-    end
-
-    ref_toml = try
-        read(`git -C $repo_dir show $(baseline.commit):$(job_id).toml`, String)
-    catch
-        @info "No baseline reference statistics for `$job_id` at `$short_base`."
-        return nothing
-    end
-    reference = TOML.parse(ref_toml)
-    failures = compare_statistics(stats, reference; eps_factor)
-    if isempty(failures)
-        @info "Reference statistics of `$job_id` match baseline `$short_base`."
-        return failures
-    end
-
-    md = format_job_markdown(job_id, baseline, failures; merge_base)
-    @error "Reference statistics of `$job_id` drifted.\n$md"
-    annotate && write_annotation(job_id, md)
-    return failures
 end
 
 end # module

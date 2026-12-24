@@ -1,0 +1,49 @@
+name: Buildkite for fork PRs
+
+# Adding the `run-buildkite` label to a fork PR copies its head commit to
+# `ci/pr-<N>` and opens a draft PR from that branch, which triggers Buildkite.
+# The build status lands on the shared commit, so it shows on the fork PR.
+# Fork code is never checked out or run here.
+
+on:
+  pull_request_target:
+    types: [labeled, closed]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  mirror:
+    if: >-
+      github.event.action == 'labeled' &&
+      github.event.label.name == 'run-buildkite' &&
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+        run: |
+          git fetch origin "pull/$PR/head"
+          git push --force origin "$SHA:refs/heads/ci/pr-$PR"
+          if [ -z "$(gh pr list --head "ci/pr-$PR" --json number -q '.[].number')" ]; then
+            gh pr create --draft --base "$BASE" --head "ci/pr-$PR" \
+              --title "CI mirror of #$PR (do not merge)" \
+              --body "Runs Buildkite on #$PR. Closes when #$PR closes. Merge #$PR, not this PR."
+          fi
+          gh pr edit "$PR" --remove-label run-buildkite
+
+  cleanup:
+    if: >-
+      github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/ci/pr-$PR" || true

@@ -1,9 +1,11 @@
 # Bootstrap pipeline. This is the file the Buildkite UI uploads:
 #     buildkite-agent pipeline upload .buildkite/pipeline.yml
 #
-#   - On `main`: publish the merged PR's staged reproducibility reference.
-#   - Otherwise (PR or merge-queue build): a decider step runs
-#     .buildkite/decide_pipeline.sh, which either
+#   - On `main` (without UPSTREAM_PACKAGES or FORCE_FULL_CI): no steps run
+#     (GitHub Actions `.github/workflows/publish-references.yml` publishes
+#     reference statistics and numerics metrics onto `reproducibility-references`).
+#   - Otherwise (PR, merge-queue, downstream, or FORCE_FULL_CI build): a decider
+#     step runs .buildkite/decide_pipeline.sh, which either
 #       * reuses an already-tested PR's results and skips the build
 #         (merge-queue fast path, see .buildkite/should_skip_merge_queue.sh), or
 #       * uploads the full CI pipeline (.buildkite/full_pipeline.yml).
@@ -11,9 +13,8 @@
 # Downstream builds: upstream packages (e.g. ClimaCore) trigger this pipeline
 # with the UPSTREAM_PACKAGES env var set to test their branch against ClimaAtmos
 # CI (see the "Downstream test hook" in full_pipeline.yml for the entry format).
-# Such builds run on `main` but must behave like PR builds (run the full
-# pipeline) and must not touch the reproducibility reference store; hence the
-# UPSTREAM_PACKAGES guards on the conditions below and in full_pipeline.yml.
+# Such builds run on `main` but behave like PR builds (run the full pipeline)
+# and skip reference-statistics gating; hence the UPSTREAM_PACKAGES guards.
 #
 # UPSTREAM_PACKAGES can also be set by hand in the Buildkite UI to test any ClimaAtmos
 # branch against specific upstream versions, e.g. when debugging an unreleased breaking change.
@@ -46,20 +47,11 @@ env:
   MPI_CONFIG_PATH: "config/mpi_configs"
 
 steps:
-  - label: ":robot_face: Move reproducibility results to reference store"
-    if: 'build.branch == "main" && build.env("UPSTREAM_PACKAGES") == null && build.env("FORCE_FULL_CI") == null'
-    retry: &retry_policy
+  - label: ":arrows_counterclockwise: Decide pipeline"
+    if: 'build.branch != "main" || build.env("UPSTREAM_PACKAGES") != null || build.env("FORCE_FULL_CI") != null'
+    retry:
       automatic:
         - exit_status: -1  # Retry on agent lost
           limit: 1
-    concurrency: 1
-    concurrency_group: "depot/climaatmos-ci"
-    command:
-      - "julia --project=.buildkite -e 'using Pkg; Pkg.instantiate()'"
-      - "julia --color=yes --project=.buildkite reproducibility_tests/publish_reference.jl"
-
-  - label: ":arrows_counterclockwise: Decide pipeline"
-    if: 'build.branch != "main" || build.env("UPSTREAM_PACKAGES") != null || build.env("FORCE_FULL_CI") != null'
-    retry: *retry_policy
     command:
       - ".buildkite/decide_pipeline.sh"

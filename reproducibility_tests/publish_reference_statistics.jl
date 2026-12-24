@@ -1,8 +1,7 @@
 #=
-Publish `<job_id>.toml` reference statistics from the passing Buildkite build
-of a commit on `main` onto the `reproducibility-references` git branch
-(distinct from legacy `publish_reference.jl`, which publishes HDF5 bundles to
-the central cluster). Run from the repo root by
+Publish `<job_id>.toml` reference statistics onto `reproducibility-references`
+and `numerics_metrics.json` onto `numerics-baselines` from the passing
+Buildkite build of a commit on `main`. Run from the repo root by
 `.github/workflows/publish-references.yml`.
 =#
 module PublishReferenceStatistics
@@ -12,6 +11,9 @@ import JSON
 
 const BUILDKITE_API = "https://api.buildkite.com/v2/organizations/clima/pipelines/climaatmos-ci"
 const REF_BRANCH = "reproducibility-references"
+const NUMERICS_BRANCH = "numerics-baselines"
+const NUMERICS_METRICS_FILE = "numerics_metrics.json"
+const NUMERICS_ARTIFACT_PATH = "numerics_suite/output_active/$(NUMERICS_METRICS_FILE)"
 const HTTP_TIMEOUT_S = 60
 const HTTP_RETRIES = 3
 
@@ -72,13 +74,15 @@ function git_try_read(repo_dir, args...)
 end
 
 """
-    valid_build_jobs(build)
+    valid_build_jobs(build; allow_soft_failed = false)
 
 Return the `Set{String}` of passed, non-retried script job IDs if `build` passed
 without `UPSTREAM_PACKAGES`, or `nothing` otherwise. Buildkite retains failed
 original attempts in `jobs`, so entries with `retried == true` are excluded.
+With `allow_soft_failed = true`, soft-failed jobs (e.g. `numerics/compare.jl`
+exiting 2 on warning gates) are also included.
 """
-function valid_build_jobs(build)
+function valid_build_jobs(build; allow_soft_failed::Bool = false)
     build isa AbstractDict || return nothing
     get(build, "state", nothing) == "passed" || return nothing
     env = get(build, "env", nothing)
@@ -91,7 +95,10 @@ function valid_build_jobs(build)
         job isa AbstractDict || continue
         get(job, "type", nothing) == "script" || continue
         get(job, "retried", false) == true && continue
-        get(job, "state", nothing) == "passed" || continue
+        state = get(job, "state", nothing)
+        soft_failed =
+            state == "soft_failed" || get(job, "soft_failed", false) == true
+        (state == "passed" || (allow_soft_failed && soft_failed)) || continue
         jid = get(job, "id", nothing)
         isnothing(jid) || push!(ids, string(jid))
     end
@@ -112,13 +119,21 @@ function artifact_job_id(path::AbstractString)
 end
 
 """
-    download_tomls(bnum, valid_jobs, dl_dir; bk_get, download)
+    download_tomls(bnum, valid_jobs, dl_dir; bk_get, download, numerics_jobs = valid_jobs)
 
 Download all `<job>/output_active/<job>.toml` artifacts belonging to
-`valid_jobs` into `dl_dir` and return the number of files downloaded.
-API or download errors propagate as exceptions.
+`valid_jobs` (and `numerics_suite/output_active/numerics_metrics.json` if
+present in `numerics_jobs`) into `dl_dir` and return the number of `.toml`
+files downloaded. API or download errors propagate as exceptions.
 """
-function download_tomls(bnum, valid_jobs, dl_dir; bk_get, download)
+function download_tomls(
+    bnum,
+    valid_jobs,
+    dl_dir;
+    bk_get,
+    download,
+    numerics_jobs = valid_jobs,
+)
     rm(dl_dir; force = true, recursive = true)
     mkpath(dl_dir)
     page = 1
@@ -129,13 +144,20 @@ function download_tomls(bnum, valid_jobs, dl_dir; bk_get, download)
         isempty(batch) && break
         for art in batch
             jid = get(art, "job_id", nothing)
-            (!isnothing(jid) && string(jid) in valid_jobs) || continue
+            isnothing(jid) && continue
+            jid_s = string(jid)
             path = get(art, "path", nothing)
             isnothing(path) && continue
-            job_id = artifact_job_id(string(path))
-            isnothing(job_id) && continue
+            path_s = string(path)
             url = get(art, "download_url", nothing)
             isnothing(url) && continue
+            if path_s == NUMERICS_ARTIFACT_PATH && jid_s in numerics_jobs
+                download(string(url), joinpath(dl_dir, NUMERICS_METRICS_FILE))
+                continue
+            end
+            jid_s in valid_jobs || continue
+            job_id = artifact_job_id(path_s)
+            isnothing(job_id) && continue
             download(string(url), joinpath(dl_dir, "$job_id.toml"))
             count += 1
         end
@@ -166,7 +188,15 @@ function select_and_download(
         tree_for_commit(string(bcommit)) == main_tree || continue
         valid_jobs = valid_build_jobs(bjson)
         isnothing(valid_jobs) && continue
-        if download_tomls(bnum, valid_jobs, dl_dir; bk_get, download) > 0
+        numerics_jobs = valid_build_jobs(bjson; allow_soft_failed = true)
+        if download_tomls(
+            bnum,
+            valid_jobs,
+            dl_dir;
+            bk_get,
+            download,
+            numerics_jobs,
+        ) > 0
             return bjson
         end
     end
@@ -213,12 +243,47 @@ is_non_code_change(repo_dir, last_main, main_sha) = git_success(
     ":!*.md",
 )
 
-function format_commit_message(; title, pr_title, main_sha, build_number)
+function parse_update_references(body)
+    isnothing(body) && return nothing
+    m = match(r"(?im)^[ \t]*Update-References:[ \t]*([^\r\n]*)$", String(body))
+    isnothing(m) && return nothing
+    reason = strip(m.captures[1])
+    return isempty(reason) ? nothing : String(reason)
+end
+
+function extract_change_reason(pr_obj, selected_build)
+    pr_body = isnothing(pr_obj) ? nothing : get(pr_obj, "body", nothing)
+    reason = parse_update_references(pr_body)
+    !isnothing(reason) && return reason
+    meta =
+        selected_build isa AbstractDict ? get(selected_build, "meta_data", nothing) :
+        nothing
+    if meta isa AbstractDict
+        raw = get(meta, "update-references-reason", nothing)
+        if !isnothing(raw)
+            s = strip(string(raw))
+            isempty(s) || return String(s)
+        end
+    end
+    return nothing
+end
+
+function format_commit_message(;
+    title,
+    pr_title,
+    reason = nothing,
+    main_sha,
+    build_number,
+)
     io = IOBuffer()
     println(io, title)
     println(io)
     if !isnothing(pr_title) && !isempty(pr_title)
         println(io, pr_title)
+        println(io)
+    end
+    if !isnothing(reason) && !isempty(reason)
+        println(io, "Reason: ", reason)
         println(io)
     end
     println(io, "Main-Commit: ", main_sha)
@@ -248,16 +313,112 @@ function resolve_tree_for_commit(repo_dir, repo_slug, bcommit; gh_get)
     end
 end
 
-function read_last_main(repo_dir)
+function read_last_main(repo_dir, branch = REF_BRANCH)
     raw = git_read(
         repo_dir,
         "log",
         "-1",
         "--format=%(trailers:key=Main-Commit,valueonly,separator=%x20)",
-        "origin/$(REF_BRANCH)",
+        "origin/$(branch)",
     )
     tokens = split(strip(raw))
     return isempty(tokens) ? nothing : String(tokens[1])
+end
+
+function open_branch_worktree!(repo_dir, branch, wt_dir, has_branch)
+    if has_branch
+        git_run(
+            repo_dir,
+            "worktree",
+            "add",
+            "-q",
+            "--no-track",
+            "-B",
+            branch,
+            wt_dir,
+            "origin/$(branch)",
+        )
+    else
+        # `worktree add --orphan` requires Git >= 2.42; detach + `checkout --orphan` works on older Git too.
+        git_success(repo_dir, "branch", "-D", branch)
+        git_run(repo_dir, "worktree", "add", "-q", "--detach", wt_dir, "HEAD")
+        git_run(wt_dir, "checkout", "-q", "--orphan", branch)
+        git_run(wt_dir, "rm", "-rfq", "--ignore-unmatch", ".")
+    end
+end
+
+function publish_numerics_metrics!(
+    repo_dir,
+    numerics_src,
+    tmp;
+    main_sha,
+    build_number,
+    pr_number,
+    pr_title,
+)
+    isfile(numerics_src) || return :missing
+    has_branch = git_success(
+        repo_dir,
+        "ls-remote",
+        "--exit-code",
+        "--heads",
+        "origin",
+        NUMERICS_BRANCH,
+    )
+    if has_branch
+        git_run(
+            repo_dir,
+            "fetch",
+            "-q",
+            "--depth=1",
+            "origin",
+            "$(NUMERICS_BRANCH):refs/remotes/origin/$(NUMERICS_BRANCH)",
+        )
+        last_num_main = read_last_main(repo_dir, NUMERICS_BRANCH)
+        if !isnothing(last_num_main) &&
+           !git_success(repo_dir, "merge-base", "--is-ancestor", last_num_main, main_sha)
+            println(
+                "Newer main commit ($(last_num_main)) is already on $(NUMERICS_BRANCH); skipping numerics publish.",
+            )
+            return :skipped_older
+        end
+    end
+    wt_num = joinpath(tmp, "wt_numerics")
+    open_branch_worktree!(repo_dir, NUMERICS_BRANCH, wt_num, has_branch)
+    try
+        cp(numerics_src, joinpath(wt_num, NUMERICS_METRICS_FILE); force = true)
+        git_run(wt_num, "add", NUMERICS_METRICS_FILE)
+        git_success(wt_num, "diff", "--cached", "--quiet") && return :unchanged
+        pr_suffix = isnothing(pr_number) ? "" : " (#$(pr_number))"
+        msg_file = joinpath(tmp, "numerics_commit_msg.txt")
+        write(
+            msg_file,
+            format_commit_message(;
+                title = "Update numerics metrics$(pr_suffix)",
+                pr_title,
+                main_sha,
+                build_number,
+            ),
+        )
+        git_run(
+            wt_num,
+            "-c",
+            "user.name=ClimaAtmos CI",
+            "-c",
+            "user.email=climaatmos-ci@users.noreply.github.com",
+            "commit",
+            "-q",
+            "-F",
+            msg_file,
+        )
+        git_run(wt_num, "push", "origin", "HEAD:refs/heads/$(NUMERICS_BRANCH)")
+        println(
+            "Published build #$(build_number) numerics metrics for $(main_sha) to $(NUMERICS_BRANCH).",
+        )
+        return :published
+    finally
+        git_success(repo_dir, "worktree", "remove", "--force", wt_num)
+    end
 end
 
 function publish_references(;
@@ -427,27 +588,9 @@ function publish_references(;
             )
         end
 
-        if has_ref_branch
-            git_run(
-                repo_dir,
-                "worktree",
-                "add",
-                "-q",
-                "--no-track",
-                "-B",
-                REF_BRANCH,
-                wt_dir,
-                "origin/$(REF_BRANCH)",
-            )
-        else
-            # `worktree add --orphan` requires Git >= 2.42; detach + `checkout --orphan` works on older Git too.
-            git_success(repo_dir, "branch", "-D", REF_BRANCH)
-            git_run(repo_dir, "worktree", "add", "-q", "--detach", wt_dir, "HEAD")
-            git_run(wt_dir, "checkout", "-q", "--orphan", REF_BRANCH)
-            git_run(wt_dir, "rm", "-rfq", "--ignore-unmatch", ".")
-        end
+        open_branch_worktree!(repo_dir, REF_BRANCH, wt_dir, has_ref_branch)
 
-        try
+        ref_result = try
             if !carry_forward
                 dropped = missing_baselines(wt_dir, dl_dir)
                 if !isempty(dropped) && !allow_dropped
@@ -471,60 +614,76 @@ function publish_references(;
             # Advance the Main-Commit watermark even when TOMLs are identical (via an
             # empty commit) so a delayed/rerun ancestor workflow cannot overwrite a newer commit.
             unchanged = git_success(wt_dir, "diff", "--cached", "--quiet")
-            pr_suffix = isnothing(pr_number) ? "" : " (#$(pr_number))"
-            allow_empty = false
-            if unchanged
-                if last_main == main_sha
-                    println(
-                        "Reference statistics and Main-Commit ($(main_sha)) already up to date; nothing to publish.",
-                    )
-                    return (; status = :up_to_date, main_sha, build_number)
-                end
-                title =
-                    carry_forward ?
-                    "Carry forward reference statistics (non-code change)$(pr_suffix)" :
+            if unchanged && last_main == main_sha
+                println(
+                    "Reference statistics and Main-Commit ($(main_sha)) already up to date; nothing to publish.",
+                )
+                (; status = :up_to_date, main_sha, build_number)
+            else
+                pr_suffix = isnothing(pr_number) ? "" : " (#$(pr_number))"
+                title = if !unchanged
+                    "Update reference statistics$(pr_suffix)"
+                elseif carry_forward
+                    "Carry forward reference statistics (non-code change)$(pr_suffix)"
+                else
                     "Record unchanged reference statistics$(pr_suffix)"
-                allow_empty = true
-            else
-                title = "Update reference statistics$(pr_suffix)"
-            end
-
-            msg_file = joinpath(tmp, "commit_msg.txt")
-            write(
-                msg_file,
-                format_commit_message(; title, pr_title, main_sha, build_number),
-            )
-            commit_args = [
-                "-c",
-                "user.name=ClimaAtmos CI",
-                "-c",
-                "user.email=climaatmos-ci@users.noreply.github.com",
-                "commit",
-                "-q",
-            ]
-            allow_empty && push!(commit_args, "--allow-empty")
-            append!(commit_args, ["-F", msg_file])
-            git_run(wt_dir, commit_args...)
-            git_run(wt_dir, "push", "origin", "HEAD:refs/heads/$(REF_BRANCH)")
-
-            if carry_forward
-                println(
-                    "Carried forward existing references for non-code commit $(main_sha) on $(REF_BRANCH).",
+                end
+                reason = extract_change_reason(pr_obj, selected_build)
+                msg_file = joinpath(tmp, "commit_msg.txt")
+                write(
+                    msg_file,
+                    format_commit_message(;
+                        title,
+                        pr_title,
+                        reason,
+                        main_sha,
+                        build_number,
+                    ),
                 )
-                return (; status = :carried_forward, main_sha, build_number)
-            else
-                println(
-                    "Published build #$(build_number) references for $(main_sha) to $(REF_BRANCH).",
-                )
-                return (;
-                    status = unchanged ? :unchanged : :published,
-                    main_sha,
-                    build_number,
-                )
+                commit_args = [
+                    "-c",
+                    "user.name=ClimaAtmos CI",
+                    "-c",
+                    "user.email=climaatmos-ci@users.noreply.github.com",
+                    "commit",
+                    "-q",
+                ]
+                unchanged && push!(commit_args, "--allow-empty")
+                append!(commit_args, ["-F", msg_file])
+                git_run(wt_dir, commit_args...)
+                git_run(wt_dir, "push", "origin", "HEAD:refs/heads/$(REF_BRANCH)")
+                if carry_forward
+                    println(
+                        "Carried forward existing references for non-code commit $(main_sha) on $(REF_BRANCH).",
+                    )
+                    (; status = :carried_forward, main_sha, build_number)
+                else
+                    println(
+                        "Published build #$(build_number) references for $(main_sha) to $(REF_BRANCH).",
+                    )
+                    (;
+                        status = unchanged ? :unchanged : :published,
+                        main_sha,
+                        build_number,
+                    )
+                end
             end
         finally
             git_success(repo_dir, "worktree", "remove", "--force", wt_dir)
         end
+
+        if !carry_forward
+            publish_numerics_metrics!(
+                repo_dir,
+                joinpath(dl_dir, NUMERICS_METRICS_FILE),
+                tmp;
+                main_sha,
+                build_number,
+                pr_number,
+                pr_title,
+            )
+        end
+        return ref_result
     end
 end
 

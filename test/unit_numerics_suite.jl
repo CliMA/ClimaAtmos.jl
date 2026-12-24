@@ -624,20 +624,51 @@ import .NumericsMetrics as NM
     end
 
     @testset "Baseline discovery" begin
-        mktempdir() do store
-            rel = joinpath("reproducibility_bundle", "numerics_suite", NM.METRICS_FILENAME)
-            @test isempty(NM.baseline_files(joinpath(store, "missing")))
-            mkpath(joinpath(store, "no_numerics", "reproducibility_bundle"))
-            old = NM.write_json(joinpath(store, "old", rel), Dict("commit" => "old"))
-            sleep(1.1)
-            new = NM.write_json(joinpath(store, "new", rel), Dict("commit" => "new"))
-            @test NM.baseline_files(store) == [new, old]
-            # Ordered by when the commit was published, not by the time of the results
-            # file (the time of the PR's last build).
-            run(`touch $old`)
-            @test NM.baseline_files(store) == [new, old]
-            run(`touch -t 202001010000 $(joinpath(store, "new"))`)
-            @test NM.baseline_files(store) == [old, new]
+        mktempdir() do repo
+            git(args...) = run(`git -C $repo $args`)
+            git("init", "-q", "-b", "main")
+            git("config", "user.name", "Test")
+            git("config", "user.email", "test@example.com")
+            git("commit", "-q", "--allow-empty", "-m", "init")
+
+            # Missing branch returns empty
+            @test isempty(
+                NM.baseline_results_from_git(
+                    repo;
+                    ref_branch = "numerics-baselines",
+                ),
+            )
+
+            git("checkout", "-q", "--orphan", "numerics-baselines")
+            NM.write_json(joinpath(repo, NM.METRICS_FILENAME), Dict("commit" => "old"))
+            git("add", NM.METRICS_FILENAME)
+            git("commit", "-q", "-m", "publish old")
+            NM.write_json(joinpath(repo, NM.METRICS_FILENAME), Dict("commit" => "new"))
+            git("add", NM.METRICS_FILENAME)
+            git("commit", "-q", "-m", "publish new")
+            git("checkout", "-q", "main")
+
+            found = NM.baseline_results_from_git(
+                repo;
+                ref_branch = "numerics-baselines",
+            )
+            @test [r["commit"] for r in found] == ["new", "old"]
+            filtered = NM.baseline_candidates(
+                nothing,
+                "new";
+                repo_dir = repo,
+                ref_branch = "numerics-baselines",
+            )
+            @test [r["commit"] for r in filtered] == ["old"]
+            @test isempty(NM.baseline_candidates(nothing, "new"; repo_dir = nothing))
+
+            # Local --baseline file/dir still works
+            local_file = NM.write_json(
+                joinpath(repo, "local_metrics.json"),
+                Dict("commit" => "local"),
+            )
+            @test [r["commit"] for r in NM.baseline_candidates(local_file, "other")] ==
+                  ["local"]
         end
     end
 end
