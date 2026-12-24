@@ -1,4 +1,4 @@
-505
+506
 
 # **README**
 #
@@ -32,6 +32,14 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+506
+- 2026-12-24 (PR #5079): Diagnose 1M and 2M SGS moisture variance and T-q
+  covariance from cloud-available water `q_tot - q_rai - q_sno` instead of total
+  water, and project 1M SGS quadrature nodes unconditionally onto cell water,
+  sedimentation inflow, and energy. Changes 1M and 2M runs; dry and 0M runs are
+  unchanged. The `PrecipitatingColumn` `q_tot` lower-bound fix also affects the
+  non-reproducibility 1M and 2M precipitating-column configs above ~6.2 km.
+
 505
 - 2026-12-24: `prognostic_edmfx_aquaplanet` runs with `dt: 120secs`.
 

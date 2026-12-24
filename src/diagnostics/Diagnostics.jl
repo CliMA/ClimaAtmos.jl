@@ -38,6 +38,7 @@ import ..EveryNSteps
 import ..Parameters as CAP
 
 import ..unit_basis_vector_data
+import ..uses_available_water_variance
 
 # microphysics_model
 import ..DryModel

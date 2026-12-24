@@ -339,17 +339,17 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     distribution is rescaled to keep the variance of the covariance closure, so
     its support is `±s c σ` with `s ≥ 1`, and `Inf` restores the untruncated
     Gaussian. Must be at least 1 [-].
-  - `sgs_variance_max_rel_std`: Upper bound on the SGS total-water standard
-    deviation relative to the subdomain-mean total water,
-    `σ_q ≤ sgs_variance_max_rel_std * q_mean`, applied to the diagnosed `q′q′`
-    whatever closure produced it. A wider variance puts a quadrature node at
-    negative total water; `0.5` keeps all nodes non-negative [-].
+  - `sgs_variance_max_rel_std`: Upper bound on the SGS standard deviation of
+    water relative to its subdomain mean, `σ_q ≤ sgs_variance_max_rel_std * q_mean`,
+    applied to the diagnosed `q′q′` whatever closure produced it. The water is
+    cloud-available water with 1- and 2-moment microphysics and total water otherwise
+    (`uses_available_water_variance`) [-].
   - `sgs_liquid_uniform_fraction`, `sgs_ice_uniform_fraction`: Fractions `ξ` of
     cloud liquid and cloud ice that are uniform over the SGS quadrature nodes in
-    the 1-moment microphysics, in `[0, 1]`: at each node a species is
-    `(1 − ξ)` times its liquid-fraction share of the reconstructed saturation
-    excess plus `ξ` times its subdomain mean (`sgs_local_condensate`). `0`
-    is the excess reconstruction; `1` treats the species uniform at every node [-].
+    the 1-moment microphysics, in `[0, 1]`: at each node a species is its
+    subdomain mean times `(1 − ξ) e + ξ`, with `e` the saturation excess of the
+    node relative to its mean (`node_cloud_condensate`). `0` is the excess
+    reconstruction; `1` treats the species uniform at every node [-].
   - `sgs_precip_incloud_fraction`: Fraction `β_p` of the cell-mean rain and snow
     that is confined to the precipitation shaft of the SGS PDF
     (`sgs_precip_shaft_threshold`) instead of being spread over all nodes, in

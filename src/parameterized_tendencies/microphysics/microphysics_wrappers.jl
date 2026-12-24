@@ -313,8 +313,8 @@ the moistest fraction `a_p` of the Gaussian PDF of standard deviation `sigma_S`:
 
 `a_p` is clamped to `[eps, 1]`: `a_p = 1` places the threshold below the whole
 PDF (uniform precipitation). The threshold is an edge of the conditional-moment
-rule, so the node weight of the shaft (`_compact_rule_shaft_fraction`) is
-`a_p` for any `a_p`, and it normalizes the placement.
+rule, so the node weight of the shaft is `a_p` for any `a_p`, and it normalizes
+the placement.
 """
 @inline function sgs_precip_shaft_threshold(a_p, sigma_S)
     FT = typeof(sigma_S)
@@ -340,30 +340,6 @@ returns exactly 1; `shaft_frac = 0` falls back to uniform.
         shaft_frac > zero(FT), flag / max(shaft_frac, eps(FT)), one(FT),
     )
     return (one(FT) - β) + β * φ_in
-end
-
-"""
-    sgs_local_condensate(λ, shifted_excess, ξ_liq, ξ_ice, q_lcl, q_icl)
-
-Local cloud liquid and cloud ice `(q_lcl_hat, q_icl_hat)` [kg/kg] at one
-node from the reconstructed `shifted_excess = max(0, λ_lagrange + α S′)`,
-the liquid fraction `λ`, the subdomain means `q_lcl`, `q_icl` and the uniform
-fractions `ξ_liq`, `ξ_ice`:
-
-    q_lcl_hat = (1 − ξ_liq) · λ · shifted_excess       + ξ_liq · q_lcl
-    q_icl_hat = (1 − ξ_ice) · (1 − λ) · shifted_excess + ξ_ice · q_icl
-
-`ξ = 0` is the excess reconstruction (the species sits only where the node is
-saturated, in proportion to its excess); `ξ = 1` is the uniform distribution (the
-species is the subdomain mean at every node). Either end, and any blend, conserves
-the node mean of the species in cells with condensate, since the excess
-share has mean `λ q_c = q_lcl` (resp. `(1 − λ) q_c = q_icl`) by construction of
-`λ_lagrange`.
-"""
-@inline function sgs_local_condensate(λ, shifted_excess, ξ_liq, ξ_ice, q_lcl, q_icl)
-    q_lcl_hat = (1 - ξ_liq) * (λ * shifted_excess) + ξ_liq * q_lcl
-    q_icl_hat = (1 - ξ_ice) * ((1 - λ) * shifted_excess) + ξ_ice * q_icl
-    return (q_lcl_hat, q_icl_hat)
 end
 
 """

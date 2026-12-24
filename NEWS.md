@@ -3,6 +3,30 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-💥breaking] ![][badge-🔥behavioralΔ] With 1M and 2M microphysics, the
+  SGS moisture variance and T–q covariance are diagnosed unconditionally from
+  cloud-available water `q_tot − q_rai − q_sno` in place of total water, whose
+  gradients include those of falling precipitation (dry and 0M models are
+  unchanged). The `MLCloud` cloud fraction takes the mean and the gradient of the
+  same water. For 1M and 2M models, the variance is output as
+  `env_q_cloud_variance`, `env_q_cloud_temperature_covariance`, and
+  `env_q_cloud_temperature_correlation`; requesting `env_q_tot_*` raises an
+  error (`env_q_tot_*` remains valid for dry and 0M).
+- ![][badge-💥breaking] ![][badge-🔥behavioralΔ] With 1M SGS quadrature, the
+  post-freezing-split nodes are projected unconditionally onto the water,
+  sedimentation inflow, and energy of their cell (`project_sgs_nodes!`), so that
+  floors on single nodes do not supply water that the quadrature sum then has to
+  give back (dry, 0M, and 2M microphysics steps are unchanged; see the
+  `PrecipitatingColumn` entry below). Cells with no admissible multi-node state
+  fall back to the single-node cell mean, and cells colder than `T_min_sgs` take
+  that step at `T_min_sgs`;
+  a cell that is not a valid state of moist air (not finite, density or
+  temperature not positive, or no room for dry air) stops the simulation.
+- ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ] `PrecipitatingColumn` bounds
+  `q_tot` below by the prescribed condensate where `Rico_q_tot` drops below it
+  (above about 6.2 km), keeping the initial column a valid state of moist air
+  (affects the 1M and 2M precipitating-column configs; neither is a
+  reproducibility test).
 
 0.44.1
 ------

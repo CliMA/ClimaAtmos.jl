@@ -232,6 +232,13 @@ function precomputed_quantities(
             ᶜhgrad_inv_q = zeros(axes(Y.c)),
             ᶜhgrad_inv_θ = zeros(axes(Y.c)),
             ᶜhgrad_inv_θq = zeros(axes(Y.c)),
+            # Face gradient of the cloud-available water `q_tot − q_rai − q_sno`
+            # (`set_available_water_gradient!`), only where the variances are
+            # those of that water (`uses_available_water_variance`).
+            (
+                uses_available_water_variance(atmos) ?
+                (; ᶠ∂qa∂z = zeros(axes(Y.f))) : (;)
+            )...,
             # Linear and curvature coefficients `(lin, curv)` of the saturation
             # excess under the vertical displacement, `S = μ_S + lin x +
             # ½ curv (x² − 1) + h` with `x` standard normal

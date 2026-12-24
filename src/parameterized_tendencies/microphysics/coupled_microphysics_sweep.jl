@@ -23,6 +23,7 @@ import CloudMicrophysics.ExponentialIntegrators as EI
 include(joinpath("coupled_sweep", "sweep_column_helpers.jl"))
 include(joinpath("coupled_sweep", "sweep_edmfx_helpers.jl"))
 include(joinpath("coupled_sweep", "fall_speeds_1m.jl"))
+include(joinpath("coupled_sweep", "node_projection_1m.jl"))
 include(joinpath("coupled_sweep", "cell_step_1m.jl"))
 include(joinpath("coupled_sweep", "sweep_1m.jl"))
 include(joinpath("coupled_sweep", "compaction_1m.jl"))

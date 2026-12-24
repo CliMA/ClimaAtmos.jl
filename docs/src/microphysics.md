@@ -302,14 +302,19 @@ sedimentation are solved jointly per column in a top-down sweep. For 1-moment
 microphysics, cloud condensation, sublimation, and precipitation formation
 solve together with sedimentation in one cell step. Under `PrognosticEDMFX`,
 the updraft cell step omits the formation of cloud liquid and ice from vapor,
-which the updraft scalar transport of the EDMF step integrates. For 1-moment
-subgrid-scale quadrature (`SGSQuadrature`), `_CompactConditionalRule`
-(`conditional_nodes.jl`) holds at most eight saturation-excess nodes, two per
-conditional interval; the cell step skips zero-weight slots, splits a node
-whose temperature spread straddles freezing into two temperatures, and takes
-no microphysics step at dry nodes; any excess of quadrature-mean condensation
-over cell-mean vapor is returned conservatively to vapor from cloud condensate,
-snow, rain, and sedimentation outflow in that order. Under `PrognosticEDMFX`,
+which the updraft scalar transport of the EDMF step integrates.
+
+For 1-moment subgrid-scale quadrature (`SGSQuadrature`),
+`_CompactConditionalRule` (`conditional_nodes.jl`) specifies up to eight
+saturation-excess nodes, two per conditional interval. The scheme skips
+zero-weight nodes and splits each node whose temperature range spans freezing
+into a warm and a cold node. It then adjusts the nodes to conserve cell water
+and energy (see [Projected quadrature nodes](@ref)) and evaluates the
+microphysics at each active node.
+
+If rounding leaves a condensate excess in the quadrature mean, the scheme
+returns it to vapor by reducing cloud condensate, snow, rain, and sedimentation
+outflow, in that order. Under `PrognosticEDMFX`,
 `_sweep_grid_mean_update` combines the environment and updraft microphysics
 updates and returns any grid-mean condensate excess above
 ``\max(0, \rho q_{tot}^{n+1})`` to vapor, keeping grid-mean vapor non-negative
@@ -333,6 +338,65 @@ and it evaluates the process rates at the mean cell content over the substep
 with the inflow from above, so rain collects cloud liquid and evaporates in the
 cell that it enters. The substep length bounds the time after which rain that
 forms in a cell collects cloud liquid there.
+
+### Projected quadrature nodes
+
+A quadrature node can have less water than the condensate assigned to it.
+The implied vapor mass fraction is then negative. Setting it to zero adds
+water to the cell unless other nodes lose an equal amount in the weighted
+mean. Before microphysics, `project_sgs_nodes!` adjusts the nodes jointly
+to conserve water and energy. The weights ``w_n`` sum to one after the
+freezing split.
+
+**Condensate and inflow.** For each species (cloud liquid, cloud ice, rain,
+and snow), the scheme scales the node mass fractions and sedimentation
+inflows so that their weighted means match the corresponding cell values.
+
+**Vapor.** Let ``x_n`` be the vapor mass fraction inferred from the water
+and condensate at node ``n``, and ``q_v`` the cell mean. The projection
+chooses the smallest weighted squared change that preserves ``q_v``:
+
+```math
+\min_{\{v_n\}} \frac{1}{2} \sum_n w_n (v_n - x_n)^2
+\quad \text{subject to} \quad
+\sum_n w_n v_n = q_v, \qquad 0 \le v_n \le U_n .
+```
+
+The upper bound ``U_n = 1 - \sum_s q_{s,n} - 4\epsilon`` reserves a positive
+mass fraction for dry air. Here ``q_{s,n}`` is the mass fraction of condensed
+species ``s`` and ``\epsilon`` is machine precision. The solution applies a
+common shift ``\lambda`` to all nodes and clips the result to these bounds:
+
+```math
+v_n = \min\{U_n, \max(0, x_n - \lambda)\} .
+```
+
+The scheme chooses ``\lambda`` so that the weighted mean equals ``q_v``.
+
+**Temperature.** At fixed composition, internal energy and enthalpy are
+affine functions of temperature. Since the species means match the cell
+values, energy conservation requires
+
+```math
+\sum_n w_n c_n (T_n - T_0) = 0 ,
+```
+
+where ``T_0`` is the cell temperature and ``c_n`` is the specific heat of the
+mixture at node ``n`` (``c_v`` at fixed density or ``c_p`` at fixed pressure).
+The scheme shifts all temperatures by the same amount to satisfy this
+condition. If the coldest node falls below ``T_{\min}``, the scheme reduces
+all deviations from ``T_0`` by the same factor until the coldest node reaches
+``T_{\min}``. This preserves the energy constraint.
+
+**Fallback.** If the nodes cannot represent a valid cell, the scheme evaluates
+microphysics once at the cell mean. For example, clipping total water at
+``q_{\max}`` can leave no node with a positive saturation excess even when
+the cell contains cloud condensate. Invalid weights, nonfinite node values,
+or insufficient capacity for vapor also trigger this fallback. A cell colder
+than ``T_{\min}`` takes its single step at ``T_{\min}``. Total water below the condensate of a cell, such as a
+negative value that the column water repair leaves, counts as no vapor. A cell
+state that is not finite, has a density or temperature that is not positive, or
+leaves no room for dry air stops the simulation.
 
 ### Enforcing physical constraints
 

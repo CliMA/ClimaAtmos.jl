@@ -1,0 +1,231 @@
+#=
+SGS variances of the cloud-available water `a = q_tot − q_rai − q_sno` with 1M
+and 2M microphysics, through `set_covariance_cache_and_cloud_fraction!` on a doubly
+periodic box: in the fused EDMF sweep and in the column loop of
+`set_covariance_cache!` that other configurations take.
+=#
+using Test
+import ClimaComms
+ClimaComms.@import_required_backends
+import ClimaAtmos as CA
+import ClimaAtmos.Parameters as CAP
+import ClimaCore: Fields
+import ClimaAtmos: lazy
+
+include("../../test_helpers.jl")
+
+box_config(job_id, FT; kwargs...) = CA.AtmosConfig(
+    merge(
+        Dict{String, Any}(
+            "initial_condition" => "Bomex",
+            "FLOAT_TYPE" => string(FT),
+            "config" => "box",
+            "turbconv" => "prognostic_edmfx",
+            "microphysics_model" => "1M",
+            "x_max" => 6400.0,
+            "x_elem" => 2,
+            "y_max" => 6400.0,
+            "y_elem" => 2,
+            "z_max" => 3000.0,
+            "z_elem" => 8,
+            "z_stretch" => false,
+            "dt" => "10secs",
+            "t_end" => "100secs",
+            "output_default_diagnostics" => false,
+        ),
+        Dict{String, Any}(string(k) => v for (k, v) in kwargs),
+    );
+    job_id,
+)
+
+# `p` with the microphysics model replaced (for checking diagnostic guards).
+function with_microphysics(p, mp_model)
+    (; water) = p.atmos
+    names = fieldnames(typeof(water))
+    water = CA.AtmosWater(;
+        (n => n == :microphysics_model ? mp_model : getfield(water, n) for n in names)...,
+    )
+    atmos = CA.AtmosModel(p.atmos; water)
+    return CA.AtmosCache(
+        (n == :atmos ? atmos : getfield(p, n) for n in fieldnames(typeof(p)))...,
+    )
+end
+
+arrays(p, names) = map(n -> copy(Array(parent(getproperty(p.precomputed, n)))), names)
+
+const MOMENTS = (:ᶜq′q′, :ᶜT′T′, :ᶜcorr_Tq)
+# What the buoyancy gradient and the mixing length take from the gradients.
+const BUOYANCY = (:ᶜbg_coeffs, :ᶠ∂θli∂z, :ᶠ∂qt∂z)
+
+# The moments, and what follows from them, by the path that `p` takes.
+function moments(Y, p; names = MOMENTS)
+    CA.set_covariance_cache_and_cloud_fraction!(Y, p)
+    return NamedTuple{names}(arrays(p, names))
+end
+# The moments by the column loop, at the gradients that `moments` has set and at
+# a fixed cloud fraction. The mixing length depends on the cloud fraction, and
+# so on the variance, unless it vanishes with the TKE.
+function moments_of_column_loop(Y, p)
+    fill!(parent(p.precomputed.ᶜcloud_fraction), 0.3)
+    CA.set_covariance_cache!(Y, p, CAP.thermodynamics_params(p.params))
+    return NamedTuple{MOMENTS}(arrays(p, MOMENTS))
+end
+
+# Vapor, cloud water, and temperature that vary in all directions, with
+# precipitation `q_p(x, y, z)`, and `a` constant where `varies` is false.
+function set_state!(Y, p, t, q_p; varies = true)
+    FT = eltype(p.params)
+    (; x, y, z) = Fields.coordinate_field(Y.c)
+    s = @. sin(FT(2π) * x / 6400) * cos(FT(2π) * y / 6400) * (1 + z / 3000)
+    a =
+        varies ? (@. FT(0.012) * exp(-z / 2500) * (1 + FT(0.1) * s)) :
+        (@. FT(0.0078125) + 0 * s)
+    p_c = @. q_p(s, z)
+    @. Y.c.ρq_rai = Y.c.ρ * p_c / 2
+    @. Y.c.ρq_sno = Y.c.ρ * p_c / 2
+    @. Y.c.ρq_lcl = Y.c.ρ * FT(1e-4) * max(0, s)
+    @. Y.c.ρq_icl = 0
+    @. Y.c.ρq_tot = Y.c.ρ * (a + p_c)
+    # Without TKE, the displacement length is the floor scale at any cloud
+    # fraction.
+    :ρtke in propertynames(Y.c) && @. Y.c.ρtke = 0
+    CA.set_precomputed_quantities!(Y, p, t)
+    return nothing
+end
+
+@testset "Variance water: configuration" begin
+    # The 1M and 2M schemes have prognostic precipitation.
+    for (microphysics_model, uses) in (
+        (CA.DryModel(), false), (CA.EquilibriumMicrophysics0M(), false),
+        (CA.NonEquilibriumMicrophysics1M(), true),
+        (CA.NonEquilibriumMicrophysics2M(), true),
+    )
+        @test CA.uses_available_water_variance(CA.AtmosWater(; microphysics_model)) == uses
+    end
+end
+
+@testset "Variance water ($name, $FT)" for (name, FT, options) in (
+    ("fused", Float32, (;)),
+    ("fused_curvature", Float64, (; sgs_variance_curvature = true)),
+    ("grid_mean", Float64, (; turbconv = nothing)),
+    ("fused_2M", Float32, (; microphysics_model = "2M", use_sgs_quadrature = false)),
+)
+    config = box_config("available_water_variance_$(name)_$FT", FT; options...)
+    (; Y, p, simulation) = generate_test_simulation(config)
+    t = simulation.integrator.t
+    is_edmf = p.atmos.turbconv_model isa CA.PrognosticEDMFX
+    @test CA.uses_available_water_variance(p.atmos)
+    cov = CA._sgs_covariance_params(Y, p, CAP.thermodynamics_params(p.params)).cov
+    close(a, b) = maximum(abs, a - b) <= 200eps(FT) * maximum(abs, b)
+
+    @testset "No precipitation: gradients equal those of total water" begin
+        set_state!(Y, p, t, (s, z) -> zero(s))
+        m = moments(Y, p)
+        (dq, dqa) = arrays(p, (:ᶠ∂qt∂z, :ᶠ∂qa∂z))
+        @test dqa == dq
+        @test maximum(m.ᶜq′q′) > 0
+        is_edmf && @test all(n -> close(moments_of_column_loop(Y, p)[n], m[n]), MOMENTS)
+    end
+
+    @testset "Precipitation that varies in the horizontal and the vertical" begin
+        set_state!(Y, p, t, (s, z) -> oftype(s, 2e-3) * (1 + s / 3) * exp(-z / 2000))
+        # Buoyancy inputs keep total water and are not overwritten here.
+        buoy_ref = NamedTuple{BUOYANCY}(arrays(p, BUOYANCY))
+        m = moments(Y, p; names = (MOMENTS..., BUOYANCY...))
+        (dq, dqa) = arrays(p, (:ᶠ∂qt∂z, :ᶠ∂qa∂z))
+        loop = moments_of_column_loop(Y, p)
+        @test dqa != dq
+        @test all(n -> m[n] == buoy_ref[n], BUOYANCY)
+        is_edmf && @test all(n -> close(loop[n], m[n]), MOMENTS)
+        # The bound of the variance is that of available water.
+        ᶜa = @. p.precomputed.ᶜq_tot_nonneg - (Y.c.ρq_rai + Y.c.ρq_sno) / Y.c.ρ
+        a = Array(parent(ᶜa))
+        @test all(@. loop.ᶜq′q′ <= (cov.r_max * a)^2 * (1 + 100eps(FT)))
+        @test all(abs.(m.ᶜcorr_Tq) .<= 1)
+    end
+
+    @testset "Precipitation gradients at uniform available water" begin
+        set_state!(Y, p, t, (s, z) -> oftype(s, 1.5e-3) * (1 + s / 3); varies = false)
+        m = moments(Y, p)
+        loop = moments_of_column_loop(Y, p)
+        # Dividing `ρq_tot`, `ρq_rai`, and `ρq_sno` by `ρ` and subtracting
+        # leaves rounding error `≤ 4 eps q_tot` in `a`, so the two-point face
+        # difference is bounded by `8 eps q_tot / Δz`.
+        (dq, dqa) = arrays(p, (:ᶠ∂qt∂z, :ᶠ∂qa∂z))
+        q_scale = maximum(Array(parent(p.precomputed.ᶜq_tot_nonneg)))
+        Δz_min = minimum(Array(parent(Fields.Δz_field(axes(Y.c)))))
+        @test maximum(abs, dq) > 0
+        @test maximum(abs, dqa) <= 8eps(FT) * q_scale / Δz_min
+        noise = (100eps(FT) * q_scale)^2
+        @test maximum(m.ᶜq′q′) <= noise
+        @test maximum(loop.ᶜq′q′) <= noise
+        @test maximum(m.ᶜT′T′) > 0
+    end
+
+    @testset "No available water" begin
+        set_state!(Y, p, t, (s, z) -> oftype(s, 2e-3) * (1 + s / 3))
+        # Rounding and transport can leave less total water than precipitation.
+        @. Y.c.ρq_rai *= 12
+        for m in (moments(Y, p), moments_of_column_loop(Y, p))
+            a = @. Y.c.ρq_tot - Y.c.ρq_rai - Y.c.ρq_sno
+            is_empty = Array(parent(a)) .<= 0
+            @test any(is_empty)
+            @test all(iszero, m.ᶜq′q′[is_empty])
+            @test all(n -> all(isfinite, m[n]), MOMENTS)
+        end
+    end
+
+    # Rain in an updraft that covers a third of the box makes the precipitation
+    # of the grid mean differ from that of the environment, whose available
+    # water bounds the variance.
+    is_edmf && @testset "Bound by the available water of the environment" begin
+        set_state!(Y, p, t, (s, z) -> oftype(s, 8e-3) * (1 + s / 3) * exp(-z / 2500))
+        # Air that is nearly dry next to moist air, where the bound acts.
+        (; x) = Fields.coordinate_field(Y.c)
+        @. Y.c.ρq_tot -=
+            (Y.c.ρq_tot - Y.c.ρq_rai - Y.c.ρq_sno) *
+            FT(0.49) * (1 + cos(FT(2π) * x / 6400))
+        @. Y.c.ρq_lcl = 0
+        updraft = Y.c.sgsʲs.:(1)
+        @. updraft.ρa = Y.c.ρ * FT(0.3)
+        @. updraft.q_tot = Y.c.ρq_tot / Y.c.ρ
+        @. updraft.q_rai = Y.c.ρq_rai / Y.c.ρ * FT(0.2)
+        @. updraft.q_sno = 0
+        @. updraft.mse = p.precomputed.ᶜh_tot - p.precomputed.ᶜK
+        CA.set_precomputed_quantities!(Y, p, t)
+        m = moments(Y, p)
+        env = CA.cloud_env_state(Y, p, CAP.thermodynamics_params(p.params), Val(true))
+        host(x) = Array(parent(copy(Base.materialize(x))))
+        a_env = max.(host(env.ᶜq_mean) .- host(env.ᶜq_precip), 0)
+        a_grid = max.(
+            host(@. lazy((Y.c.ρq_tot - Y.c.ρq_rai - Y.c.ρq_sno) / Y.c.ρ)), 0,
+        )
+        @test maximum(abs, a_env - a_grid) > FT(1e-4)
+        bound = @. (cov.r_max * a_env)^2
+        @test all(m.ᶜq′q′ .<= bound .* (1 + 100eps(FT)))
+        is_bound = isapprox.(m.ᶜq′q′, bound; rtol = 100eps(FT)) .& (bound .> 0)
+        @test any(is_bound)
+        loop = moments_of_column_loop(Y, p)
+        @test all(n -> close(loop[n], m[n]), MOMENTS)
+    end
+
+    @testset "Diagnostics carry the name of their water" begin
+        for (cache, right, wrong) in (
+            (p, "q_cloud", "q_tot"),
+            (with_microphysics(p, CA.EquilibriumMicrophysics0M()), "q_tot", "q_cloud"),
+        )
+            for quantity in
+                ("variance", "temperature_covariance", "temperature_correlation")
+                diagnostic(water) = CA.Diagnostics.get_diagnostic_variable(
+                    "env_$(water)_$quantity",
+                ).compute(
+                    Y,
+                    cache,
+                    t,
+                )
+                @test Base.materialize(diagnostic(right)) isa Fields.Field
+                @test_throws ErrorException diagnostic(wrong)
+            end
+        end
+    end
+end

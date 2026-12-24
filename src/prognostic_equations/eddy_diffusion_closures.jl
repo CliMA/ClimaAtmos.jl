@@ -384,6 +384,30 @@ NVTX.@annotate function set_buoyancy_gradient_inputs!(Y, p, thermo_params, store
 end
 
 """
+    set_available_water_gradient!(Y, p, store_a)
+
+Set `p.precomputed.ᶠ∂qa∂z` [kg/(kg·m)] to the exact two-point face gradient of
+grid-mean cloud-available water `a = max(0, q_tot − q_rai − q_sno)` [kg/kg],
+with precipitation from `_grid_mean_precipitation`. When `store_a` is `true`,
+also write `a` to `p.scratch.ᶜtemp_scalar_2` for its horizontal gradient
+invariants in `set_covariance_cache_and_cloud_fraction!`. Mutates `p` in place
+and returns `nothing`.
+"""
+NVTX.@annotate function set_available_water_gradient!(Y, p, store_a)
+    (; ᶠ∂qa∂z, ᶜq_tot_nonneg) = p.precomputed
+    ᶜq_precip = _grid_mean_precipitation(Y, p, p.atmos.microphysics_model)
+    ᶠlg = Fields.local_geometry_field(Y.f)
+    DataLayouts.foreach_column(
+        ᶠ∂qa∂z, p.scratch.ᶜtemp_scalar_2, ᶜq_tot_nonneg, ᶜq_precip, ᶠlg,
+    ) do ᶠ∂qa∂z, ᶜa, ᶜq_tot_nonneg, ᶜq_precip, ᶠlg
+        ᶜa_reg = @. max(0, ᶜq_tot_nonneg - ᶜq_precip)
+        store_a && @. ᶜa = ᶜa_reg
+        @. ᶠ∂qa∂z = projected_c3_data(ᶠgradᵥ(ᶜa_reg), ᶠlg)
+    end
+    return nothing
+end
+
+"""
     ᶜVanLeer_gradient(ᶠ∂ψ∂z)
 
 Return a lazy center field of the Van Leer-limited vertical gradient of a

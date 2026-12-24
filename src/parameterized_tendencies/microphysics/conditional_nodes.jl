@@ -305,55 +305,6 @@ end
     return ifelse(k <= Int32(4), v14, v58)
 end
 
-@inline function _compact_rule_mean(
-    g,
-    rule::_CompactConditionalRule{FT},
-) where {FT}
-    S = rule.S′
-    w = rule.w
-    return muladd(
-        w[1],
-        g(S[1]),
-        muladd(
-            w[2],
-            g(S[2]),
-            muladd(
-                w[3],
-                g(S[3]),
-                muladd(
-                    w[4],
-                    g(S[4]),
-                    muladd(
-                        w[5],
-                        g(S[5]),
-                        muladd(
-                            w[6],
-                            g(S[6]),
-                            muladd(w[7], g(S[7]), w[8] * g(S[8])),
-                        ),
-                    ),
-                ),
-            ),
-        ),
-    )
-end
-
-@inline function _compact_rule_shaft_fraction(
-    rule::_CompactConditionalRule{FT},
-) where {FT}
-    w = rule.w
-    m = rule.shaft_mask
-    z = zero(FT)
-    return ifelse((m & UInt8(0x01)) != UInt8(0), w[1], z) +
-           ifelse((m & UInt8(0x02)) != UInt8(0), w[2], z) +
-           ifelse((m & UInt8(0x04)) != UInt8(0), w[3], z) +
-           ifelse((m & UInt8(0x08)) != UInt8(0), w[4], z) +
-           ifelse((m & UInt8(0x10)) != UInt8(0), w[5], z) +
-           ifelse((m & UInt8(0x20)) != UInt8(0), w[6], z) +
-           ifelse((m & UInt8(0x40)) != UInt8(0), w[7], z) +
-           ifelse((m & UInt8(0x80)) != UInt8(0), w[8], z)
-end
-
 """
     sgs_temperature_spread_at_fixed_excess(T′T′, β_T, σ_S)
 
@@ -396,18 +347,6 @@ mean temperature.
         ifelse(split, φ★ / max(p₂, eps(FT)), z),
     )
 end
-
-"""
-    NodeCondensate(λ, α)
-
-Functor `S′ ↦ max(0, λ + α S′)`, the reconstructed condensate of a node, for
-`_compact_rule_mean`.
-"""
-struct NodeCondensate{FT}
-    λ::FT
-    α::FT
-end
-@inline (f::NodeCondensate)(S′) = max(zero(f.λ), f.λ + f.α * S′)
 
 """
     _continuous_lagrange(q_c, σ)

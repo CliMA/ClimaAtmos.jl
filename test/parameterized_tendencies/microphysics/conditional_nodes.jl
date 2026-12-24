@@ -23,6 +23,10 @@ import ClimaParams as CP
 
 const CA = ClimaAtmos
 
+# Weight of the nodes of `rule` in the precipitation shaft.
+shaft_fraction(rule) =
+    sum(k -> rule.w[k] * ((rule.shaft_mask >> (k - 1)) & 1), 1:8)
+
 @testset "Conditional-moment node rule" begin
 
     @testset "truncated-normal Gauss pair" begin
@@ -125,11 +129,11 @@ const CA = ClimaAtmos
                 # the node means of the linear condensates are the continuous
                 # ones, to the accuracy of the Φ approximations in the tail
                 # (`truncated_gaussian_condensate` uses `normal_cdf`)
-                g = CA._compact_rule_mean(CA.NodeCondensate(λ, α), rule)
+                g = sum(@. rule.w * max(0, λ + α * rule.S′))
                 @test g ≈ q_c rtol = (FT == Float32 ? 3e-3 : 2e-3)
-                g_eq = CA._compact_rule_mean(CA.NodeCondensate(mu_S, one(FT)), rule)
+                g_eq = sum(@. rule.w * max(0, mu_S + rule.S′))
                 @test g_eq ≈ q_c_eq rtol = (FT == Float32 ? 3e-3 : 2e-3)
-                shaft = CA._compact_rule_shaft_fraction(rule)
+                shaft = shaft_fraction(rule)
                 # exact up to the quantile approximation of the threshold:
                 # |δz| < 4.5e-4 in `normal_cdf_inv`, so |shaft − a_p| ≤ φ(0)·4.5e-4 < 2e-4
                 @test shaft ≈ a_p atol = 2e-4
@@ -360,8 +364,8 @@ const CA = ClimaAtmos
                             @test r_fast.S′[i] ≈ r_gen.S′[i] atol =
                                 16 * eps(FT) * max(σ_S, one(FT))
                         end
-                        @test CA._compact_rule_shaft_fraction(r_fast) ≈
-                              CA._compact_rule_shaft_fraction(r_gen) atol =
+                        @test shaft_fraction(r_fast) ≈
+                              shaft_fraction(r_gen) atol =
                             8 * eps(FT)
                     end
                 else

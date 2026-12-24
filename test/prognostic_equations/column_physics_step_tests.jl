@@ -75,6 +75,11 @@ end
     return @allocated f(args...)
 end
 
+# With `--check-bounds=yes`, the `BoundsError` branches of the SGS node arrays
+# (`local_sgs_nodes`) reference them, which puts the arrays on the heap in 1M
+# steps with SGS quadrature.
+const SKIPS_SGS_ALLOCS = Base.JLOptions().check_bounds == 1
+
 _is_cpu(field) = ClimaComms.device(field) isa ClimaComms.AbstractCPUDevice
 
 function _col_sum(field, ᶜJ)
@@ -1037,7 +1042,7 @@ end
             @test _alloc_check(CA.step_prognostic_tke!, Y, p, FT(60)) == 0
             @test _alloc_check(CA.repair_column_water_conservatively!, Y, p) == 0
             @test _alloc_check(CA.step_coupled_microphysics_sedimentation!, Y, p, FT(60)) ==
-                  0
+                  0 skip = SKIPS_SGS_ALLOCS
             @test _alloc_check(CA._step_slab_ocean_turbulent!, Y, p, FT(60)) == 0
             @test _alloc_check(CA._step_slab_ocean_precipitation!, Y, p, FT(60)) == 0
         end
@@ -4740,7 +4745,8 @@ end
                 CA.refresh_pre_microphysics_thermo!(Y_, p_, t_; refresh_hgrad = false)
             @test _alloc_check(_pre_froz!, Y, p, t) == 0
             @test _alloc_check(CA.refresh_closures_between_substeps!, Y, p, t) == 0
-            @test _alloc_check(CA.step_column_physics!, Y, p, t, FT(180)) == 0
+            @test _alloc_check(CA.step_column_physics!, Y, p, t, FT(180)) == 0 skip =
+                SKIPS_SGS_ALLOCS
         end
     end
 

@@ -17,7 +17,7 @@ import CloudMicrophysics.Microphysics0M as CM0
 import CloudMicrophysics.MicrophysicsSolvers as MS
 
 # Import limiters and SGS helpers
-import ClimaAtmos: limit_sink, sgs_local_condensate
+import ClimaAtmos: limit_sink, node_cloud_condensate
 
 @testset "Microphysics Wrappers" begin
 
@@ -246,23 +246,16 @@ import ClimaAtmos: limit_sink, sgs_local_condensate
                 q_tot = q_sat + q_c
                 mu_S = q_tot - q_sat
 
-                @testset "sgs_local_condensate: limits and blend" begin
-                    for λ in (FT(0), FT(0.3), FT(1)), se in (FT(0), FT(2e-4))
-                        q_l, q_i = FT(4e-5), FT(5e-5)
-                        # ξ = 0: the excess split, bitwise
-                        ql, qi = sgs_local_condensate(λ, se, FT(0), FT(0), q_l, q_i)
-                        @test ql === λ * se && qi === (FT(1) - λ) * se
+                @testset "node_cloud_condensate: limits and blend" begin
+                    q = FT(4e-5)
+                    for e in (FT(0), FT(0.3), FT(2))
+                        # ξ = 0: proportional to the excess
+                        @test node_cloud_condensate(q, FT(0), e) === q * e
                         # ξ = 1: the subdomain mean at the node
-                        ql, qi = sgs_local_condensate(λ, se, FT(1), FT(1), q_l, q_i)
-                        @test ql == q_l && qi == q_i
-                        # mixed: liquid excess, ice uniform
-                        ql, qi = sgs_local_condensate(λ, se, FT(0), FT(1), q_l, q_i)
-                        @test ql === λ * se && qi == q_i
-                        # interior blend and type stability
-                        ql, qi = sgs_local_condensate(λ, se, FT(0.25), FT(0.5), q_l, q_i)
-                        @test ql ≈ FT(0.75) * λ * se + FT(0.25) * q_l
-                        @test qi ≈ FT(0.5) * (FT(1) - λ) * se + FT(0.5) * q_i
-                        @test ql isa FT && qi isa FT
+                        @test node_cloud_condensate(q, FT(1), e) === q
+                        @test node_cloud_condensate(q, FT(0.25), e) ≈
+                              FT(0.75) * q * e + FT(0.25) * q
+                        @test node_cloud_condensate(FT(0), FT(0.25), e) === FT(0)
                     end
                 end
 
@@ -286,7 +279,9 @@ import ClimaAtmos: limit_sink, sgs_local_condensate
                         rule = ClimaAtmos._compact_conditional_rule(
                             σ_S, -q_c, -mu_S, st(a_p, σ_S),
                         )
-                        frac = ClimaAtmos._compact_rule_shaft_fraction(rule)
+                        frac = sum(
+                            k -> rule.w[k] * ((rule.shaft_mask >> (k - 1)) & 1), 1:8,
+                        )
                         # exact up to the quantile approximation of the threshold:
                         # |δz| < 4.5e-4 in `normal_cdf_inv`, so |frac − a_p| ≤ φ(0)·4.5e-4 < 2e-4
                         @test frac ≈ a_p atol = FT(2e-4)

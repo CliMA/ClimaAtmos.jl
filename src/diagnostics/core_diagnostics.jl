@@ -1304,14 +1304,45 @@ function compute_covariance_diagnostics(_, cache, _, type)
     end
 end
 
-compute_env_q_tot_variance(state, cache, time) =
-    compute_covariance_diagnostics(state, cache, time, :qt_qt)
+# `ᶜq′q′` and `ᶜcorr_Tq` are those of total water or of cloud-available water
+# (`uses_available_water_variance`), and are served only under the name of that
+# water.
+check_total_water_variance(cache) =
+    uses_available_water_variance(cache.atmos) && error_diagnostic_variable(
+        "With 1M and 2M microphysics, the SGS variance is that of cloud-available \
+        water (q_tot - q_rai - q_sno); use env_q_cloud_* instead of env_q_tot_*",
+    )
+check_available_water_variance(cache) =
+    uses_available_water_variance(cache.atmos) || error_diagnostic_variable(
+        "The env_q_cloud_* diagnostics require 1M or 2M microphysics; \
+        use env_q_tot_* instead",
+    )
+
+function compute_env_q_tot_variance(state, cache, time)
+    check_total_water_variance(cache)
+    return compute_covariance_diagnostics(state, cache, time, :qt_qt)
+end
+function compute_env_q_cloud_variance(state, cache, time)
+    check_available_water_variance(cache)
+    return compute_covariance_diagnostics(state, cache, time, :qt_qt)
+end
 compute_env_temperature_variance(state, cache, time) =
     compute_covariance_diagnostics(state, cache, time, :T_T)
-compute_env_q_tot_temperature_covariance(state, cache, time) =
-    compute_covariance_diagnostics(state, cache, time, :T_qt)
+function compute_env_q_tot_temperature_covariance(state, cache, time)
+    check_total_water_variance(cache)
+    return compute_covariance_diagnostics(state, cache, time, :T_qt)
+end
+function compute_env_q_cloud_temperature_covariance(state, cache, time)
+    check_available_water_variance(cache)
+    return compute_covariance_diagnostics(state, cache, time, :T_qt)
+end
 
+function compute_env_q_cloud_temperature_correlation(_, cache, _)
+    check_available_water_variance(cache)
+    return cache.precomputed.ᶜcorr_Tq
+end
 function compute_env_q_tot_temperature_correlation(_, cache, _)
+    check_total_water_variance(cache)
     # the sampled correlation lives in the cache only when SGS covariances are used;
     # otherwise report the prescribed constant
     hasproperty(cache.precomputed, :ᶜcorr_Tq) && return cache.precomputed.ᶜcorr_Tq
@@ -1343,6 +1374,28 @@ add_diagnostic_variable!(
     long_name = "Environment Correlation of Total Specific Humidity and Temperature",
     units = "1",
     compute = compute_env_q_tot_temperature_correlation,
+)
+
+add_diagnostic_variable!(short_name = "env_q_cloud_variance", units = "kg^2 kg^-2",
+    long_name = "Environment Variance of Cloud-Available Water",
+    comments = "Cloud-available water is total water less rain and snow.",
+    compute = compute_env_q_cloud_variance,
+)
+
+add_diagnostic_variable!(
+    short_name = "env_q_cloud_temperature_covariance",
+    long_name = "Environment Covariance of Cloud-Available Water and Temperature",
+    units = "kg K kg^-1",
+    comments = "Cloud-available water is total water less rain and snow.",
+    compute = compute_env_q_cloud_temperature_covariance,
+)
+
+add_diagnostic_variable!(
+    short_name = "env_q_cloud_temperature_correlation",
+    long_name = "Environment Correlation of Cloud-Available Water and Temperature",
+    units = "1",
+    comments = "Cloud-available water is total water less rain and snow.",
+    compute = compute_env_q_cloud_temperature_correlation,
 )
 
 ###

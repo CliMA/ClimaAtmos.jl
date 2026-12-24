@@ -162,7 +162,7 @@ end
     T0 = TD.air_temperature(tps, e_int, q_v0, z, z)
     is_inert = if HasSGS
         _sgs_equilibrium_cloud_absent(sgs_m, FT) &&
-            first(_clear_sgs_mixed_phase_dry(tps, ρ_old, T0, q_v0, TT_k, FT(sgs_m.λ_eq)))
+            _is_clear_sgs_cell_dry(sw, ρ_old, T0, q_v0, TT_k)
     else
         z4 = zero(SA.SVector{4, FT})
         _is_inert_cell_1m(sw.mp, tps, ρ_old, T0, q_v0, z4, z4, z4)
