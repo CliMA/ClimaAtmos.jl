@@ -57,6 +57,9 @@ known_dependencies = Set([
     "ClimaUtilities",
     "CloudMicrophysics",
     "Dates",
+    # FileWatching is used to lock the interpolated ERA5 initial condition file,
+    # so that only one process writes it
+    "FileWatching",
     "Insolation",
     "Interpolations",
     "JLD2", # for loading Flux models in the ClimaAtmosFlux extension

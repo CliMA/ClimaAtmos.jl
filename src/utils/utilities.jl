@@ -4,6 +4,7 @@
 import ClimaComms
 import ClimaCore: Spaces, Topologies, Fields, Geometry, Quadratures, Grids
 import ClimaUtilities.TimeManager: ITime
+import FileWatching.Pidfile: trymkpidlock
 import LinearAlgebra: norm_sqr
 using Dates: DateTime, @dateformat_str
 import StaticArrays: SVector, SMatrix
@@ -170,6 +171,41 @@ Sort `files` in place by the time parsed from each filename with
 """
 sort_files_by_time(files) =
     permute!(files, sortperm(time_from_filename.(files)))
+
+"""
+    create_file_once(f, path)
+
+Create the file at `path` by calling `f`, unless the file already exists.
+
+`f` takes one argument, a temporary path to write the file to. The finished file is then
+renamed to `path`, so other processes never see a partially written file there.
+
+When several processes call this function with the same `path`, one of them calls `f`. The
+others wait for it to finish and return without calling `f`.
+
+This function knows nothing about MPI. Under MPI, call it on the root rank only.
+"""
+function create_file_once(f, path)
+    while true
+        # Poll, because NFS does not reliably notify processes waiting on a lock file
+        # A lock left by a killed process expires after `stale_age` seconds
+        done = trymkpidlock(path * ".lock"; stale_age = 600) do
+            isfile(path) && return true
+            # A rename is atomic only within one file system
+            mktempdir(dirname(path)) do tmp_dir
+                tmp_path = joinpath(tmp_dir, basename(path))
+                f(tmp_path)
+                # On NFS, an earlier `isfile` that returned false can stay cached after
+                # another machine creates the file. `force` replaces that file instead of
+                # throwing an error.
+                mv(tmp_path, path; force = true)
+            end
+            return true
+        end
+        done && return nothing
+        sleep(10)
+    end
+end
 
 """
     register_copy(arg)

@@ -116,6 +116,30 @@ end
     end
 end
 
+@testset "create_file_once" begin
+    mktempdir() do dir
+        path = joinpath(dir, "data.txt")
+        n_calls = Ref(0)
+        @sync for _ in 1:2
+            @async CA.create_file_once(path) do tmp_path
+                n_calls[] += 1
+                yield() # let the other task run while this one holds the lock
+                write(tmp_path, "data")
+            end
+        end
+        @test n_calls[] == 1
+        @test read(path, String) == "data"
+
+        # A failed write leaves no file, temporary directory, or lock behind
+        failed_path = joinpath(dir, "failed.txt")
+        @test_throws ErrorException CA.create_file_once(failed_path) do tmp_path
+            write(tmp_path, "partial")
+            error("failed write")
+        end
+        @test readdir(dir) == ["data.txt"]
+    end
+end
+
 #####
 ##### File utilities
 #####
