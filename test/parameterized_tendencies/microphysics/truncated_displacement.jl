@@ -227,31 +227,15 @@ end
             z4 = zero(SA.SVector{4, FT})
             dt = FT(180)
             precip_frac = FT(0.4)
-            a_p = max(precip_frac, opts.precip_frac_floor)
             α = FT(0.7)
 
-            function _run_both(
-                constraint,
-                ρ,
-                T,
-                q_tot,
-                T′T′,
-                q′q′,
-                corr,
-                mom,
-            )
-                fast = CA._sgs_cell_step_1m(
+            step(constraint, ρ, T, q_tot, T′T′, q′q′, corr, mom) =
+                CA._sgs_cell_step_1m(
                     constraint, quad, opts, cmp, thp, ρ, T, FT(0.1),
                     q_tot, z4, z4, z4, T′T′, q′q′, corr, mom, α,
                     precip_frac, dt,
                 )
-                active = CA._sgs_cell_step_1m(
-                    constraint, quad, opts, cmp, thp, ρ, T, FT(0.1),
-                    q_tot, z4, z4, z4, T′T′, q′q′, corr, mom, α,
-                    precip_frac, dt, Val(false),
-                )
-                return fast, active
-            end
+            is_unchanged(out) = out.q_new == z4 && out.q_out == z4
 
             # Cutoff boundary and edge cases for `_sgs_equilibrium_cloud_absent`.
             λ_below = -prevfloat(z_cut) * σ_S
@@ -275,9 +259,9 @@ end
             @test !CA._sgs_equilibrium_cloud_absent(mom_of(σ_S, FT(NaN)), FT)
             @test !CA._sgs_equilibrium_cloud_absent(mom_of(FT(NaN), λ_above), FT)
 
-            # Fast path vs active path across cutoff, `σ_S == 0`, non-negative
-            # `λ_eq`, and `NaN`, in both warm (above `T_freeze`) and cold
-            # (below `T_icenuc`) dry states.
+            # Dry cells across the cutoff, with `σ_S == 0` and with non-negative
+            # `λ_eq`, in warm (above `T_freeze`) and cold (below `T_icenuc`)
+            # states.
             for (ρ, T, T′T′, q′q′, corr) in (
                 (FT(1.1), FT(285), FT(0.25), FT(2.5e-7), FT(-0.9)),
                 (FT(0.45), FT(220), FT(0.04), FT(1e-9), FT(-0.5)),
@@ -288,122 +272,76 @@ end
                     MS.FixedDensityEnergy(),
                     MS.FixedPressureEnthalpy(),
                 )
-                    for λ_eq in (
-                        -FT(1.5) * σ_S,
-                        λ_below,
-                        λ_at,
-                        λ_above,
-                        zero(FT),
-                        FT(5e-4),
-                    )
-                        mom = mom_of(σ_S, λ_eq)
-                        fast, active = _run_both(
-                            constraint, ρ, T, q_tot, T′T′, q′q′, corr, mom,
+                    # At 20% RH, the cell takes the exit where its equilibrium
+                    # cloud is absent.
+                    for λ_eq in (λ_at, λ_above)
+                        @test CA._clear_projected_cell_dry(
+                            thp, ρ, T, q_tot, zero(FT), T′T′,
                         )
-                        @test fast == active
-                        if CA._sgs_equilibrium_cloud_absent(mom, FT)
-                            is_dry, _ = CA._clear_sgs_mixed_phase_dry(
-                                thp, ρ, T, q_tot, T′T′, λ_eq,
-                            )
-                            @test is_dry
-                            @test fast.q_new == z4 && fast.q_out == z4
-                        end
+                        @test is_unchanged(
+                            step(
+                                constraint, ρ, T, q_tot, T′T′, q′q′, corr,
+                                mom_of(σ_S, λ_eq),
+                            ),
+                        )
                     end
-
-                    fast_cond, _ = _run_both(
-                        constraint, ρ, T, q_tot, T′T′, q′q′, corr,
+                    # A positive `λ_eq` does not invent vapor under projection.
+                    @test is_unchanged(
+                        step(
+                            constraint, ρ, T, q_tot, T′T′, q′q′, corr,
+                            mom_of(σ_S, FT(5e-4)),
+                        ),
+                    )
+                    # A supersaturated cell condenses.
+                    wet = step(
+                        constraint, ρ, T, q_sat + FT(5e-4), T′T′, q′q′, corr,
                         mom_of(σ_S, FT(5e-4)),
                     )
-                    @test sum(fast_cond.q_new) > zero(FT)
-
-                    fast_nan, active_nan = _run_both(
-                        constraint, ρ, T, q_tot, T′T′, q′q′, corr,
-                        mom_of(σ_S, FT(NaN)),
-                    )
-                    @test isequal(fast_nan.q_new, active_nan.q_new)
-                    @test isequal(fast_nan.q_out, active_nan.q_out)
-
-                    # `σ_S == 0` with negative finite `λ_eq`, covering both
-                    # `single_node == true` (`T′T′ == 0`) and `false` (`T′T′ > 0`).
+                    @test sum(wet.q_new) > zero(FT)
+                    # `σ_S == 0` with negative finite `λ_eq`, with a single
+                    # node (`T′T′ == 0`) and with several (`T′T′ > 0`).
                     for TT_case in (zero(FT), T′T′)
-                        mom_z = mom_of(zero(FT), -FT(1e-4))
-                        fast_z, active_z = _run_both(
-                            constraint, ρ, T, q_tot, TT_case, zero(FT),
-                            zero(FT), mom_z,
+                        @test is_unchanged(
+                            step(
+                                constraint, ρ, T, q_tot, TT_case, zero(FT), zero(FT),
+                                mom_of(zero(FT), -FT(1e-4)),
+                            ),
                         )
-                        @test fast_z == active_z
-                        @test fast_z.q_new == z4 && fast_z.q_out == z4
                     end
                 end
             end
 
-            # Cold mixed-phase state where `_freezing_split` clamps `q_tot_h`
-            # to `0` at the cold node, shifting `S′ = -q_sat(T_cand) - mu_S > 0`
-            # so `λ_eq + S′ > 0` despite `_sgs_equilibrium_cloud_absent` being true.
-            # This exercises the `q_sat_lo_min` guard in `_clear_sgs_mixed_phase_dry`.
+            # Mixed-phase state straddling freezing (`|T_freeze - T_mp| <
+            # 2.5 σ_T`): `_clear_projected_cell_dry` skips the shortcut because
+            # the freezing split followed by projection redistributes vapor.
             ρ_mp = FT(1.0)
             T_mp = FT(270)
             T_freeze = FT(TD.Parameters.T_freeze(thp))
             T_icenuc = FT(TD.Parameters.T_icenuc(thp))
-            @test T_icenuc < T_mp < T_freeze
             σ_T_mp = FT(6)
-            T′T′_mp = σ_T_mp^2
-            q_sat_mp = TD.q_vap_saturation(thp, T_mp, ρ_mp)
-            q_v_mp = FT(1e-4)
-            γ_mp = FT(TD.∂q_vap_sat_∂T(thp, T_mp, ρ_mp))
-            # Nearly unit positive correlation with `σ_q = γ σ_T` leaves `σ_S`
-            # tiny while keeping `σ⊥ ≈ σ_T` large enough to split across `T_freeze`.
-            σ_q_mp = γ_mp * σ_T_mp
-            q′q′_mp = σ_q_mp^2
-            corr_mp = FT(0.9999)
             σ_S_mp = ldexp(one(FT), -17)
-            λ_eq_mp = -(z_cut + FT(10)) * σ_S_mp
-            mom_mp = mom_of(σ_S_mp, λ_eq_mp)
+            mom_mp = mom_of(σ_S_mp, -(z_cut + FT(10)) * σ_S_mp)
             @test CA._sgs_equilibrium_cloud_absent(mom_mp, FT)
-            @test T_mp - FT(2.5) * σ_T_mp >= T_icenuc
-            # With `λ_eq = -Inf` the same state passes `mu_S + Δq_ls_max <= 0`,
-            # isolating the finite-`λ_eq` `q_sat_lo_min` guard.
-            @test CA._clear_sgs_mixed_phase_dry(
-                thp, ρ_mp, T_mp, q_v_mp, T′T′_mp, FT(-Inf),
-            ) == (true, q_sat_mp)
-            @test CA._clear_sgs_mixed_phase_dry(
-                thp, ρ_mp, T_mp, q_v_mp, T′T′_mp, λ_eq_mp,
-            ) == (false, q_sat_mp)
-            for constraint in (
-                MS.FixedDensityEnergy(),
-                MS.FixedPressureEnthalpy(),
+            @test abs(T_freeze - T_mp) < FT(2.5) * σ_T_mp
+            @test !CA._clear_projected_cell_dry(
+                thp, ρ_mp, T_mp, FT(1e-4), zero(FT), σ_T_mp^2,
             )
-                fast_mp, active_mp = _run_both(
-                    constraint, ρ_mp, T_mp, q_v_mp, T′T′_mp, q′q′_mp, corr_mp,
-                    mom_mp,
-                )
-                @test fast_mp == active_mp
-                @test sum(fast_mp.q_new) > zero(FT)
-            end
 
-            # Cold mixed-phase state where `T0 - ΔT_bound < T_icenuc`, taking
-            # the `q_sat_lo_min = 0` arm of the guard.
+            # Cold mixed-phase state more than `2.5 σ_T` below freezing: remains
+            # a single node and takes the projected clear-air shortcut.
             T_cold = T_icenuc + FT(1)
-            σ_T_cold = FT(1)
-            T′T′_cold = σ_T_cold^2
-            q_sat_cold = TD.q_vap_saturation(thp, T_cold, ρ_mp)
-            q_v_cold = FT(1e-6)
             σ_S_cold = ldexp(one(FT), -20)
-            λ_eq_cold = -(z_cut + FT(5)) * σ_S_cold
-            mom_cold = mom_of(σ_S_cold, λ_eq_cold)
-            @test T_cold - FT(2.5) * σ_T_cold < T_icenuc
+            mom_cold = mom_of(σ_S_cold, -(z_cut + FT(5)) * σ_S_cold)
             @test CA._sgs_equilibrium_cloud_absent(mom_cold, FT)
-            @test CA._clear_sgs_mixed_phase_dry(
-                thp, ρ_mp, T_cold, q_v_cold, T′T′_cold, FT(-Inf),
-            ) == (true, q_sat_cold)
-            @test CA._clear_sgs_mixed_phase_dry(
-                thp, ρ_mp, T_cold, q_v_cold, T′T′_cold, λ_eq_cold,
-            ) == (false, q_sat_cold)
-            fast_cold, active_cold = _run_both(
-                MS.FixedDensityEnergy(), ρ_mp, T_cold, q_v_cold, T′T′_cold,
-                FT(1e-10), FT(0), mom_cold,
+            @test CA._clear_projected_cell_dry(
+                thp, ρ_mp, T_cold, FT(1e-6), zero(FT), one(FT),
             )
-            @test fast_cold == active_cold
+            @test is_unchanged(
+                step(
+                    MS.FixedDensityEnergy(), ρ_mp, T_cold, FT(1e-6), one(FT),
+                    FT(1e-10), FT(0), mom_cold,
+                ),
+            )
         end
     end
 

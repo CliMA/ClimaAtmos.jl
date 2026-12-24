@@ -44,7 +44,7 @@ bomex_column_config(job_id, tomls) = CA.AtmosConfig(
     @. Y.c.ρtke = FT(0.5) * Y.c.ρ
     CA.set_precomputed_quantities!(Y, p, simulation.integrator.t)
 
-    (; ᶜq′q′, ᶜl_mix, ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂qt∂z, ᶜq_tot_nonneg) = p.precomputed
+    (; ᶜq′q′, ᶜl_mix, ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂q_cloud∂z, ᶜq_tot_nonneg) = p.precomputed
     (; ᶜq_tot_nonneg⁰) = p.precomputed
     q′q′ = copy(ᶜq′q′)
     l_mix = copy(ᶜl_mix)
@@ -57,14 +57,14 @@ bomex_column_config(job_id, tomls) = CA.AtmosConfig(
         top = Operators.SetValue(Fields.level(ᶠ∂θli∂z, nc - Fields.half)),
     )
     ᶜq_below = Operators.BottomBiasedF2C(
-        bottom = Operators.SetValue(Fields.level(ᶠ∂qt∂z, 1 + Fields.half)),
+        bottom = Operators.SetValue(Fields.level(ᶠ∂q_cloud∂z, 1 + Fields.half)),
     )
     ᶜq_above = Operators.TopBiasedF2C(
-        top = Operators.SetValue(Fields.level(ᶠ∂qt∂z, nc - Fields.half)),
+        top = Operators.SetValue(Fields.level(ᶠ∂q_cloud∂z, nc - Fields.half)),
     )
     @. N² = max(
-        CA.dry_N²(ᶜbg_coeffs, ᶜθ_below(ᶠ∂θli∂z), ᶜq_below(ᶠ∂qt∂z)),
-        CA.dry_N²(ᶜbg_coeffs, ᶜθ_above(ᶠ∂θli∂z), ᶜq_above(ᶠ∂qt∂z)),
+        CA.dry_N²(ᶜbg_coeffs, ᶜθ_below(ᶠ∂θli∂z), ᶜq_below(ᶠ∂q_cloud∂z)),
+        CA.dry_N²(ᶜbg_coeffs, ᶜθ_above(ᶠ∂θli∂z), ᶜq_above(ᶠ∂q_cloud∂z)),
     )
 
     params = p.params
@@ -88,7 +88,7 @@ bomex_column_config(job_id, tomls) = CA.AtmosConfig(
     z_sfc = Fields.level(Fields.coordinate_field(Y.f).z, Fields.half)
     ᶜΔz = Fields.Δz_field(axes(Y.c))
     ∂q∂z = similar(l_mix)
-    ∂q∂z .= CA.ᶜVanLeer_gradient(ᶠ∂qt∂z)
+    ∂q∂z .= CA.ᶜVanLeer_gradient(ᶠ∂q_cloud∂z)
 
     # Expected `q′q′` for a given `κ_b / tke`, through `l_mix_disp` and `l_d`.
     function expected_q′q′(κ_b_per_tke)
@@ -196,7 +196,7 @@ end
         CA.set_precomputed_quantities!(Y, p, simulation.integrator.t)
 
         thermo_params = CAP.thermodynamics_params(p.params)
-        CA.set_buoyancy_gradient_inputs!(Y, p, thermo_params, true)
+        CA.set_buoyancy_gradient_inputs!(Y, p, thermo_params)
         ᶜθ_li = copy(p.scratch.ᶜtemp_scalar)
         ref_q = similar(ᶜθ_li)
         ref_θ = similar(ᶜθ_li)

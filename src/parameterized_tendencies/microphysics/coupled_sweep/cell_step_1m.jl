@@ -112,49 +112,26 @@ end
     return (-λ_eq) * (one(FT) / σ_S) >= _normal_tail_cutoff(FT)
 end
 
-"""
-    _clear_sgs_mixed_phase_dry(thp, ρ, T, q_vap, T′T′, λ_eq)
-
-Whether every node of the SGS quadrature of a cloud-free cell whose equilibrium
-condensate tail vanishes (`_sgs_equilibrium_cloud_absent`) is subsaturated, as
-`(is_dry, q_sat)`. `q_sat` is the saturation specific humidity at `T` where it
-was evaluated and `-1` otherwise.
-"""
-@inline function _clear_sgs_mixed_phase_dry(thp_u, ρ, T0, q_v0, T′T′, λ_eq)
-    FT = typeof(ρ)
-    T_freeze = FT(TD.Parameters.T_freeze(thp_u))
-    T_icenuc = FT(TD.Parameters.T_icenuc(thp_u))
+# Whether every projected node of a cloud-free cell whose equilibrium condensate
+# tail vanishes (`_sgs_equilibrium_cloud_absent`) is subsaturated, given total
+# water `q_tot0` and condensate `q_c0`. A freezing split followed by
+# `project_sgs_nodes!` moves vapor between two nodes, so the test applies only to
+# a single-node cell at the cell state: where the temperature has no spread, or
+# freezing is at least `2.5 σ_T` away. The comparison matches `projected_node`. A
+# cell that is not a state of moist air is not dry, so it reaches
+# `check_projection_parent`.
+@inline function _clear_projected_cell_dry(
+    tps, ρ::FT, T0::FT, q_tot0::FT, q_c0::FT, T′T′::FT,
+) where {FT}
+    T_freeze = FT(TD.Parameters.T_freeze(tps))
     σ_T = sqrt(max(T′T′, zero(FT)))
-    # With zero cloud, negligible equilibrium tail (`_sgs_equilibrium_cloud_absent`),
-    # and no active precipitation shaft, the quadrature collapses to a single
-    # `S′ = 0` point; a `2.5 σ_T` margin covers `_freezing_split`
-    # (`p₁, p₂ > 0.02 ⇒ |t| < 2.42`).
-    ΔT_bound = FT(2.5) * σ_T
-    if (T0 - ΔT_bound >= T_freeze) | (T0 + ΔT_bound <= T_icenuc)
-        return (true, FT(-1))
-    end
-    q_sat0 = TD.q_vap_saturation(thp_u, T0, ρ)
-    mu_S = q_v0 - q_sat0
-    # The `σ_T <= ϵ` branch evaluates every node at `T0` (`S′ = 0`), so no
-    # finite-`λ_eq` clamp guard is needed there.
-    Δq_ls_max = if σ_T <= ϵ_numerics(FT)
-        max(zero(FT), q_sat0 - TD.q_vap_saturation(thp_u, T0, ρ, TD.Ice()))
-    else
-        T_lo = max(T_icenuc, T0 - ΔT_bound)
-        T_hi = min(T_freeze, T0 + ΔT_bound)
-        q_sl_hi = TD.q_vap_saturation(thp_u, T_hi, ρ, TD.Liquid())
-        q_sl_lo = TD.q_vap_saturation(thp_u, T_lo, ρ, TD.Liquid())
-        q_si_lo = TD.q_vap_saturation(thp_u, T_lo, ρ, TD.Ice())
-        # Guard against a finite `λ_eq` when a cold freezing-split node clamps
-        # `q_tot_h = clamp(q_sat(T_cand) + mu_S, 0, q_max)` to `0`, shifting
-        # `S′ = q_tot_h - q_sat(T_cand) - mu_S > 0` so `λ_eq + S′ > 0`.
-        q_sat_lo_min = ifelse(T0 - ΔT_bound >= T_icenuc, q_si_lo, zero(FT))
-        if λ_eq + max(zero(FT), q_sat0 - q_v0 - q_sat_lo_min) > zero(FT)
-            return (false, q_sat0)
-        end
-        q_sl_hi * max(zero(FT), one(FT) - q_si_lo / max(q_sl_lo, floatmin(FT)))
-    end
-    return (mu_S + Δq_ls_max <= zero(FT), q_sat0)
+    is_single_node =
+        is_projection_parent(ρ, T0, q_tot0, q_c0) &
+        ((σ_T <= ϵ_numerics(FT)) | (abs(T_freeze - T0) >= FT(2.5) * σ_T))
+    q_v0 = max(zero(FT), q_tot0 - q_c0)
+    v_step = max((q_v0 + q_c0) - q_c0, zero(FT))
+    return is_single_node &&
+           _is_subsaturated_clear_air(tps, ρ, T0, v_step, Val(true), false)
 end
 
 # Exact 1-node (no shaft) or 2-node (shaft/non-shaft) rule for a cloud-free
@@ -183,14 +160,13 @@ end
     )
 end
 
-# Prepare the conditional quadrature rule and cell-level scaling factors for an
-# SGS 1M cell step.
+# Prepare the conditional quadrature rule of an SGS 1M cell step and the cell
+# values from which `write_unprojected_nodes!` constructs the nodes.
 @inline function _sgs_prepare_cell_rule(
     sgs_opts::SGSMicrophysicsOptions{FT},
     tps,
     ρ::FT,
     T0::FT,
-    q_tot0::FT,
     q0_p::SA.SVector{4, FT},
     S_in_p::SA.SVector{4, FT},
     T′T′::FT,
@@ -199,23 +175,18 @@ end
     sgs_moments,
     α_sgs::FT,
     a_p::FT,
-    q_sat0_in::FT,
     eq_cloud_absent::Bool,
 ) where {FT <: AbstractFloat}
     z = zero(FT)
     ϵ_cm = ϵ_numerics(FT)
     λ_eq = FT(sgs_moments.λ_eq)
     q_c = q0_p[1] + q0_p[2]
-    q_rai0 = q0_p[3]
-    q_sno0 = q0_p[4]
-    q_precip0 = q_rai0 + q_sno0
+    q_precip0 = q0_p[3] + q0_p[4]
 
     σ_S = FT(sgs_moments.sigma_S)
     λ_lagrange = FT(sgs_moments.λ_lagrange)
-    q_sat0 = q_sat0_in >= z ? q_sat0_in : TD.q_vap_saturation(tps, T0, ρ)
+    q_sat0 = TD.q_vap_saturation(tps, T0, ρ)
 
-    λ = TD.liquid_fraction(tps, T0, q0_p[1], q0_p[2])
-    mu_S = max(z, q_tot0) - q_sat0
     α_safe = max(α_sgs, ϵ_cm)
     t_a = ifelse(q_c > z, -λ_lagrange / α_safe, FT(Inf))
     t_e = -λ_eq
@@ -248,138 +219,28 @@ end
         end
     end
 
-    g =
-        q_c > z ?
-        _compact_rule_mean(NodeCondensate(λ_lagrange, α_safe), rule) : z
-    s = ifelse(
-        q_c > z,
-        ifelse(g > z, q_c / max(g, floatmin(FT)), one(FT)),
-        z,
-    )
-    λ_scaled = s * λ_lagrange
-    α_scaled = s * α_safe
-    shaft_frac =
-        ifelse(β_precip > z, _compact_rule_shaft_fraction(rule), one(FT))
     return (;
         rule,
         β_T,
         σ⊥,
         q_sat0,
-        mu_S,
-        λ,
-        λ_scaled,
-        α_scaled,
+        λ_lagrange,
+        α = α_safe,
         β_precip,
-        shaft_frac,
         λ_eq,
         q_precip0,
-        q_rai0,
-        q_sno0,
     )
 end
 
-# Construct the local state of one post-freezing-split SGS quadrature node and
-# test the exact dry-node shortcut.
-@inline function _sgs_prepare_node_candidate(
-    sgs_opts::SGSMicrophysicsOptions{FT},
-    sgs_quad,
-    tps,
-    ρ::FT,
-    T0::FT,
-    q0_p::SA.SVector{4, FT},
-    S_in_p::SA.SVector{4, FT},
-    D_sed_p::SA.SVector{4, FT},
-    dt::FT,
-    prep,
-    T_cand::FT,
-    Sp_cand::FT,
-    sh_cand::FT,
-    T_freeze::FT,
-    T_icenuc::FT,
-) where {FT <: AbstractFloat}
+# A dry node takes no step; precipitation below the threshold of the process
+# rates falls out of it. Returns what stays and what falls.
+@inline function _dry_node_step(q::SA.SVector{4, FT}, D_sed, dt) where {FT}
     z = zero(FT)
-    ϵ_cm = ϵ_numerics(FT)
-    q_sat_hat = T_cand == T0 ? prep.q_sat0 : TD.q_vap_saturation(tps, T_cand, ρ)
-    q_tot_h = clamp(q_sat_hat + prep.mu_S + Sp_cand, z, sgs_quad.q_max)
-    S_prime = q_tot_h - q_sat_hat - prep.mu_S
-    shifted_excess = max(z, muladd(prep.α_scaled, S_prime, prep.λ_scaled))
-    q_lcl_hat, q_icl_hat = sgs_local_condensate(
-        prep.λ,
-        shifted_excess,
-        sgs_opts.ξ_liq,
-        sgs_opts.ξ_ice,
-        q0_p[1],
-        q0_p[2],
+    q_stay = SA.SVector{4, FT}(
+        z, z, q[3] * exp(-D_sed[3] * dt), q[4] * exp(-D_sed[4] * dt),
     )
-    q_c_eq_hat = max(z, prep.λ_eq + S_prime)
-    S_raw_cloud = q_tot_h - prep.q_precip0 - q_sat_hat
-    S_eff_cloud = ifelse(q_c_eq_hat > z, q_c_eq_hat, min(z, S_raw_cloud))
-    q_tot_eff = max(z, q_sat_hat + S_eff_cloud + prep.q_precip0)
-
-    φ_p = ifelse(
-        prep.β_precip > z,
-        sgs_placement_factor(prep.β_precip, sh_cand, prep.shaft_frac),
-        one(FT),
-    )
-    shift = (φ_p - one(FT)) * prep.q_precip0
-    q_rai_hat = prep.q_rai0 * φ_p
-    q_sno_hat = prep.q_sno0 * φ_p
-    q_cond_hat = q_lcl_hat + q_icl_hat + q_rai_hat + q_sno_hat
-    q_tot_cand = max(q_cond_hat, q_tot_eff + shift)
-    S_in_cand = SA.SVector{4, FT}(
-        S_in_p[1],
-        S_in_p[2],
-        S_in_p[3] * φ_p,
-        S_in_p[4] * φ_p,
-    )
-
-    if (q_lcl_hat <= z) &
-       (q_icl_hat <= z) &
-       (q_rai_hat <= ϵ_cm) &
-       (q_sno_hat <= ϵ_cm) &
-       (sum(S_in_cand) <= z)
-        # `q_sat_hat` is the saturation over liquid at and above freezing and
-        # that over ice at and below `T_icenuc`.
-        q_sat_min = if (T_cand >= T_freeze) | (T_cand <= T_icenuc)
-            q_sat_hat
-        else
-            TD.q_vap_saturation(tps, T_cand, ρ, TD.Ice())
-        end
-        if q_tot_cand - q_cond_hat <= q_sat_min
-            # A dry node takes no step; precipitation below the threshold of
-            # the process rates falls out of it.
-            q_stay = SA.SVector{4, FT}(
-                z,
-                z,
-                q_rai_hat * exp(-D_sed_p[3] * dt),
-                q_sno_hat * exp(-D_sed_p[4] * dt),
-            )
-            q_fall = SA.SVector{4, FT}(
-                z,
-                z,
-                q_rai_hat - q_stay[3],
-                q_sno_hat - q_stay[4],
-            )
-            z4 = zero(SA.SVector{4, FT})
-            return (;
-                is_dry = true,
-                q_tot_cand = z,
-                q_hat = z4,
-                S_in_cand = z4,
-                q_stay,
-                q_fall,
-            )
-        end
-    end
-    z4 = zero(SA.SVector{4, FT})
-    return (;
-        is_dry = false,
-        q_tot_cand,
-        q_hat = SA.SVector{4, FT}(q_lcl_hat, q_icl_hat, q_rai_hat, q_sno_hat),
-        S_in_cand,
-        q_stay = z4,
-        q_fall = z4,
-    )
+    q_fall = SA.SVector{4, FT}(z, z, q[3] - q_stay[3], q[4] - q_stay[4])
+    return (q_stay, q_fall)
 end
 
 # Clamp the accumulated quadrature-mean `(q_new, q_out)` to be non-negative and
@@ -414,10 +275,10 @@ end
 
 # Entry of an SGS cell step: the inputs floored at zero, the precipitation
 # fraction `a_p` floored at `precip_frac_floor`, the water budget `q_budget` of
-# the cell, and the exact cell-level clear-air test. Where `is_dry`, no process
-# acts at any quadrature node and the step returns `q0_p` with no outflow.
-# `q_sat0_in` is the saturation specific humidity at `T0` where the test
-# computed it, and negative elsewhere. `UseFastExit = false` skips the test.
+# the cell, and the exact cell-level clear-air test. The vapor `q_v0` is zero
+# where the total water is below the condensate. Where `is_dry`, no process
+# acts at any quadrature node and the step returns `q0_p` with no outflow. The
+# inputs must be those of moist air (`check_projection_parent`).
 @inline function sgs_cell_step_setup(
     sgs_opts::SGSMicrophysicsOptions{FT},
     tps,
@@ -431,8 +292,8 @@ end
     sgs_moments,
     precip_frac::FT,
     dt::FT,
-    ::Val{UseFastExit} = Val(true),
-) where {FT <: AbstractFloat, UseFastExit}
+) where {FT <: AbstractFloat}
+    check_projection_parent(ρ, T0, q_tot0, q0, S_in)
     z = zero(FT)
     ϵ_cm = ϵ_numerics(FT)
     q0_p = max.(q0, z)
@@ -443,21 +304,16 @@ end
     q_budget = q_v0 + sum(q0_p) + sum(S_in_p .* dt)
     eq_cloud_absent = _sgs_equilibrium_cloud_absent(sgs_moments, FT)
 
-    is_dry = false
-    q_sat0_in = FT(-1)
-    if UseFastExit &&
-       ((q0_p[1] + q0_p[2]) <= z) &
-       ((q0_p[3] + q0_p[4]) <= ϵ_cm * a_p) &
-       (sum(S_in_p) <= z) &
-       (D_sed_p[3] <= z) &
-       (D_sed_p[4] <= z) &
-       eq_cloud_absent
-        is_dry, q_sat0_in = _clear_sgs_mixed_phase_dry(
-            tps, ρ, T0, q_v0, T′T′, FT(sgs_moments.λ_eq),
-        )
-    end
+    is_clear =
+        ((q0_p[1] + q0_p[2]) <= z) &
+        ((q0_p[3] + q0_p[4]) <= ϵ_cm * a_p) &
+        (sum(S_in_p) <= z) &
+        (D_sed_p[3] <= z) &
+        (D_sed_p[4] <= z) &
+        eq_cloud_absent
+    is_dry = is_clear && _clear_projected_cell_dry(tps, ρ, T0, q_tot0, sum(q0_p), T′T′)
     return (;
-        is_dry, q0_p, S_in_p, D_sed_p, a_p, q_budget, q_sat0_in, eq_cloud_absent,
+        is_dry, q_v0, q0_p, S_in_p, D_sed_p, a_p, q_budget, eq_cloud_absent,
     )
 end
 
@@ -476,22 +332,23 @@ end
     _sgs_cell_step_1m(
         constraint, sgs_quad, sgs_opts, mp, tps, ρ, T, w_air, q_tot, q, S_in,
         D_sed, T′T′, q′q′, corr_Tq, sgs_moments, α_sgs, precip_frac, dt,
-        ::Val{UseFastExit} = Val(true),
     )
 
-`_cell_step_1m` averaged over the subgrid distribution of temperature and total
-water of the cell: one `MS.coupled_step` step at each node of the
-conditional quadrature rule (`_compact_conditional_rule`), with the weighted
-mean of the results as `(; q_new, q_out)`.
+Average `_cell_step_1m` over the subgrid distribution of temperature and total
+water of the cell, taking one `MS.coupled_step` step at each projected node of
+the conditional quadrature rule (`_compact_conditional_rule`), and return the
+weighted mean as `(; q_new, q_out)` [kg/kg].
 
-Each node has its own temperature, total water, and cloud condensate
-(`sgs_local_condensate`). The precipitation and its inflow are placed inside
-the precipitation shaft of area fraction `precip_frac`
-(`sgs_placement_factor`), and the cloud inflow and the decay rates `D_sed` are
-those of the cell. A node without condensate, inflow, or supersaturation takes
-no step. Setting `UseFastExit = false` disables the cell-level clear-air
-shortcut while keeping the exact same quadrature rule (used by tests to verify
-bitwise equivalence).
+Before stepping, `project_sgs_nodes!` projects the post-freezing-split nodes
+onto the water, sedimentation inflow, and energy of the cell, falling back to
+the single-node cell mean when no admissible multi-node state exists. A cell
+colder than `sgs_quad.T_min` [K] takes its single step at that temperature. A
+cell that is not a valid state of moist air (finite state, `ρ > 0` [kg/m³],
+`T > 0`, dry-air floor retained) raises an error via `check_projection_parent`.
+Cloud inflow [kg/(kg·s)] and decay rates `D_sed` [1/s] are those of the cell
+over time step `dt` [s]. A node without condensate, inflow, or supersaturation
+takes no step, and neither does a cloud-free cell whose nodes are all of this
+kind (`sgs_cell_step_setup`).
 
 `T′T′`, `q′q′`, `corr_Tq`, `sgs_moments`, and `α_sgs` are the subgrid moments
 of the cell (`set_covariance_cache!`).
@@ -516,104 +373,36 @@ of the cell (`set_covariance_cache!`).
     α_sgs::FT,
     precip_frac::FT,
     dt::FT,
-    ::Val{UseFastExit} = Val(true),
-) where {FT <: AbstractFloat, UseFastExit}
-    z = zero(FT)
+) where {FT <: AbstractFloat}
     entry = sgs_cell_step_setup(
         sgs_opts, tps, ρ, T0, q_tot0, q0, S_in, D_sed, T′T′, sgs_moments,
-        precip_frac, dt, Val(UseFastExit),
+        precip_frac, dt,
     )
-    (; q0_p, S_in_p, D_sed_p, a_p, q_sat0_in, eq_cloud_absent) = entry
-    entry.is_dry && return (; q_new = q0_p, q_out = zero(SA.SVector{4, FT}))
+    entry.is_dry && return (; q_new = entry.q0_p, q_out = zero(SA.SVector{4, FT}))
 
     prep = _sgs_prepare_cell_rule(
-        sgs_opts, tps, ρ, T0, q_tot0, q0_p, S_in_p, T′T′, q′q′, corr_Tq,
-        sgs_moments, α_sgs, a_p, q_sat0_in, eq_cloud_absent,
+        sgs_opts, tps, ρ, T0, entry.q0_p, entry.S_in_p, T′T′, q′q′, corr_Tq,
+        sgs_moments, α_sgs, entry.a_p, entry.eq_cloud_absent,
     )
-
-    (; rule, β_T, σ⊥) = prep
-    T_freeze = FT(TD.Parameters.T_freeze(tps))
-    T_icenuc = FT(TD.Parameters.T_icenuc(tps))
-    T_min = sgs_quad.T_min
-
-    # The nodes with a positive weight and an active step share one call site
-    # of `_coupled_step_1m`: the inner loop advances each lane of a warp to
-    # its next such node (past dry nodes, and through the two temperatures of a
-    # freezing split), so the lanes take the step together.
-    q_new_acc = zero(SA.SVector{4, FT})
-    q_out_acc = zero(SA.SVector{4, FT})
-    k = Int32(1)
-    has_p2 = false
-    w2_pend = z
-    T2_pend = z
-    Sp2_pend = z
-    sh2_pend = z
-
-    while true
-        found = false
-        w_pt = z
-        T_hat = z
-        q_tot_hat = z
-        q_hat = zero(SA.SVector{4, FT})
-        S_in_hat = zero(SA.SVector{4, FT})
-
-        while has_p2 | (k <= Int32(8))
-            if has_p2
-                has_p2 = false
-                w_cand = w2_pend
-                T_cand = T2_pend
-                Sp_cand = Sp2_pend
-                sh_cand = sh2_pend
-            else
-                idx = k
-                k += Int32(1)
-                (w_nd, Sp_nd, sh_nd) = sgs_rule_node(rule, idx)
-                w_nd > z || continue
-                T_nd = max(T_min, muladd(β_T, Sp_nd, T0))
-                (p₁, t₁, p₂, t₂) = _freezing_split(T_nd, σ⊥, T_freeze)
-                w₁ = w_nd * p₁
-                w₂ = w_nd * p₂
-                if w₂ > z
-                    has_p2 = true
-                    w2_pend = w₂
-                    T2_pend = max(T_min, muladd(t₂, σ⊥, T_nd))
-                    Sp2_pend = Sp_nd
-                    sh2_pend = sh_nd
-                end
-                w₁ > z || continue
-                w_cand = w₁
-                T_cand = max(T_min, muladd(t₁, σ⊥, T_nd))
-                Sp_cand = Sp_nd
-                sh_cand = sh_nd
-            end
-
-            cand = _sgs_prepare_node_candidate(
-                sgs_opts, sgs_quad, tps, ρ, T0, q0_p, S_in_p, D_sed_p, dt,
-                prep, T_cand, Sp_cand, sh_cand, T_freeze, T_icenuc,
+    nodes = local_sgs_nodes(FT)
+    projection = project_sgs_nodes!(
+        nodes, constraint, sgs_quad, sgs_opts, tps, ρ, T0, entry, prep,
+    )
+    q_new = zero(SA.SVector{4, FT})
+    q_out = zero(SA.SVector{4, FT})
+    for n in 1:projection.M
+        node = projected_node(nodes, n, projection, entry, tps, ρ, dt)
+        if node.is_dry
+            q_new = q_new + node.q_stay .* node.w
+            q_out = q_out + node.q_fall .* node.w
+        else
+            step = _coupled_step_1m(
+                constraint, mp, tps, ρ, node.T, w_air, node.q_tot, node.q, node.S_in,
+                entry.D_sed_p, dt,
             )
-            if cand.is_dry
-                q_new_acc = q_new_acc + cand.q_stay .* w_cand
-                q_out_acc = q_out_acc + cand.q_fall .* w_cand
-                continue
-            end
-
-            w_pt = w_cand
-            T_hat = T_cand
-            q_tot_hat = cand.q_tot_cand
-            q_hat = cand.q_hat
-            S_in_hat = cand.S_in_cand
-            found = true
-            break
+            q_new = q_new + step.q_new .* node.w
+            q_out = q_out + step.q_out .* node.w
         end
-        found || break
-
-        step = _coupled_step_1m(
-            constraint, mp, tps, ρ, T_hat, w_air, q_tot_hat, q_hat, S_in_hat,
-            D_sed_p, dt,
-        )
-        q_new_acc = q_new_acc + step.q_new .* w_pt
-        q_out_acc = q_out_acc + step.q_out .* w_pt
     end
-
-    return _sgs_cap_accumulated_budget(q_new_acc, q_out_acc, entry.q_budget)
+    return _sgs_cap_accumulated_budget(q_new, q_out, entry.q_budget)
 end

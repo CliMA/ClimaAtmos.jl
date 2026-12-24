@@ -325,13 +325,14 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     stratified quiescent air, before buoyancy or turbulence decorrelates it [s].
   - `sgs_variance_theta_horizontal_scale_ratio`: Ratio `r_{Δx,θ} = ℓ_{h,θ} / ℓ_{h,0}`
     of the horizontal displacement scale of `θ_li` to the horizontal
-    displacement scale `ℓ_{h,0} = √c_g c_Δx Δx_h` of `q_tot` [-].
+    displacement scale `ℓ_{h,0} = √c_g c_Δx Δx_h` of the cloud-available water
+    `q_cloud` [-].
   - `sgs_variance_theta_vertical_scale_ratio`: Ratio `r_{v,θ} = ℓ_{v,θ} / ℓ_{v,0}`
     of the vertical displacement scale of `θ_li` to the vertical
-    displacement scale `ℓ_{v,0} = √(2 c_σ) l_d` of `q_tot` [-].
+    displacement scale `ℓ_{v,0} = √(2 c_σ) l_d` of `q_cloud` [-].
   - `sgs_variance_horizontal_cross_correlation`: Cross-correlation factor
     `r_{h,θq} ∈ [-1, 1]` between the horizontal subgrid displacements of `θ_li`
-    and `q_tot` in the `θ_li`–`q_tot` covariance; the vertical displacements
+    and `q_cloud` in the `θ_li`–`q_cloud` covariance; the vertical displacements
     are taken perfectly correlated [-].
   - `sgs_displacement_truncation`: Number of standard deviations `c` at which
     the Gaussian subgrid displacement is truncated in the equilibrium
@@ -339,17 +340,17 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     distribution is rescaled to keep the variance of the covariance closure, so
     its support is `±s c σ` with `s ≥ 1`, and `Inf` restores the untruncated
     Gaussian. Must be at least 1 [-].
-  - `sgs_variance_max_rel_std`: Upper bound on the SGS total-water standard
-    deviation relative to the subdomain-mean total water,
-    `σ_q ≤ sgs_variance_max_rel_std * q_mean`, applied to the diagnosed `q′q′`
-    whatever closure produced it. A wider variance puts a quadrature node at
-    negative total water; `0.5` keeps all nodes non-negative [-].
+  - `sgs_variance_max_rel_std`: Upper bound on the SGS standard deviation of
+    water relative to its subdomain mean, `σ_q ≤ sgs_variance_max_rel_std * q_mean`,
+    applied to the diagnosed `q′q′` whatever closure produced it. The water is
+    cloud-available water, `q_tot − q_rai − q_sno`, which is total water for
+    models without prognostic rain and snow [-].
   - `sgs_liquid_uniform_fraction`, `sgs_ice_uniform_fraction`: Fractions `ξ` of
     cloud liquid and cloud ice that are uniform over the SGS quadrature nodes in
-    the 1-moment microphysics, in `[0, 1]`: at each node a species is
-    `(1 − ξ)` times its liquid-fraction share of the reconstructed saturation
-    excess plus `ξ` times its subdomain mean (`sgs_local_condensate`). `0`
-    is the excess reconstruction; `1` treats the species uniform at every node [-].
+    the 1-moment microphysics, in `[0, 1]`: at each node a species is its
+    subdomain mean times `(1 − ξ) e + ξ`, with `e` the saturation excess of the
+    node relative to its mean (`node_cloud_condensate`). `0` is the excess
+    reconstruction; `1` treats the species uniform at every node [-].
   - `sgs_precip_incloud_fraction`: Fraction `β_p` of the cell-mean rain and snow
     that is confined to the precipitation shaft of the SGS PDF
     (`sgs_precip_shaft_threshold`) instead of being spread over all nodes, in

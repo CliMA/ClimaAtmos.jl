@@ -144,15 +144,17 @@ function precomputed_quantities(
         # face gradient.
         ᶜbuoygrad = similar(Y.c, FT),
         # Pointwise chain-rule coefficients of the moist buoyancy gradient
-        # and exact two-point face gradients of (θ_li, q_tot); filled once
+        # and exact two-point face gradients of `θ_li` and of the
+        # cloud-available water `q_cloud = q_tot − q_rai − q_sno`; filled once
         # per update by `set_buoyancy_gradient_inputs!` and shared by the
-        # centered, one-sided, and face-native buoyancy-gradient stencils.
+        # centered, one-sided, and face-native buoyancy-gradient stencils and
+        # by the SGS variances.
         ᶜbg_coeffs = similar(
             Y.c,
             @NamedTuple{Cθ_unsat::FT, ΔCθ::FT, Cq_unsat::FT, ΔCq::FT}
         ),
         ᶠ∂θli∂z = similar(Y.f, FT),
-        ᶠ∂qt∂z = similar(Y.f, FT),
+        ᶠ∂q_cloud∂z = similar(Y.f, FT),
         # Face-native moist buoyancy gradient, face-native eddy diffusivity/
         # viscosity, and the master mixing length at centers. Every consumer is an
         # AbstractEDMF path, so they are allocated only for AbstractEDMF;
@@ -225,8 +227,8 @@ function precomputed_quantities(
             # Local SGS variance fidelity (see `sgs_variance_fidelity`),
             # refreshed inside `set_covariance_cache!`.
             ᶜα = zeros(axes(Y.c)),
-            # Horizontal-gradient invariants `|∇ₕq_tot|²`, `|∇ₕθ_li|²`, and
-            # `∇ₕθ_li · ∇ₕq_tot` of the geometric SGS variance
+            # Horizontal-gradient invariants `|∇ₕq_cloud|²`, `|∇ₕθ_li|²`, and
+            # `∇ₕθ_li · ∇ₕq_cloud` of the geometric SGS variance
             # (`set_covariance_cache_and_cloud_fraction!`), reused across
             # column-physics substeps so `step_column_physics!` stays column-local.
             ᶜhgrad_inv_q = zeros(axes(Y.c)),
@@ -865,7 +867,7 @@ NVTX.@annotate function set_explicit_precomputed_quantities!(
            ) &&
            !iscolumn(axes(Y.c))
             thermo_params = CAP.thermodynamics_params(p.params)
-            set_buoyancy_gradient_inputs!(Y, p, thermo_params, false)
+            set_buoyancy_gradient_inputs!(Y, p, thermo_params)
             @. p.precomputed.ᶜbuoygrad = $(ᶜbuoyancy_gradient(p))
             set_strain_rate_norm!(Y, p)
             set_horizontal_diffusivities!(Y, p)

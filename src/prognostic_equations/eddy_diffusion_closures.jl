@@ -14,13 +14,18 @@ import SurfaceFluxes.UniversalFunctions as UF
 Return the pointwise thermodynamic coefficients of the moist buoyancy-gradient
 chain rule.
 
-The buoyancy gradient is *linear* in the vertical gradients of the
-prognostic state,
+The buoyancy gradient is *linear* in the vertical gradients of the two
+scalars that a displaced parcel conserves, the liquid-ice potential
+temperature `θ_li` of the cloud condensate and the cloud-available water
+`q_cloud = q_tot − q_rai − q_sno`,
 
-    ∂b/∂z = C_θ(state, cf) ∂θli/∂z + C_q(state, cf) ∂qt/∂z,
+    ∂b/∂z = C_θ(state, cf) ∂θli/∂z + C_q(state, cf) ∂q_cloud/∂z,
 
 with the cloud-fraction blend also linear:
-`C_θ = Cθ_unsat + cf ΔCθ`, `C_q = Cq_unsat + cf ΔCq`.
+`C_θ = Cθ_unsat + cf ΔCθ`, `C_q = Cq_unsat + cf ΔCq`. Rain and snow fall
+through a displaced parcel, so their gradients enter neither `θ_li` nor the
+water; their mass enters the coefficients through the virtual potential
+temperature of the mean state.
 
 The coefficients contain all of the expensive pointwise thermodynamics
 (saturation vapor pressure, latent heat, potential temperatures); evaluating
@@ -34,14 +39,14 @@ that thermodynamics for every stencil.
   - `T`: Air temperature [K].
   - `ρ`: Air density [kg/m³].
   - `q_tot`, `q_liq`, `q_ice`: Total, liquid, and ice specific humidities
-    [kg/kg].
+    [kg/kg], with rain in `q_liq` and snow in `q_ice`.
 
 # Returns
 
 The `NamedTuple` `(; Cθ_unsat, ΔCθ, Cq_unsat, ΔCq)` of cloud-fraction-
 independent coefficients: `∂b/∂θ_li` in unsaturated air [m/s²/K] with its
-saturated increment `ΔCθ`, and `∂b/∂q_tot` in unsaturated air [m/s²] with its
-saturated increment `ΔCq`.
+saturated increment `ΔCθ`, and `∂b/∂q_cloud` in unsaturated air [m/s²] with
+its saturated increment `ΔCq`.
 """
 @inline function buoyancy_gradient_coefficients(
     thermo_params,
@@ -79,30 +84,30 @@ saturated increment `ΔCq`.
 end
 
 """
-    blended_N²(coeffs, cf, ∂θli∂z, ∂qt∂z)
+    blended_N²(coeffs, cf, ∂θli∂z, ∂q_cloud∂z)
 
 Return the moist buoyancy gradient `N² = ∂b/∂z` [1/s²] from precomputed
 chain-rule coefficients (`buoyancy_gradient_coefficients`), the local
 cloud fraction `cf` [-], and the projected vertical gradients of `θ_li` [K/m]
-and `q_tot` [1/m], for physical scalars:
+and `q_cloud` [1/m], for physical scalars:
 
-    ∂b/∂z = (Cθ_unsat + cf ΔCθ) ∂θli/∂z + (Cq_unsat + cf ΔCq) ∂qt/∂z.
+    ∂b/∂z = (Cθ_unsat + cf ΔCθ) ∂θli/∂z + (Cq_unsat + cf ΔCq) ∂q_cloud/∂z.
 """
-@inline blended_N²(coeffs, cf, ∂θli∂z, ∂qt∂z) =
+@inline blended_N²(coeffs, cf, ∂θli∂z, ∂q_cloud∂z) =
     (coeffs.Cθ_unsat + cf * coeffs.ΔCθ) * ∂θli∂z +
-    (coeffs.Cq_unsat + cf * coeffs.ΔCq) * ∂qt∂z
+    (coeffs.Cq_unsat + cf * coeffs.ΔCq) * ∂q_cloud∂z
 
 """
-    dry_N²(coeffs, ∂θli∂z, ∂qt∂z)
+    dry_N²(coeffs, ∂θli∂z, ∂q_cloud∂z)
 
 Return the unsaturated (dry) buoyancy gradient `N²_dry = ∂b/∂z|_{cf=0}` [1/s²]
 from precomputed chain-rule coefficients (`buoyancy_gradient_coefficients`) and
-the projected vertical gradients of `θ_li` [K/m] and `q_tot` [1/m]:
+the projected vertical gradients of `θ_li` [K/m] and `q_cloud` [1/m]:
 
-    ∂b/∂z|_{cf=0} = Cθ_unsat ∂θli/∂z + Cq_unsat ∂qt/∂z.
+    ∂b/∂z|_{cf=0} = Cθ_unsat ∂θli/∂z + Cq_unsat ∂q_cloud/∂z.
 """
-@inline dry_N²(coeffs, ∂θli∂z, ∂qt∂z) =
-    coeffs.Cθ_unsat * ∂θli∂z + coeffs.Cq_unsat * ∂qt∂z
+@inline dry_N²(coeffs, ∂θli∂z, ∂q_cloud∂z) =
+    coeffs.Cθ_unsat * ∂θli∂z + coeffs.Cq_unsat * ∂q_cloud∂z
 
 """
     surface_flux_tke(turbconv_params, ρ_sfc, ustar, surface_local_geometry)
@@ -334,17 +339,24 @@ function mixing_length_lopez_gomez_2020(
 end
 
 """
-    set_buoyancy_gradient_inputs!(Y, p, thermo_params, store_θ_li)
+    set_buoyancy_gradient_inputs!(Y, p, thermo_params)
 
-Materialize, once per state update, everything the buoyancy-gradient stencils
-share:
+Materialize, once per state update, everything that the buoyancy-gradient
+stencils and the SGS variances share:
 
   - `p.precomputed.ᶜbg_coeffs`: the pointwise chain-rule coefficients of
     `buoyancy_gradient_coefficients` (all of the expensive
     saturation thermodynamics lives here);
-  - `p.precomputed.ᶠ∂θli∂z`, `p.precomputed.ᶠ∂qt∂z`: exact two-point face
-    gradients of `θ_li` and `q_tot`, projected to physical scalars. Readers
-    evaluate the centered gradients from them (`ᶜVanLeer_gradient`).
+  - `p.precomputed.ᶠ∂θli∂z`, `p.precomputed.ᶠ∂q_cloud∂z`: exact two-point
+    face gradients of `θ_li` and `q_cloud`, projected to physical scalars.
+    Readers evaluate the centered gradients from them (`ᶜVanLeer_gradient`).
+
+Both scalars leave out rain and snow, which fall through the air that carries
+them: `θ_li` is the liquid-ice potential temperature of the grid-mean cloud
+condensate (`_grid_mean_cloud_condensate`), and
+`q_cloud = max(0, q_tot − q_rai − q_sno)` [kg/kg] is the cloud-available water,
+with the precipitation of `_grid_mean_precipitation`. For models without
+prognostic rain and snow, `q_cloud` is `q_tot`.
 
 The centered and face-native (`set_face_diffusivities!`) buoyancy gradients
 then reduce to
@@ -353,32 +365,41 @@ per cloud-fraction Picard iteration, where only `cf` changes) at negligible
 cost. The coefficients depend on `(T, ρ, q)` but not on `cf`, so they are
 fixed during the Picard iteration.
 
-Mutates `p.precomputed`, and also writes `θ_li` to `p.scratch.ᶜtemp_scalar` if
-`store_θ_li`; returns `nothing`.
+Mutates `p.precomputed`, and writes `θ_li` to `p.scratch.ᶜtemp_scalar` and
+`q_cloud` to `p.scratch.ᶜtemp_scalar_2` for the horizontal gradient invariants
+of `set_covariance_cache_and_cloud_fraction!`. Returns `nothing`.
 """
-NVTX.@annotate function set_buoyancy_gradient_inputs!(Y, p, thermo_params, store_θ_li)
-    (; ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂qt∂z) = p.precomputed
+NVTX.@annotate function set_buoyancy_gradient_inputs!(Y, p, thermo_params)
+    (; ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂q_cloud∂z) = p.precomputed
     (; ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice) = p.precomputed
+    (; microphysics_model) = p.atmos
+    ᶜq_lcl, ᶜq_icl = _grid_mean_cloud_condensate(Y, p, microphysics_model)
+    ᶜq_precip = _grid_mean_precipitation(Y, p, microphysics_model)
+    ᶜq_cloud_lazy = @. lazy(max(0, ᶜq_tot_nonneg - ᶜq_precip))
     ᶠlg = Fields.local_geometry_field(Y.f)
     DataLayouts.foreach_column(
-        ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂qt∂z, p.scratch.ᶜtemp_scalar,
-        Y.c.ρ, ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice, ᶠlg,
-    ) do ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂qt∂z, ᶜθ_li,
-    ᶜρ, ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice, ᶠlg
+        ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂q_cloud∂z,
+        p.scratch.ᶜtemp_scalar, p.scratch.ᶜtemp_scalar_2,
+        Y.c.ρ, ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice,
+        ᶜq_lcl, ᶜq_icl, ᶜq_cloud_lazy, ᶠlg,
+    ) do ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂q_cloud∂z, ᶜθ_li, ᶜq_cloud,
+    ᶜρ, ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice, ᶜq_lcl, ᶜq_icl, ᶜq_cloud_lazy, ᶠlg
         (ᶜρ, ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice) =
             register_copy((ᶜρ, ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice))
         @. ᶜbg_coeffs = buoyancy_gradient_coefficients(
             thermo_params, ᶜT, ᶜρ, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice,
         )
-        # Materialize θ_li in a register field for `ᶠgradᵥ` (so the stencil
-        # synchronizes across warps via shared memory) and store it to
-        # `p.scratch.ᶜtemp_scalar` for horizontal gradient invariants.
+        # Materialize θ_li and q_cloud in register fields for `ᶠgradᵥ` (so
+        # the stencils synchronize across warps via shared memory) and store
+        # them to `p.scratch` for horizontal gradient invariants.
         ᶜθ_li_reg = @. TD.liquid_ice_pottemp(
-            thermo_params, ᶜT, ᶜρ, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice,
+            thermo_params, ᶜT, ᶜρ, ᶜq_tot_nonneg, ᶜq_lcl, ᶜq_icl,
         )
-        store_θ_li && @. ᶜθ_li = ᶜθ_li_reg
+        ᶜq_cloud_reg = register_copy(ᶜq_cloud_lazy)
+        @. ᶜθ_li = ᶜθ_li_reg
+        @. ᶜq_cloud = ᶜq_cloud_reg
         @. ᶠ∂θli∂z = projected_c3_data(ᶠgradᵥ(ᶜθ_li_reg), ᶠlg)
-        @. ᶠ∂qt∂z = projected_c3_data(ᶠgradᵥ(ᶜq_tot_nonneg), ᶠlg)
+        @. ᶠ∂q_cloud∂z = projected_c3_data(ᶠgradᵥ(ᶜq_cloud_reg), ᶠlg)
     end
     return nothing
 end
@@ -420,13 +441,13 @@ end
 
 Return a lazy center field of the moist buoyancy gradient `N²` [1/s²],
 `blended_N²` of the precomputed chain-rule coefficients `ᶜbg_coeffs`, the
-cloud fraction, and the centered gradients of `θ_li` and `q_tot`
+cloud fraction, and the centered gradients of `θ_li` and `q_cloud`
 (`ᶜVanLeer_gradient`). It is the centered counterpart of the face `ᶠbuoygrad`.
 """
 function ᶜbuoyancy_gradient(p)
-    (; ᶜbg_coeffs, ᶜcloud_fraction, ᶠ∂θli∂z, ᶠ∂qt∂z) = p.precomputed
+    (; ᶜbg_coeffs, ᶜcloud_fraction, ᶠ∂θli∂z, ᶠ∂q_cloud∂z) = p.precomputed
     ᶜ∂θ∂z = ᶜVanLeer_gradient(ᶠ∂θli∂z)
-    ᶜ∂q∂z = ᶜVanLeer_gradient(ᶠ∂qt∂z)
+    ᶜ∂q∂z = ᶜVanLeer_gradient(ᶠ∂q_cloud∂z)
     return @. lazy(blended_N²(ᶜbg_coeffs, ᶜcloud_fraction, ᶜ∂θ∂z, ᶜ∂q∂z))
 end
 
@@ -487,7 +508,7 @@ Fill the face-native turbulence pipeline: at the cell faces where the
 diffusive fluxes live, this sets
 
   - `p.precomputed.ᶠbuoygrad`: the moist buoyancy gradient from the *exact*
-    two-point face differences of `(θ_li, q_tot)` with the pointwise
+    two-point face differences of `(θ_li, q_cloud)` with the pointwise
     chain-rule coefficients interpolated to the face (see `blended_N²`);
 
   - `p.precomputed.ᶠK_h`, `p.precomputed.ᶠK_u`: eddy diffusivity/viscosity
@@ -509,7 +530,7 @@ resolved limit.
 NVTX.@annotate function set_face_diffusivities!(Y, p)
     p.atmos.turbconv_model isa AbstractEDMF || return nothing
     (; ᶠbuoygrad, ᶠK_h, ᶠK_u) = p.precomputed
-    (; ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂qt∂z) = p.precomputed
+    (; ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂q_cloud∂z) = p.precomputed
     (; ᶜcloud_fraction, ᶜstrain_rate_norm) = p.precomputed
     (; ustar, obukhov_length) = p.precomputed.sfc_conditions
     (; params) = p
@@ -529,17 +550,17 @@ NVTX.@annotate function set_face_diffusivities!(Y, p)
     val_master = (Val{:master}(),)
 
     DataLayouts.foreach_column(
-        ᶠbuoygrad, ᶠK_h, ᶠK_u, ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂qt∂z,
+        ᶠbuoygrad, ᶠK_h, ᶠK_u, ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂q_cloud∂z,
         ᶜcloud_fraction, ᶜstrain_rate_norm, ᶜtke, sfc_tke,
         ustar, obukhov_length, ᶠΔ_f, ᶠz, z_sfc,
-    ) do ᶠbuoygrad, ᶠK_h, ᶠK_u, ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂qt∂z,
+    ) do ᶠbuoygrad, ᶠK_h, ᶠK_u, ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂q_cloud∂z,
     ᶜcloud_fraction, ᶜstrain_rate_norm, ᶜtke, sfc_tke,
     ustar, obukhov_length, ᶠΔ_f, ᶠz, z_sfc
         @. ᶠbuoygrad = blended_N²(
             ᶠinterp(ᶜbg_coeffs),
             ᶠinterp(ᶜcloud_fraction),
             ᶠ∂θli∂z,
-            ᶠ∂qt∂z,
+            ᶠ∂q_cloud∂z,
         )
         ᶠκ = @. lazy(ᶠinterp(max(ᶜtke, zero_FT)))
         ᶠstrain = @. lazy(ᶠinterp(ᶜstrain_rate_norm))

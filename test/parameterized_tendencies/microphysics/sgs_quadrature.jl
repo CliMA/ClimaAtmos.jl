@@ -566,30 +566,37 @@ using ClimaAtmos
 
         N_warmup = 100
         N_bench = 10_000
+        # Timings that are compared within 10% are the shortest of `N_rep`
+        # repetitions, which the load of the machine affects least.
+        N_rep = 7
 
         # --- 0M Performance ---
         # We would be getting better measurements with BenchmarkTools, but I did not
         # want to add them to the dependencies.
         @testset "0M Performance" begin
-            # Direct CM0
+            # Direct CM0 and the non-quadrature wrapper 0M. The repetitions
+            # alternate between the two, so that both timings sample the
+            # same machine load.
             q_vap_sat = TD.q_vap_saturation(thp, T, ρ)
             for _ in 1:N_warmup
                 CM0.remove_precipitation(mp_0m.precip, q_liq, q_ice, q_vap_sat)
-            end
-            t_direct_0m = @elapsed for _ in 1:N_bench
-                CM0.remove_precipitation(mp_0m.precip, q_liq, q_ice, q_vap_sat)
-            end
-
-            # Non-quadrature wrapper 0M
-            for _ in 1:N_warmup
                 microphysics_tendencies_0m(
                     mp_0m, thp, ρ, T, q_tot, q_liq, q_ice, Φ, dt,
                 )
             end
-            t_wrapper_0m = @elapsed for _ in 1:N_bench
-                microphysics_tendencies_0m(
-                    mp_0m, thp, ρ, T, q_tot, q_liq, q_ice, Φ, dt,
-                )
+            t_direct_0m = Inf
+            t_wrapper_0m = Inf
+            for _ in 1:N_rep
+                t = @elapsed for _ in 1:N_bench
+                    CM0.remove_precipitation(mp_0m.precip, q_liq, q_ice, q_vap_sat)
+                end
+                t_direct_0m = min(t_direct_0m, t)
+                t = @elapsed for _ in 1:N_bench
+                    microphysics_tendencies_0m(
+                        mp_0m, thp, ρ, T, q_tot, q_liq, q_ice, Φ, dt,
+                    )
+                end
+                t_wrapper_0m = min(t_wrapper_0m, t)
             end
 
             # 1st-order, 3rd-order, 5th-order quadrature 0M

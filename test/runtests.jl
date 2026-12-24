@@ -154,6 +154,8 @@ if TEST_GROUP in ("parameterizations", "all")
     @safetestset "SGS saturation tests" begin @time include("parameterized_tendencies/microphysics/sgs_saturation.jl") end
     @safetestset "Displacement condensate tests" begin @time include("parameterized_tendencies/microphysics/displacement_condensate.jl") end
     @safetestset "Conditional node rule tests" begin @time include("parameterized_tendencies/microphysics/conditional_nodes.jl") end
+    @safetestset "SGS node projection tests" begin @time include("parameterized_tendencies/microphysics/node_projection.jl") end
+    @safetestset "Available water variance tests" begin @time include("parameterized_tendencies/microphysics/available_water_variance.jl") end
     @safetestset "Truncated displacement tests" begin @time include("parameterized_tendencies/microphysics/truncated_displacement.jl") end
     @safetestset "Coupled microphysics sweep tests" begin @time include("parameterized_tendencies/microphysics/coupled_microphysics_sweep_tests.jl") end
     @safetestset "Allocation tests" begin @time include("parameterized_tendencies/microphysics/allocations.jl") end

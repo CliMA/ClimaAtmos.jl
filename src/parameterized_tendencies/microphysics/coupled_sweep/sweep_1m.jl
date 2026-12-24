@@ -77,6 +77,15 @@ function Coupled1MColumnSweep{HasUpdraft, HasSGS, HasPrecipFrac, HasEnvAcnvVel}(
     )
 end
 
+# Whether every node of the SGS quadrature is dry in a cell without condensate
+# and inflow whose equilibrium cloud is absent, as `_sgs_cell_step_1m` tests it.
+@inline function _is_clear_sgs_cell_dry(
+    sw::Coupled1MColumnSweep{<:Any, true},
+    ρ::FT, T::FT, q_tot::FT, T′T′::FT,
+) where {FT}
+    return _clear_projected_cell_dry(sw.tps, ρ, T, q_tot, zero(FT), T′T′)
+end
+
 const Coupled1MGridMeanSweep{HasSGS, HasPrecipFrac} =
     Coupled1MColumnSweep{false, HasSGS, HasPrecipFrac, false}
 
@@ -252,10 +261,7 @@ end
         p_e,
     )
     if HasSGS
-        is_dry, _ = _clear_sgs_mixed_phase_dry(
-            tps, ρ0_e, T0_e, qt0_e, TT_k, FT(sgs_m_k.λ_eq),
-        )
-        return is_dry
+        return _is_clear_sgs_cell_dry(sw, ρ0_e, T0_e, qt0_e, TT_k)
     end
     return _is_inert_cell_1m(sw.mp, tps, ρ0_e, T0_e, qt0_e, z4, z4, z4)
 end
