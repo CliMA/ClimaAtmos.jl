@@ -1,4 +1,4 @@
-504
+505
 
 # **README**
 #
@@ -32,6 +32,9 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+505
+- 2026-12-24: `prognostic_edmfx_aquaplanet` runs with `dt: 120secs`.
+
 504
 - 2026-12-21 (PR #5074): Clip `EarthTopography` bathymetry to sea level before
   the topography diffusion, not only after it.

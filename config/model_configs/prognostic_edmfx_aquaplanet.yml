@@ -1,4 +1,4 @@
-dt: 20secs
+dt: 120secs
 surface_setup: DefaultMoninObukhov
 rad: clearsky
 turbconv: prognostic_edmfx
