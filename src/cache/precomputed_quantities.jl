@@ -286,6 +286,18 @@ function precomputed_quantities(
                 ),
             ) : (;)
         )...,
+        (
+            atmos.microphysics_model isa NonEquilibriumMicrophysics1M &&
+            atmos.turbconv_model isa PrognosticEDMFX ?
+            (;
+                surface_updraft_precip_flux =
+                zeros(axes(Fields.level(Y.f, half))),
+                surface_env_precip_flux =
+                zeros(axes(Fields.level(Y.f, half))),
+                surface_shaft_precip_flux =
+                zeros(axes(Fields.level(Y.f, half))),
+            ) : (;)
+        )...,
     )
     if atmos.microphysics_model isa EquilibriumMicrophysics0M
         # Step means of the 0M precipitation mass and energy tendencies

@@ -654,6 +654,13 @@ Adapt.@adapt_structure WL1MCommit
                     A_bot,
                 ),
             )
+            _write_surface_partition!(
+                sfc_col,
+                F_mass_out_0,
+                up_res.F_mass_out_1,
+                zero(FT),
+                A_bot,
+            )
         end
     end
 end
@@ -1087,6 +1094,13 @@ Adapt.@adapt_structure WL1MCommitShaft
                 update.F_e_out_sno_sh,
             )
             _write_surface!(sfc_col, _surface_fluxes(F_mass_sfc, F_e_sfc, A_bot))
+            _write_surface_partition!(
+                sfc_col,
+                F_mass_out_0,
+                F_mass_out_1,
+                max(zero(FT), F_sh_out) + max(zero(FT), F_sno_sh_out),
+                A_bot,
+            )
         end
     end
 end

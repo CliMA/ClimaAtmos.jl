@@ -396,6 +396,24 @@ end
     return nothing
 end
 
+# Set the surface updraft, environment, and protected-shaft precipitation
+# fluxes of a column from bottom-face outflows `F1`, `F0`, and `F_sh` across
+# area element `A_bot` (upward-positive, negative on precip).
+@inline function _write_surface_partition!(sfc_col, F0, F1, F_sh, A_bot)
+    FT = typeof(A_bot)
+    inv_A = -one(FT) / max(A_bot, floatmin(FT))
+    if !(sfc_col.up_precip isa Tuple)
+        @inbounds sfc_col.up_precip[] = sum(F1) * inv_A
+    end
+    if !(sfc_col.env_precip isa Tuple)
+        @inbounds sfc_col.env_precip[] = sum(F0) * inv_A
+    end
+    if !(sfc_col.shaft_precip isa Tuple)
+        @inbounds sfc_col.shaft_precip[] = sum(F_sh) * inv_A
+    end
+    return nothing
+end
+
 # Geometry fields and surface precipitation flux fields of the column sweeps.
 @inline _sweep_geometry(Y, p) = (;
     ᶜlg = Fields.local_geometry_field(Y.c),
@@ -407,4 +425,13 @@ end
     rain = p.precomputed.surface_rain_flux,
     snow = p.precomputed.surface_snow_flux,
     energy = p.precomputed.col_integrated_precip_energy_tendency,
+)
+@inline _sweep_surface_1m(p) = (;
+    _sweep_surface(p)...,
+    up_precip = hasproperty(p.precomputed, :surface_updraft_precip_flux) ?
+                p.precomputed.surface_updraft_precip_flux : (),
+    env_precip = hasproperty(p.precomputed, :surface_env_precip_flux) ?
+                 p.precomputed.surface_env_precip_flux : (),
+    shaft_precip = hasproperty(p.precomputed, :surface_shaft_precip_flux) ?
+                   p.precomputed.surface_shaft_precip_flux : (),
 )
