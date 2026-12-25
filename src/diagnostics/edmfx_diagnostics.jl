@@ -427,6 +427,203 @@ add_diagnostic_variable!(short_name = "detr", units = "s^-1",
 )
 
 ###
+# Updraft detrainment of moisture and condensate (3d, first updraft)
+###
+@inline _updraft_q_tot(state, cache, ::MoistMicrophysics, ::Val{j}) where {j} =
+    getproperty(ᶜdraft_thermo_tuples(state, cache).ᶜq_tot_nonnegʲs, j)
+@inline _updraft_q_lcl(
+    state,
+    cache,
+    ::EquilibriumMicrophysics0M,
+    ::Val{j},
+) where {j} = getproperty(ᶜdraft_thermo_tuples(state, cache).ᶜq_liqʲs, j)
+@inline _updraft_q_lcl(
+    state,
+    _,
+    ::NonEquilibriumMicrophysics,
+    ::Val{j},
+) where {j} = getproperty(state.c.sgsʲs, j).q_lcl
+@inline _updraft_q_icl(
+    state,
+    cache,
+    ::EquilibriumMicrophysics0M,
+    ::Val{j},
+) where {j} = getproperty(ᶜdraft_thermo_tuples(state, cache).ᶜq_iceʲs, j)
+@inline _updraft_q_icl(
+    state,
+    _,
+    ::NonEquilibriumMicrophysics,
+    ::Val{j},
+) where {j} = getproperty(state.c.sgsʲs, j).q_icl
+@inline _updraft_q_rai(
+    state,
+    _,
+    ::NonEquilibriumMicrophysics,
+    ::Val{j},
+) where {j} = getproperty(state.c.sgsʲs, j).q_rai
+@inline _updraft_q_sno(
+    state,
+    _,
+    ::NonEquilibriumMicrophysics,
+    ::Val{j},
+) where {j} = getproperty(state.c.sgsʲs, j).q_sno
+
+function _compute_detr_q(
+    q_getter::F,
+    state,
+    cache,
+    time,
+    mp_model::MoistMicrophysics,
+    tc_model::PrognosticEDMFX,
+) where {F}
+    ᶜρ = state.c.ρ
+    ᶜρaʲ = (state.c.sgsʲs.:1).ρa
+    ᶜdetrʲ = compute_detr(state, cache, time, tc_model)
+    ᶜqʲ = q_getter(state, cache, mp_model, Val(1))
+    return @. lazy(ᶜρaʲ * ᶜdetrʲ * ᶜqʲ / ᶜρ)
+end
+
+compute_detr_q_tot(state, cache, time) = compute_detr_q_tot(
+    state,
+    cache,
+    time,
+    cache.atmos.microphysics_model,
+    cache.atmos.turbconv_model,
+)
+compute_detr_q_tot(_, _, _, _, _) = error_diagnostic_variable(
+    "Can only compute updraft total-water detrainment with a moist model and \
+     with PrognosticEDMFX",
+)
+compute_detr_q_tot(
+    state,
+    cache,
+    time,
+    mp_model::MoistMicrophysics,
+    tc_model::PrognosticEDMFX,
+) = _compute_detr_q(_updraft_q_tot, state, cache, time, mp_model, tc_model)
+
+add_diagnostic_variable!(
+    short_name = "detr_q_tot",
+    units = "kg kg^-1 s^-1",
+    long_name = "Updraft Detrainment Source of Total Water",
+    comments = "Grid-mean mass-weighted first-updraft detrainment source of " *
+               "total specific humidity, (ρa^1 * detr^1 * q_tot^1) / ρ",
+    compute = compute_detr_q_tot,
+)
+
+compute_detr_q_lcl(state, cache, time) = compute_detr_q_lcl(
+    state,
+    cache,
+    time,
+    cache.atmos.microphysics_model,
+    cache.atmos.turbconv_model,
+)
+compute_detr_q_lcl(_, _, _, _, _) = error_diagnostic_variable(
+    "Can only compute updraft cloud-liquid detrainment with a moist model and \
+     with PrognosticEDMFX",
+)
+compute_detr_q_lcl(
+    state,
+    cache,
+    time,
+    mp_model::MoistMicrophysics,
+    tc_model::PrognosticEDMFX,
+) = _compute_detr_q(_updraft_q_lcl, state, cache, time, mp_model, tc_model)
+
+add_diagnostic_variable!(
+    short_name = "detr_q_lcl",
+    units = "kg kg^-1 s^-1",
+    long_name = "Updraft Detrainment Source of Cloud Liquid Water",
+    comments = "Grid-mean mass-weighted first-updraft detrainment source of " *
+               "cloud liquid specific humidity, (ρa^1 * detr^1 * q_lcl^1) / ρ",
+    compute = compute_detr_q_lcl,
+)
+
+compute_detr_q_icl(state, cache, time) = compute_detr_q_icl(
+    state,
+    cache,
+    time,
+    cache.atmos.microphysics_model,
+    cache.atmos.turbconv_model,
+)
+compute_detr_q_icl(_, _, _, _, _) = error_diagnostic_variable(
+    "Can only compute updraft cloud-ice detrainment with a moist model and \
+     with PrognosticEDMFX",
+)
+compute_detr_q_icl(
+    state,
+    cache,
+    time,
+    mp_model::MoistMicrophysics,
+    tc_model::PrognosticEDMFX,
+) = _compute_detr_q(_updraft_q_icl, state, cache, time, mp_model, tc_model)
+
+add_diagnostic_variable!(
+    short_name = "detr_q_icl",
+    units = "kg kg^-1 s^-1",
+    long_name = "Updraft Detrainment Source of Cloud Ice",
+    comments = "Grid-mean mass-weighted first-updraft detrainment source of " *
+               "cloud ice specific humidity, (ρa^1 * detr^1 * q_icl^1) / ρ",
+    compute = compute_detr_q_icl,
+)
+
+compute_detr_q_rai(state, cache, time) = compute_detr_q_rai(
+    state,
+    cache,
+    time,
+    cache.atmos.microphysics_model,
+    cache.atmos.turbconv_model,
+)
+compute_detr_q_rai(_, _, _, _, _) = error_diagnostic_variable(
+    "Can only compute updraft rain detrainment with non-equilibrium \
+     microphysics and with PrognosticEDMFX",
+)
+compute_detr_q_rai(
+    state,
+    cache,
+    time,
+    mp_model::NonEquilibriumMicrophysics,
+    tc_model::PrognosticEDMFX,
+) = _compute_detr_q(_updraft_q_rai, state, cache, time, mp_model, tc_model)
+
+add_diagnostic_variable!(
+    short_name = "detr_q_rai",
+    units = "kg kg^-1 s^-1",
+    long_name = "Updraft Detrainment Source of Rain",
+    comments = "Grid-mean mass-weighted first-updraft detrainment source of " *
+               "rain specific humidity, (ρa^1 * detr^1 * q_rai^1) / ρ",
+    compute = compute_detr_q_rai,
+)
+
+compute_detr_q_sno(state, cache, time) = compute_detr_q_sno(
+    state,
+    cache,
+    time,
+    cache.atmos.microphysics_model,
+    cache.atmos.turbconv_model,
+)
+compute_detr_q_sno(_, _, _, _, _) = error_diagnostic_variable(
+    "Can only compute updraft snow detrainment with non-equilibrium \
+     microphysics and with PrognosticEDMFX",
+)
+compute_detr_q_sno(
+    state,
+    cache,
+    time,
+    mp_model::NonEquilibriumMicrophysics,
+    tc_model::PrognosticEDMFX,
+) = _compute_detr_q(_updraft_q_sno, state, cache, time, mp_model, tc_model)
+
+add_diagnostic_variable!(
+    short_name = "detr_q_sno",
+    units = "kg kg^-1 s^-1",
+    long_name = "Updraft Detrainment Source of Snow",
+    comments = "Grid-mean mass-weighted first-updraft detrainment source of " *
+               "snow specific humidity, (ρa^1 * detr^1 * q_sno^1) / ρ",
+    compute = compute_detr_q_sno,
+)
+
+###
 # Environment area fraction (3d)
 ###
 compute_aren(state, cache, time) =
