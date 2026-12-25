@@ -987,3 +987,82 @@ add_diagnostic_variable!(
     comments = "Concentration of passive gas tracer A in the first updraft",
     compute = compute_q_gas_Aup,
 )
+
+###
+# Instantaneous EDMF updraft mass-flux and density-area-weighted rate
+# diagnostics (mfaup, mfaentr, mfadetr; default-off, bitwise identical when
+# unrequested)
+###
+
+###
+# ρ a_up w_up — updraft mass flux [kg m^-2 s^-1] (3d)
+###
+compute_mfaup(state, cache, time) =
+    compute_mfaup(state, cache, time, cache.atmos.turbconv_model)
+compute_mfaup(_, _, _, turbconv_model) =
+    error_diagnostic_variable("mfaup", turbconv_model)
+
+function compute_mfaup(state, cache, _, ::PrognosticEDMFX)
+    ᶜρaʲ = (state.c.sgsʲs.:1).ρa
+    ᶜuʲ = ᶜdraft_velocities(state, cache)[1]
+    ᶜlg = Fields.local_geometry_field(state.c)
+    # ρ a w = ρaʲ · wʲ where wʲ is the physical vertical velocity.
+    return @. lazy(ᶜρaʲ * get_physical_w(ᶜuʲ, ᶜlg))
+end
+
+add_diagnostic_variable!(
+    short_name = "mfaup",
+    units = "kg m^-2 s^-1",
+    long_name = "Updraft Mass Flux",
+    comments = "Density-area product times vertical velocity of the first " *
+               "updraft: ρ aʲ wʲ, the EDMF mass flux per unit horizontal area.",
+    compute = compute_mfaup,
+)
+
+###
+# ρ a_up ε — updraft entrainment mass rate per unit volume [kg m^-3 s^-1] (3d)
+###
+compute_mfaentr(state, cache, time) =
+    compute_mfaentr(state, cache, time, cache.atmos.turbconv_model)
+compute_mfaentr(_, _, _, turbconv_model) =
+    error_diagnostic_variable("mfaentr", turbconv_model)
+
+function compute_mfaentr(state, cache, _, ::PrognosticEDMFX)
+    ᶜρaʲ = (state.c.sgsʲs.:1).ρa
+    # Entrainment rate ε [1/s] via the 3-arg compute_entr dispatch.
+    ᶜentrʲ = compute_entr(state, cache, nothing)
+    return @. lazy(ᶜρaʲ * ᶜentrʲ)
+end
+
+add_diagnostic_variable!(
+    short_name = "mfaentr",
+    units = "kg m^-3 s^-1",
+    long_name = "Updraft Entrainment Mass Rate per Unit Volume",
+    comments = "Product ρ aʲ εʲ of the first updraft: the EDMF entrainment " *
+               "rate ε [1/s] weighted by the density-area product ρ aʲ.",
+    compute = compute_mfaentr,
+)
+
+###
+# ρ a_up δ — updraft detrainment mass rate per unit volume [kg m^-3 s^-1] (3d)
+###
+compute_mfadetr(state, cache, time) =
+    compute_mfadetr(state, cache, time, cache.atmos.turbconv_model)
+compute_mfadetr(_, _, _, turbconv_model) =
+    error_diagnostic_variable("mfadetr", turbconv_model)
+
+function compute_mfadetr(state, cache, _, ::PrognosticEDMFX)
+    ᶜρaʲ = (state.c.sgsʲs.:1).ρa
+    # Detrainment δ [1/s] via the 3-arg compute_detr dispatch on turbconv_model.
+    ᶜdetrʲ = compute_detr(state, cache, nothing)
+    return @. lazy(ᶜρaʲ * ᶜdetrʲ)
+end
+
+add_diagnostic_variable!(
+    short_name = "mfadetr",
+    units = "kg m^-3 s^-1",
+    long_name = "Updraft Detrainment Mass Rate per Unit Volume",
+    comments = "Product ρ aʲ δʲ of the first updraft: the EDMF detrainment " *
+               "rate δ [1/s] weighted by the density-area product ρ aʲ.",
+    compute = compute_mfadetr,
+)
