@@ -534,102 +534,49 @@ using ClimaAtmos
         end
     end
 
-    @testset "Performance Scaling" begin
-        # Verify that the computational cost scales as expected with quadrature order
-        # and that the direct (non-quadrature) path has negligible overhead vs raw CM0.
+    @testset "0M evaluation cost" begin
         import Thermodynamics as TD
         import ClimaParams as CP
         import CloudMicrophysics.Parameters as CMP
         import CloudMicrophysics.Microphysics0M as CM0
         using ClimaAtmos: microphysics_tendencies_0m
 
+        # A function barrier, so that the arguments have concrete types
+        @noinline tendency_allocations(args...) =
+            @allocated microphysics_tendencies_0m(args...)
+
         FT = Float64
         toml_dict = CP.create_toml_dict(FT)
         thp = TD.Parameters.ThermodynamicsParameters(toml_dict)
         mp_0m = CMP.Microphysics0MParams(toml_dict)
+        ρ, T, q_tot, Φ, dt = FT(1), FT(280), FT(0.015), FT(5000), FT(1)
+        q_liq, q_ice = FT(0.0011), FT(0.00055)
+        T′T′, q′q′, corr_Tq = FT(1), FT(1e-6), FT(0.6)
 
-        # Shared state
-        ρ = FT(1.0)
-        T = FT(280.0)
-        q_tot = FT(0.015)
-        q_lcl = FT(0.001)
-        q_icl = FT(0.0005)
-        q_rai = FT(0.0001)
-        q_sno = FT(0.00005)
-        q_liq = q_lcl + q_rai
-        q_ice = q_icl + q_sno
-        Φ = FT(5000.0)
-        T′T′ = FT(1.0)
-        q′q′ = FT(1e-6)
-        corr_Tq = FT(0.6)
-        dt = FT(1.0)
+        # The form without quadrature is the limited CM0 sink at the given state
+        point_args = (mp_0m, thp, ρ, T, q_tot, q_liq, q_ice, Φ, dt)
+        q_vap_sat = TD.q_vap_saturation(thp, T, ρ)
+        sink = CM0.remove_precipitation(mp_0m.precip, q_liq, q_ice, q_vap_sat)
+        @test sink < 0
+        @test (@inferred microphysics_tendencies_0m(point_args...)).dq_tot_dt ==
+              ClimaAtmos.apply_0m_tendency_limit(sink, q_tot, dt)
+        tendency_allocations(point_args...)
+        @test tendency_allocations(point_args...) == 0
 
-        N_warmup = 100
-        N_bench = 10_000
-        # The timings that are compared are the shortest of `N_rep`
-        # repetitions, which the load of the machine affects least.
-        N_rep = 7
+        for order in (1, 3, 5)
+            quad = ClimaAtmos.SGSQuadrature(FT; quadrature_order = order)
+            quad_args = (quad, mp_0m, thp, ρ, T, q_tot, T′T′, q′q′, corr_Tq, Φ, dt)
+            @inferred microphysics_tendencies_0m(quad_args...)
+            tendency_allocations(quad_args...)
+            @test tendency_allocations(quad_args...) == 0
 
-        # --- 0M Performance ---
-        # We would be getting better measurements with BenchmarkTools, but I did not
-        # want to add them to the dependencies.
-        @testset "0M Performance" begin
-            # Direct CM0 and the non-quadrature wrapper 0M. The repetitions
-            # alternate between the two, so that both timings sample the
-            # same machine load.
-            q_vap_sat = TD.q_vap_saturation(thp, T, ρ)
-            for _ in 1:N_warmup
-                CM0.remove_precipitation(mp_0m.precip, q_liq, q_ice, q_vap_sat)
-                microphysics_tendencies_0m(
-                    mp_0m, thp, ρ, T, q_tot, q_liq, q_ice, Φ, dt,
-                )
+            # One evaluation of the integrand per quadrature point
+            n_evaluations = Ref(0)
+            ClimaAtmos.integrate_over_sgs(quad, q_tot, T, q′q′, T′T′, corr_Tq) do T, q
+                n_evaluations[] += 1
+                return q
             end
-            t_direct_0m = Inf
-            t_wrapper_0m = Inf
-            for _ in 1:N_rep
-                t = @elapsed for _ in 1:N_bench
-                    CM0.remove_precipitation(mp_0m.precip, q_liq, q_ice, q_vap_sat)
-                end
-                t_direct_0m = min(t_direct_0m, t)
-                t = @elapsed for _ in 1:N_bench
-                    microphysics_tendencies_0m(
-                        mp_0m, thp, ρ, T, q_tot, q_liq, q_ice, Φ, dt,
-                    )
-                end
-                t_wrapper_0m = min(t_wrapper_0m, t)
-            end
-
-            # 1st-order, 3rd-order, 5th-order quadrature 0M
-            timings_0m = Dict{Int, Float64}()
-            for order in (1, 3, 5)
-                quad = ClimaAtmos.SGSQuadrature(FT; quadrature_order = order)
-                for _ in 1:N_warmup
-                    microphysics_tendencies_0m(
-                        quad, mp_0m, thp, ρ, T, q_tot,
-                        T′T′, q′q′, corr_Tq, Φ, dt,
-                    )
-                end
-                timings_0m[order] = Inf
-                for _ in 1:N_rep
-                    t = @elapsed for _ in 1:N_bench
-                        microphysics_tendencies_0m(
-                            quad, mp_0m, thp, ρ, T, q_tot,
-                            T′T′, q′q′, corr_Tq, Φ, dt,
-                        )
-                    end
-                    timings_0m[order] = min(timings_0m[order], t)
-                end
-            end
-
-            @info "0M Performance ($(N_bench) calls)" t_direct_0m t_wrapper_0m timings_0m
-
-            # Non-quadrature wrapper cost should be within direct CM0 cost
-            @test t_wrapper_0m < 1.1 * t_direct_0m
-
-            # 3-point should not be more expensive than 3*3 * 1-point
-            @test timings_0m[3] < 9 * timings_0m[1]
-            # 5-point should not be more expensive than 5*5 * 1-point
-            @test timings_0m[5] < 25 * timings_0m[1]
+            @test n_evaluations[] == order^2
         end
     end
 
