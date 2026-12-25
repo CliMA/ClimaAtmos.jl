@@ -343,16 +343,124 @@ function assign_moisture_edmf!(
 end
 
 # ============================================================================
+# Initial temperature perturbation
+# ============================================================================
+
+"""
+    RademacherPerturbation(; amplitude = 0, seed = 0)
+
+A reproducible random perturbation of `+amplitude` or `-amplitude`, with equal
+probability, at each grid point (a scaled Rademacher variable
+[Rademacher1922](@cite)).
+
+The sign is a SplitMix64 hash [Steele2014](@cite) of the seed, the horizontal
+position (rounded to 1e-4° on the sphere and to 1 m on planar grids), and the
+level index, so the pattern is independent of the MPI layout.
+
+# Keyword Arguments
+
+  - `amplitude = 0`: Magnitude of the perturbation, in the units of the perturbed
+    field. It is converted to the float type of the field.
+  - `seed = 0`: Integer that selects the sign pattern.
+
+# Examples
+
+```julia
+setup = MoistFromFile(
+    file_path;
+    temperature_perturbation = RademacherPerturbation(; amplitude = 0.01, seed = 1),
+)
+```
+"""
+@kwdef struct RademacherPerturbation
+    amplitude::Float64 = 0
+    seed::Int = 0
+end
+
+# Output function of the SplitMix64 generator.
+@inline function splitmix64(x::UInt64)
+    z = x + 0x9e3779b97f4a7c15
+    z = (z ⊻ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ⊻ (z >> 27)) * 0x94d049bb133111eb
+    return z ⊻ (z >> 31)
+end
+
+# Horizontal position as integers: multiples of 1e-4° on the sphere and of 1 m
+# on planar grids.
+@inline horizontal_position_key(coord::Geometry.LatLongZPoint) =
+    (round(Int, coord.lat * 10_000), round(Int, coord.long * 10_000))
+@inline horizontal_position_key(coord::Geometry.XYZPoint) =
+    (round(Int, coord.y), round(Int, coord.x))
+@inline horizontal_position_key(coord::Geometry.XZPoint) = (0, round(Int, coord.x))
+@inline horizontal_position_key(::Geometry.ZPoint) = (0, 0)
+
+@inline function rademacher_value(coord, level, seed, amplitude)
+    (key_1, key_2) = horizontal_position_key(coord)
+    h = splitmix64(seed % UInt64)
+    h = splitmix64(h ⊻ (key_1 % UInt64))
+    h = splitmix64(h ⊻ (key_2 % UInt64))
+    h = splitmix64(h ⊻ (level % UInt64))
+    return ifelse(isodd(h), amplitude, -amplitude)
+end
+
+"""
+    perturbation_field(perturbation::RademacherPerturbation, space)
+
+Return the values of `perturbation` on the center space `space`.
+
+Copies of a shared spectral-element node can differ in sign where their stored
+coordinates differ: at the poles, at the date line, and where roundoff crosses a
+rounding boundary. Called from `add_perturbation!`.
+"""
+function perturbation_field(perturbation::RademacherPerturbation, space)
+    FT = Spaces.undertype(space)
+    amplitude = FT(perturbation.amplitude)
+    (; seed) = perturbation
+    ᶜcoord = Fields.coordinate_field(space)
+    ᶜperturbation = Fields.Field(FT, space)
+    for level in 1:Spaces.nlevels(space)
+        Fields.level(ᶜperturbation, level) .=
+            rademacher_value.(Fields.level(ᶜcoord, level), level, seed, amplitude)
+    end
+    return ᶜperturbation
+end
+
+"""
+    add_perturbation!(ᶜfield, perturbation::RademacherPerturbation)
+
+Add `perturbation` to `ᶜfield` in place, after making it continuous across
+spectral elements by direct stiffness summation (DSS). An amplitude of zero
+leaves `ᶜfield` unchanged.
+
+The DSS acts on the perturbation alone: a field regridded from a file can be
+discontinuous across elements, and a DSS of `ᶜfield` would change it by more than
+the amplitude.
+"""
+function add_perturbation!(ᶜfield, perturbation::RademacherPerturbation)
+    iszero(perturbation.amplitude) && return nothing
+    space = axes(ᶜfield)
+    ᶜperturbation = perturbation_field(perturbation, space)
+    do_dss(space) && Spaces.weighted_dss!(ᶜperturbation)
+    ᶜfield .+= ᶜperturbation
+    return nothing
+end
+
+# ============================================================================
 # Main shared overwrite function
 # ============================================================================
 
 """
     overwrite_from_file!(file_path, extrapolation_bc, Y, thermo_params;
-                         regridder_type=nothing, interpolation_method=nothing)
+                         regridder_type=nothing, interpolation_method=nothing,
+                         temperature_perturbation=RademacherPerturbation())
 
 Overwrite the prognostic state `Y` with data regridded from a NetCDF file.
 Recomputes vertical pressure levels assuming hydrostatic balance from
 surface pressure.
+
+`temperature_perturbation` is added to the regridded temperature [K] before
+pressure, density, and energy are computed from it, so that the initial state is
+thermodynamically consistent.
 
 Expected variables in the file:
 
@@ -372,6 +480,7 @@ function overwrite_from_file!(
     thermo_params;
     regridder_type = nothing,
     interpolation_method = nothing,
+    temperature_perturbation = RademacherPerturbation(),
 )
     regridder_kwargs = filter(!isnothing, (; extrapolation_bc, interpolation_method))
     svi_kwargs =
@@ -388,6 +497,7 @@ function overwrite_from_file!(
     ᶜT = SpaceVaryingInputs.SpaceVaryingInput(
         file_path, "t", center_space; svi_kwargs...,
     )
+    add_perturbation!(ᶜT, temperature_perturbation)
     ᶜq_vap = SpaceVaryingInputs.SpaceVaryingInput(
         file_path, "q", center_space; svi_kwargs...,
     )

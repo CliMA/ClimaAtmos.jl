@@ -3,6 +3,12 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- [#5082](https://github.com/CliMA/ClimaAtmos.jl/pull/5082)
+  ![][badge-✨feature/enhancement] Added `initial_temperature_perturbation`
+  (amplitude `A` in K, default `0.0`) and `initial_perturbation_seed` (default
+  `0`), which add a reproducible random `±A` to the initial temperature of
+  file-based setups (`AMIPFromERA5`, `MoistFromFile`, `WeatherModel`). The
+  default leaves results bitwise unchanged.
 - [#5083](https://github.com/CliMA/ClimaAtmos.jl/pull/5083)
   ![][badge-✨feature/enhancement] Added EDMF diagnostics for the first updraft:
   the convective mass flux `mc` (the CMIP name) and the entrainment and

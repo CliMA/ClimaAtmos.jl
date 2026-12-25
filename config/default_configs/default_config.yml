@@ -234,6 +234,12 @@ initial_condition:
 perturb_initstate:
   help: "Add a perturbation to the initial condition [`false`, `true` (default)]"
   value: true
+initial_temperature_perturbation:
+  help: "Amplitude A [K] of the random ±A perturbation added at each grid point to the initial temperature of file-based initial conditions (`WeatherModel`, `AMIPFromERA5`, or a NetCDF file path); other initial conditions ignore it [`0.0` (default)]"
+  value: 0.0
+initial_perturbation_seed:
+  help: "Integer seed of the sign pattern of `initial_temperature_perturbation` [`0` (default)]"
+  value: 0
 apply_sem_quasimonotone_limiter:
   help: "Apply a horizontal SEM quasi-monotone limiter to every tracer [`false` (default), `true`]"
   value: false
