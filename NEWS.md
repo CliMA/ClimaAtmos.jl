@@ -3,6 +3,10 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] Added online radiative cloud optical
+  diagnostics (`swcldchi`, `nd_liq`) capturing the RRTMGP shortwave cloud
+  optical scaling factor and liquid droplet number concentration. Existing runs
+  are bitwise unchanged by default.
 
 0.44.1
 ------
