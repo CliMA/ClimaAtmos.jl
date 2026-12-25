@@ -331,11 +331,26 @@ function precomputed_quantities(
         precipitation_quantities = (;)
     end
     if atmos.microphysics_model isa NonEquilibriumMicrophysics1M
+        # `ᶜρq_rai_sh` and `ᶜρq_sno_sh` hold the part of `Y.c.ρq_rai` and
+        # `Y.c.ρq_sno` that is in the protected convective precipitation shafts
+        # from one microphysics step to the next, and `ᶜP_sno_sh` the snow
+        # flux of the shaft for the diagnostic `psnsh`. The shaft masses are
+        # state outside `Y`: a restart starts them at zero, which returns the
+        # shaft precipitation to the environment and conserves water and
+        # energy, but the restarted run differs from the continued one.
         precipitation_sgs_quantities = (;
             ᶜwₗʲs = similar(Y.c, NTuple{n, FT}),
             ᶜwᵢʲs = similar(Y.c, NTuple{n, FT}),
             ᶜwᵣʲs = similar(Y.c, NTuple{n, FT}),
             ᶜwₛʲs = similar(Y.c, NTuple{n, FT}),
+            (
+                atmos.turbconv_model isa PrognosticEDMFX ?
+                (;
+                    ᶜρq_rai_sh = zeros(axes(Y.c)),
+                    ᶜρq_sno_sh = zeros(axes(Y.c)),
+                    ᶜP_sno_sh = zeros(axes(Y.c)),
+                ) : (;)
+            )...,
         )
     else
         precipitation_sgs_quantities = (;)

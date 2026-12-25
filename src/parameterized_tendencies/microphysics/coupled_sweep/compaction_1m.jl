@@ -344,7 +344,7 @@ struct _CellActive1MEDMFXOp{HasSGS, SW}
 end
 
 @inline function _cell_active_1m_edmfx_core(
-    sw::Coupled1MColumnSweep{true, HasSGS},
+    sw::Coupled1MColumnSweep{true, HasSGS, <:Any, <:Any, HasProtectedShaft},
     k::Int32,
     ρ_old,
     ρqt_old,
@@ -359,15 +359,19 @@ end
     p_k,
     sgs_m_k,
     TT_k,
-) where {HasSGS}
+    ρq_sh_k = zero(sw.dt),
+    ρq_sno_sh_k = zero(sw.dt),
+) where {HasSGS, HasProtectedShaft}
     FT = typeof(sw.dt)
     z = zero(FT)
+    shaft_active = HasProtectedShaft && ((ρq_sh_k != z) | (ρq_sno_sh_k != z))
     if !(
         (ρql_k == z) &
         (ρqi_k == z) &
         (ρqr_k == z) &
         (ρqs_k == z) &
-        (ρqt_old >= z)
+        (ρqt_old >= z) &
+        !shaft_active
     )
         return k
     end
@@ -394,19 +398,15 @@ end
     return is_inert ? Int32(0) : k
 end
 
-@inline (op::_CellActive1MEDMFXOp{true})(
-    k, ρ_old, ρqt_old, ρql_k, ρqi_k, ρqr_k, ρqs_k, sgs1_k, ρ1_k, T1_k, T0_e, p_k, sgs_m_k,
-    TT_k,
-) = _cell_active_1m_edmfx_core(
-    op.sw, k, ρ_old, ρqt_old, ρql_k, ρqi_k, ρqr_k, ρqs_k, sgs1_k, ρ1_k, T1_k, T0_e, p_k,
-    sgs_m_k, TT_k,
-)
-
-@inline (op::_CellActive1MEDMFXOp{false})(
+# Without SGS quadrature, the core takes `nothing` for the SGS moments and
+# `T′T′`; `extra` holds the SGS fields (with SGS quadrature) followed by the
+# resident shaft masses (with the protected precipitation shafts).
+@inline (op::_CellActive1MEDMFXOp{HasSGS})(
     k, ρ_old, ρqt_old, ρql_k, ρqi_k, ρqr_k, ρqs_k, sgs1_k, ρ1_k, T1_k, T0_e, p_k,
-) = _cell_active_1m_edmfx_core(
+    extra...,
+) where {HasSGS} = _cell_active_1m_edmfx_core(
     op.sw, k, ρ_old, ρqt_old, ρql_k, ρqi_k, ρqr_k, ρqs_k, sgs1_k, ρ1_k, T1_k, T0_e, p_k,
-    nothing, nothing,
+    (HasSGS ? () : (nothing, nothing))..., extra...,
 )
 
 struct _Coupled1MEDMFXPrescan{SW, F, KT} <: Function
@@ -432,35 +432,22 @@ Adapt.@adapt_structure _Coupled1MEDMFXPrescan
     ᶜT0,
     ᶜp,
     sgs_args,
+    shaft_args,
     ᶜk_1,
 ) where {HasSGS, SW <: Coupled1MColumnSweep{true, HasSGS}}
     k_op = _CellLevelIndex()
     act_op = _CellActive1MEDMFXOp{HasSGS, SW}(ps.sw)
     s_ktop = Operators.register_similar(ᶜk_1, Int32)
-    if HasSGS
-        (ᶜsgs_moments, ᶜT′T′) = sgs_args
-        Operators.column_reduce!(
-            max,
-            s_ktop,
-            @. lazy(
-                act_op(
-                    k_op(ᶜρ), ᶜρ, ᶜρqt, ᶜρql, ᶜρqi, ᶜρqr, ᶜρqs,
-                    ᶜsgs1, ᶜρ1, ᶜT1, ᶜT0, ᶜp, ᶜsgs_moments, ᶜT′T′,
-                ),
-            )
+    Operators.column_reduce!(
+        max,
+        s_ktop,
+        @. lazy(
+            act_op(
+                k_op(ᶜρ), ᶜρ, ᶜρqt, ᶜρql, ᶜρqi, ᶜρqr, ᶜρqs, ᶜsgs1, ᶜρ1, ᶜT1, ᶜT0,
+                ᶜp, sgs_args..., shaft_args...,
+            ),
         )
-    else
-        Operators.column_reduce!(
-            max,
-            s_ktop,
-            @. lazy(
-                act_op(
-                    k_op(ᶜρ), ᶜρ, ᶜρqt, ᶜρql, ᶜρqi, ᶜρqr, ᶜρqs,
-                    ᶜsgs1, ᶜρ1, ᶜT1, ᶜT0, ᶜp,
-                ),
-            )
-        )
-    end
+    )
     if DataLayouts.owns_point(DataLayouts.DataScope(Fields.field_values(ᶜk_1)), 1)
         k_top = @inbounds Fields.field_values(s_ktop)[]
         col_idx = _column_linear_index(index, ps.Ni, ps.Nj)
@@ -497,13 +484,14 @@ end
 # (zero where the column is inert) and the active-column flags `ws.flags`.
 function prescan_coupled_1m_edmfx!(
     ws::_Coupled1MColumnCompactWorkspace,
-    sw::Coupled1MColumnSweep{true, HasSGS},
+    sw::Coupled1MColumnSweep{true, HasSGS, <:Any, <:Any, HasProtectedShaft},
     Yc,
     pre,
     edmf,
-) where {HasSGS}
+) where {HasSGS, HasProtectedShaft}
     ᶜk_1 = Fields.level(Yc.ρ, 1)
     sgs_args = HasSGS ? (pre.ᶜsgs_moments, pre.ᶜT′T′) : ()
+    shaft_args = HasProtectedShaft ? (edmf.ᶜρq_rai_sh, edmf.ᶜρq_sno_sh) : ()
     prescan = _Coupled1MEDMFXPrescan(sw, ws.flags, ws.k_top, ws.Ni, ws.Nj)
     DataLayouts.foreach_column(
         prescan,
@@ -519,6 +507,7 @@ function prescan_coupled_1m_edmfx!(
         edmf.ᶜT⁰,
         edmf.ᶜp,
         sgs_args,
+        shaft_args,
         ᶜk_1;
         enumerate = Val(true),
     )

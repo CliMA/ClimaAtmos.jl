@@ -518,6 +518,7 @@ VALID_CASES = [
     cases(("clwen", "clien"), (:m0_pedmfx, :m1_pedmfx))...,
     # 1M+PrognosticEDMFX
     cases(("husraen", "hussnen"), :m1_pedmfx)...,
+    case("psnsh", :m1_pedmfx),
     # "cdncup", "cdncen", "ncraup", "ncraen" (2M + PrognosticEDMFX) DISABLED
     # (CloudMicrophysics 0.37 compat) and moved to SKIP_CASES below.
     # cases(("cdncup", "cdncen", "ncraup", "ncraen"), :m2_pedmfx)...,
@@ -648,6 +649,10 @@ end
         @testset "$name requires enabled COSP" begin
             @test_throws ErrorException compute_diag(getdiag(name), Y_1m, p_1m)
         end
+    end
+
+    @testset "psnsh errors without PrognosticEDMFX" begin
+        @test_throws Exception compute_diag(getdiag("psnsh"), Y_1m, p_1m)
     end
 
     for name in ("lmixh", "edth", "evuh")

@@ -158,6 +158,7 @@ if TEST_GROUP in ("parameterizations", "all")
     @safetestset "Available water variance tests" begin @time include("parameterized_tendencies/microphysics/available_water_variance.jl") end
     @safetestset "Truncated displacement tests" begin @time include("parameterized_tendencies/microphysics/truncated_displacement.jl") end
     @safetestset "Coupled microphysics sweep tests" begin @time include("parameterized_tendencies/microphysics/coupled_microphysics_sweep_tests.jl") end
+    @safetestset "Protected precip shaft tests" begin @time include("parameterized_tendencies/microphysics/protected_precip_shaft_tests.jl") end
     @safetestset "Allocation tests" begin @time include("parameterized_tendencies/microphysics/allocations.jl") end
 
     # Chemistry tests

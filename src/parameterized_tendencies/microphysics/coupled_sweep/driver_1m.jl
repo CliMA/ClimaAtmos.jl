@@ -69,7 +69,7 @@ scratch_workspace(p, name::Symbol) =
 function _launch_coupled_1m_sweep!(Y, p, dt::FT, turbconv_model, mp, _) where {FT}
     s = _sweep_1m_settings(p, FT)
     vc = VelocityConfig1M(p.atmos.water, p.params, mp)
-    sw = Coupled1MColumnSweep{false, s.has_sgs, s.has_precip_frac, false}(
+    sw = Coupled1MColumnSweep{false, s.has_sgs, s.has_precip_frac, false, false}(
         mp,
         s.tps,
         vc,
@@ -114,25 +114,50 @@ end
 
 function _launch_coupled_1m_edmfx_sweep!(
     ::Val{HasEnvAcnvVel},
+    ::Val{HasProtectedShaft},
     Y,
     p,
     dt::FT,
     turbconv_model::PrognosticEDMFX,
     mp,
     mp_up,
-) where {HasEnvAcnvVel, FT}
+) where {HasEnvAcnvVel, HasProtectedShaft, FT}
     s = _sweep_1m_settings(p, FT)
     (; precomputed) = p
     vc = VelocityConfig1M(p.atmos.water, p.params, mp)
+    tcp = CAP.turbconv_params(p.params)
+    shaft_opts = if HasProtectedShaft
+        rc = updraft_closure_consts(p.params)
+        (;
+            τ_sh = FT(CAP.edmf_rain_shaft_export_timescale(tcp)),
+            c_w_sh = FT(CAP.edmf_rain_shaft_velocity_weight(tcp)),
+            ε_sh = FT(CAP.edmf_rain_shaft_exposure(tcp)),
+            τ_sno_sh = FT(CAP.edmf_snow_shaft_export_timescale(tcp)),
+            ε_sno_sh = FT(CAP.edmf_snow_shaft_exposure(tcp)),
+            asp_lo = FT(CAP.edmf_snow_shaft_asp_lo(tcp)),
+            asp_width = FT(CAP.edmf_snow_shaft_asp_width(tcp)),
+            Δ_eff = FT(CAP.edmf_snow_shaft_scale_c_op(tcp)) *
+                    FT(horizontal_filter_scale(axes(Y.c))),
+            rc_scale_height = FT(rc.scale_height),
+            rc_a_max = FT(rc.a_max),
+            rc_c_R = FT(rc.c_R),
+            rc_R_max = FT(rc.R_max),
+        )
+    else
+        (;)
+    end
     updraft = (;
         mp_up,
         passive_names = passive_sgs_tracer_names(Y),
         turbconv_model,
         c_w = FT(CAP.sgs_env_autoconversion_updraft_velocity_weight(p.params)),
         w_d = FT(CAP.sgs_env_autoconversion_detrained_velocity(p.params)),
-        a_min = FT(CAP.min_area(CAP.turbconv_params(p.params))),
+        a_min = FT(CAP.min_area(tcp)),
+        shaft_opts...,
     )
-    sw = Coupled1MColumnSweep{true, s.has_sgs, s.has_precip_frac, HasEnvAcnvVel}(
+    sw = Coupled1MColumnSweep{
+        true, s.has_sgs, s.has_precip_frac, HasEnvAcnvVel, HasProtectedShaft,
+    }(
         mp,
         s.tps,
         vc,
@@ -165,6 +190,23 @@ function _launch_coupled_1m_edmfx_sweep!(
             Val(HasEnvAcnvVel),
         )...,
     )
+    shaft_edmf_fields = if HasProtectedShaft
+        # `ᶜH_cld` holds the connected cloud depth for the sweep; only the snow
+        # export reads it.
+        ᶜH_cld = p.scratch.ᶜtemp_scalar_5
+        if sw.updraft.τ_sno_sh > zero(FT)
+            set_connected_cloud_depth!(ᶜH_cld, Y, p)
+        end
+        fill!(parent(precomputed.ᶜP_sno_sh), zero(FT))
+        (;
+            precomputed.ᶜρq_rai_sh,
+            precomputed.ᶜρq_sno_sh,
+            precomputed.ᶜP_sno_sh,
+            ᶜH_cld,
+        )
+    else
+        (;)
+    end
     edmf = (;
         ᶜρ¹ = precomputed.ᶜρʲs.:(1),
         ᶜT¹ = precomputed.ᶜTʲs.:(1),
@@ -176,6 +218,7 @@ function _launch_coupled_1m_edmfx_sweep!(
         precomputed.ᶜT⁰,
         precomputed.ᶜp,
         precomputed.ᶜu⁰,
+        shaft_edmf_fields...,
     )
     geom = _sweep_geometry(Y, p)
     sfc = _sweep_surface(p)
@@ -231,14 +274,17 @@ function _launch_coupled_1m_sweep!(
     has_env_acnv_velocity =
         hasproperty(p.precomputed, :ᶜsgs_moments) &&
         uses_env_autoconversion_velocity(mp, p.params)
-    if has_env_acnv_velocity
-        _launch_coupled_1m_edmfx_sweep!(
-            Val(true), Y, p, dt, turbconv_model, mp, mp_up,
-        )
+    has_shaft = has_protected_precip_shaft(p.params)
+    args = (Y, p, dt, turbconv_model, mp, mp_up)
+    # The branches make each call a static dispatch.
+    if has_env_acnv_velocity && has_shaft
+        _launch_coupled_1m_edmfx_sweep!(Val(true), Val(true), args...)
+    elseif has_env_acnv_velocity
+        _launch_coupled_1m_edmfx_sweep!(Val(true), Val(false), args...)
+    elseif has_shaft
+        _launch_coupled_1m_edmfx_sweep!(Val(false), Val(true), args...)
     else
-        _launch_coupled_1m_edmfx_sweep!(
-            Val(false), Y, p, dt, turbconv_model, mp, mp_up,
-        )
+        _launch_coupled_1m_edmfx_sweep!(Val(false), Val(false), args...)
     end
     return nothing
 end

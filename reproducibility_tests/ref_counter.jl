@@ -1,4 +1,4 @@
-506
+507
 
 # **README**
 #
@@ -32,6 +32,13 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+507
+- 2026-12-25 (PR #5081): Export updraft rain and snow into protected
+  convective precipitation shafts in the coupled 1M `PrognosticEDMFX` sweep,
+  with the snow export limited to deep convective clouds that the grid leaves
+  unresolved. Changes 1M `PrognosticEDMFX` runs; dry, 0M, 2M, grid-mean 1M,
+  and `DiagnosticEDMFX` runs are unchanged.
+
 506
 - 2026-12-24 (PR #5079): Diagnose 1M and 2M SGS moisture variance and T-q
   covariance from cloud-available water `q_tot - q_rai - q_sno` instead of total

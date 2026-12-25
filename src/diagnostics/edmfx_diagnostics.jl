@@ -987,3 +987,27 @@ add_diagnostic_variable!(
     comments = "Concentration of passive gas tracer A in the first updraft",
     compute = compute_q_gas_Aup,
 )
+
+###
+# Snow flux of the protected convective precipitation shaft (3d)
+###
+compute_psnsh(state, cache, time) = compute_psnsh(
+    state, cache, time, cache.atmos.microphysics_model, cache.atmos.turbconv_model,
+)
+compute_psnsh(_, _, _, _, _) =
+    error_diagnostic_variable("Can only compute the snow flux of the protected \
+                               precipitation shaft with a 1M model and with \
+                               PrognosticEDMFX")
+
+compute_psnsh(_, cache, _, ::NonEquilibriumMicrophysics1M, ::PrognosticEDMFX) =
+    cache.precomputed.ᶜP_sno_sh
+
+add_diagnostic_variable!(short_name = "psnsh", units = "kg m^-2 s^-1",
+    long_name = "Snow Flux of the Protected Convective Precipitation Shaft",
+    comments = """
+    Downward mass flux of snow through the bottom face of a cell in the
+    protected convective precipitation shaft, per unit horizontal area of the
+    cell. It is zero outside the convective cloud and when the shaft is off.
+    """,
+    compute = compute_psnsh,
+)
