@@ -19,6 +19,7 @@ TEST_GROUP = get(ENV, "TEST_GROUP", "all")
 # Infrastructure: Configuration, utilities, interfaces, and integration tests
 # ============================================================================
 if TEST_GROUP in ("infrastructure", "all")
+    @safetestset "Initial temperature perturbation" begin @time include("initial_temperature_perturbation_tests.jl") end
     @safetestset "Aqua" begin @time include("aqua.jl") end
 
     @safetestset "Dependencies" begin @time include("dependencies.jl") end
