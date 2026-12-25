@@ -197,7 +197,8 @@ The PROPHET diagnostics are grouped by subdomain. Updraft variables end in
 | Draft state        | `arup` (area fraction), `rhoaup`, `waup`, `taup`, `thetaaup`, `haup`, `husup`, `hurup`                                   |
 | Draft condensate   | `clwup`, `cliup`, `husraup`, `hussnup`, `cdncup`, `ncraup`                                                               |
 | Environment        | `aren`, `rhoaen`, `waen`, `taen`, `thetaaen`, `haen`, `husen`, `huren`, `clwen`, `clien`, `husraen`, `hussnen`, `cdncen` |
-| Exchange rates     | `entr`, `turbentr`, `detr`                                                                                               |
+| Mass flux          | `mc`                                                                                                                     |
+| Exchange rates     | `entr`, `turbentr`, `detr`, `mcentr`, `mcdetr` (mass per unit volume)                                                    |
 | Turbulence         | `tke`, `lmix`, `lmixw`, `lmixtke`, `lmixb`, `edt`, `evu`, `bgrad`, `strain`                                              |
 | Horizontal closure | `lmixh`, `edth`, `evuh`                                                                                                  |
 

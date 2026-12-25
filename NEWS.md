@@ -3,6 +3,12 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- [#5083](https://github.com/CliMA/ClimaAtmos.jl/pull/5083)
+  ![][badge-✨feature/enhancement] Added EDMF diagnostics for the first updraft:
+  the convective mass flux `mc` (the CMIP name) and the entrainment and
+  detrainment mass rates per unit volume, `mcentr` and `mcdetr`. The products
+  are formed before time averaging, so their time means include the covariance
+  of the factors.
 - [#5075](https://github.com/CliMA/ClimaAtmos.jl/pull/5075)
   ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ] `EarthTopography` holds ocean
   at sea level during the topography diffusion, using the ETOPO-derived
