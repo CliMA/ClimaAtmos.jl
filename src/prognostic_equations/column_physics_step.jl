@@ -254,6 +254,29 @@ function accumulate_substep_mean_precip_fluxes!(p, w, reset::Bool, finalize::Boo
             finalize,
         )
     end
+    if hasproperty(p.precomputed, :surface_updraft_precip_flux)
+        _accumulate_mean!(
+            p.scratch.temp_precip_up_level,
+            p.precomputed.surface_updraft_precip_flux,
+            w_ft,
+            reset,
+            finalize,
+        )
+        _accumulate_mean!(
+            p.scratch.temp_precip_env_level,
+            p.precomputed.surface_env_precip_flux,
+            w_ft,
+            reset,
+            finalize,
+        )
+        _accumulate_mean!(
+            p.scratch.temp_precip_sh_level,
+            p.precomputed.surface_shaft_precip_flux,
+            w_ft,
+            reset,
+            finalize,
+        )
+    end
     return nothing
 end
 

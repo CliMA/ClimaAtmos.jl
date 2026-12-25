@@ -3,6 +3,12 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] Added substep-accumulated 1-moment surface
+  precipitation partition diagnostics (`pr1mup`, `pr1men`, `pr1msh`) across both
+  uncompacted (`sweep_1m`) and GPU worklist (`worklist_1m`) sweeps. Allocates
+  and updates 6 horizontal level fields (3 rate + 3 substep accumulator) on all
+  1M + `PrognosticEDMFX` runs while leaving prognostic trajectories bitwise
+  unchanged.
 - ![][badge-✨feature/enhancement] ![][badge-🔥behavioralΔ] The coupled 1M
   `PrognosticEDMFX` microphysics sweep moves rain and snow of cloudy updrafts
   into protected convective precipitation shafts, which fall through the

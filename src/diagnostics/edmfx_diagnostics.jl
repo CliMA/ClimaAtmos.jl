@@ -1011,3 +1011,100 @@ add_diagnostic_variable!(short_name = "psnsh", units = "kg m^-2 s^-1",
     """,
     compute = compute_psnsh,
 )
+
+###
+# 1M convective, environment, and shaft surface precipitation partition
+# [kg m^-2 s^-1]
+###
+compute_pr1mup(state, cache, time) = compute_pr1mup(
+    state,
+    cache,
+    time,
+    cache.atmos.microphysics_model,
+    cache.atmos.turbconv_model,
+)
+compute_pr1mup(_, _, _, _, _) =
+    error_diagnostic_variable(
+        "Can only compute pr1mup with 1M microphysics and PrognosticEDMFX",
+    )
+compute_pr1mup(
+    _,
+    cache,
+    _,
+    ::NonEquilibriumMicrophysics1M,
+    ::PrognosticEDMFX,
+) = cache.precomputed.surface_updraft_precip_flux
+
+add_diagnostic_variable!(
+    short_name = "pr1mup",
+    units = "kg m^-2 s^-1",
+    long_name = "1M Updraft (Convective) Surface Precipitation Rate",
+    comments = "Substep-accumulated realized surface precipitation mass flux " *
+               "from the prognostic updraft (upward-positive, negative on " *
+               "precip), complementary to pr1men and pr1msh so " *
+               "pr1mup + pr1men + pr1msh == pr. Requires 1M microphysics and " *
+               "PrognosticEDMFX.",
+    compute = compute_pr1mup,
+)
+
+compute_pr1men(state, cache, time) = compute_pr1men(
+    state,
+    cache,
+    time,
+    cache.atmos.microphysics_model,
+    cache.atmos.turbconv_model,
+)
+compute_pr1men(_, _, _, _, _) =
+    error_diagnostic_variable(
+        "Can only compute pr1men with 1M microphysics and PrognosticEDMFX",
+    )
+compute_pr1men(
+    _,
+    cache,
+    _,
+    ::NonEquilibriumMicrophysics1M,
+    ::PrognosticEDMFX,
+) = cache.precomputed.surface_env_precip_flux
+
+add_diagnostic_variable!(
+    short_name = "pr1men",
+    units = "kg m^-2 s^-1",
+    long_name = "1M Environment (Grid-Scale) Surface Precipitation Rate",
+    comments = "Substep-accumulated realized surface precipitation mass flux " *
+               "from the environment (upward-positive, negative on precip), " *
+               "complementary to pr1mup and pr1msh so " *
+               "pr1mup + pr1men + pr1msh == pr. Requires 1M microphysics and " *
+               "PrognosticEDMFX.",
+    compute = compute_pr1men,
+)
+
+compute_pr1msh(state, cache, time) = compute_pr1msh(
+    state,
+    cache,
+    time,
+    cache.atmos.microphysics_model,
+    cache.atmos.turbconv_model,
+)
+compute_pr1msh(_, _, _, _, _) =
+    error_diagnostic_variable(
+        "Can only compute pr1msh with 1M microphysics and PrognosticEDMFX",
+    )
+compute_pr1msh(
+    _,
+    cache,
+    _,
+    ::NonEquilibriumMicrophysics1M,
+    ::PrognosticEDMFX,
+) = cache.precomputed.surface_shaft_precip_flux
+
+add_diagnostic_variable!(
+    short_name = "pr1msh",
+    units = "kg m^-2 s^-1",
+    long_name = "1M Protected Convective Shaft Surface Precipitation Rate",
+    comments = "Substep-accumulated realized surface precipitation mass flux " *
+               "(rain + snow) from the protected convective precipitation " *
+               "shaft (upward-positive, negative on precip), complementary to " *
+               "pr1mup and pr1men so pr1mup + pr1men + pr1msh == pr. Requires " *
+               "1M microphysics and PrognosticEDMFX.",
+    compute = compute_pr1msh,
+)
