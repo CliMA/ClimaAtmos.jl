@@ -180,14 +180,18 @@ Detrainment enters the column draft-mass solve for ``\hat{\rho}^j`` in
 divergence of the mass flux; see
 [Discretization and Time Stepping](prophet_numerics.md).
 
-**Tail entrainment.** The dynamical entrainment draws the mean of the top
-fraction ``f`` of the environment's Gaussian subgrid ``(T, q_t)`` distribution,
-ranked by moist static energy (`tail_entrainment_increments`;
-``f`` = `edmf_tail_entr_fraction`, ``1/2`` by default, and ``f = 1`` recovers
-the environment mean); turbulent entrainment keeps the mean. The ranking
-follows buoyancy sorting [Blyth1986, Fritsch1990](@cite): of the mixtures
-formed at the updraft edge, the moist ones stay buoyant and continue with the
-updraft, and the dry ones sink away. Moist static energy is conserved under
+**Tail entrainment.** Dynamical entrainment selects the fraction ``f`` of
+environmental air with the highest moist static energy and uses its mean
+temperature and humidity (`tail_entrainment_increments`). The parameter
+`edmf_tail_entr_fraction` sets ``f`` (default ``1/2``). For ``f = 1``,
+dynamical and turbulent entrainment both use the environmental mean.
+With 1-moment microphysics, the moisture variable includes vapor, cloud
+liquid, and cloud ice. Falling rain and snow do not contribute to the
+[moisture variance](@ref "Variances and cloud fraction").
+
+This ranking follows buoyancy sorting [Blyth1986, Fritsch1990](@cite).
+At the updraft edge, moist mixtures remain buoyant and rise with the
+updraft, while dry mixtures sink. Moist static energy is conserved under
 mixing and phase change, so the selection carries moisture and heat, and the
 entrained air's buoyancy develops inside the updraft. The clear-air buoyancy
 reference rests on the same picture of the cloud edge: the updraft mixes with
@@ -440,7 +444,12 @@ The buoyancy frequency is the *moist effective* one,
 ``N_e^2 = \partial b / \partial z``, evaluated by the chain rule on the
 prognostic state through the saturated and unsaturated branches
 [OGorman2011, Marquet2011](@cite), so that latent heat release across phase
-changes is accounted for. It is the same quantity that drives the buoyancy
+changes is accounted for. The chain rule acts on the gradients of the two
+scalars that a displaced parcel conserves: the liquid-ice potential
+temperature ``\theta_{li}`` of the cloud condensate and the cloud-available
+water ``q`` defined [below](@ref "Variances and cloud fraction"). Rain and snow
+fall through a displaced parcel, so their gradients contribute to neither.
+It is the same quantity that drives the buoyancy
 production in the TKE budget and enters the Richardson number, which keeps the
 length scale, the flux, and the budget mutually consistent.
 
@@ -501,28 +510,47 @@ flux should vanish.
 
 ## Variances and cloud fraction
 
-Cloud fraction and microphysical rates are strongly nonlinear in temperature and
-humidity, so evaluating them at the subdomain mean state biases them. PROPHET
-instead integrates them over an assumed subgrid distribution of ``(T, q_t)``
-within each subdomain, by Gauss–Hermite quadrature.
+Cloud fraction and microphysical rates depend nonlinearly on temperature
+and humidity. PROPHET uses Gauss–Hermite quadrature to average them over
+the joint distribution of temperature ``T`` and moisture ``q`` within each
+subdomain.
 
-The distribution's *spread* comes from a diagnostic closure. Earlier EDMF
-formulations carried the environmental covariance prognostically
-[Cohen2020](@cite), with its own entrainment, detrainment, and source terms;
-PROPHET instead diagnoses it from the resolved gradients. A subgrid parcel is
-displaced by a Gaussian ``\boldsymbol{\delta}_\psi`` with covariance
-``\mathbf{D}_\psi = \mathrm{diag}(\ell_{h,\psi}^2, \ell_{h,\psi}^2, \ell_{v,\psi}^2)`` and keeps its
-``\theta_{li}`` and ``q_t``, so the variances and cross-covariance of the two scalars at a point are
+Here, ``q`` is the mass fraction of water available for cloud formation:
+vapor, cloud liquid, and cloud ice. Rain and snow fall relative to the air, so
+a gradient in precipitation can occur even when cloud-available water is
+uniform. The displacement model therefore uses
+
+```math
+q = \max(0, q_t - q_{\mathrm{rai}} - q_{\mathrm{sno}})
+```
+
+in the horizontal and vertical moisture gradients below, and the liquid-ice
+potential temperature ``\theta_{li}`` of the cloud condensate, which leaves
+out the latent heat of rain and snow. Without prognostic rain and snow,
+``q = q_t``. The buoyancy gradient and the mixing length take the same two
+gradients.
+
+Some EDMF models predict the environmental covariance [Cohen2020](@cite).
+PROPHET diagnoses it from resolved gradients. In the displacement model,
+a parcel conserves ``\theta_{li}`` and ``q``. A Gaussian displacement
+``\boldsymbol{\delta}_\psi`` of scalar ``\psi`` has covariance
+
+```math
+\mathbf{D}_\psi = \mathrm{diag}(\ell_{h,\psi}^2, \ell_{h,\psi}^2, \ell_{v,\psi}^2) .
+```
+
+The resulting variances and covariance are
 
 ```math
 \Sigma_{\psi \psi} = \ell_{h,\psi}^2 \, |\nabla_h \psi|^2
   + \ell_{v,\psi}^2 \, (\partial_z \psi)^2 ,
 \qquad
-\Sigma_{\theta_{li} q_t} = r_{h,\theta q} \, \ell_{h,\theta} \ell_{h,q} \, \nabla_h \theta_{li} \cdot \nabla_h q_t
-  + \ell_{v,\theta} \ell_{v,q} \, \partial_z \theta_{li} \, \partial_z q_t ,
+\Sigma_{\theta_{li} q} = r_{h,\theta q} \, \ell_{h,\theta} \ell_{h,q}
+  \, \nabla_h \theta_{li} \cdot \nabla_h q
+  + \ell_{v,\theta} \ell_{v,q} \, \partial_z \theta_{li} \, \partial_z q ,
 ```
 
-with ``\psi \in \{\theta_{li}, q_t\}``. The moisture horizontal
+with ``\psi \in \{\theta_{li}, q\}``. The moisture horizontal
 scale is set by the grid, ``\ell_{h,q} = \ell_{h,0} = \sqrt{c_g} \, c_{\Delta x} \Delta x_h``,
 with ``c_g = 1/12`` the variance of a linear field over a uniform cell and
 ``c_{\Delta x}`` (`sgs_variance_horizontal_scale_factor`) the scale factor, and
@@ -607,7 +635,7 @@ the sub-cell variance has to be carried by the amplitude,
 gives ``p = 1/3``. The code defaults ``c_{\Delta x} = 1.24``,
 ``w_{\mathrm{ref}} = 1.08`` m s⁻¹, ``r_{\Delta x,\theta} = 0.88``,
 ``r_{v,\theta} = 0.38``, ``r_{h,\theta q} = 0.74`` and ``\tau_0 = 300`` s
-are a fit to the within-cell moments (``\overline{q_t'^2}``,
+are a fit to the within-cell moments (``\overline{q'^2}``,
 ``\overline{\theta_{li}'^2}`` and their covariance) of 3.75 km global
 simulations (MPAS, DYAMOND) aggregated onto the model's own cubed-sphere
 nodes, with every closure input computed by the model's operators (the
@@ -627,13 +655,13 @@ In the large-eddy limit ``w_{\min}`` vanishes and the TKE closure carries the
 variance.
 
 The cross covariance follows from the same pair of displacements: the
-horizontal displacements of ``\theta_{li}`` and ``q_t`` are correlated with
+horizontal displacements of ``\theta_{li}`` and ``q`` are correlated with
 ``r_{h,\theta q}`` and their vertical displacements are perfectly correlated,
 so the joint displacement covariance is positive semi-definite for
 ``|r_{h,\theta q}| \le 1`` and the sampled correlation is
 
 ```math
-r = \frac{\Sigma_{T q_t}}{\sqrt{\Sigma_{TT} \Sigma_{q_t q_t}}}
+r = \frac{\Sigma_{T q}}{\sqrt{\Sigma_{TT} \Sigma_{q q}}}
 \qquad (\texttt{tq\_correlation\_model: diagnosed}, \text{default}),
 ```
 
@@ -645,14 +673,16 @@ variances vanish the diagnosed value falls back to the prescribed
 `Tq_correlation_coefficient`, which `tq_correlation_model: constant` uses
 everywhere.
 
-The total-water standard deviation is then bounded by
-``\sigma_q \le r_{\max} q_t`` (``r_{\max} = 0.5``), with ``q_t`` the mean of
-the subdomain on which the quadrature is centred (the environment under
-`PrognosticEDMFX`, the grid mean otherwise), because a wider Gaussian places a
-quadrature node at negative total water, and condensing the clamped excess can
-drive the subdomain vapor negative. The ``\sigma_q`` bound rescales
-``\Sigma_{T q_t}`` by the same factor so the diagnosed correlation is invariant
-under the clamp.
+The bound ``\sigma_q \le r_{\max}\bar q`` limits the spread of moisture
+fluctuations in dry air. Here ``r_{\max} = 0.5`` and ``\bar q`` is the
+environmental mean under `PrognosticEDMFX` and the grid mean otherwise.
+Scaling ``\Sigma_{Tq}`` and ``\sigma_q`` by the same factor preserves the
+temperature–moisture correlation.
+
+Even with this bound, the condensate assigned to a node can exceed its
+total water content. The 1-moment scheme
+[redistributes vapor among nodes](@ref "Projected quadrature nodes") to
+enforce nonnegativity while preserving the mean.
 
 The total grid-mean subgrid covariance adds the inter-subdomain spread to this
 intra-subdomain part [Lappen2001, Siebesma2007](@cite),
@@ -690,11 +720,11 @@ S = \mu_S + \ell_v \, \partial_z \tilde S \; x
   + \tfrac{1}{2} \ell_v^2 \, \partial_z^2 \tilde S \; (x^2 - 1) + h ,
 ```
 
-with ``\partial_z \tilde S = \partial_z q_t - r_{v,\theta}\, (\partial q_{\mathrm{sat}}/\partial T) (\partial T/\partial \theta_{li})\, \partial_z \theta_{li}`` (and likewise
+with ``\partial_z \tilde S = \partial_z q - r_{v,\theta}\, (\partial q_{\mathrm{sat}}/\partial T) (\partial T/\partial \theta_{li})\, \partial_z \theta_{li}`` (and likewise
 ``\partial_z^2 \tilde S``), i.e. the saturation excess of a displaced parcel with
 the ``\theta_{li}`` displacement scaled by ``r_{v,\theta}`` as in the covariance,
 ``x`` standard normal and ``h`` the Gaussian horizontal part.
-The second derivative comes from the two bounding face gradients of ``q_t``
+The second derivative comes from the two bounding face gradients of ``q``
 and ``\theta_{li}``, so the closure adds no parameter. Where the mean
 saturation excess has a maximum in the column, as at cloud base, the curvature
 is negative and the quadratic bounds ``S`` by the largest excess the displaced
@@ -1053,6 +1083,6 @@ these to change first.
 | TKE production, dissipation                          | [column_physics/tke.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/column_physics/tke.jl) (`step_prognostic_tke!`)        |
 | Variances, cloud fraction, Picard iteration          | [microphysics/cloud_fraction.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/cloud_fraction.jl)           |
 | In-cloud condensate inhomogeneity for SW radiation   | [microphysics/cloud_inhomogeneity.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/cloud_inhomogeneity.jl) |
-| SGS quadrature over ``(T, q_t)``                     | [microphysics/sgs_quadrature.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/sgs_quadrature.jl)           |
+| SGS quadrature over ``(T, q)``                       | [microphysics/sgs_quadrature.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/sgs_quadrature.jl)           |
 | Surface conditions for the drafts                    | [edmfx_boundary_condition.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/edmfx_boundary_condition.jl)                     |
 | Closure parameter set                                | [parameters/Parameters.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameters/Parameters.jl)                                                |

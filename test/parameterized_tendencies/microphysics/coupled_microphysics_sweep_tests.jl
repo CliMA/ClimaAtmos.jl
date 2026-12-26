@@ -816,6 +816,11 @@ function _build_synthetic_2m_state(
     return Y, p
 end
 
+# Whether to skip the allocation test of a 1M sweep. With `--check-bounds=yes`,
+# the `BoundsError` branches of the SGS node arrays (`local_sgs_nodes`) reference
+# them, which puts the arrays on the heap.
+skips_allocs(with_sgs) = with_sgs && Base.JLOptions().check_bounds == 1
+
 function _measure_sweep_allocs(Y, p, dt; skip_coupled_updraft_sources = false)
     Y_work = deepcopy(Y)
     p_work = deepcopy(p)
@@ -1602,14 +1607,15 @@ end
             end
 
             if _is_cpu_state(Y0)
-                @test _measure_sweep_allocs(Y0, p0, FT(180)) == 0
+                @test _measure_sweep_allocs(Y0, p0, FT(180)) == 0 skip =
+                    skips_allocs(with_sgs)
                 # The updraft equations handle cloud formation and conversion.
                 @test _measure_sweep_allocs(
                     Y0,
                     p0,
                     FT(180);
                     skip_coupled_updraft_sources = true,
-                ) == 0
+                ) == 0 skip = skips_allocs(with_sgs)
             end
         end
 
@@ -1945,11 +1951,14 @@ end
                 @test _measure_sweep_allocs(sim_0m.Y, sim_0m.p, Float32(120)) == 0
             end
 
+            # Match `single_column_precipitation_test.yml` height; the default
+            # 30 km domain extrapolates `Rico_θ_liq_ice` below `T_min_sgs`.
             cfg_1m_sgs = CA.AtmosConfig(
                 Dict(
                     "initial_condition" => "PrecipitatingColumn",
                     "microphysics_model" => "1M",
                     "config" => "column",
+                    "z_max" => 10000.0,
                     "z_stretch" => false,
                     "use_sgs_quadrature" => true,
                     "sgs_distribution" => "gaussian",
@@ -1976,7 +1985,22 @@ end
             @test all(0.0f0 .<= pf_after .<= 1.0f0)
             _assert_column_conservation(b0_1m, b1_1m, 120.0f0, Pr_1m, Ps_1m, Pe_1m, nz_1m)
             if _is_cpu_state(sim_1m.Y)
-                @test _measure_sweep_allocs(sim_1m.Y, sim_1m.p, Float32(120)) == 0
+                @test _measure_sweep_allocs(sim_1m.Y, sim_1m.p, Float32(120)) == 0 skip =
+                    skips_allocs(true)
+            end
+
+            # A negative total water that the column repair leaves in the bottom
+            # cell does not stop the sweep, with and without rain in the cell.
+            for q_rai in (0.0f0, 1.0f-5)
+                Y = deepcopy(sim_1m.Y)
+                bottom(ᶜx) = Fields.level(ᶜx, 1)
+                for ρq in (Y.c.ρq_lcl, Y.c.ρq_icl, Y.c.ρq_sno)
+                    bottom(ρq) .= 0
+                end
+                bottom(Y.c.ρq_rai) .= q_rai .* bottom(Y.c.ρ)
+                bottom(Y.c.ρq_tot) .= -1.0f-10
+                CA.step_coupled_microphysics_sedimentation!(Y, sim_1m.p, 120.0f0)
+                @test all(isfinite, parent(Y.c))
             end
         end
     end
@@ -2714,7 +2738,8 @@ type = "float"
                 FT(60) * only(_arr(pea.precomputed.surface_rain_flux))
             @test rain_ea > rain_0
             if _is_cpu_state(Yea)
-                @test _measure_sweep_allocs(Yea, pea, FT(60)) == 0
+                @test _measure_sweep_allocs(Yea, pea, FT(60)) == 0 skip =
+                    skips_allocs(with_sgs)
             end
         end
 
@@ -3028,7 +3053,8 @@ type = "float"
             end
 
             Y_comp_alloc = deepcopy(Y_comp)
-            @test _measure_sweep_allocs(Y_comp_alloc, p_comp, FT(120)) == 0
+            @test _measure_sweep_allocs(Y_comp_alloc, p_comp, FT(120)) == 0 skip =
+                skips_allocs(with_sgs)
 
             # Dense grid-mean regime (100% active >= 7/8 Ncols): adaptive bypass
             # skips scatter/mask while matching the uncompacted sweep.
@@ -3051,7 +3077,8 @@ type = "float"
             @test _arr(p_gm_dc.precomputed.surface_rain_flux) ≈
                   _arr(p_gm_dp.precomputed.surface_rain_flux) rtol = 1e-14 atol = 1e-15
             Y_gm_da = deepcopy(Y_gm_dc)
-            @test _measure_sweep_allocs(Y_gm_da, p_gm_dc, FT(120)) == 0
+            @test _measure_sweep_allocs(Y_gm_da, p_gm_dc, FT(120)) == 0 skip =
+                skips_allocs(with_sgs)
         end
     end
 
@@ -3552,7 +3579,8 @@ type = "float"
 
                 # Zero CPU allocations on the sparse compacted path.
                 Y_alloc_sp = deepcopy(Y_comp)
-                @test _measure_sweep_allocs(Y_alloc_sp, p_comp, dt) == 0
+                @test _measure_sweep_allocs(Y_alloc_sp, p_comp, dt) == 0 skip =
+                    skips_allocs(with_sgs)
 
                 # Dense regime (100% active >= 7/8 Ncols): adaptive bypass skips
                 # scatter/mask and still matches the uncompacted sweep bitwise
@@ -3586,7 +3614,8 @@ type = "float"
                 @test _arr(p_dense_c.precomputed.surface_rain_flux) ==
                       _arr(p_dense_p.precomputed.surface_rain_flux)
                 Y_alloc_dn = deepcopy(Y_dense_c)
-                @test _measure_sweep_allocs(Y_alloc_dn, p_dense_c, dt) == 0
+                @test _measure_sweep_allocs(Y_alloc_dn, p_dense_c, dt) == 0 skip =
+                    skips_allocs(with_sgs)
                 if with_sgs
                     (Y_dense_w, p_dense_w, _) = worklist_sweep(Y_dense_init)
                     test_worklist_agrees(Y_dense_w, p_dense_w, Y_dense_p, p_dense_p)
@@ -3633,7 +3662,6 @@ type = "float"
             )
             sgs_opts = CA.sgs_microphysics_options(params)
             rng = Random.MersenneTwister(42)
-            n_trimmed = 0
 
             # Targeted stress cases: tiny cell vapor with wide subgrid excess,
             # strong autoconversion, and fast sedimentation outflow.
@@ -3717,7 +3745,6 @@ type = "float"
                     q_tot0 + sum(inflow);
                     atol = tol,
                 )
-                n_trimmed += q_vap_new <= tol
             end
 
             # Random nonnegative property loop driving SGS condensation,
@@ -3804,9 +3831,20 @@ type = "float"
                     q_tot0 + sum(inflow);
                     atol = tol,
                 )
-                n_trimmed += q_vap_new <= tol
             end
-            @test n_trimmed > 0
+
+            # Direct check of the last-line budget cap: keep outflow intact when
+            # trimming stays within `q_new`, and scale outflow when it alone
+            # exceeds the budget.
+            q_new_hi = SA.SVector{4, FT}(4e-3, 3e-3, 2e-3, 1e-3)
+            q_out_hi = SA.SVector{4, FT}(0, 0, 2e-3, 3e-3)
+            cap_mid = CA._sgs_cap_accumulated_budget(q_new_hi, q_out_hi, FT(1e-2))
+            @test cap_mid.q_out == q_out_hi
+            @test sum(cap_mid.q_new) + sum(cap_mid.q_out) ≈ FT(1e-2) atol = 4eps(FT)
+            @test all(>=(zero(FT)), cap_mid.q_new)
+            cap_low = CA._sgs_cap_accumulated_budget(q_new_hi, q_out_hi, FT(2.5e-3))
+            @test cap_low.q_new == zero(SA.SVector{4, FT})
+            @test cap_low.q_out ≈ q_out_hi .* FT(0.5) rtol = 4eps(FT)
         end
     end
 

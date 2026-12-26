@@ -3,7 +3,7 @@ Unit tests for the pointwise closures in eddy_diffusion_closures.jl:
 
 1. `buoyancy_gradient_coefficients` + `blended_N²` — the cloud-fraction-
    independent factoring of the moist buoyancy gradient:
-   ∂b/∂z = (Cθ_unsat + cf·ΔCθ)·∂θli/∂z + (Cq_unsat + cf·ΔCq)·∂qt/∂z.
+   ∂b/∂z = (Cθ_unsat + cf·ΔCθ)·∂θli/∂z + (Cq_unsat + cf·ΔCq)·∂q_cloud/∂z.
    Tests: exact linearity in cf, the dry unsaturated limit against an
    independently computed g/θᵥ·∂θᵥ/∂z, direct closed-form verification of
    unsaturated and saturated chain-rule coefficients, and physical sign
@@ -46,17 +46,17 @@ import ClimaCore.CommonSpaces
                 coeffs = CA.buoyancy_gradient_coefficients(
                     thp, T, ρ, q_tot, q_liq, q_ice,
                 )
-                ∂θli∂z, ∂qt∂z = FT(3e-3), FT(-1e-6)
-                b0 = CA.blended_N²(coeffs, FT(0), ∂θli∂z, ∂qt∂z)
-                b1 = CA.blended_N²(coeffs, FT(1), ∂θli∂z, ∂qt∂z)
+                ∂θli∂z, ∂q_cloud∂z = FT(3e-3), FT(-1e-6)
+                b0 = CA.blended_N²(coeffs, FT(0), ∂θli∂z, ∂q_cloud∂z)
+                b1 = CA.blended_N²(coeffs, FT(1), ∂θli∂z, ∂q_cloud∂z)
                 for cf in FT[0, 0.25, 0.5, 0.75, 1]
-                    b = CA.blended_N²(coeffs, cf, ∂θli∂z, ∂qt∂z)
+                    b = CA.blended_N²(coeffs, cf, ∂θli∂z, ∂q_cloud∂z)
                     @test b ≈ (1 - cf) * b0 + cf * b1 rtol = 4 * eps(FT)
                 end
             end
 
             @testset "blended_N²: dry unsaturated limit = g/θᵥ · ∂θᵥ/∂z" begin
-                # Dry air: θli = θ = θᵥ, so with ∂qt∂z = 0 and cf = 0 the
+                # Dry air: θli = θ = θᵥ, so with ∂q_cloud∂z = 0 and cf = 0 the
                 # closure must reduce to the classic dry buoyancy gradient.
                 T, ρ = FT(280), FT(1.0)
                 coeffs = CA.buoyancy_gradient_coefficients(
@@ -102,7 +102,7 @@ import ClimaCore.CommonSpaces
                     ),
                 )
                 for s in states, cf in FT[0, 0.3, 1]
-                    ∂θli∂z, ∂qt∂z = FT(2.5e-3), FT(-8e-7)
+                    ∂θli∂z, ∂q_cloud∂z = FT(2.5e-3), FT(-8e-7)
                     coeffs = CA.buoyancy_gradient_coefficients(
                         thp, s.T, s.ρ, s.q_tot, s.q_liq, s.q_ice,
                     )
@@ -123,12 +123,12 @@ import ClimaCore.CommonSpaces
                         (1 + Rv_over_Rd * (1 + lh / R_v / s.T) * q_sat - s.q_tot) /
                         (1 + lh^2 / cp_m / R_v / s.T^2 * q_sat)
                     cq_s = (lh / cp_m / s.T * cθ_s - ∂b∂θv) * θ
-                    ref_unsat = cθ_u * ∂θli∂z + cq_u * ∂qt∂z
-                    ref_sat = cθ_s * ∂θli∂z + cq_s * ∂qt∂z
+                    ref_unsat = cθ_u * ∂θli∂z + cq_u * ∂q_cloud∂z
+                    ref_sat = cθ_s * ∂θli∂z + cq_s * ∂q_cloud∂z
                     ref = (1 - cf) * ref_unsat + cf * ref_sat
-                    @test CA.blended_N²(coeffs, cf, ∂θli∂z, ∂qt∂z) ≈ ref rtol =
+                    @test CA.blended_N²(coeffs, cf, ∂θli∂z, ∂q_cloud∂z) ≈ ref rtol =
                         10 * eps(FT)
-                    @test CA.dry_N²(coeffs, ∂θli∂z, ∂qt∂z) ≈ ref_unsat rtol =
+                    @test CA.dry_N²(coeffs, ∂θli∂z, ∂q_cloud∂z) ≈ ref_unsat rtol =
                         10 * eps(FT)
                 end
             end

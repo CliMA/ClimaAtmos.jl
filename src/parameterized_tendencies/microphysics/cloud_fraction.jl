@@ -32,14 +32,14 @@ For reproducible restart, the initial cloud fraction is first recomputed using
 `GridScaleCloud()` so that the starting iterate is deterministic.
 
 When `refresh_hgrad` is `false` (mid-step refreshes inside
-`step_column_physics!`), the lumped horizontal-gradient invariants `|∇ₕq_tot|²`,
-`|∇ₕθ_li|²`, and `∇ₕθ_li · ∇ₕq_tot` reuse the DSSed fields stored in `p.scratch`
-by `set_precomputed_quantities!` in `step_post_ark_physics!`.
+`step_column_physics!`), the lumped horizontal-gradient invariants `|∇ₕq|²`,
+`|∇ₕθ_li|²`, and `∇ₕθ_li · ∇ₕq` reuse the DSSed fields stored in
+`p.precomputed` by `set_precomputed_quantities!` in `step_post_ark_physics!`.
 
-Note: Vertical gradients (`ᶠ∂qt∂z`, `ᶠ∂θli∂z`) are always computed
-from grid-mean variables. Ideally PrognosticEDMFX would use environmental
-gradients since the covariances represent sub-grid fluctuations within the
-environment, but this is a current approximation.
+Note: Vertical gradients (`ᶠ∂q_cloud∂z`, `ᶠ∂θli∂z`) are always
+computed from grid-mean variables. Ideally PrognosticEDMFX would use
+environmental gradients since the covariances represent sub-grid fluctuations
+within the environment, but this is a current approximation.
 """
 function set_covariance_cache_and_cloud_fraction!(
     Y,
@@ -48,32 +48,33 @@ function set_covariance_cache_and_cloud_fraction!(
 )
     (; cloud_model, microphysics_model, turbconv_model) = p.atmos
     (; ᶜcloud_fraction) = p.precomputed
-    (; ᶜbuoygrad, ᶜq_tot_nonneg) = p.precomputed
+    (; ᶜbuoygrad) = p.precomputed
     thermo_params = CAP.thermodynamics_params(p.params)
 
-    # Materialize the pointwise buoyancy-gradient chain-rule coefficients,
-    # exact face gradients, and centered vertical gradients of (θ_li, q_tot)
-    # once, and `ᶜθ_li` in `p.scratch.ᶜtemp_scalar` when the horizontal
-    # gradient invariants are refreshed below.
+    # Materialize the pointwise buoyancy-gradient chain-rule coefficients and
+    # the exact face gradients of `θ_li` and `q_cloud` once, with `ᶜθ_li` and
+    # `ᶜq_cloud` in `p.scratch` for the horizontal gradient invariants below.
+    # The buoyancy gradient, the mixing length, and the variances all take
+    # the gradients of these two scalars, which leave out rain and snow.
+    set_buoyancy_gradient_inputs!(Y, p, thermo_params)
     uses_hgrad =
         uses_covariances(p.atmos) &&
         !iszero(CAP.sgs_variance_horizontal_scale_factor(p.params))
-    refresh = uses_hgrad && refresh_hgrad
-    set_buoyancy_gradient_inputs!(Y, p, thermo_params, refresh)
 
     # Precompute horizontal gradient invariants once before the Picard loop:
-    # they depend only on `(ᶜq_tot_nonneg, ᶜθ_li)`, which are fixed during
+    # they depend only on `θ_li` and on `q_cloud`, which are fixed during
     # Picard, and are held fixed across column-physics substeps. The lumped
-    # GLL{2} horizontal-gradient invariants `|∇ₕq_tot|²`, `|∇ₕθ_li|²`, and
-    # `∇ₕθ_li · ∇ₕq_tot` are computed in one slab loop and then DSSed with one
-    # halo exchange. The slab loop requests the shared memory of the `:medium`
-    # level, which its lumped restrictions need, so that it is not first
-    # compiled without it.
-    if refresh
+    # GLL{2} horizontal-gradient invariants `|∇ₕq|²`, `|∇ₕθ_li|²`, and
+    # `∇ₕθ_li · ∇ₕq` are computed in one slab loop and then DSSed with one halo
+    # exchange. The slab loop requests the shared memory of the `:medium` level,
+    # which its lumped restrictions need, so that it is not first compiled
+    # without it.
+    if uses_hgrad && refresh_hgrad
         ᶜθ_li = p.scratch.ᶜtemp_scalar
+        ᶜq_cloud = p.scratch.ᶜtemp_scalar_2
         (; ᶜhgrad_inv_q, ᶜhgrad_inv_θ, ᶜhgrad_inv_θq) = p.precomputed
         DataLayouts.foreach_slab(
-            ᶜhgrad_inv_q, ᶜhgrad_inv_θ, ᶜhgrad_inv_θq, ᶜq_tot_nonneg, ᶜθ_li;
+            ᶜhgrad_inv_q, ᶜhgrad_inv_θ, ᶜhgrad_inv_θq, ᶜq_cloud, ᶜθ_li;
             shmem = Val(:medium),
         ) do ᶜinv_q, ᶜinv_θ, ᶜinv_θq, ᶜq, ᶜθ
             ᶜ∇q = @. gradₕ(ᶜq)
@@ -662,7 +663,15 @@ Materializes T-based SGS covariances into cached fields for use by downstream
 computations (SGS quadrature, cloud fraction). Populates
 `p.precomputed.(ᶜT′T′, ᶜq′q′, ᶜcorr_Tq)`.
 
-The covariance of `(θ_li, q_tot)` is that of a Gaussian subgrid displacement
+`q′q′` is the variance of the cloud-available water
+`q_cloud = q_tot − q_rai − q_sno`, which is total water for models without
+prognostic rain and snow, and `θ_li` is the liquid-ice potential temperature
+of the cloud condensate. The displacement closure, the buoyancy gradients, and
+the mixing length take the gradients of these two scalars
+(`set_buoyancy_gradient_inputs!`), and the bound of the variance takes the
+mean of `q_cloud`.
+
+The covariance of `(θ_li, q_cloud)` is that of a Gaussian subgrid displacement
 acting on the resolved gradients (`displacement_covariance`), with moisture
 horizontal scale `ℓ_{h,0}² = c_g (c_Δx Δx_h)²` from the horizontal grid scale,
 moisture vertical displacement scale `ℓ_{v,0}² = 2 c_σ l_d²` from the
@@ -692,12 +701,12 @@ Each column is evaluated in one fused loop (`_set_covariance_cache_loop!`):
     samples.
  4. θ′θ′, q′q′ and, for the diagnosed correlation, θ′q′ from the displacement,
     transformed to T. The caller fills the horizontal gradient invariants of
-    `q_tot`, `θ_li` and their cross term, which are zero when
+    the water, `θ_li` and their cross term, which are zero when
     `sgs_variance_horizontal_scale_factor` is 0.
  5. With `sgs_variance_curvature`, the displacement coefficients `ᶜdisp_S`
     (`displacement_curvature_coefficients`) from `ℓ_v = √(2 c_σ) l_d`, the Van Leer
     centre gradients, and the second derivatives `(∂ψ∂z⁺ − ∂ψ∂z⁻) / Δz` of the two
-    bounding face gradients `ᶠ∂qt∂z` and `ᶠ∂θli∂z`. The slope `∂q_sat/∂T` in
+    bounding face gradients of the water and `θ_li`. The slope `∂q_sat/∂T` in
     `χ` is evaluated at the same mean state as the Jacobian. At the domain
     boundaries the adjacent interior face gradient stands in for the boundary
     face, so the curvature is zero in the bottom and top cells. `lin` uses the
@@ -706,12 +715,9 @@ Each column is evaluated in one fused loop (`_set_covariance_cache_loop!`):
     face gradients differ in sign, where `curv` is at its largest and the whole
     vertical effect is the bound of the quadratic.
  6. The closure-validity bound `σ_q ≤ sgs_variance_max_rel_std · q_mean`, with
-    `q_mean` the total water of the same domain. The default ratio `0.5` keeps
-    every quadrature node at non-negative total water. A wider Gaussian puts a
-    node below zero; clamping that node adds water to the quadrature, and
-    condensing it can drive the subdomain vapor negative. For the diagnosed
-    correlation, the covariance is rescaled with the bound first, so the
-    correlation is invariant under it.
+    `q_mean` the mean water of the same domain. A wider Gaussian puts more
+    nodes at negative water. For the diagnosed correlation, the covariance is
+    rescaled with the bound first, so the correlation is invariant under it.
  7. The T–q correlation `ᶜcorr_Tq` that the quadrature samples: the prescribed
     `Tq_correlation_coefficient` for `ConstantTqCorrelation`, and
     `T′q′ / √(T′T′ q′q′)` (`sgs_correlation_Tq`) for `DiagnosedTqCorrelation`,
@@ -757,7 +763,7 @@ function set_covariance_cache!(
         ᶜq′q′,
         ᶜcorr_Tq,
         ᶠ∂θli∂z,
-        ᶠ∂qt∂z,
+        ᶠ∂q_cloud∂z,
         ᶜbuoygrad,
         ᶜbg_coeffs,
         ᶜcloud_fraction,
@@ -815,7 +821,7 @@ function set_covariance_cache!(
     common_args = (
         Y, thermo_params,
         ᶜbuoygrad, ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜα, ᶜdisp_S,
-        ᶜbg_coeffs, ᶜcloud_fraction, ᶠ∂θli∂z, ᶠ∂qt∂z,
+        ᶜbg_coeffs, ᶜcloud_fraction, ᶠ∂θli∂z, ᶠ∂q_cloud∂z,
         ᶜenv_pack, ᶜinv_pack,
         ᶜlg, ᶜΔz, z_sfc, ᶜΔ_f,
         sfc_conditions, ᶜstrain_rate_norm,
@@ -945,7 +951,7 @@ that each point evaluates the states once.
 function _set_covariance_cache_loop!(
     Y, thermo_params,
     ᶜbuoygrad, ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜα, ᶜdisp_S,
-    ᶜbg_coeffs, ᶜcloud_fraction, ᶠ∂θli∂z, ᶠ∂qt∂z,
+    ᶜbg_coeffs, ᶜcloud_fraction, ᶠ∂θli∂z, ᶠ∂q_cloud∂z,
     ᶜenv_pack, ᶜinv_pack,
     ᶜlg, ᶜΔz, z_sfc, ᶜΔ_f,
     sfc_conditions, ᶜstrain_rate_norm,
@@ -958,13 +964,7 @@ function _set_covariance_cache_loop!(
     ::Val{diag_corr},
     ::Val{has_curvature},
     ::Val{is_0m},
-) where {
-    is_edmf,
-    has_tke,
-    diag_corr,
-    has_curvature,
-    is_0m,
-}
+) where {is_edmf, has_tke, diag_corr, has_curvature, is_0m}
     (;
         vkc, two_c_σ, sqrt_two_c_σ, r_v_θ, r_v_θ_sq, ℓ_h_q², ℓ_h_θ², ℓ_h_θq,
         κ_b_per_tke, c_b_κ_min, τ_0, r_max, corr_fallback,
@@ -973,13 +973,13 @@ function _set_covariance_cache_loop!(
     # (outputs in one container: a loop over more than 31 arguments would not infer)
     DataLayouts.foreach_column(
         (; ᶜbuoygrad, ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜα, ᶜdisp_S),
-        Y.c, ᶜbg_coeffs, ᶜcloud_fraction, ᶠ∂θli∂z, ᶠ∂qt∂z,
+        Y.c, ᶜbg_coeffs, ᶜcloud_fraction, ᶠ∂θli∂z, ᶠ∂q_cloud∂z,
         ᶜenv_pack, ᶜinv_pack,
         ᶜlg, ᶜΔz, z_sfc, ᶜΔ_f,
         sfc_conditions, ᶜstrain_rate_norm,
         ; maxregs = Val(32),
     ) do (; ᶜbuoygrad, ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜα, ᶜdisp_S),
-    Yc, ᶜbg_coeffs, ᶜcloud_fraction, ᶠ∂θli∂z, ᶠ∂qt∂z,
+    Yc, ᶜbg_coeffs, ᶜcloud_fraction, ᶠ∂θli∂z, ᶠ∂q_cloud∂z,
     ᶜenv_pack, ᶜinv_pack,
     ᶜlg, ᶜΔz, z_sfc, ᶜΔ_f,
     sfc_conditions, ᶜstrain_rate_norm
@@ -999,14 +999,14 @@ function _set_covariance_cache_loop!(
             top = Operators.SetValue(Fields.level(ᶠ∂θli∂z, nc - Fields.half)),
         )
         ᶜq_below = Operators.BottomBiasedF2C(
-            bottom = Operators.SetValue(Fields.level(ᶠ∂qt∂z, 1 + Fields.half)),
+            bottom = Operators.SetValue(Fields.level(ᶠ∂q_cloud∂z, 1 + Fields.half)),
         )
         ᶜq_above = Operators.TopBiasedF2C(
-            top = Operators.SetValue(Fields.level(ᶠ∂qt∂z, nc - Fields.half)),
+            top = Operators.SetValue(Fields.level(ᶠ∂q_cloud∂z, nc - Fields.half)),
         )
         # Van Leer centered gradients
         ᶜ∂θ∂z = @. harmonic_mean(ᶜθ_below(ᶠ∂θli∂z), ᶜθ_above(ᶠ∂θli∂z))
-        ᶜ∂q∂z = @. harmonic_mean(ᶜq_below(ᶠ∂qt∂z), ᶜq_above(ᶠ∂qt∂z))
+        ᶜ∂q∂z = @. harmonic_mean(ᶜq_below(ᶠ∂q_cloud∂z), ᶜq_above(ᶠ∂q_cloud∂z))
         if is_edmf
             @. ᶜbuoygrad = blended_N²(ᶜbg_coeffs, ᶜcloud_fraction, ᶜ∂θ∂z, ᶜ∂q∂z)
             @. ᶜl_mix = _edmf_cell_lmix(
@@ -1018,8 +1018,8 @@ function _set_covariance_cache_loop!(
         end
 
         ᶜN²_disp = @. max(
-            dry_N²(ᶜbg_coeffs, ᶜθ_below(ᶠ∂θli∂z), ᶜq_below(ᶠ∂qt∂z)),
-            dry_N²(ᶜbg_coeffs, ᶜθ_above(ᶠ∂θli∂z), ᶜq_above(ᶠ∂qt∂z)),
+            dry_N²(ᶜbg_coeffs, ᶜθ_below(ᶠ∂θli∂z), ᶜq_below(ᶠ∂q_cloud∂z)),
+            dry_N²(ᶜbg_coeffs, ᶜθ_above(ᶠ∂θli∂z), ᶜq_above(ᶠ∂q_cloud∂z)),
         )
         ᶜκ_b_eff =
             has_tke ? (@. lazy(κ_b_per_tke * max(ᶜtke, zero_FT))) : zero_FT
@@ -1066,14 +1066,16 @@ function _set_covariance_cache_loop!(
                 ᶜχ,
                 ᶜ∂q∂z,
                 ᶜ∂θ∂z,
-                (ᶜq_above(ᶠ∂qt∂z) - ᶜq_below(ᶠ∂qt∂z)) / ᶜΔz,
+                (ᶜq_above(ᶠ∂q_cloud∂z) - ᶜq_below(ᶠ∂q_cloud∂z)) / ᶜΔz,
                 (ᶜθ_above(ᶠ∂θli∂z) - ᶜθ_below(ᶠ∂θli∂z)) / ᶜΔz,
             )
         end
         # The covariance of the diagnosed correlation is rescaled with the
         # unbounded variance, so `ᶜq′q′` is bounded only after the correlation
-        # is computed.
-        ᶜq′q′_max = @. lazy((r_max * ᶜq_mean)^2)
+        # is computed. Environment cloud-available water is a difference that
+        # can be negative and is floored at zero.
+        ᶜq_cloud_mean = @. lazy(max(zero_FT, _3(ᶜenv_pack)))
+        ᶜq′q′_max = @. lazy((r_max * ᶜq_cloud_mean)^2)
         if diag_corr
             ᶜT′q′ = @. lazy(
                 _sgs_capped_T′q′(
@@ -1082,7 +1084,8 @@ function _set_covariance_cache_loop!(
                 ),
             )
             @. ᶜcorr_Tq = sgs_correlation_Tq(
-                ᶜT′T′, min(ᶜq′q′, ᶜq′q′_max), ᶜT′q′, ᶜT_mean, ᶜq_mean, corr_fallback,
+                ᶜT′T′, min(ᶜq′q′, ᶜq′q′_max), ᶜT′q′, ᶜT_mean, ᶜq_cloud_mean,
+                corr_fallback,
             )
         else
             @. ᶜcorr_Tq = corr_fallback
@@ -1348,7 +1351,7 @@ DataLayouts.uses_shared_memory(::CovCacheCloudFractionEDMFColumnSweep, args...) 
     end
     q′q′ = min(q′q′_raw, inv_diag.q_rel_cap²)
     corr_Tq = if diag_corr
-        sgs_correlation_Tq(T′T′, q′q′, T′q′, lvl.T_mean, lvl.q_mean, cov.corr_fallback)
+        sgs_correlation_Tq(T′T′, q′q′, T′q′, lvl.T_mean, lvl.q_cloud, cov.corr_fallback)
     else
         cov.corr_fallback
     end
@@ -1399,7 +1402,7 @@ end
     inv_diag = (;
         z_agl = lvl.z_k - lvl.z_sfc,
         κ_b_eff = cov.κ_b_per_tke * lvl.tke_pos,
-        q_rel_cap² = (cov.r_max * lvl.q_mean)^2,
+        q_rel_cap² = (cov.r_max * lvl.q_cloud)^2,
         ∂T_∂θ² = lvl.∂T_∂θ^2,
         χ_k = cov.r_v_θ * lvl.γ_k * lvl.∂T_∂θ,
         c_d_sqrt_tke = cov.c_d * sqrt(lvl.tke_pos),
@@ -1494,7 +1497,7 @@ function (sw::CovCacheCloudFractionEDMFColumnSweep)(o, Yc, env, grad, geom)
     grad_fv = (;
         ᶜbg_fv = Fields.field_values(grad.ᶜbg_coeffs),
         ᶠdθ_fv = Fields.field_values(grad.ᶠ∂θli∂z),
-        ᶠdq_fv = Fields.field_values(grad.ᶠ∂qt∂z),
+        ᶠdq_fv = Fields.field_values(grad.ᶠ∂q_cloud∂z),
         ᶜinv_q_fv = Fields.field_values(grad.ᶜinv_q),
         ᶜinv_θ_fv = Fields.field_values(grad.ᶜinv_θ),
         ᶜinv_θq_fv = Fields.field_values(grad.ᶜinv_θq),
@@ -1675,7 +1678,7 @@ end
             z_k, z_sfc = col.z_sfc, Δz_k, Δ_f_k,
             ustar = col.ustar, L_mo = col.L_mo, sfc_tke = col.sfc_tke,
             tke_k, tke_pos, srn_k,
-            inv_q, inv_θq, inv_θ, T_mean, q_mean, ∂T_∂θ, γ_k,
+            inv_q, inv_θq, inv_θ, T_mean, q_cloud, ∂T_∂θ, γ_k,
             q_c, mu_S_raw, τ_mp_k, q_c_up, W_up,
         )
 
@@ -1823,7 +1826,7 @@ function _set_covariance_cache_and_cloud_fraction_fused_edmf!(
 
     (;
         ᶜbuoygrad, ᶜl_mix, ᶜq′q′, ᶜT′T′, ᶜcorr_Tq, ᶜα, ᶜcloud_fraction,
-        ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂qt∂z,
+        ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂q_cloud∂z,
         ᶜT⁰, ᶜp, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰,
         sfc_conditions, ᶜstrain_rate_norm,
     ) = p.precomputed
@@ -1843,7 +1846,7 @@ function _set_covariance_cache_and_cloud_fraction_fused_edmf!(
     )
     (; ᶜhgrad_inv_q, ᶜhgrad_inv_θ, ᶜhgrad_inv_θq) = p.precomputed
     grad_in = (;
-        ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂qt∂z,
+        ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂q_cloud∂z,
         ᶜinv_q = ᶜhgrad_inv_q, ᶜinv_θ = ᶜhgrad_inv_θ, ᶜinv_θq = ᶜhgrad_inv_θq,
         ᶜstrain_rate_norm,
     )
@@ -3596,47 +3599,21 @@ end
 Compute environment state, condensate means, and variances for cloud fraction.
 
 For PrognosticEDMFX, uses environment (⁰) fields; otherwise uses grid-scale fields.
+`ᶜθ_mean` is the liquid-ice potential temperature of the cloud condensate
+`(ᶜq_lcl, ᶜq_icl)`, as in the gradient `ᶠ∂θli∂z`.
 
 # Returns
 
 Tuple: `(ᶜρ_env, ᶜT_mean, ᶜq_mean, ᶜθ_mean, ᶜq_lcl, ᶜq_icl, ᶜT′T′, ᶜq′q′)`
 """
 function _compute_cloud_state(Y, p, thermo_params, turbconv_model, microphysics_model)
-    (; ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice) = p.precomputed
-
-    if turbconv_model isa PrognosticEDMFX
-        (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
-        ᶜρ_env = _env_air_density(Y, p, thermo_params)
-        ᶜT_mean = ᶜT⁰
-        ᶜq_mean = ᶜq_tot_nonneg⁰
-        ᶜθ_mean = @. lazy(
-            TD.liquid_ice_pottemp(
-                thermo_params,
-                ᶜT⁰,
-                ᶜρ_env,
-                ᶜq_tot_nonneg⁰,
-                ᶜq_liq⁰,
-                ᶜq_ice⁰,
-            ),
-        )
-    else
-        ᶜρ_env = Y.c.ρ
-        ᶜT_mean = ᶜT
-        ᶜq_mean = ᶜq_tot_nonneg
-        ᶜθ_mean = @. lazy(
-            TD.liquid_ice_pottemp(
-                thermo_params,
-                ᶜT,
-                Y.c.ρ,
-                ᶜq_tot_nonneg,
-                ᶜq_liq,
-                ᶜq_ice,
-            ),
-        )
-    end
-
-    # Get condensate means
+    ᶜρ_env, ᶜT_mean, ᶜq_mean = _get_env_ρ_T_q(Y, p, thermo_params, turbconv_model)
     ᶜq_lcl, ᶜq_icl = _get_condensate_means(Y, p, turbconv_model, microphysics_model)
+    ᶜθ_mean = @. lazy(
+        TD.liquid_ice_pottemp(
+            thermo_params, ᶜT_mean, ᶜρ_env, ᶜq_mean, ᶜq_lcl, ᶜq_icl,
+        ),
+    )
 
     # Get T-based variances from cache
     (; ᶜT′T′, ᶜq′q′) = p.precomputed
@@ -3787,7 +3764,9 @@ initial Picard iterate `c0`, with the guarded Aitken acceleration
 
 The network is evaluated point-wise on non-dimensional π groups built from the
 environment thermodynamic state, the mixing length, and the vertical gradients of
-`q_tot` and `θ_liq_ice` (see `compute_ml_cloud_fraction`). Under
+water and `θ_liq_ice` (see `compute_ml_cloud_fraction`). The water is the
+cloud-available water `max(0, q_tot − q_rai − q_sno)`, in its mean and its
+gradient; it is total water for models without prognostic rain and snow. Under
 `PrognosticEDMFX`, the network sets the environment cloud fraction
 (`ᶜcloud_fraction⁰` when allocated) and `_edmf_weight_cloud_fraction!` combines
 it with the updraft cloudy area fractions to form `ᶜcloud_fraction`.
@@ -3795,9 +3774,9 @@ it with the updraft cloudy area fractions to form `ᶜcloud_fraction`.
 # Arguments
 
   - `Y`: State vector.
-  - `p`: Cache; reads the face gradients `p.precomputed.ᶠ∂qt∂z` and `ᶠ∂θli∂z`, and
-    uses `p.scratch.ᶜtemp_scalar_2` and `ᶜtemp_scalar_3` for their centered
-    gradients (`ᶜVanLeer_gradient`).
+  - `p`: Cache; reads the face gradients `p.precomputed.ᶠ∂q_cloud∂z` and
+    `ᶠ∂θli∂z`, and uses `p.scratch.ᶜtemp_scalar_2` and `ᶜtemp_scalar_3` for
+    their centered gradients (`ᶜVanLeer_gradient`).
   - `ml_cloud`: `MLCloud` configuration holding the trained network.
   - `thermo_params`: Thermodynamics parameters.
   - `turbconv_model`: Turbulence-convection model.
@@ -3824,13 +3803,16 @@ function set_ml_cloud_fraction!(
 )
     ᶜmixing_length_field = materialized_mixing_length!(Y, p)
 
-    # Vertical gradients of q_tot and θ_liq_ice
+    (; microphysics_model) = p.atmos
+    # The water of the network is the one that clouds can take up, as in the
+    # SGS variances: its mean and gradient exclude rain and snow.
     ᶜ∇q = p.scratch.ᶜtemp_scalar_2
-    ᶜ∇q .= ᶜVanLeer_gradient(p.precomputed.ᶠ∂qt∂z)
+    ᶜ∇q .= ᶜVanLeer_gradient(p.precomputed.ᶠ∂q_cloud∂z)
     ᶜ∇θ = p.scratch.ᶜtemp_scalar_3
     ᶜ∇θ .= ᶜVanLeer_gradient(p.precomputed.ᶠ∂θli∂z)
+    ᶜq_precip = _get_precip_mean(Y, p, turbconv_model, microphysics_model)
+    ᶜq_cloud = @. lazy(max(0, ᶜq_mean - ᶜq_precip))
 
-    (; microphysics_model) = p.atmos
     σ_abs = CAP.cloud_fraction_sigma_abs(p.params)
     draft_state = draft_thermo_state_function(p)
     nn_model = ml_cloud.model
@@ -3865,18 +3847,18 @@ function set_ml_cloud_fraction!(
         ᶜ∇θ,
         ᶜρ_env,
         ᶜT_mean,
-        ᶜq_mean,
+        ᶜq_cloud,
         ᶜθ_mean,
         _edmf_weighting_fields(Y, p),
     ) do ᶜcloud_fraction, c0_col, ᶜcloud_fraction⁰, Yc, ᶜl_mix, ᶜ∇q, ᶜ∇θ,
-    ᶜρ_env, ᶜT_mean, ᶜq_mean, ᶜθ_mean, drafts
+    ᶜρ_env, ᶜT_mean, ᶜq_cloud, ᶜθ_mean, drafts
         ᶜcf = @. eval_ml_cf(
             ᶜl_mix,
             ᶜ∇q,
             ᶜ∇θ,
             ᶜρ_env,
             ᶜT_mean,
-            ᶜq_mean,
+            ᶜq_cloud,
             ᶜθ_mean,
         )
         if has_cf⁰
@@ -3903,13 +3885,13 @@ function set_ml_cloud_fraction!(
 end
 
 """
-    compute_ml_cloud_fraction(nn_model, mixing_length, ∇q, ∇θ, ρ, T, q_tot, θli, thermo_params)
+    compute_ml_cloud_fraction(nn_model, mixing_length, ∇q, ∇θ, ρ, T, q, θli, thermo_params)
 
 Compute ML-predicted cloud fraction at a single grid point using non-dimensional π groups.
 
 The ML model was trained on four non-dimensional features:
 
-  - π₁: Saturation deficit `(q_sat - q_tot) / q_sat`
+  - π₁: Saturation deficit `(q_sat - q) / q_sat`
   - π₂: Normalized distance to saturation `Δθ / θ_sat`
   - π₃: Moisture gradient term `((dq_sat/dθ × ∇θ - ∇q) × L) / q_sat`
   - π₄: Temperature gradient term `(∇θ × L) / θ_sat`
@@ -3918,11 +3900,12 @@ The ML model was trained on four non-dimensional features:
 
   - `nn_model`: Trained neural network model
   - `mixing_length`: Turbulent mixing length [m]
-  - `∇q`: Vertical gradient of total specific humidity [kg/kg/m]
+  - `∇q`: Vertical gradient of the water `q` [kg/kg/m]
   - `∇θ`: Vertical gradient of liquid-ice potential temperature [K/m]
   - `ρ`: Air density [kg/m³]
   - `T`: Temperature [K]
-  - `q_tot`: Total specific humidity [kg/kg]
+  - `q`: Mass fraction of the water that clouds can take up: total water, less
+    rain and snow where they are prognostic [kg/kg]
   - `θli`: Liquid-ice potential temperature [K]
   - `thermo_params`: Thermodynamics parameters
 
@@ -3937,7 +3920,7 @@ function compute_ml_cloud_fraction(
     ∇θ,
     ρ,
     T,
-    q_tot,
+    q,
     θli,
     thermo_params,
 )
@@ -3951,10 +3934,10 @@ function compute_ml_cloud_fraction(
 
     # Distance to saturation in θ-space (needed for π groups)
     Δθli, θli_sat, dqsatdθli =
-        saturation_distance(q_tot, q_sat, T, ρ, θli, thermo_params, Δθ_fd_step)
+        saturation_distance(q, q_sat, T, ρ, θli, thermo_params, Δθ_fd_step)
 
     # Form non-dimensional π groups
-    π_1 = (q_sat - q_tot) / q_sat
+    π_1 = (q_sat - q) / q_sat
     π_2 = Δθli / θli_sat
     π_3 = ((dqsatdθli * ∇θ - ∇q) * mixing_length) / q_sat
     π_4 = (∇θ * mixing_length) / θli_sat

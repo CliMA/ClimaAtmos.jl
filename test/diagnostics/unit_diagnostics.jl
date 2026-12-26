@@ -458,6 +458,12 @@ VALID_CASES = [
     case("lmix",  (:dry, :multicolumn, :m0_pedmfx)),
     # 1M / 2M microphysics
     cases(("husra", "hussn", "rwp", "swp"), :m1)...,  # Union{1M, 2M}, single method
+    # 1M and 2M SGS variance is that of cloud-available water
+    cases((
+        "env_q_cloud_variance",
+        "env_q_cloud_temperature_covariance",
+        "env_q_cloud_temperature_correlation",
+    ), :m1)...,
     # "cdnc", "ncra" (2M only) DISABLED (CloudMicrophysics 0.37 compat) and
     # moved to SKIP_CASES below - see the `:m2` note near `states` above.
     # cases(("cdnc", "ncra"), :m2)...,  # 2M only

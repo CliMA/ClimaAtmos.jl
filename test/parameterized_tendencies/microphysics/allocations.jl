@@ -302,7 +302,10 @@ end
                     # 285 K: no temperature split; 273.4 K: the spread straddles freezing
                     for Ti in FTi.((285, 273.4))
                         _allocs_conditional_1m(thpi, cmpi, qi, FTi, Ti)
-                        @test _allocs_conditional_1m(thpi, cmpi, qi, FTi, Ti) == 0
+                        # With `--check-bounds=yes`, the `BoundsError` branches of
+                        # the SGS node arrays put the arrays on the heap.
+                        @test _allocs_conditional_1m(thpi, cmpi, qi, FTi, Ti) == 0 skip =
+                            Base.JLOptions().check_bounds == 1
                     end
                 end
             end

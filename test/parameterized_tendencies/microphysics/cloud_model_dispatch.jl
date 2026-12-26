@@ -9,6 +9,7 @@ using Test
 import ClimaComms
 ClimaComms.@import_required_backends
 import ClimaAtmos as CA
+import ClimaAtmos.Parameters as CAP
 import ClimaCore: Fields
 
 include("../../test_helpers.jl")
@@ -18,6 +19,13 @@ struct ConstantCloudFraction{FT}
     cf::FT
 end
 (model::ConstantCloudFraction)(_) = Ref(model.cf)
+
+# A network that responds to the saturation deficit `π₁` and the moisture
+# gradient group `π₃`.
+struct GradientCloudFraction{FT}
+    scale::FT
+end
+(model::GradientCloudFraction)(π) = Ref(π[1] / 2 + model.scale * π[3])
 
 # A copy of `p` whose atmospheric model has the cloud model `cloud_model`.
 function with_cloud_model(p, cloud_model)
@@ -89,5 +97,36 @@ end
         cf, cf⁰ = cloud_fractions(CA.MLCloud(ConstantCloudFraction(FT(0.3))))
         @test all(==(FT(0.3)), cf⁰)
         @test all(0 .<= cf .<= 1)
+    end
+
+    @testset "MLCloud: mean and gradient of cloud-available water" begin
+        # Rain whose gradient is not in the water that clouds can take up.
+        @. Y.c.ρq_rai = Y.c.ρ * FT(2e-3) * exp(-(ᶜz / 800))
+        @. Y.c.ρq_tot += Y.c.ρq_rai
+        CA.set_precomputed_quantities!(Y, p, simulation.integrator.t)
+        model = GradientCloudFraction(FT(5))
+        _, cf⁰ = cloud_fractions(CA.MLCloud(model))
+        thermo_params = CAP.thermodynamics_params(p.params)
+        (; turbconv_model, microphysics_model) = p.atmos
+        (ᶜρ, ᶜT, ᶜq_tot, ᶜθ) = CA._compute_cloud_state(
+            Y, p, thermo_params, turbconv_model, microphysics_model,
+        )
+        ᶜq_precip = CA._get_precip_mean(Y, p, turbconv_model, microphysics_model)
+        ᶜq_cloud = @. max(0, ᶜq_tot - ᶜq_precip)
+        (; ᶜl_mix, ᶠ∂q_cloud∂z, ᶠ∂θli∂z, ᶜq_tot_nonneg) = p.precomputed
+        ᶠlg = Fields.local_geometry_field(Y.f)
+        ᶠ∂qt∂z = @. CA.projected_c3_data(CA.ᶠgradᵥ(ᶜq_tot_nonneg), ᶠlg)
+        ᶜ∇θ = copy(Base.materialize(CA.ᶜVanLeer_gradient(ᶠ∂θli∂z)))
+        predict(l, ∇q, ∇θ, ρ, T, q, θ) = CA.compute_ml_cloud_fraction(
+            model, l, ∇q, ∇θ, ρ, T, q, θ, thermo_params,
+        )
+        function prediction(ᶠ∂q∂z, ᶜq)
+            ᶜ∇q = copy(Base.materialize(CA.ᶜVanLeer_gradient(ᶠ∂q∂z)))
+            return parent(@. predict(ᶜl_mix, ᶜ∇q, ᶜ∇θ, ᶜρ, ᶜT, ᶜq, ᶜθ))
+        end
+        @test any(0 .< cf⁰ .< 1)
+        @test cf⁰ ≈ prediction(ᶠ∂q_cloud∂z, ᶜq_cloud)
+        @test maximum(abs, cf⁰ - prediction(ᶠ∂qt∂z, ᶜq_cloud)) > FT(1e-3)
+        @test maximum(abs, cf⁰ - prediction(ᶠ∂q_cloud∂z, ᶜq_tot)) > FT(1e-3)
     end
 end

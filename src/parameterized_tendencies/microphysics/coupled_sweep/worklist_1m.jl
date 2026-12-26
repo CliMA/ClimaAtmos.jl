@@ -249,6 +249,41 @@ Base.@propagate_inbounds @inline function cell_mass_state(Yc_col, up_fvs, edmf_f
     return (; ρ_old, ρqt_old = Yc_col.ρq_tot[k], ρq_k, ρa1_k_raw, sub_m)
 end
 
+# Column `C` of a staging array at the staging rows of the nodes of column `col`.
+# With `C` in the type, the columns share the computation of the row on GPUs,
+# whereas a view of each column would hold its offset in registers.
+struct StagedColumn{C, A}
+    array::A
+    col::Int
+    Ncols::Int
+end
+@inline StagedColumn{C}(array::A, col, Ncols) where {C, A} =
+    StagedColumn{C, A}(array, col, Ncols)
+Base.@propagate_inbounds Base.getindex(column::StagedColumn{C}, node) where {C} =
+    column.array[staging_row(column.col, node, column.Ncols), C]
+Base.@propagate_inbounds Base.setindex!(column::StagedColumn{C}, x, node) where {C} =
+    column.array[staging_row(column.col, node, column.Ncols), C] = x
+
+# The nodes of column `col` during their projection (`project_sgs_nodes!`). The
+# columns of `env_in` hold the inputs of the steps once the active nodes are
+# staged (`write_step_inputs!`); the temperature and the species are in the same
+# columns before and after.
+@inline function staged_sgs_nodes(worklist, col)
+    (; env_in, env_weight, Ncols) = worklist
+    return (;
+        weight = StagedColumn{1}(env_weight, col, Ncols),
+        available_water = StagedColumn{1}(env_in, col, Ncols),
+        temperature = StagedColumn{2}(env_in, col, Ncols),
+        cloud_excess = StagedColumn{3}(env_in, col, Ncols),
+        shaft = StagedColumn{4}(env_in, col, Ncols),
+        q_lcl = StagedColumn{5}(env_in, col, Ncols),
+        q_icl = StagedColumn{6}(env_in, col, Ncols),
+        q_rai = StagedColumn{7}(env_in, col, Ncols),
+        q_sno = StagedColumn{8}(env_in, col, Ncols),
+        vapor = StagedColumn{9}(env_in, col, Ncols),
+    )
+end
+
 # The quadrature of `_sgs_cell_step_1m` without its steps: the inputs of the
 # active nodes go to the staging rows of column `col` with their weights, and the
 # dry nodes are accumulated. Returns the number of active nodes, the
@@ -275,56 +310,43 @@ Base.@propagate_inbounds @inline function stage_env_nodes!(
     precip_frac::FT,
     dt::FT,
 ) where {FT}
-    z = zero(FT)
     z4 = zero(SA.SVector{4, FT})
     entry = sgs_cell_step_setup(
         sgs_opts, tps, ρ, T0, q_tot0, q0, S_in, D_sed, T′T′, sgs_moments,
         precip_frac, dt,
     )
-    (; q0_p, S_in_p, D_sed_p, q_budget) = entry
+    (; q0_p, S_in_p, q_budget) = entry
     entry.is_dry && return (0, q0_p, z4, q_budget)
 
     prep = _sgs_prepare_cell_rule(
-        sgs_opts, tps, ρ, T0, q_tot0, q0_p, S_in_p, T′T′, q′q′, corr_Tq,
-        sgs_moments, α_sgs, entry.a_p, entry.q_sat0_in, entry.eq_cloud_absent,
+        sgs_opts, tps, ρ, T0, q0_p, S_in_p, T′T′, q′q′, corr_Tq,
+        sgs_moments, α_sgs, entry.a_p, entry.eq_cloud_absent,
     )
-    (; rule, β_T, σ⊥) = prep
-    T_freeze = FT(TD.Parameters.T_freeze(tps))
-    T_icenuc = FT(TD.Parameters.T_icenuc(tps))
-    T_min = sgs_quad.T_min
-
-    n = 0
+    # The column's staging rows hold the nodes during projection; each active
+    # node then compacts into its own row or an earlier row already read.
+    nodes = staged_sgs_nodes(worklist, col)
+    projection = project_sgs_nodes!(
+        nodes, MS.FixedDensityEnergy(), sgs_quad, sgs_opts, tps, ρ, T0, entry, prep,
+    )
+    n_active = 0
     acc_new = z4
     acc_out = z4
-    for idx in Int32(1):Int32(WL_RULE_NODES)
-        (w_nd, Sp_nd, sh_nd) = sgs_rule_node(rule, idx)
-        w_nd > z || continue
-        T_nd = max(T_min, muladd(β_T, Sp_nd, T0))
-        (p₁, t₁, p₂, t₂) = _freezing_split(T_nd, σ⊥, T_freeze)
-        for split in 1:2
-            w_cand = split == 1 ? w_nd * p₁ : w_nd * p₂
-            w_cand > z || continue
-            t_cand = split == 1 ? t₁ : t₂
-            T_cand = max(T_min, muladd(t_cand, σ⊥, T_nd))
-            cand = _sgs_prepare_node_candidate(
-                sgs_opts, sgs_quad, tps, ρ, T0, q0_p, S_in_p, D_sed_p, dt,
-                prep, T_cand, Sp_nd, sh_nd, T_freeze, T_icenuc,
+    for n in 1:projection.M
+        node = projected_node(nodes, n, projection, entry, tps, ρ, dt)
+        if node.is_dry
+            acc_new = acc_new + node.q_stay .* node.w
+            acc_out = acc_out + node.q_fall .* node.w
+        else
+            n_active += 1
+            row = staging_row(col, n_active, worklist.Ncols)
+            write_step_inputs!(
+                worklist.env_in, row, ρ, node.T, w_air, node.q_tot, node.q, node.S_in,
+                entry.D_sed_p,
             )
-            if cand.is_dry
-                acc_new = acc_new + cand.q_stay .* w_cand
-                acc_out = acc_out + cand.q_fall .* w_cand
-            else
-                n += 1
-                row = staging_row(col, n, worklist.Ncols)
-                write_step_inputs!(
-                    worklist.env_in, row, ρ, T_cand, w_air, cand.q_tot_cand, cand.q_hat,
-                    cand.S_in_cand, D_sed_p,
-                )
-                worklist.env_weight[row] = w_cand
-            end
+            worklist.env_weight[row] = node.w
         end
     end
-    return (n, acc_new, acc_out, q_budget)
+    return (n_active, acc_new, acc_out, q_budget)
 end
 
 # Whether Prepare(k) and Commit(k) leave column `col` alone: every cell above
