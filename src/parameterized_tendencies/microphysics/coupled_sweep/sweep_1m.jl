@@ -1025,6 +1025,8 @@ end
                 end
                 if k == 1 && !zero_empty_w
                     _write_surface!(sfc_col, (z, z, z))
+                    HasUpdraft &&
+                        _write_surface_partition!(sfc_col, z, z, z, one(FT))
                 end
                 continue
             end
@@ -1242,6 +1244,15 @@ end
                 (F_mass_out_0, F_e_out_0)
             end
             _write_surface!(sfc_col, _surface_fluxes(F_mass_sfc, F_e_sfc, A_bot))
+            if HasUpdraft
+                _write_surface_partition!(
+                    sfc_col,
+                    F_mass_out_0,
+                    up_res.F_mass_out_1,
+                    _shaft_surface_mass_flux(sh_step, FT),
+                    A_bot,
+                )
+            end
         end
     end
 end

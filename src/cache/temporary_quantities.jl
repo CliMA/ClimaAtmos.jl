@@ -126,5 +126,17 @@ function temporary_quantities(Y, atmos)
         ) : (),
         ᶜedmf_autoconversion_inactive = couples_updraft_condensation(atmos) ?
                                         Fields.Field(Bool, center_space) : (),
+        temp_precip_up_level =
+        atmos.microphysics_model isa NonEquilibriumMicrophysics1M &&
+        atmos.turbconv_model isa PrognosticEDMFX ?
+        Fields.level(Fields.Field(FT, center_space), 1) : (),
+        temp_precip_env_level =
+        atmos.microphysics_model isa NonEquilibriumMicrophysics1M &&
+        atmos.turbconv_model isa PrognosticEDMFX ?
+        Fields.level(Fields.Field(FT, center_space), 1) : (),
+        temp_precip_sh_level =
+        atmos.microphysics_model isa NonEquilibriumMicrophysics1M &&
+        atmos.turbconv_model isa PrognosticEDMFX ?
+        Fields.level(Fields.Field(FT, center_space), 1) : (),
     )
 end

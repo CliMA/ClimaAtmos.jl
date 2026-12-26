@@ -226,6 +226,9 @@ end
 
 # Surface mass and energy fluxes `(F_mass, F_e)` plus those of the shafts.
 @inline add_shaft_surface_fluxes(F_mass, F_e, ::Nothing, update) = (F_mass, F_e)
+@inline _shaft_surface_mass_flux(::Nothing, ::Type{FT}) where {FT} = zero(FT)
+@inline _shaft_surface_mass_flux(sh, ::Type{FT}) where {FT} =
+    max(zero(FT), sh.F_sh_out) + max(zero(FT), sh.F_sno_sh_out)
 @inline add_shaft_surface_fluxes(F_mass, F_e, sh, update) =
     add_shaft_surface_fluxes(
         F_mass, F_e, sh.F_sh_out, sh.F_sno_sh_out, update.F_e_out_sh,

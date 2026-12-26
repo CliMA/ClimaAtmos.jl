@@ -529,6 +529,8 @@ VALID_CASES = [
     # GasPhaseChem + PrognosticEDMFX
     case("q_gas_A",   :chem_pedmfx),
     case("q_gas_Aup", :chem_pedmfx),
+    # 1M surface precipitation partition
+    cases(("pr1mup", "pr1men", "pr1msh"), :m1_pedmfx)...,
 
     # ---------------------------------------------------------------------------
     # microphysics_diagnostics.jl
