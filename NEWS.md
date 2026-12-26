@@ -3,6 +3,12 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] Added scale-aware horizontal non-equilibrium
+  relaxation (`sgs_fidelity_horiz_noneq_relax`, default `0` off;
+  `sgs_fidelity_horiz_lts_min = 0.055`, `sgs_fidelity_horiz_lts_width = 0.025`,
+  `sgs_fidelity_updraft_noneq_gate = true`) and end-of-step variance-fidelity
+  diagnostics (`pilts`, `ginv`, `fh`, `wup`, `wst`) for
+  `UpdraftVarianceFidelity`. Disabled by default (`0 ULP` unchanged).
 - ![][badge-✨feature/enhancement] Added regime-selective updraft
   variance-fidelity blending (`sgs_fidelity_updraft_coeff_stratiform = -1`
   default-off sentinel, `sgs_fidelity_updraft_share_ref = 0.6`,

@@ -534,6 +534,7 @@ VALID_CASES = [
     # microphysics_diagnostics.jl
     # ---------------------------------------------------------------------------
     case("uwdef", (:m0, :m1)),
+    cases(("pilts", "ginv", "fh", "wup", "wst"), :m1_pedmfx)...,
 ]
 #! format: on
 #
