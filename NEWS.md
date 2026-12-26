@@ -3,6 +3,12 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] Added deterministic `t = 0` SplitMix64
+  Rademacher initial temperature perturbations
+  (`initial_temperature_perturbation`, default `0.0`, and
+  `initial_perturbation_seed`, default `0`) for file-based setups
+  (`AMIPFromERA5`, `MoistFromFile`, `WeatherModel`). Existing runs are bitwise
+  unchanged by default.
 
 0.44.1
 ------

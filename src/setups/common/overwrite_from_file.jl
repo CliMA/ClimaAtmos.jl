@@ -343,12 +343,101 @@ function assign_moisture_edmf!(
 end
 
 # ============================================================================
+# Deterministic initial temperature perturbation for ensemble spread
+# ============================================================================
+
+@inline function _splitmix64(x::UInt64)
+    z = x + 0x9e3779b97f4a7c15
+    z = (z ⊻ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ⊻ (z >> 27)) * 0x94d049bb133111eb
+    return z ⊻ (z >> 31)
+end
+
+@inline function _rademacher_δT(coord, level_idx::Int, seed::Int, A::FT) where {FT}
+    lat_i = if hasproperty(coord, :lat)
+        round(Int64, Float64(coord.lat) * 1e4)
+    elseif hasproperty(coord, :y)
+        round(Int64, Float64(coord.y))
+    else
+        Int64(0)
+    end
+    lon_i = if hasproperty(coord, :long)
+        round(Int64, Float64(coord.long) * 1e4)
+    elseif hasproperty(coord, :lon)
+        round(Int64, Float64(coord.lon) * 1e4)
+    elseif hasproperty(coord, :x)
+        round(Int64, Float64(coord.x))
+    else
+        Int64(0)
+    end
+    h = _splitmix64(reinterpret(UInt64, Int64(seed)))
+    h = _splitmix64(h ⊻ reinterpret(UInt64, lat_i))
+    h = _splitmix64(h ⊻ reinterpret(UInt64, lon_i))
+    h = _splitmix64(h ⊻ reinterpret(UInt64, Int64(level_idx)))
+    return isodd(h) ? A : -A
+end
+
+"""
+    apply_initial_temperature_perturbation!(
+        ᶜT, initial_temperature_perturbation, initial_perturbation_seed;
+        apply_dss = true,
+    )
+
+Apply a layout-invariant Rademacher perturbation `δT = ±A` to the center
+temperature field `ᶜT` in place, followed by direct stiffness summation
+(`Spaces.weighted_dss!`) when `apply_dss = true`. Returns `nothing` (and is a
+bit-identical no-op when `initial_temperature_perturbation == 0`).
+
+The sign at each point comes from a portable 64-bit SplitMix64 mixer over
+`(seed, lat/y, lon/x, level_idx)` (rounding spherical `lat`/`lon` to `1e-4`°
+and planar `x`/`y` to `1` m), so interior and most shared spectral-element
+nodes receive identical signs across Julia versions and MPI domain
+decompositions; where element-local floating-point coordinates round across a
+bin boundary or differ at the poles and date line, `Spaces.weighted_dss!`
+averages the shared-node copies to keep the field continuous. Called right
+after `ᶜT` is read from file and before surface-pressure topographic
+correction, hydrostatic pressure integration, density, total energy, and EDMF
+initialization, keeping the initial state thermodynamically consistent.
+"""
+function apply_initial_temperature_perturbation!(
+    ᶜT,
+    initial_temperature_perturbation::Real,
+    initial_perturbation_seed::Integer;
+    apply_dss::Bool = true,
+)
+    iszero(initial_temperature_perturbation) && return nothing
+    center_space = Fields.axes(ᶜT)
+    FT = Spaces.undertype(center_space)
+    A = FT(initial_temperature_perturbation)
+    seed = Int(initial_perturbation_seed)
+
+    coords_cpu = Adapt.adapt(Array, Fields.coordinate_field(center_space))
+    ᶜδT_cpu = similar(coords_cpu, FT)
+    n_levels = Spaces.nlevels(center_space)
+    for level_idx in 1:n_levels
+        Fields.level(ᶜδT_cpu, level_idx) .= _rademacher_δT.(
+            Fields.level(coords_cpu, level_idx),
+            level_idx,
+            seed,
+            A,
+        )
+    end
+    ᶜδT = Fields.Field(FT, center_space)
+    copyto!(parent(ᶜδT), parent(ᶜδT_cpu))
+    ᶜT .+= ᶜδT
+    apply_dss && Spaces.weighted_dss!(ᶜT)
+    return nothing
+end
+
+# ============================================================================
 # Main shared overwrite function
 # ============================================================================
 
 """
     overwrite_from_file!(file_path, extrapolation_bc, Y, thermo_params;
-                         regridder_type=nothing, interpolation_method=nothing)
+                         regridder_type=nothing, interpolation_method=nothing,
+                         initial_temperature_perturbation=0.0,
+                         initial_perturbation_seed=0)
 
 Overwrite the prognostic state `Y` with data regridded from a NetCDF file.
 Recomputes vertical pressure levels assuming hydrostatic balance from
@@ -372,6 +461,8 @@ function overwrite_from_file!(
     thermo_params;
     regridder_type = nothing,
     interpolation_method = nothing,
+    initial_temperature_perturbation::Real = 0.0,
+    initial_perturbation_seed::Integer = 0,
 )
     regridder_kwargs = filter(!isnothing, (; extrapolation_bc, interpolation_method))
     svi_kwargs =
@@ -387,6 +478,11 @@ function overwrite_from_file!(
     # Regrid temperature and vapor specific humidity from file
     ᶜT = SpaceVaryingInputs.SpaceVaryingInput(
         file_path, "t", center_space; svi_kwargs...,
+    )
+    apply_initial_temperature_perturbation!(
+        ᶜT,
+        initial_temperature_perturbation,
+        initial_perturbation_seed,
     )
     ᶜq_vap = SpaceVaryingInputs.SpaceVaryingInput(
         file_path, "q", center_space; svi_kwargs...,
