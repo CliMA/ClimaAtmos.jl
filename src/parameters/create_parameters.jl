@@ -886,25 +886,29 @@ function SGSQuadratureParameters(
         value >= 0 || throw(ArgumentError("$name must be non-negative; got $value"))
     end
     c_u_strat = parameters.sgs_fidelity_updraft_coeff_stratiform
-    c_u_strat == -1 || c_u_strat >= 0 ||
-        throw(
-            ArgumentError(
-                "sgs_fidelity_updraft_coeff_stratiform must be -1 or " *
-                "non-negative; got $c_u_strat",
-            ),
-        )
-    φ_ref = parameters.sgs_fidelity_updraft_share_ref
-    φ_ref > 0 || throw(
+    (isfinite(c_u_strat) && (c_u_strat == -1 || c_u_strat >= 0)) || throw(
         ArgumentError(
-            "sgs_fidelity_updraft_share_ref must be positive; got $φ_ref",
+            "sgs_fidelity_updraft_coeff_stratiform must be finite and -1 or " *
+            "non-negative; got $c_u_strat",
+        ),
+    )
+    φ_ref = parameters.sgs_fidelity_updraft_share_ref
+    (isfinite(φ_ref) && φ_ref > 0) || throw(
+        ArgumentError(
+            "sgs_fidelity_updraft_share_ref must be finite and positive; got $φ_ref",
         ),
     )
     T_warm_start = parameters.sgs_fidelity_updraft_warm_ramp_start
     T_warm_end = parameters.sgs_fidelity_updraft_warm_ramp_end
-    (T_warm_start > 0 && T_warm_end > T_warm_start) || throw(
+    (
+        isfinite(T_warm_start) &&
+        isfinite(T_warm_end) &&
+        T_warm_start > 0 &&
+        T_warm_end > T_warm_start
+    ) || throw(
         ArgumentError(
-            "sgs_fidelity_updraft_warm_ramp_start and _end must satisfy " *
-            "0 < start < end; got ($T_warm_start, $T_warm_end)",
+            "sgs_fidelity_updraft_warm_ramp_start and _end must be finite " *
+            "and satisfy 0 < start < end; got ($T_warm_start, $T_warm_end)",
         ),
     )
     inv_blend = parameters.sgs_fidelity_updraft_inv_blend
@@ -913,9 +917,9 @@ function SGSQuadratureParameters(
             "sgs_fidelity_updraft_inv_blend must be 0 or 1; got $inv_blend",
         ),
     )
-    if inv_blend == 1
+    if inv_blend == 1 && c_u_strat >= 0
         c_u_conv = parameters.sgs_fidelity_updraft_coeff
-        (c_u_conv > 0 && (c_u_strat == -1 || c_u_strat > 0)) || throw(
+        (c_u_conv > 0 && c_u_strat > 0) || throw(
             ArgumentError(
                 "sgs_fidelity_updraft_inv_blend == 1 requires positive " *
                 "updraft fidelity coefficients; got ($c_u_conv, $c_u_strat)",

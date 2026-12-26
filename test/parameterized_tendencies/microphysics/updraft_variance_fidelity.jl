@@ -14,6 +14,7 @@ Unit tests for the updraft rule of the variance fidelity
 using Test
 import ClimaAtmos as CA
 import ClimaAtmos.Parameters as CAP
+import ClimaParams as CP
 import Thermodynamics as TD
 
 # One updraft of area `a` at `(T, ρ)` with cloud condensate `(q_lcl, q_icl)`
@@ -505,6 +506,47 @@ end
                 else
                     @test_throws ArgumentError CA.ClimaAtmosParameters(config)
                 end
+            end
+        end
+        # `c_u_conv == 0` remains valid under default `inv_blend = 1` when
+        # `c_u_strat == -1` (blending off), and is rejected when active;
+        # `Inf`/`NaN` are rejected for all four stratiform-blending parameters.
+        for FT in (Float32, Float64)
+            td = CP.create_toml_dict(FT)
+            sq_off = CA.SGSQuadratureParameters(
+                td,
+                (;
+                    sgs_fidelity_updraft_coeff = zero(FT),
+                    sgs_fidelity_updraft_coeff_stratiform = FT(-1),
+                    sgs_fidelity_updraft_inv_blend = one(FT),
+                ),
+            )
+            @test CAP.sgs_fidelity_updraft_coeff(sq_off) === zero(FT)
+            @test_throws ArgumentError CA.SGSQuadratureParameters(
+                td,
+                (;
+                    sgs_fidelity_updraft_coeff = zero(FT),
+                    sgs_fidelity_updraft_coeff_stratiform = FT(0.5),
+                    sgs_fidelity_updraft_inv_blend = one(FT),
+                ),
+            )
+            for bad in (FT(Inf), FT(NaN))
+                @test_throws ArgumentError CA.SGSQuadratureParameters(
+                    td,
+                    (; sgs_fidelity_updraft_coeff_stratiform = bad),
+                )
+                @test_throws ArgumentError CA.SGSQuadratureParameters(
+                    td,
+                    (; sgs_fidelity_updraft_share_ref = bad),
+                )
+                @test_throws ArgumentError CA.SGSQuadratureParameters(
+                    td,
+                    (; sgs_fidelity_updraft_warm_ramp_start = bad),
+                )
+                @test_throws ArgumentError CA.SGSQuadratureParameters(
+                    td,
+                    (; sgs_fidelity_updraft_warm_ramp_end = bad),
+                )
             end
         end
     end
