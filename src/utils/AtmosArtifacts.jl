@@ -134,6 +134,20 @@ function earth_orography_30arcsecond_file_path(; context = nothing)
 end
 
 """
+    landsea_mask_file_path(; context = nothing)
+
+Construct the path of the 60 arc-second land-sea mask NetCDF file, derived from
+ETOPO 2022 and holding variable `landsea` (1 on land, 0 over ocean). ClimaCoupler
+reads the same artifact for its default land fraction.
+"""
+function landsea_mask_file_path(; context = nothing)
+    return joinpath(
+        @clima_artifact("landsea_mask_60arcseconds", context),
+        "landsea_mask.nc",
+    )
+end
+
+"""
     co2_concentration_file_path(; context = nothing)
 
 Construct the path of the Mauna Loa monthly CO2-concentration text file.
