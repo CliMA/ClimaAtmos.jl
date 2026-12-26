@@ -522,6 +522,8 @@ VALID_CASES = [
     # GasPhaseChem + PrognosticEDMFX
     case("q_gas_A",   :chem_pedmfx),
     case("q_gas_Aup", :chem_pedmfx),
+    # Mass-flux-weighted EDMF accumulations
+    cases(("mfaup", "mfaentr", "mfadetr"), (:m0_pedmfx, :m1_pedmfx))...,
 
     # ---------------------------------------------------------------------------
     # microphysics_diagnostics.jl

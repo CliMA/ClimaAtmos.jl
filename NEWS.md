@@ -3,6 +3,9 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] Added default-off, lazy 3D EDMFX mass-flux
+  diagnostics (`mfaup`, `mfaentr`, `mfadetr`). Existing runs are bitwise
+  unchanged by default.
 
 0.44.1
 ------
