@@ -3,6 +3,10 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] Added the `"DepositionWithLiquidAttenuation"`
+  choice to the 1-moment `snow_deposition_sublimation` configuration option,
+  wiring `CloudMicrophysics.Parameters.DepositionWithLiquidAttenuation()` (default
+  remains `"DepositionAndSublimation"`, leaving existing runs unchanged).
 
 0.44.1
 ------

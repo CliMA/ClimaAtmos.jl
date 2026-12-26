@@ -93,6 +93,61 @@ end
         params.microphysics_1m_params.process_params.rain_snow_accretion,
     )
 
+    # DepositionWithLiquidAttenuation canonicalizes to DepositionAndSublimation
+    # when α_sup == 0 (the ClimaParams default) and loads SnowDepositionAttenuation
+    # when α_sup > 0, while DepositionAndSublimation leaves
+    # process_params.snow_deposition_sublimation === nothing
+    @test isnothing(
+        params.microphysics_1m_params.process_params.snow_deposition_sublimation,
+    )
+    cfg_att = CA.AtmosConfig(
+        Dict(
+            "microphysics_model" => "1M",
+            "snow_deposition_sublimation" => "DepositionWithLiquidAttenuation",
+        ),
+        job_id = "parameter_test_1m_dep_liq_att",
+    )
+    model_att = CA.get_microphysics_model(cfg_att.parsed_args)
+    @test model_att.processes.snow_deposition_sublimation isa
+          CMP.DepositionWithLiquidAttenuation
+    params_att = CA.ClimaAtmosParameters(Float64; microphysics_model = model_att)
+    @test params_att.microphysics_1m_params.processes.snow_deposition_sublimation isa
+          CMP.DepositionAndSublimation
+    @test isnothing(
+        params_att.microphysics_1m_params.process_params.snow_deposition_sublimation,
+    )
+
+    mktemp() do path, io
+        write(
+            io,
+            """
+            [snow_deposition_liquid_attenuation_strength]
+            value = 0.5
+            type = "float"
+            """,
+        )
+        flush(io)
+        cfg_att_active = CA.AtmosConfig(
+            Dict(
+                "microphysics_model" => "1M",
+                "snow_deposition_sublimation" => "DepositionWithLiquidAttenuation",
+                "toml" => [path],
+            ),
+            job_id = "parameter_test_1m_dep_liq_att_active",
+        )
+        params_att_active = CA.ClimaAtmosParameters(cfg_att_active)
+        @test params_att_active.microphysics_1m_params.processes.snow_deposition_sublimation isa
+              CMP.DepositionWithLiquidAttenuation
+        att_p =
+            params_att_active.microphysics_1m_params.process_params.snow_deposition_sublimation
+        @test att_p isa CMP.SnowDepositionAttenuation
+        FT_att = typeof(att_p.α_sup)
+        @test att_p.α_sup == FT_att(0.5)
+        @test att_p.T_cut == FT_att(260.0)
+        @test att_p.ΔT == FT_att(2.0)
+        @test att_p.q_ref == FT_att(1e-6)
+    end
+
     # The YAML keys reach the same place
     config = CA.AtmosConfig(
         Dict(

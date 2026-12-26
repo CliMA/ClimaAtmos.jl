@@ -93,7 +93,8 @@ the valid choices. Each option string names the `CM.Parameters` type it maps to:
   - `rain_condensation_evaporation`: `"RainEvaporation"`.
   - `snow_deposition_sublimation`: `"SublimationOnly"`, `"DepositionAndSublimation"`,
     `"DepositionWithoutCloudCondensate"` (no snow deposition where cloud liquid or cloud ice is
-    present).
+    present), `"DepositionWithLiquidAttenuation"` (smooth liquid-weighted attenuation of warm-subfreezing
+    snow deposition).
   - `snow_melt`: `"SnowMelt"`.
   - `cloud_liquid_rain_accretion`: `"CloudLiquidRainAccretion"` (Marshall-Palmer kernel) or
     `"KK2000"` (Khairoutdinov and Kogan 2000 rate, `KK2000Accretion`).
@@ -173,6 +174,8 @@ function get_microphysics_1m_options(parsed_args)
                 CMP.DepositionAndSublimation(),
             "DepositionWithoutCloudCondensate" =>
                 CMP.DepositionWithoutCloudCondensate(),
+            "DepositionWithLiquidAttenuation" =>
+                CMP.DepositionWithLiquidAttenuation(),
         ),
         "snow_deposition_sublimation",
     )
