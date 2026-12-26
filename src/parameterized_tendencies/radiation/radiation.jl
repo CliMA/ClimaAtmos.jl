@@ -481,13 +481,21 @@ function radiation_model_cache(
     cloud_cache = (;)
     if (radiation_mode isa RRTMGPI.AllSkyRadiation) ||
        (radiation_mode isa RRTMGPI.AllSkyRadiationWithClearSkyDiagnostics)
-        cloud_cache = get_cloud_cache(
-            radiation_mode.cloud,
-            Y,
-            start_date,
-            radiation_mode.sw_cloud_inhomogeneity &&
-                !radiation_mode.idealized_clouds &&
-                (cloud_model isa QuadratureCloud),
+        ᶜN_d = similar(Y.c, FT)
+        fill!(
+            ᶜN_d,
+            FT(CAP.microphysics_cloud_params(params).N_cloud_liquid_droplets),
+        )
+        cloud_cache = merge(
+            (; ᶜN_d),
+            get_cloud_cache(
+                radiation_mode.cloud,
+                Y,
+                start_date,
+                radiation_mode.sw_cloud_inhomogeneity &&
+                    !radiation_mode.idealized_clouds &&
+                    (cloud_model isa QuadratureCloud),
+            ),
         )
     end
     return merge(
