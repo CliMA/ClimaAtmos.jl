@@ -3,6 +3,10 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] Added online 3D diagnostics for environment
+  detrained condensate fraction (`fneq`) and single-updraft detrainment moisture
+  and condensate sources (`detr_q_tot`, `detr_q_lcl`, `detr_q_icl`,
+  `detr_q_rai`, `detr_q_sno`). Existing runs are bitwise unchanged by default.
 - ![][badge-✨feature/enhancement] ![][badge-🔥behavioralΔ] The coupled 1M
   `PrognosticEDMFX` microphysics sweep moves rain and snow of cloudy updrafts
   into protected convective precipitation shafts, which fall through the
