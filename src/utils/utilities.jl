@@ -1139,9 +1139,15 @@ end
 """
     _sgs_smoothstep5(u)
 
-Quintic C² smoothstep `10 s³ - 15 s⁴ + 6 s⁵` with `s = clamp(u, 0, 1)`.
+Quintic C² smoothstep `10 s³ - 15 s⁴ + 6 s⁵` with `s = clamp(u, 0, 1)`,
+clamped to `[0, 1]` to prevent floating-point polynomial rounding overshoot
+near `1`.
 """
 @inline function _sgs_smoothstep5(u::FT) where {FT}
     s = clamp(u, zero(FT), one(FT))
-    return s * s * s * (FT(10) - FT(15) * s + FT(6) * s * s)
+    return clamp(
+        s * s * s * (FT(10) - FT(15) * s + FT(6) * s * s),
+        zero(FT),
+        one(FT),
+    )
 end

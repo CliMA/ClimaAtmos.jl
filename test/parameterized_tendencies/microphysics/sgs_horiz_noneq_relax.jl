@@ -44,12 +44,43 @@ import ClimaAtmos.Parameters as CAP
             (; sgs_fidelity_updraft_noneq_gate = 1),
         )
 
-        # Quintic smoothstep
-        @test CA._sgs_smoothstep5(FT(-0.5)) == zero(FT)
-        @test CA._sgs_smoothstep5(zero(FT)) == zero(FT)
-        @test CA._sgs_smoothstep5(FT(0.5)) == FT(0.5)
-        @test CA._sgs_smoothstep5(one(FT)) == one(FT)
-        @test CA._sgs_smoothstep5(FT(1.5)) == one(FT)
+        # TOML `type = "bool"` parsing for `sgs_fidelity_updraft_noneq_gate`
+        for bval in (true, false)
+            mktemp() do path, io
+                write(
+                    io,
+                    """
+                    [sgs_fidelity_updraft_noneq_gate]
+                    value = $(bval ? "true" : "false")
+                    type = "bool"
+                    """,
+                )
+                flush(io)
+                cfg_b = CA.AtmosConfig(
+                    Dict(
+                        "FLOAT_TYPE" => string(FT),
+                        "toml" => [path],
+                        "strict_params" => true,
+                    );
+                    job_id = "sgs_noneq_gate_bool_$bval",
+                )
+                @test CAP.sgs_fidelity_updraft_noneq_gate(
+                    CA.ClimaAtmosParameters(cfg_b),
+                ) === bval
+            end
+        end
+
+        # Quintic smoothstep (including Float32 rounding neighborhood near 1)
+        @test @inferred(CA._sgs_smoothstep5(FT(-0.5))) === zero(FT)
+        @test @inferred(CA._sgs_smoothstep5(zero(FT))) === zero(FT)
+        @test @inferred(CA._sgs_smoothstep5(FT(0.5))) === FT(0.5)
+        @test @inferred(CA._sgs_smoothstep5(one(FT))) === one(FT)
+        @test @inferred(CA._sgs_smoothstep5(FT(1.5))) === one(FT)
+        @test zero(FT) <= CA._sgs_smoothstep5(prevfloat(one(FT), 5032)) <= one(FT)
+        @test all(
+            k -> zero(FT) <= CA._sgs_smoothstep5(prevfloat(one(FT), k)) <= one(FT),
+            1:10_000,
+        )
 
         # BL and inversion gates
         G_bl_lo, G_inv_lo = CA._sgs_horiz_bl_inv_gates(
@@ -88,9 +119,45 @@ import ClimaAtmos.Parameters as CAP
         @test CA._sgs_horiz_noneq_relax(
             zero(FT), FT(1.0), FT(0.5), FT(0.8), FT(0.5),
         ) ≈ FT(0.2)
-        @test CA._sgs_horiz_noneq_relax(
+        @test @inferred(CA._sgs_horiz_noneq_relax(
             one(FT), FT(1.0), FT(0.5), FT(0.8), FT(0.5),
-        ) == one(FT)
+        )) === one(FT)
+        @test @inferred(CA._sgs_horiz_bl_inv_gates(
+            FT(0.07), FT(0.055), FT(0.025), FT(0.30),
+        )) isa Tuple{FT, FT}
+        @test @inferred(CA._sgs_horiz_variance_share(
+            FT(1e8), FT(1e8), FT(0), FT(1e-14), FT(1e-12), FT(0),
+            FT(5e-4), one(FT), FT(2e-6), FT(1e-6), FT(2e-3), true, FT(0),
+        )) isa FT
+
+        # Zero CPU allocation sentinel (@noinline wrapper)
+        if ClimaComms.device() isa ClimaComms.CPUSingleThreaded &&
+           Base.JLOptions().check_bounds != 1
+            @noinline _alloc_smooth(u) = @allocated CA._sgs_smoothstep5(u)
+            @noinline _alloc_gates(a, b, c, d) =
+                @allocated CA._sgs_horiz_bl_inv_gates(a, b, c, d)
+            @noinline _alloc_relax(f, c, fh, gb, gi) =
+                @allocated CA._sgs_horiz_noneq_relax(f, c, fh, gb, gi)
+            @noinline _alloc_vshare(
+                lq, lt, lqt, iq, it, iqt, g, dt, qq, qc, ss, dc, cf,
+            ) = @allocated CA._sgs_horiz_variance_share(
+                lq, lt, lqt, iq, it, iqt, g, dt, qq, qc, ss, dc, cf,
+            )
+            _alloc_smooth(FT(0.5))
+            _alloc_gates(FT(0.07), FT(0.055), FT(0.025), FT(0.30))
+            _alloc_relax(FT(0.2), FT(1.0), FT(0.5), FT(0.8), FT(0.5))
+            _alloc_vshare(
+                FT(1e8), FT(1e8), FT(0), FT(1e-14), FT(1e-12), FT(0),
+                FT(5e-4), one(FT), FT(2e-6), FT(1e-6), FT(2e-3), true, FT(0),
+            )
+            @test _alloc_smooth(FT(0.5)) == 0
+            @test _alloc_gates(FT(0.07), FT(0.055), FT(0.025), FT(0.30)) == 0
+            @test _alloc_relax(FT(0.2), FT(1.0), FT(0.5), FT(0.8), FT(0.5)) == 0
+            @test _alloc_vshare(
+                FT(1e8), FT(1e8), FT(0), FT(1e-14), FT(1e-12), FT(0),
+                FT(5e-4), one(FT), FT(2e-6), FT(1e-6), FT(2e-3), true, FT(0),
+            ) == 0
+        end
     end
 end
 
@@ -185,8 +252,7 @@ end
         arr = Array(parent(val))
         @test all(isfinite, arr)
         if sname != "pilts"
-            hi = sname == "ginv" ? one(FT) + FT(8) * eps(FT) : one(FT)
-            @test all(x -> zero(FT) <= x <= hi, arr)
+            @test all(x -> zero(FT) <= x <= one(FT), arr)
         end
     end
 

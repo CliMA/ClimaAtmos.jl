@@ -1658,7 +1658,7 @@ DataLayouts.uses_shared_memory(::CovCacheCloudFractionEDMFColumnSweep, args...) 
             α_eq,
             lvl.q_c_up,
             σ_S,
-            lvl.W_up * f_neq,
+            lvl.W_up * clamp(f_neq, z_FT, one_FT),
             lvl.c_u_eff,
             sw.α_min,
             sw.α_max,
