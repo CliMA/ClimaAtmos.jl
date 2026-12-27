@@ -529,11 +529,15 @@ VALID_CASES = [
     # GasPhaseChem + PrognosticEDMFX
     case("q_gas_A",   :chem_pedmfx),
     case("q_gas_Aup", :chem_pedmfx),
+    # Online 3D updraft detrainment moisture and condensate diagnostics
+    cases(("detr_q_tot", "detr_q_lcl", "detr_q_icl"), (:m0_pedmfx, :m1_pedmfx))...,
+    cases(("detr_q_rai", "detr_q_sno"), :m1_pedmfx)...,
 
     # ---------------------------------------------------------------------------
     # microphysics_diagnostics.jl
     # ---------------------------------------------------------------------------
     case("uwdef", (:m0, :m1)),
+    case("fneq", :m1_pedmfx),
 ]
 #! format: on
 #
@@ -624,7 +628,7 @@ end
     for name in ("hus", "hur", "husv", "clw", "cli", "hussfc",
         "evspsbl", "hfls", "lwp", "iwp", "clivi", "clwvi", "clvi",
         "prw", "hurvi", "husra", "hussn", "rwp",
-        "cdnc", "ncra", "utendnogw", "vtendnogw")
+        "cdnc", "ncra", "utendnogw", "vtendnogw", "fneq")
         @testset "$name errors on dry model" begin
             @test_throws Exception compute_diag(getdiag(name), Y_dry, p_dry)
         end
