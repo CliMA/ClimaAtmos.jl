@@ -723,6 +723,13 @@ Adapt.@adapt_structure WL1MCommit
                     A_bot,
                 ),
             )
+            _write_surface_partition!(
+                sfc_col,
+                F_mass_out_0,
+                up_res.F_mass_out_1,
+                shaft.F_out,
+                A_bot,
+            )
         end
     end
 end

@@ -193,7 +193,7 @@ function _launch_coupled_1m_edmfx_sweep!(
         ᶜH_cld,
     )
     geom = _sweep_geometry(Y, p)
-    sfc = _sweep_surface(p)
+    sfc = _sweep_surface_1m(p)
     zero_empty_w = _has_zero_empty_fall_speeds(sw.vc)
     if zero_empty_w
         z = zero(FT)
@@ -208,6 +208,10 @@ function _launch_coupled_1m_edmfx_sweep!(
             fill!(parent(pre.ᶜprecip_frac), z)
         end
     end
+    z0 = zero(FT)
+    sfc.up_precip isa Fields.Field && fill!(parent(sfc.up_precip), z0)
+    sfc.env_precip isa Fields.Field && fill!(parent(sfc.env_precip), z0)
+    sfc.shaft_precip isa Fields.Field && fill!(parent(sfc.shaft_precip), z0)
     ws = scratch_workspace(p, :coupled_1m_compact)
     worklist = scratch_workspace(p, :coupled_1m_worklist)
     # The cache builds `worklist` only for sweeps with an updraft and SGS

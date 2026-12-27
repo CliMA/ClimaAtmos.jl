@@ -959,6 +959,8 @@ end
                 sh_above = no_shaft_carry(FT)
                 if k == 1 && !zero_empty_w
                     _write_surface!(sfc_col, (z, z, z))
+                    HasUpdraft &&
+                        _write_surface_partition!(sfc_col, z, z, z, one(FT))
                 end
                 continue
             end
@@ -1140,6 +1142,15 @@ end
                 HasUpdraft ? F_e_out_0 + update.F_e_out_1 + update.F_e_out_sh :
                 F_e_out_0
             _write_surface!(sfc_col, _surface_fluxes(F_mass_sfc, F_e_sfc, A_bot))
+            if HasUpdraft
+                _write_surface_partition!(
+                    sfc_col,
+                    F_mass_out_0,
+                    up_res.F_mass_out_1,
+                    shaft.F_out,
+                    A_bot,
+                )
+            end
         end
     end
 end
