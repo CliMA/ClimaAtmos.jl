@@ -565,10 +565,10 @@ grid mean is not. `edmfx_filter` is enabled in all PROPHET configurations in
     TKE dissipation.
   - The implicit TKE solve clips its solution at zero, in
     `step_prognostic_tke!` (`column_physics/tke.jl`).
-  - The subgrid total-water standard deviation is bounded by
-    ``\sigma_q \le r_{\max} q_t`` (`sgs_variance_max_rel_std`, default 0.5),
-    with ``q_t`` the mean of the subdomain on which the quadrature is centred,
-    before the quadrature, in `set_covariance_cache!`; see
+  - The subgrid standard deviation of cloud water is bounded by
+    ``\sigma_q \le r_{\max} \bar q`` (`sgs_variance_max_rel_std`, default 0.5),
+    with ``\bar q`` the mean cloud water of the subdomain on which the
+    quadrature is centred, before the quadrature, in `set_covariance_cache!`; see
     [Closures](prophet_closures.md#Variances-and-cloud-fraction).
   - Draft entrainment prefactors return zero at or below the surface, where
     ``1/(z - z_s)`` is singular.

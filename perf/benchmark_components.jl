@@ -87,10 +87,6 @@ function get_bench_items(
     (; topography_flag) = jac_cache.derivative_flags
     (; matrix) = jac_cache
     ΔY = similar(Yₜ)
-    # Matches the flag passed by `set_covariance_cache_and_cloud_fraction!`.
-    store_θ_li =
-        CA.uses_covariances(p.atmos) &&
-        !iszero(CA.CAP.sgs_variance_horizontal_scale_factor(p.params))
     return [
         (
             "implicit_tendency! (total)",
@@ -140,12 +136,7 @@ function get_bench_items(
         ),
         (
             "    set_buoyancy_gradient_inputs!",
-            () -> CA.set_buoyancy_gradient_inputs!(
-                Y,
-                p,
-                thermo_params,
-                store_θ_li,
-            ),
+            () -> CA.set_buoyancy_gradient_inputs!(Y, p, thermo_params),
         ),
         ("    set_precip_fraction!", () -> CA.set_precip_fraction!(Y, p)),
         ("  set_face_diffusivities!", () -> CA.set_face_diffusivities!(Y, p)),
@@ -249,7 +240,7 @@ function compute_refs(state, jac_alg, jac_cache)
         ᶠK_h = snap(p.precomputed.ᶠK_h),
         ᶠK_u = snap(p.precomputed.ᶠK_u),
         ᶠ∂θli∂z = snap(p.precomputed.ᶠ∂θli∂z),
-        ᶠ∂qt∂z = snap(p.precomputed.ᶠ∂qt∂z),
+        ᶠ∂q_cloud∂z = snap(p.precomputed.ᶠ∂q_cloud∂z),
         ᶜcloud_fraction = snap(p.precomputed.ᶜcloud_fraction),
         ᶜprecip_frac = snap(p.precomputed.ᶜprecip_frac),
         ᶜsgs_moments = snap(p.precomputed.ᶜsgs_moments),
@@ -277,7 +268,7 @@ function report_equivalence(ref, new)
         ("ᶠK_h", ref.ᶠK_h, new.ᶠK_h),
         ("ᶠK_u", ref.ᶠK_u, new.ᶠK_u),
         ("ᶠ∂θli∂z", ref.ᶠ∂θli∂z, new.ᶠ∂θli∂z),
-        ("ᶠ∂qt∂z", ref.ᶠ∂qt∂z, new.ᶠ∂qt∂z),
+        ("ᶠ∂q_cloud∂z", ref.ᶠ∂q_cloud∂z, new.ᶠ∂q_cloud∂z),
         ("ᶜcloud_fraction", ref.ᶜcloud_fraction, new.ᶜcloud_fraction),
         ("ᶜprecip_frac", ref.ᶜprecip_frac, new.ᶜprecip_frac),
         ("ᶜsgs_moments", ref.ᶜsgs_moments, new.ᶜsgs_moments),
