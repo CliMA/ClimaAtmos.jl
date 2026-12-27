@@ -60,7 +60,7 @@ topo_smoothing:
   value: false
 topography_damping_factor:
   help: "Factor by which smallest resolved length-scale is to be damped"
-  value: 5.0
+  value: 2.0
 # ODE
 ode_algo:
   help: "ODE algorithm [`ARS343` (default), `ARS222`, `SSP333`, etc.]. `ITime` requires stage times within the step, excluding `IMKG343a`. The explicit tableau of `ARS222` amplifies undamped oscillatory modes (`|R(iy)| > 1`), so it suits 1D column setups (which have no horizontal modes) and 3D configurations whose horizontal damping per step is strong."
