@@ -1,4 +1,4 @@
-506
+507
 
 # **README**
 #
@@ -32,6 +32,10 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+507
+- 2026-12-27 (PR #5075): Hold ocean at sea level during the `EarthTopography`
+  diffusion, using the coupler's land-sea mask.
+
 506
 - 2026-12-24 (PR #5079): Diagnose the SGS variances and T-q covariance, the
   moist buoyancy gradient, and the mixing length of 1M and 2M runs from cloud
