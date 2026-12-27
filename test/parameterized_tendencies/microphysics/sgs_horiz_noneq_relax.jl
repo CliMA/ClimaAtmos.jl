@@ -119,16 +119,22 @@ import ClimaAtmos.Parameters as CAP
         @test CA._sgs_horiz_noneq_relax(
             zero(FT), FT(1.0), FT(0.5), FT(0.8), FT(0.5),
         ) ≈ FT(0.2)
-        @test @inferred(CA._sgs_horiz_noneq_relax(
-            one(FT), FT(1.0), FT(0.5), FT(0.8), FT(0.5),
-        )) === one(FT)
-        @test @inferred(CA._sgs_horiz_bl_inv_gates(
-            FT(0.07), FT(0.055), FT(0.025), FT(0.30),
-        )) isa Tuple{FT, FT}
-        @test @inferred(CA._sgs_horiz_variance_share(
-            FT(1e8), FT(1e8), FT(0), FT(1e-14), FT(1e-12), FT(0),
-            FT(5e-4), one(FT), FT(2e-6), FT(1e-6), FT(2e-3), true, FT(0),
-        )) isa FT
+        @test @inferred(
+            CA._sgs_horiz_noneq_relax(
+                one(FT), FT(1.0), FT(0.5), FT(0.8), FT(0.5),
+            )
+        ) === one(FT)
+        @test @inferred(
+            CA._sgs_horiz_bl_inv_gates(
+                FT(0.07), FT(0.055), FT(0.025), FT(0.30),
+            )
+        ) isa Tuple{FT, FT}
+        @test @inferred(
+            CA._sgs_horiz_variance_share(
+                FT(1e8), FT(1e8), FT(0), FT(1e-14), FT(1e-12), FT(0),
+                FT(5e-4), one(FT), FT(2e-6), FT(1e-6), FT(2e-3), true, FT(0),
+            )
+        ) isa FT
 
         # Zero CPU allocation sentinel (@noinline wrapper)
         if ClimaComms.device() isa ClimaComms.CPUSingleThreaded &&
