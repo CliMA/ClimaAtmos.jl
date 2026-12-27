@@ -788,6 +788,13 @@ function SGSQuadratureParameters(
         sgs_fidelity_updraft_warm_ramp_end = FT(258.15),
         sgs_fidelity_updraft_inv_blend = FT(1),
         sgs_fidelity_updraft_min = FT(0.05),
+        # Non-equilibrium gate on updraft variance fidelity (`true`) and
+        # scale-aware horizontal relaxation `c_neq` (`0` = off) inside the
+        # boundary-layer inversion envelope (`Π_0 = 0.055`, `ΔΠ_0 = 0.025`).
+        sgs_fidelity_updraft_noneq_gate = true,
+        sgs_fidelity_horiz_lts_min = FT(0.055),
+        sgs_fidelity_horiz_lts_width = FT(0.025),
+        sgs_fidelity_horiz_noneq_relax = FT(0),
         # Precipitation-fraction placement of rain and snow over the quadrature:
         # the fraction of the rain and snow on the precipitation shaft
         # (0 = uniform, 1 = all on the shaft). A uniform placement evaporates
@@ -935,6 +942,33 @@ function SGSQuadratureParameters(
         ArgumentError(
             "sgs_cloud_sedimentation_cf_floor must lie in (0, 1]; " *
             "got $cf_floor",
+        ),
+    )
+    parameters.sgs_fidelity_updraft_noneq_gate isa Bool || throw(
+        ArgumentError(
+            "sgs_fidelity_updraft_noneq_gate must be a Bool; got " *
+            "$(parameters.sgs_fidelity_updraft_noneq_gate)",
+        ),
+    )
+    Π_lts0 = parameters.sgs_fidelity_horiz_lts_min
+    (isfinite(Π_lts0) && Π_lts0 >= zero(FT)) || throw(
+        ArgumentError(
+            "sgs_fidelity_horiz_lts_min must be finite and non-negative; " *
+            "got $Π_lts0",
+        ),
+    )
+    ΔΠ_lts0 = parameters.sgs_fidelity_horiz_lts_width
+    (isfinite(ΔΠ_lts0) && ΔΠ_lts0 >= zero(FT)) || throw(
+        ArgumentError(
+            "sgs_fidelity_horiz_lts_width must be finite and non-negative; " *
+            "got $ΔΠ_lts0",
+        ),
+    )
+    c_neq = parameters.sgs_fidelity_horiz_noneq_relax
+    (isfinite(c_neq) && zero(FT) <= c_neq <= one(FT)) || throw(
+        ArgumentError(
+            "sgs_fidelity_horiz_noneq_relax must be finite and in [0, 1]; " *
+            "got $c_neq",
         ),
     )
     CAP.SGSQuadratureParameters{FT}(; parameters...)

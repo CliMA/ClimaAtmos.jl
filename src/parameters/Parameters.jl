@@ -434,6 +434,15 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     sets `c_u,strat = c_u` so the coefficient is uniform. `α_min` is a
     provisional floor that keeps the environment condensate from spreading
     uniformly over the cell [-, K].
+  - `sgs_fidelity_updraft_noneq_gate`: Switch (`Bool`, default `true`)
+    controlling whether `f_neq` multiplies the updraft fidelity weight `W`.
+  - `sgs_fidelity_horiz_lts_min`, `sgs_fidelity_horiz_lts_width`: Lower-
+    tropospheric stability threshold `Π_0 ≥ 0` (default `0.055`) and
+    smoothstep ramp width `ΔΠ_0 ≥ 0` (default `0.025`; `0` disables the LTS
+    gate) of the inversion gate `G_inv(Π_LTS)` [-].
+  - `sgs_fidelity_horiz_noneq_relax`: Scale-aware strength `c_neq ∈ [0, 1]`
+    (`0` = off) relaxing `f_neq` toward `1` inside the `f_h · G_bl · G_inv`
+    envelope, `f_neq,eff = f_neq + c_neq f_h G_bl G_inv (1 − f_neq)` [-].
   - `cloud_fraction_sigma_abs`: Absolute floor `σ_abs` on the cloud-fraction
     width (`_sgs_augmented_sigma`) and on the updraft cover width
     (`_updraft_cloud_fraction`) [kg/kg].
@@ -503,6 +512,10 @@ ClimaParams does not yet define or whose ClimaParams default it supersedes.
     sgs_fidelity_updraft_warm_ramp_end::FT
     sgs_fidelity_updraft_inv_blend::FT
     sgs_fidelity_updraft_min::FT
+    sgs_fidelity_updraft_noneq_gate::Bool
+    sgs_fidelity_horiz_lts_min::FT
+    sgs_fidelity_horiz_lts_width::FT
+    sgs_fidelity_horiz_noneq_relax::FT
     cloud_fraction_sigma_abs::FT
     cloud_fraction_eps_rel::FT
     sgs_cloud_species_constant_timescales::FT
