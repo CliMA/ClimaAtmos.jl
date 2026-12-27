@@ -4748,9 +4748,9 @@ end
         TD.air_density(thermo_params, T_mean, p_k, q_mean, q_liq0, q_ice0),
     )
     θ_li_mean =
-        TD.liquid_ice_pottemp(thermo_params, T_mean, ρ_env, q_mean, ql_e, qi_e)
+        TD.liquid_ice_pottemp(thermo_params, T_mean, ρ_env, qs_mean, ql_e, qi_e)
     ∂T_∂θ =
-        ∂T_∂θ_li(thermo_params, T_mean, θ_li_mean, ql_e, qi_e, q_mean, ρ_env)
+        ∂T_∂θ_li(thermo_params, T_mean, θ_li_mean, ql_e, qi_e, qs_mean, ρ_env)
     γ_k = FT(TD.∂q_vap_sat_∂T(thermo_params, T_mean, ρ_env))
     σ_S = _sgs_linear_sigma_S_given_γ(γ_k, TT, qq, corr)
     return _sgs_horiz_variance_share(
