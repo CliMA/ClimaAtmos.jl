@@ -3,6 +3,13 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] Added regime-selective updraft
+  variance-fidelity blending (`sgs_fidelity_updraft_coeff_stratiform = -1`
+  default-off sentinel, `sgs_fidelity_updraft_share_ref = 0.6`,
+  `sgs_fidelity_updraft_warm_ramp_start = 248.15` K,
+  `sgs_fidelity_updraft_warm_ramp_end = 258.15` K,
+  `sgs_fidelity_updraft_inv_blend = 1`, specialized via `Val(InvBlend)`) for
+  `UpdraftVarianceFidelity`. Disabled by default (`0 ULP` unchanged).
 - ![][badge-✨feature/enhancement] ![][badge-🔥behavioralΔ] The coupled 1M
   `PrognosticEDMFX` microphysics sweep moves rain and snow of cloudy updrafts
   into protected convective precipitation shafts, which fall through the

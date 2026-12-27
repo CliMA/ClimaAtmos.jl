@@ -148,6 +148,7 @@ if TEST_GROUP in ("parameterizations", "all")
     @safetestset "Moisture fixers tests" begin @time include("parameterized_tendencies/microphysics/moisture_fixers.jl") end
     @safetestset "Cloud fraction tests" begin @time include("parameterized_tendencies/microphysics/cloud_fraction.jl") end
     @safetestset "Updraft variance fidelity tests" begin @time include("parameterized_tendencies/microphysics/updraft_variance_fidelity.jl") end
+    @safetestset "Regime-selective updraft variance fidelity tests" begin @time include("parameterized_tendencies/microphysics/sgs_regime_updraft_fidelity.jl") end
     @safetestset "Cloud inhomogeneity tests" begin @time include("parameterized_tendencies/microphysics/cloud_inhomogeneity.jl") end
     @safetestset "Cloud model dispatch" begin @time include("parameterized_tendencies/microphysics/cloud_model_dispatch.jl") end
     @safetestset "Displacement length wiring" begin @time include("parameterized_tendencies/microphysics/displacement_length_wiring.jl") end
