@@ -135,6 +135,13 @@ The target state comes from one of three sources:
     condition is. Each is fetched when the run first needs it, so on a machine
     without network access, download the states for the whole run beforehand.
 
+    The download is global, but only the region of the patch is interpolated to
+    altitude levels: the latitude-longitude box of
+    [`input_data_latlong_box`](@ref ClimaAtmos.input_data_latlong_box), written
+    to a file named after the box, such as
+    `era5_init_processed_internal_20200101_0000_lon-135to-65_lat15to63_ztop54900.nc`.
+    A patch that crosses the antimeridian or contains a pole takes all longitudes.
+
   - **NetCDF files**, listed in `lateral_forcing_files`, for example from a global run.
     They have the layout of the
     [`MoistFromFile`](@ref ClimaAtmos.Setups.MoistFromFile) initial condition, span the
@@ -157,8 +164,12 @@ overlaps the relaxation zone, which should be excluded from the analysis.
 
 ## Limitations of the regional configuration
 
-  - Restarts are not supported: writing a checkpoint fails, so keep
-    `dt_save_state_to_disk` at its default, `"Inf"`.
+  - A restarted run with the initial state as the target holds the boundary at the
+    state of the restart file, not at the initial state of the first run. Runs
+    with a forcing are not affected.
+  - Only ClimaAtmos can read a checkpoint of a regional grid, through
+    [`cache_patch_meshes!`](@ref ClimaAtmos.cache_patch_meshes!), so a coupled
+    simulation can write checkpoints but not restart from them.
   - Runs under MPI have not been tested.
   - A patch that contains a pole is not supported, because no latitude–longitude
     output box fits in it.

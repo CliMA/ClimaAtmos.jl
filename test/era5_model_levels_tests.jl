@@ -105,6 +105,40 @@ end
         end
     end
 
+    @testset "latitude-longitude box" begin
+        mktempdir() do dir
+            source = write_fake_raw(joinpath(dir, "era5_raw_fake.nc"))
+            # Make the fields vary so that a wrong subset shows
+            (lon, lat) = NCDatasets.NCDataset(source, "a") do ds
+                (lon, lat) = (Array(ds["longitude"]), Array(ds["latitude"]))
+                ds["u"][:, :, :, 1] =
+                    Float32[
+                        lon[i] + lat[j] / 1000 for i in 1:NLON, j in 1:NLAT, _ in 1:NLEV
+                    ]
+                ds["skt"][:, :, 1] =
+                    Float32[lon[i] + lat[j] / 1000 for i in 1:NLON, j in 1:NLAT]
+                (lon, lat)
+            end
+            target = joinpath(dir, "out.nc")
+            levels = 0.0:500.0:20000.0
+            box = ((-140.0, 20.0), (-50.0, 50.0))
+            CA.to_z_levels_3d_model(source, target, levels, Float32; latlong_box = box)
+            NCDatasets.NCDataset(target) do ds
+                (lon_out, lat_out) = (Array(ds["lon"]), Array(ds["lat"]))
+                @test lon_out ≈ filter(λ -> -140 <= λ <= 20, lon)
+                @test lat_out ≈ sort(filter(φ -> -50 <= φ <= 50, lat))
+                @test size(ds["t"]) == (length(lon_out), length(lat_out), length(levels))
+                expected = Float32[λ + φ / 1000 for λ in lon_out, φ in lat_out]
+                @test all(Array(ds["u"])[:, :, k] ≈ expected for k in 1:length(levels))
+                @test Array(ds["skt"])[:, :, 1] ≈ expected
+            end
+            # The box has to hold at least two points each way
+            @test_throws ErrorException CA.to_z_levels_3d_model(
+                source, target, levels, Float32; latlong_box = ((0.0, 5.0), (-50.0, 50.0)),
+            )
+        end
+    end
+
     @testset "rejects pressure-level input" begin
         mktempdir() do dir
             path = joinpath(dir, "plev.nc")

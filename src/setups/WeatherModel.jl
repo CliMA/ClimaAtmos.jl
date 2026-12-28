@@ -53,7 +53,13 @@ end
 function overwrite_initial_state!(setup::WeatherModel, Y, thermo_params)
     regridder_type = :InterpolationsRegridder
     interpolation_method = Intp.Linear()
-    extrapolation_bc = (Intp.Periodic(), Intp.Flat(), Intp.Flat())
+    # A regional grid needs the data of its own region only. Such a file is not
+    # periodic in longitude unless the region spans all longitudes.
+    latlong_box = input_data_latlong_box(Fields.axes(Y.c))
+    periodic_in_long =
+        isnothing(latlong_box) || latlong_box[1][2] - latlong_box[1][1] >= 360
+    extrapolation_bc =
+        (periodic_in_long ? Intp.Periodic() : Intp.Flat(), Intp.Flat(), Intp.Flat())
 
     # Compute target vertical levels for 1D interpolation
     z_arr = Array(Fields.field2array(Fields.coordinate_field(Y.c).z))
@@ -70,6 +76,7 @@ function overwrite_initial_state!(setup::WeatherModel, Y, thermo_params)
         setup.start_date,
         target_levels,
         era5_dir;
+        latlong_box,
         comms_ctx = ClimaComms.context(Fields.axes(Y.c)),
     )
 

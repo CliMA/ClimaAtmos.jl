@@ -12,6 +12,7 @@ import ..parse_date
         target_levels,
         era5_initial_condition_dir = nothing;
         interp_w = false,
+        latlong_box = nothing,
         comms_ctx = ClimaComms.context(),
     )
 
@@ -43,6 +44,13 @@ Copernicus Climate Data Store by `ClimaInitialConditions.ERA5`.
     pressure velocity when `true`. ERA5 `w` is omega from a hydrostatic model,
     and files from `ClimaInitialConditions.ERA5` do not carry it at all, in which
     case `w = 0` regardless.
+  - `latlong_box = nothing`: `((long_min, long_max), (lat_min, lat_max))`
+    [degrees] of the region a regional model needs, as given by
+    [`input_data_latlong_box`](@ref). The raw model-level file is then
+    interpolated for this region only, into a file whose name carries the box and
+    the highest target level. A global file is returned instead when it is all
+    there is: the artifact file, or a preprocessed file without a raw file to
+    subset.
 
 # Notes
 
@@ -56,6 +64,7 @@ function weather_model_data_path(
     target_levels,
     era5_initial_condition_dir = nothing;
     interp_w::Bool = false,
+    latlong_box = nothing,
     comms_ctx = ClimaComms.context(),
 )
     # Parse the date using the existing parse_date function
@@ -82,14 +91,28 @@ function weather_model_data_path(
         era5_initial_condition_dir,
         "era5_init_processed_internal_$(start_date_str)_$(start_time).nc",
     )
-    if isfile(ic_data_path)
-        @info "Using existing interpolated IC file: $ic_data_path"
-        return ic_data_path
-    end
     raw_data_path = joinpath(
         era5_initial_condition_dir,
         "era5_raw_$(start_date_str)_$(start_time).nc",
     )
+    global_ic_data_path = ic_data_path
+    if !isnothing(latlong_box)
+        ic_data_path = joinpath(
+            era5_initial_condition_dir,
+            "era5_init_processed_internal_$(start_date_str)_$(start_time)_" *
+            "$(latlong_box_tag(latlong_box))_ztop$(round(Int, maximum(target_levels))).nc",
+        )
+    end
+    # A regional file is cheap to make from a raw file, so the global file is
+    # only used for a region when there is no raw file
+    for path in (ic_data_path, global_ic_data_path)
+        path == global_ic_data_path && path != ic_data_path && isfile(raw_data_path) &&
+            continue
+        if isfile(path)
+            @info "Using existing interpolated IC file: $path"
+            return path
+        end
+    end
     if !isfile(raw_data_path)
         # Downloads, processes, validates and caches all six files
         if ClimaComms.iamroot(comms_ctx)
@@ -129,6 +152,7 @@ function weather_model_data_path(
                 target_levels,
                 Float32;
                 interp_w,
+                latlong_box,
             )
         end
         ClimaComms.barrier(comms_ctx)
@@ -160,6 +184,35 @@ function weather_model_data_path(
     end
     ClimaComms.barrier(comms_ctx)
     return ic_data_path_1d
+end
+
+"""
+    latlong_box_tag(latlong_box)
+
+The part of a file name that identifies the region `latlong_box`, such as
+`lon-131to-69_lat9to67`.
+"""
+function latlong_box_tag(latlong_box)
+    (long_min, long_max), (lat_min, lat_max) = latlong_box
+    degrees(x) = isinteger(x) ? string(Int(x)) : string(x)
+    return "lon$(degrees(long_min))to$(degrees(long_max))_" *
+           "lat$(degrees(lat_min))to$(degrees(lat_max))"
+end
+
+"""
+    input_data_latlong_box(space)
+    input_data_latlong_box(mesh)
+
+The latitude-longitude box `((long_min, long_max), (lat_min, lat_max))`
+[degrees] that gridded input data must cover to be interpolated to every point
+of `space` or of the horizontal `mesh`, or `nothing` when that is the whole
+globe. Longitudes are in [-180°, 180°].
+"""
+input_data_latlong_box(mesh) = nothing
+function input_data_latlong_box(space::Spaces.AbstractSpace)
+    h_space = Spaces.horizontal_space(space)
+    h_space isa Spaces.SpectralElementSpace2D || return nothing
+    return input_data_latlong_box(Spaces.topology(h_space).mesh)
 end
 
 

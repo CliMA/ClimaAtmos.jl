@@ -110,15 +110,18 @@ function update_lateral_target!(p, t, forcing)
     thermo_params = CAP.thermodynamics_params(p.params)
     elapsed_intervals = FT(t) / forcing.interval
     # Each interval includes its end time, so that a simulation can end at the time of
-    # the last forcing state without reading the one after it.
+    # the last forcing state without reading the one after it. The tolerance, in
+    # intervals, covers a stage time that rounding puts just after that end time.
+    tolerance = FT(1e-4)
     last_interval = last_lateral_interval(forcing)
-    index = clamp(ceil(Int, elapsed_intervals), 1, last_interval)
+    index = clamp(ceil(Int, elapsed_intervals - tolerance), 1, last_interval)
     fraction = elapsed_intervals - (index - 1)
-    0 <= fraction <= 1 || error(
+    -tolerance <= fraction <= 1 + tolerance || error(
         "The lateral forcing covers the times 0 to \
          $(last_interval * forcing.interval) s after the start date, which do not \
          include t = $(FT(t)) s",
     )
+    fraction = clamp(fraction, FT(0), FT(1))
     if index != interval_index[]
         # `interval_index` is zero until the first states are read
         if interval_index[] > 0 && index == interval_index[] + 1

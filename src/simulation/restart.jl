@@ -30,6 +30,7 @@ function get_state_restart(
     @assert !isnothing(restart_file)
     atmos_model_hash = hash_physics(model)
     reader = InputOutput.HDF5Reader(restart_file, comms_ctx)
+    cache_patch_meshes!(reader)
     Y = InputOutput.read_field(reader, "Y")
     # TODO: Do not use InputOutput.HDF5 directly
     t_start = InputOutput.HDF5.read_attribute(reader.file, "time")

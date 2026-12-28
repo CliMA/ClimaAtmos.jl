@@ -113,6 +113,21 @@ end
         touch(midnight_file)
         @test CA.weather_model_data_path("20200101", target_levels, dir) ==
               midnight_file
+
+        # A region takes its own file, named by the box and the top level, and
+        # the global file when that is all there is.
+        latlong_box = ((-131.0, -69.0), (9.0, 67.0))
+        @test CA.weather_model_data_path(
+            "20200101", target_levels, dir; latlong_box,
+        ) == midnight_file
+        regional_file = joinpath(
+            dir,
+            "era5_init_processed_internal_20200101_0000_lon-131to-69_lat9to67_ztop3000.nc",
+        )
+        touch(regional_file)
+        @test CA.weather_model_data_path(
+            "20200101", target_levels, dir; latlong_box,
+        ) == regional_file
     end
 end
 

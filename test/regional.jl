@@ -7,7 +7,7 @@ import NCDatasets
 import ClimaComms
 ClimaComms.@import_required_backends
 import ClimaCore:
-    Domains, Fields, Geometry, Meshes, Quadratures, Spaces, Topologies
+    Domains, Fields, Geometry, InputOutput, Meshes, Quadratures, Spaces, Topologies
 
 import ClimaAtmos as CA
 
@@ -186,6 +186,66 @@ is_boundary_node(coord_field, mesh) =
             end
         @test rejects_pole(make_patch(FT, 30, 10, 8; center_lat = -88))
         @test rejects_pole(make_patch(FT, 30, 10, 8; center_lat = 88))
+    end
+
+    @testset "bounding box and input data box" begin
+        mesh = make_patch(FT, 30, 10, 8; center_lat = 40, center_long = -100)
+        ((long_min, long_max), (lat_min, lat_max)) = CA.bounding_latlong_box(mesh)
+        latlong(coord) = Geometry.LatLongPoint(
+            coord, Geometry.SphericalGlobalGeometry(mesh.domain.radius),
+        )
+        vertices = [
+            latlong(Meshes.coordinates(mesh, elem, vert)) for
+            elem in Meshes.elements(mesh), vert in 1:4
+        ]
+        @test all(p -> long_min - 0.01 <= p.long <= long_max + 0.01, vertices)
+        @test all(p -> lat_min - 0.01 <= p.lat <= lat_max + 0.01, vertices)
+        # The box is tight: the patch reaches each of its sides
+        @test minimum(p -> p.lat, vertices) ≈ lat_min atol = 0.1
+        @test maximum(p -> p.long, vertices) ≈ long_max atol = 0.1
+
+        (longs, lats) = CA.input_data_latlong_box(mesh)
+        @test all(isinteger, (longs..., lats...))
+        @test longs[1] <= long_min - 1 && longs[2] >= long_max + 1
+        @test lats[1] <= lat_min - 1 && lats[2] >= lat_max + 1
+        @test longs[2] - longs[1] < long_max - long_min + 4
+
+        # A longitude in [0°, 360°) gives the same box
+        @test CA.input_data_latlong_box(
+            make_patch(FT, 30, 10, 8; center_lat = 40, center_long = 260),
+        ) == (longs, lats)
+        # All longitudes across the antimeridian and around a pole
+        (longs, lats) = CA.input_data_latlong_box(
+            make_patch(FT, 30, 10, 8; center_lat = 40, center_long = 175),
+        )
+        @test longs == (-180, 180) && lats[2] < 90
+        (longs, lats) =
+            CA.input_data_latlong_box(make_patch(FT, 30, 10, 8; center_lat = 88))
+        @test longs == (-180, 180) && lats[2] == 90 && lats[1] > 60
+        # A global mesh needs global data
+        global_mesh = Meshes.EquiangularCubedSphere(mesh.domain, 4)
+        @test isnothing(CA.input_data_latlong_box(global_mesh))
+    end
+
+    @testset "checkpoint" begin
+        space = patch_space(make_patch(FT, 6, 3, 2; center_lat = 40, center_long = -100))
+        field = Fields.coordinate_field(space).lat
+        context = ClimaComms.context(space)
+        mktempdir() do dir
+            path = joinpath(dir, "field.hdf5")
+            InputOutput.HDF5Writer(path, context) do writer
+                InputOutput.write!(writer, field, "field")
+            end
+            InputOutput.HDF5Reader(path, context) do reader
+                CA.cache_patch_meshes!(reader)
+                restored = InputOutput.read_field(reader, "field")
+                @test Spaces.topology(axes(restored)).mesh ==
+                      Spaces.topology(space).mesh
+                @test parent(restored) == parent(field)
+                @test parent(Fields.coordinate_field(axes(restored)).long) ==
+                      parent(Fields.coordinate_field(space).long)
+            end
+        end
     end
 
     @test_throws ArgumentError make_patch(FT, 6, 7, 4)
@@ -378,6 +438,9 @@ end
     @test same_state(target_at(p, FT(0.25)), expected)
     # The end of an interval belongs to it, so that no further file is read.
     @test same_state(target_at(p, FT(1)), state₂)
+    @test interval_index[] == 1
+    # So does a stage time that rounding puts just after the end.
+    @test same_state(target_at(p, nextfloat(FT(1))), state₂)
     @test interval_index[] == 1
     expected = @. (state₂ + state₃) / 2
     @test same_state(target_at(p, FT(1.5)), expected)

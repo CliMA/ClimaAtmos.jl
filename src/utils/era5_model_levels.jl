@@ -133,46 +133,76 @@ function era5_model_level_name(ds)
 end
 
 """
-    read_reordered(ds, name, FT; lev_len = nothing)
+    read_reordered(ds, name, FT; lev_name = nothing, lon_range = :, lat_range = :)
 
 Variable `name` as `(lon, lat[, lev][, time])` with `missing` mapped to `NaN`.
-Singleton dimensions are dropped, then the rest are identified by length.
+Dimensions are identified by name: those of the `longitude`, `latitude`, and
+`valid_time` variables, and `lev_name`. Only the indices `lon_range` and
+`lat_range` are read. Any other dimension must be a singleton and is dropped, as
+is a singleton time.
 """
-function read_reordered(ds, name, ::Type{FT}; lev_len = nothing) where {FT}
-    arr = Array(ds[name])
-    arr = dropdims(arr; dims = Tuple(findall(size(arr) .== 1)))
-    lengths = (
-        length(ds["longitude"]),
-        length(ds["latitude"]),
-        lev_len,
-        haskey(ds, "valid_time") ? length(ds["valid_time"]) : 1,
-    )
-    sz = size(arr)
-    perm = Int[]
-    for len in lengths
-        isnothing(len) && continue
-        idx = findfirst(==(len), sz)
-        (isnothing(idx) || idx in perm) && continue
-        push!(perm, idx)
+function read_reordered(
+    ds,
+    name,
+    ::Type{FT};
+    lev_name = nothing,
+    lon_range = Colon(),
+    lat_range = Colon(),
+) where {FT}
+    var = ds[name]
+    dims = collect(NCDatasets.dimnames(var))
+    coordinate_dim(coordinate) =
+        haskey(ds, coordinate) ? only(NCDatasets.dimnames(ds[coordinate])) : nothing
+    lon_dim, lat_dim, time_dim =
+        map(coordinate_dim, ("longitude", "latitude", "valid_time"))
+    indices = map(dims) do dim
+        dim == lon_dim ? lon_range : dim == lat_dim ? lat_range : Colon()
     end
-    append!(perm, setdiff(1:length(sz), perm))
-    return FT.(coalesce.(permutedims(arr, Tuple(perm)), NaN))
+    arr = var[indices...]
+    ordered = filter(in(dims), filter(!isnothing, [lon_dim, lat_dim, lev_name, time_dim]))
+    perm = indexin(vcat(ordered, setdiff(dims, ordered)), dims)
+    arr = permutedims(arr, perm)
+    # Singletons other than longitude, latitude and level carry no information
+    n_spatial = count(in(dims), filter(!isnothing, [lon_dim, lat_dim, lev_name]))
+    dropped = Tuple(d for d in (n_spatial + 1):ndims(arr) if size(arr, d) == 1)
+    return FT.(coalesce.(dropdims(arr; dims = dropped), NaN))
 end
 
-read_surface(ds, name, ::Type{FT}) where {FT} =
-    let a = read_reordered(ds, name, FT)
+read_surface(ds, name, ::Type{FT}; kwargs...) where {FT} =
+    let a = read_reordered(ds, name, FT; kwargs...)
         ndims(a) == 3 ? a[:, :, 1] : a
     end
 
 """
-    read_surface_pressure(ds, FT)
+    read_surface_pressure(ds, FT; lon_range = :, lat_range = :)
 
 Surface pressure [Pa] as `(lon, lat)`, from `sp` or from `exp(lnsp)`.
 """
-function read_surface_pressure(ds, ::Type{FT}) where {FT}
-    haskey(ds, "sp") && return read_surface(ds, "sp", FT)
-    haskey(ds, "lnsp") && return exp.(read_surface(ds, "lnsp", FT))
+function read_surface_pressure(ds, ::Type{FT}; kwargs...) where {FT}
+    haskey(ds, "sp") && return read_surface(ds, "sp", FT; kwargs...)
+    haskey(ds, "lnsp") && return exp.(read_surface(ds, "lnsp", FT; kwargs...))
     return error("No surface pressure: expected `sp` or `lnsp` in the input.")
+end
+
+"""
+    latlong_box_ranges(lon, lat, latlong_box)
+
+Index ranges `(lon_range, lat_range)` of the grid points of `lon` and `lat`
+inside `latlong_box = ((long_min, long_max), (lat_min, lat_max))` [degrees], or
+all points for `nothing`. `lon` must be increasing and `lat` monotonic, and the
+box must not wrap around the end of `lon`.
+"""
+latlong_box_ranges(lon, lat, ::Nothing) = (Colon(), Colon())
+function latlong_box_ranges(lon, lat, latlong_box)
+    (long_min, long_max), (lat_min, lat_max) = latlong_box
+    lon_range = findfirst(>=(long_min), lon):findlast(<=(long_max), lon)
+    in_lat = findall(φ -> lat_min <= φ <= lat_max, lat)
+    lat_range = first(in_lat):last(in_lat)
+    length(lon_range) >= 2 && length(lat_range) >= 2 || error(
+        "The box $(latlong_box) holds fewer than two grid points of the input in \
+         longitude or latitude",
+    )
+    return (lon_range, lat_range)
 end
 
 """
@@ -252,7 +282,10 @@ function clean_era5_attrib(var)
 end
 
 """
-    to_z_levels_3d_model(source_file, target_file, target_levels, FT; interp_w = false)
+    to_z_levels_3d_model(
+        source_file, target_file, target_levels, FT;
+        interp_w = false, latlong_box = nothing,
+    )
 
 Interpolate an ERA5 model-level file onto `target_levels` and write the result,
 the file `WeatherModel` reads.
@@ -283,6 +316,10 @@ carries.
     ERA5 pressure velocity with `w = -omega * R_d * T / (p * g)`, tapered to 0
     between 100 and 10 hPa. Files from `ClimaInitialConditions.ERA5` carry no `w`,
     giving `w = 0` either way.
+  - `latlong_box = nothing`: `((long_min, long_max), (lat_min, lat_max))`
+    [degrees] to read and write only the grid points inside this box, for a
+    regional model. Longitudes are those of the source file, and the box must not
+    wrap around its end.
 """
 function to_z_levels_3d_model(
     source_file,
@@ -290,6 +327,7 @@ function to_z_levels_3d_model(
     target_levels,
     ::Type{FT};
     interp_w::Bool = false,
+    latlong_box = nothing,
 ) where {FT}
     grav = FT(TD.Parameters.grav(TD.Parameters.ThermodynamicsParameters(FT)))
     z_t = FT.(collect(target_levels))
@@ -305,15 +343,22 @@ function to_z_levels_3d_model(
             )
         end
 
-        lon = FT.(Array(ncin["longitude"]))
-        lat = FT.(Array(ncin["latitude"]))
+        (lon_range, lat_range) = latlong_box_ranges(
+            Array(ncin["longitude"]), Array(ncin["latitude"]), latlong_box,
+        )
+        lon = FT.(Array(ncin["longitude"])[lon_range])
+        lat = FT.(Array(ncin["latitude"])[lat_range])
         lev = FT.(Array(ncin[lev_name]))
         (nx, ny, nlev) = (length(lon), length(lat), length(lev))
 
-        read3d = name -> read_reordered(ncin, name, FT; lev_len = nlev)[:, :, :, 1]
+        read3d =
+            name -> read_reordered(
+                ncin, name, FT; lev_name, lon_range, lat_range,
+            )[:, :, :, 1]
+        read2d = name -> read_surface(ncin, name, FT; lon_range, lat_range)
         (t_src, q_src, u_src, v_src) = map(read3d, ("t", "q", "u", "v"))
-        sp_src = read_surface_pressure(ncin, FT)
-        phi_sfc = read_surface(ncin, "surface_geopotential", FT)
+        sp_src = read_surface_pressure(ncin, FT; lon_range, lat_range)
+        phi_sfc = read2d("surface_geopotential")
 
         # ERA5 puts level 1 at the model top; the integration wants the surface first
         if nlev >= 2 && lev[1] < lev[end]
@@ -421,7 +466,7 @@ function to_z_levels_3d_model(
             # The reader does not take 2D fields yet, so broadcast over z
             for (src_name, dst_name) in
                 (("skt", "skt"), ("sp", "p"), ("surface_geopotential", "z_sfc"))
-                field = src_name == "sp" ? sp_src : read_surface(ncin, src_name, FT)
+                field = src_name == "sp" ? sp_src : read2d(src_name)
                 dst_name == "z_sfc" && (field = field ./ grav)
                 attrib =
                     dst_name == "z_sfc" ?

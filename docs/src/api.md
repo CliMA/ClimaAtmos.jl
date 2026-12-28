@@ -51,12 +51,16 @@ ClimaAtmos.PlaneGrid
 ClimaAtmos.get_z_mesh
 ```
 
-The horizontal mesh of a `RegionalGrid`, and the box inside it that NetCDF output is
-written on:
+The horizontal mesh of a `RegionalGrid`, the box inside it that NetCDF output is
+written on, the box around it that input data must cover, and the reading of the
+mesh from a checkpoint:
 
 ```@docs
 ClimaAtmos.CubedSpherePatch
 ClimaAtmos.inscribed_latlong_box
+ClimaAtmos.bounding_latlong_box
+ClimaAtmos.input_data_latlong_box
+ClimaAtmos.cache_patch_meshes!
 ```
 
 ## Topography

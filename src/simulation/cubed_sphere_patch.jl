@@ -1,4 +1,4 @@
-import ClimaCore: Geometry, Meshes, Domains, Topologies
+import ClimaCore: Geometry, Meshes, Domains, Topologies, InputOutput
 import StaticArrays: SVector, SMatrix
 import LinearAlgebra
 
@@ -211,6 +211,81 @@ function boundary_distance(mesh::CubedSpherePatch, coord)
 end
 
 """
+    perimeter_latlong_points(mesh::CubedSpherePatch, n_samples)
+
+The four corners of the patch and `n_samples` points along each of its edges, as
+`Geometry.LatLongPoint`s.
+"""
+function perimeter_latlong_points(mesh::CubedSpherePatch{<:Any, FT}, n_samples) where {FT}
+    global_geometry = Geometry.SphericalGlobalGeometry(mesh.domain.radius)
+    perimeter = [
+        Geometry.LatLongPoint(Meshes.coordinates(mesh, elem, ξ), global_geometry)
+        for elem in (
+            CartesianIndex(1, 1), CartesianIndex(mesh.nx, 1),
+            CartesianIndex(1, mesh.ny), CartesianIndex(mesh.nx, mesh.ny),
+        ) for ξ in ((-1, -1), (1, -1), (1, 1), (-1, 1))
+    ]
+    for s in range(FT(-1), FT(1), n_samples)
+        ϕx = s * mesh.nx / mesh.ne
+        ϕy = s * mesh.ny / mesh.ne
+        for (ϕ1, ϕ2) in (
+            (ϕx, -FT(mesh.ny) / mesh.ne), (ϕx, FT(mesh.ny) / mesh.ne),
+            (-FT(mesh.nx) / mesh.ne, ϕy), (FT(mesh.nx) / mesh.ne, ϕy),
+        )
+            point = Geometry.Cartesian123Point(
+                (mesh.rotation * unrotated_point(mesh, ϕ1, ϕ2))...,
+            )
+            push!(perimeter, Geometry.LatLongPoint(point, global_geometry))
+        end
+    end
+    return perimeter
+end
+
+"""
+    bounding_latlong_box(mesh::CubedSpherePatch)
+
+Return `((long_min, long_max), (lat_min, lat_max))`, in degrees, of the smallest
+latitude-longitude rectangle that contains the patch, up to the sampling of the
+patch perimeter. Longitudes are continuous across the rectangle, with the patch
+center in [-180°, 180°), so they can leave that range when the patch crosses the
+antimeridian. A patch that contains a pole spans all longitudes, (-180°, 180°).
+"""
+function bounding_latlong_box(mesh::CubedSpherePatch{<:Any, FT}) where {FT}
+    perimeter = perimeter_latlong_points(mesh, 64)
+    lat_min, lat_max = extrema(point -> point.lat, perimeter)
+    contains_pole(lat) = contains_point(mesh, Geometry.LatLongPoint(FT(lat), FT(0)))
+    if contains_pole(90) || contains_pole(-90)
+        return (
+            (FT(-180), FT(180)),
+            (contains_pole(-90) ? FT(-90) : lat_min, contains_pole(90) ? FT(90) : lat_max),
+        )
+    end
+    center_long = mod(mesh.center_long + 180, 360) - 180
+    Δlong(point) = mod(point.long - center_long + 180, 360) - 180
+    west, east = extrema(Δlong, perimeter)
+    return ((center_long + west, center_long + east), (lat_min, lat_max))
+end
+
+"""
+    input_data_latlong_box(mesh::CubedSpherePatch; margin = 1)
+
+The bounding box of the patch, widened by `margin` degrees and then to whole
+degrees, so that patches of similar extent share input files. A patch that crosses
+the antimeridian is given all longitudes, since a longitude range of input data
+cannot wrap around.
+"""
+function input_data_latlong_box(mesh::CubedSpherePatch; margin = 1)
+    (long_min, long_max), (lat_min, lat_max) = bounding_latlong_box(mesh)
+    longs = (floor(Float64(long_min) - margin), ceil(Float64(long_max) + margin))
+    lats = (
+        max(floor(Float64(lat_min) - margin), -90.0),
+        min(ceil(Float64(lat_max) + margin), 90.0),
+    )
+    longs[1] >= -180 && longs[2] <= 180 || (longs = (-180.0, 180.0))
+    return (longs, lats)
+end
+
+"""
     inscribed_latlong_box(mesh::CubedSpherePatch)
 
 Return `((long_min, long_max), (lat_min, lat_max))`, in degrees, of a
@@ -232,26 +307,7 @@ function inscribed_latlong_box(mesh::CubedSpherePatch{<:Any, FT}) where {FT}
     # Offsets of the patch perimeter from the patch center
     n_samples = 64
     ξs = range(FT(-1), FT(1), n_samples)
-    perimeter = [
-        Geometry.LatLongPoint(Meshes.coordinates(mesh, elem, ξ), global_geometry)
-        for elem in (
-            CartesianIndex(1, 1), CartesianIndex(mesh.nx, 1),
-            CartesianIndex(1, mesh.ny), CartesianIndex(mesh.nx, mesh.ny),
-        ) for ξ in ((-1, -1), (1, -1), (1, 1), (-1, 1))
-    ]
-    for s in ξs
-        ϕx = s * mesh.nx / mesh.ne
-        ϕy = s * mesh.ny / mesh.ne
-        for (ϕ1, ϕ2) in (
-            (ϕx, -FT(mesh.ny) / mesh.ne), (ϕx, FT(mesh.ny) / mesh.ne),
-            (-FT(mesh.nx) / mesh.ne, ϕy), (FT(mesh.nx) / mesh.ne, ϕy),
-        )
-            point = Geometry.Cartesian123Point(
-                (mesh.rotation * unrotated_point(mesh, ϕ1, ϕ2))...,
-            )
-            push!(perimeter, Geometry.LatLongPoint(point, global_geometry))
-        end
-    end
+    perimeter = perimeter_latlong_points(mesh, n_samples)
     Δlong(point) = mod(point.long - mesh.center_long + 180, 360) - 180
     Δlat(point) = point.lat - mesh.center_lat
     west, east = extrema(Δlong, perimeter)
@@ -305,4 +361,51 @@ function latlong_output_points(
         collect(range(long_min, long_max, n_long)),
         collect(range(lat_min, lat_max, n_lat)),
     )
+end
+
+#####
+##### Checkpoints
+#####
+
+InputOutput.defaultname(::CubedSpherePatch) = "cubedspherepatch"
+
+function InputOutput.write_new!(
+    writer::InputOutput.HDF5Writer,
+    mesh::CubedSpherePatch,
+    name::AbstractString = InputOutput.defaultname(mesh),
+)
+    attributes = (
+        "type" => "CubedSpherePatch",
+        "ne" => mesh.ne,
+        "nx" => mesh.nx,
+        "ny" => mesh.ny,
+        "center_lat" => mesh.center_lat,
+        "center_long" => mesh.center_long,
+        "domain" => InputOutput.write!(writer, mesh.domain),
+    )
+    return InputOutput.group!(writer, InputOutput.groupkind(mesh), name, attributes)
+end
+
+"""
+    cache_patch_meshes!(reader::InputOutput.HDF5Reader)
+
+Put every `CubedSpherePatch` stored in the file of `reader` into the mesh cache of
+`reader`. ClimaCore reads only its own mesh types from a file and takes any other
+from this cache, so call this before reading a field or a space that is defined on
+a patch.
+"""
+function cache_patch_meshes!(reader::InputOutput.HDF5Reader)
+    haskey(reader.file, "meshes") || return nothing
+    meshes = reader.file["meshes"]
+    for name in keys(meshes)
+        attributes = InputOutput.HDF5.attrs(meshes[name])
+        get(attributes, "type", nothing) == "CubedSpherePatch" || continue
+        domain = InputOutput.read_domain(reader, attributes["domain"])
+        reader.mesh_cache[name] = CubedSpherePatch(
+            domain, attributes["ne"], attributes["nx"], attributes["ny"];
+            center_lat = attributes["center_lat"],
+            center_long = attributes["center_long"],
+        )
+    end
+    return nothing
 end

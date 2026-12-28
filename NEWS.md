@@ -12,9 +12,13 @@ main
   (`lateral_relaxation_width`, `lateral_relaxation_timescale`). The target is
   the initial state by default, a series of NetCDF files
   (`lateral_forcing_files`), or ERA5 (`lateral_forcing_weather_model`), one
-  state every `lateral_forcing_interval`. NetCDF diagnostics are written on a
-  latitude-longitude box inside the patch. Checkpoints and restarts are not
-  supported. See the "Running Regional Simulations" page of the documentation.
+  state every `lateral_forcing_interval`. On a regional grid, the ERA5 initial
+  condition and boundary states are interpolated for the region of the patch
+  only, into files named after its latitude-longitude box. NetCDF diagnostics
+  are written on a latitude-longitude box inside the patch. Checkpoints and
+  restarts work in ClimaAtmos; a coupled simulation cannot yet restart on a
+  regional grid. See the "Running Regional Simulations" page of the
+  documentation.
 - [#5075](https://github.com/CliMA/ClimaAtmos.jl/pull/5075)
   ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ] `EarthTopography` holds ocean
   at sea level during the topography diffusion, using the ETOPO-derived

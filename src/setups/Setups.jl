@@ -27,6 +27,7 @@ import Statistics: mean
 import ..ᶜinterp, ..ᶠinterp
 import ..compute_kinetic
 import ..weather_model_data_path
+import ..input_data_latlong_box
 import ..parse_date
 import ..pressure_to_height
 
