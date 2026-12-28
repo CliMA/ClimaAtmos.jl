@@ -120,7 +120,8 @@ function update_lateral_target!(p, t, forcing)
          include t = $(FT(t)) s",
     )
     if index != interval_index[]
-        if index == interval_index[] + 1
+        # `interval_index` is zero until the first states are read
+        if interval_index[] > 0 && index == interval_index[] + 1
             Y_prev .= Y_next
         else
             load_lateral_state!(Y_prev, forcing, index, thermo_params)

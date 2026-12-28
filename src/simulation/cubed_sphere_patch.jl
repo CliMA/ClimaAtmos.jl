@@ -224,10 +224,11 @@ contain a pole.
 """
 function inscribed_latlong_box(mesh::CubedSpherePatch{<:Any, FT}) where {FT}
     global_geometry = Geometry.SphericalGlobalGeometry(mesh.domain.radius)
-    contains_point(mesh, Geometry.LatLongPoint(FT(90), FT(0))) ||
-        contains_point(mesh, Geometry.LatLongPoint(FT(-90), FT(0))) &&
-        error("Latitude-longitude output is not supported for a regional \
-               grid that contains a pole")
+    contains_pole = any(
+        lat -> contains_point(mesh, Geometry.LatLongPoint(FT(lat), FT(0))), (90, -90),
+    )
+    contains_pole && error("Latitude-longitude output is not supported for a regional \
+                            grid that contains a pole")
     # Offsets of the patch perimeter from the patch center
     n_samples = 64
     ξs = range(FT(-1), FT(1), n_samples)

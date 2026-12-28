@@ -39,6 +39,7 @@ take objects built by their own constructors (`Setups.*` and
 | Grid        | `AtmosModel(ColumnGrid(...); ...)`      | `config: "column"` + `z_max`, `z_elem`   |
 |             | `AtmosModel(MultiColumnGrid(...); ...)` | `config: "column"` + `n_columns`         |
 |             | `AtmosModel(SphereGrid(...); ...)`      | `config: "sphere"` + `h_elem`, `z_elem`  |
+|             | `AtmosModel(RegionalGrid(...); ...)`    | `config: "regional"` + `x_elem`, etc.    |
 |             | `AtmosModel(BoxGrid(...); ...)`         | `config: "box"` + `x_max`, `y_max`, etc. |
 | Model       | `AtmosModel(grid; params, setup, ...)`  | physics keys (`turbconv`, `rad`, ...)    |
 | Setup       | `setup = Setups.Bomex()`                | `initial_condition: "Bomex"`             |

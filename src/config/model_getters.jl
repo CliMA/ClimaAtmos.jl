@@ -1437,8 +1437,17 @@ function lateral_forcing(pa, ::Type{FT}) where {FT}
         error(
             "Set only one of `lateral_forcing_files` and `lateral_forcing_weather_model`",
         )
-    isnothing(files) || return LateralForcingFiles(String.(files), interval)
+    if !isnothing(files)
+        files isa AbstractVector && length(files) >= 2 || error(
+            "`lateral_forcing_files` must list at least two files, got $(files)",
+        )
+        return LateralForcingFiles(String.(files), interval)
+    end
     from_weather_model || return nothing
+    interval > 0 && interval % 3600 == 0 || error(
+        "ERA5 is hourly, so `lateral_forcing_interval` must be a whole number of \
+         hours with `lateral_forcing_weather_model`, got $(interval) s",
+    )
     pa["initial_condition"] == "WeatherModel" || error(
         "`lateral_forcing_weather_model` requires the `WeatherModel` initial condition",
     )

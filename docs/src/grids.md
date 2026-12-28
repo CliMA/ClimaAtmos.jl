@@ -20,6 +20,24 @@ grid = SphereGrid(
 )
 ```
 
+### RegionalGrid
+
+The [`RegionalGrid`](@ref) creates a limited-area grid on the sphere: a rectangular
+block of `x_elem` by `y_elem` cubed-sphere elements centered at a given latitude and
+longitude. See [Running Regional Simulations](regional_simulations.md).
+
+```@example grids
+grid = RegionalGrid(
+    Float64;
+    z_elem = 10,
+    h_elem = 30,
+    x_elem = 8,
+    y_elem = 6,
+    center_lat = 40.0,
+    center_long = -100.0,
+)
+```
+
 ### BoxGrid
 
 The [`BoxGrid`](@ref) creates a 3D Cartesian box grid.

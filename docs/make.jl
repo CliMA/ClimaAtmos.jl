@@ -77,6 +77,7 @@ makedocs(;
                 "Running Single-Column Cases" => "single_column.md",
                 "Running Box Simulations" => "box_simulations.md",
                 "Running Global Simulations" => "global_simulations.md",
+                "Running Regional Simulations" => "regional_simulations.md",
                 "Restarting and Checkpointing" => "restarts.md",
                 "Running on GPUs and MPI" => "gpu_and_mpi.md",
             ],

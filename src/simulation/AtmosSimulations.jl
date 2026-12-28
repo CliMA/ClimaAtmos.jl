@@ -88,6 +88,8 @@ function setup_diagnostics_and_writers(
             Quadratures.degrees_of_freedom(Spaces.quadrature_style(h_space)),
             interpolation_num_points,
         ) : nothing
+    # Only the writers of a regional grid take explicit horizontal points
+    horizontal_pts_kwargs = isnothing(horizontal_pts) ? (;) : (; horizontal_pts)
     num_points = if !isnothing(horizontal_pts)
         (
             length.(horizontal_pts)...,
@@ -108,7 +110,7 @@ function setup_diagnostics_and_writers(
         axes(Y.c),
         output_dir;
         num_points,
-        horizontal_pts,
+        horizontal_pts_kwargs...,
         z_sampling_method,
         horizontal_method,
         sync_schedule = CAD.EveryStepSchedule(),
@@ -175,6 +177,7 @@ function setup_diagnostics_and_writers(
                     pressure_space,
                     output_dir;
                     num_points,
+                    horizontal_pts_kwargs...,
                     z_sampling_method = pressure_z_sampling,
                     horizontal_method,
                     sync_schedule = CAD.EveryStepSchedule(),

@@ -3,6 +3,18 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- ![][badge-✨feature/enhancement] Added a prototype regional (limited-area)
+  configuration, `config: "regional"`: a block of `x_elem` by `y_elem`
+  cubed-sphere elements centered at (`center_lat`, `center_long`), at the
+  resolution set by `h_elem` (`RegionalGrid`, on the new `CubedSpherePatch`
+  mesh). The state is held at a target state on the lateral boundary nodes and
+  relaxed toward it in a zone along the boundary
+  (`lateral_relaxation_width`, `lateral_relaxation_timescale`). The target is
+  the initial state by default, a series of NetCDF files
+  (`lateral_forcing_files`), or ERA5 (`lateral_forcing_weather_model`), one
+  state every `lateral_forcing_interval`. NetCDF diagnostics are written on a
+  latitude-longitude box inside the patch. Checkpoints and restarts are not
+  supported. See the "Running Regional Simulations" page of the documentation.
 - [#5075](https://github.com/CliMA/ClimaAtmos.jl/pull/5075)
   ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ] `EarthTopography` holds ocean
   at sea level during the topography diffusion, using the ETOPO-derived

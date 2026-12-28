@@ -14,7 +14,7 @@ This file contains everything specific to the ClimaAtmos.jl repository: director
       + `radiation/`: RRTMGP wrappers and idealized radiation (`held_suarez.jl`).
       + `gravity_wave_drag/`: non-orographic and orographic GWD.
       + `les_sgs_models/`: Smagorinsky–Lilly, anisotropic minimum dissipation, constant horizontal diffusion.
-      + `sponge/`: Rayleigh and viscous sponge tendencies.
+      + `sponge/`: Rayleigh and viscous sponge tendencies, and the lateral boundary treatment of regional grids (`lateral_relaxation.jl`).
   - EDMF code lives in `src/cache/prognostic_edmf_precomputed_quantities.jl`, `src/cache/edonly_precomputed_quantities.jl`, `src/prognostic_equations/edmfx_*.jl`, and `src/prognostic_equations/column_physics/edmf_*.jl`, not under `parameterized_tendencies/`.
   - `src/atmospheric_profiles_library/`: `AtmosphericProfilesLibrary` submodule (imported as `APL`) holding the published single-column case profiles (BOMEX, DYCOMS, Rico, TRMM-LBA, ...) that `src/setups/` builds on. It depends only on interpolation packages, not on the rest of ClimaAtmos. Tested in `test/atmospheric_profiles_library.jl`. `docs/src/atmospheric_profiles_library.md` plots every profile, and a new profile variable needs its units in `docs/src/atmospheric_profiles_library_plots.jl`.
   - `src/callbacks/`, `src/diagnostics/`, `src/setups/`, `src/surface_conditions/`, `src/topography/`, `src/parameters/`, `src/utils/`: remaining domain subtrees. Search by physics/runtime concept first.
