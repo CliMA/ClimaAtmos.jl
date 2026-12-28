@@ -28,6 +28,7 @@ Returns `nothing`.
 NVTX.@annotate function finish_hyperdiffusion_tendency!(Yₜ, Yₜ_lim, Y, p, t)
     (isnothing(p.atmos.hyperdiff) || iscolumn(axes(Y.c))) && return nothing
     do_dss(axes(Y.c)) && finish_hyperdiffusion_dss!(p)
+    hold_hyperdiffusion_boundary!(p, p.atmos.lateral_relaxation)
     apply_tracer_hyperdiffusion_tendency!(Yₜ_lim, Y, p, t)
     apply_hyperdiffusion_tendency!(Yₜ, Y, p, t)
     return nothing

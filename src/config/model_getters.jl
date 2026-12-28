@@ -1441,7 +1441,7 @@ function lateral_forcing(pa, ::Type{FT}) where {FT}
         files isa AbstractVector && length(files) >= 2 || error(
             "`lateral_forcing_files` must list at least two files, got $(files)",
         )
-        return LateralForcingFiles(String.(files), interval)
+        return LateralForcingFiles(files, interval)
     end
     from_weather_model || return nothing
     interval > 0 && interval % 3600 == 0 || error(

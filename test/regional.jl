@@ -2,6 +2,7 @@ using Dates: DateTime
 using LinearAlgebra: norm
 using Test
 
+import Adapt
 import NCDatasets
 
 import ClimaComms
@@ -253,8 +254,9 @@ end
 
 @testset "Lateral relaxation weight ($FT)" for FT in (Float32, Float64)
     (width, timescale, dt) = (FT(4), FT(600), FT(100))
+    # `oftype` rather than `FT`: Julia 1.10 does not infer through a captured type
     weight(distance) =
-        CA.lateral_relaxation_weight(width, timescale, FT(distance), dt)
+        CA.lateral_relaxation_weight(width, timescale, oftype(dt, distance), dt)
     @test @inferred(weight(1)) isa FT
     @test weight(0) == 1
     @test weight(width) == 0
@@ -318,6 +320,14 @@ end
             @test any(!iszero, in_interior(field, mask))
         end
         @test all(iszero, on_boundary(Yₜ.f.u₃, ᶠboundary))
+        # So do the Laplacians that the second pass of the hyperdiffusion reads
+        CA.start_hyperdiffusion_tendency!(u, p)
+        CA.finish_hyperdiffusion_dss!(p)
+        CA.hold_hyperdiffusion_boundary!(p, p.atmos.lateral_relaxation)
+        for ᶜ∇²χ in values(p.hyperdiff.ᶜ∇²)
+            @test all(iszero, on_boundary(ᶜ∇²χ, ᶜboundary))
+            @test any(!iszero, in_interior(ᶜ∇²χ, ᶜboundary))
+        end
     end
 
     @testset "relaxation toward the initial state" begin
@@ -390,18 +400,29 @@ end
     interval = FT(3600)
     forcing = CA.LateralForcingFiles(files, interval)
     relaxation = CA.LateralRelaxation(; width = FT(1), timescale = FT(600), forcing)
+    # The file names compare by value, for the hash of the model that a restart
+    # checks, and are dropped on a device, where the model has to be isbits
+    @test hash(forcing) == hash(CA.LateralForcingFiles(copy(files), interval))
+    sponge = CA.AtmosSponge(; lateral_relaxation = relaxation)
+    @test !isbitstype(typeof(sponge))
+    @test isbitstype(typeof(Adapt.adapt(Array, sponge)))
 
     grid = CA.RegionalGrid(FT; h_elem = 6, x_elem = 2, y_elem = 2, z_elem = 8)
     (; center_space, face_space) = CA.get_spaces(grid)
-    center_state(_) = (;
-        ρ = FT(1), uₕ = CA.C12(FT(0), FT(0)), ρe_tot = FT(0), ρq_tot = FT(0),
-    )
+    # The values are built here, not in the closures: Julia 1.10 does not infer
+    # through a captured type
+    center_state = (; ρ = FT(1), uₕ = CA.C12(FT(0), FT(0)), ρe_tot = FT(0), ρq_tot = FT(0))
+    face_state = (; u₃ = CA.C3(FT(0)))
     Y = Fields.FieldVector(;
-        c = map(center_state, Fields.local_geometry_field(center_space)),
-        f = map(_ -> (; u₃ = CA.C3(FT(0))), Fields.local_geometry_field(face_space)),
+        c = map(_ -> center_state, Fields.local_geometry_field(center_space)),
+        f = map(_ -> face_state, Fields.local_geometry_field(face_space)),
     )
     params = CA.ClimaAtmosParameters(FT)
     thermo_params = CA.Parameters.thermodynamics_params(params)
+    # A width and a timescale of another float type are converted to that of dt
+    relaxation64 = CA.LateralRelaxation(; width = 1.0, timescale = 600.0)
+    cache64 = CA.lateral_relaxation_cache(Y, relaxation64, params, FT(60))
+    @test eltype(cache64.ᶜweight) == FT
     states = map(1:3) do index
         state = copy(Y)
         CA.load_lateral_state!(state, forcing, index, thermo_params)
@@ -472,7 +493,7 @@ end
     from_files =
         CA.lateral_forcing(options(; lateral_forcing_files = files), Float32)
     @test from_files isa CA.LateralForcingFiles{Float32}
-    @test from_files.files == files
+    @test collect(from_files.files) == files
     @test from_files.interval == 6 * 3600
 
     era5 = (; lateral_forcing_weather_model = true)

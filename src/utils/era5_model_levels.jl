@@ -151,8 +151,10 @@ function read_reordered(
 ) where {FT}
     var = ds[name]
     dims = collect(NCDatasets.dimnames(var))
+    # `nothing` for a coordinate the file lacks or stores as a scalar
     coordinate_dim(coordinate) =
-        haskey(ds, coordinate) ? only(NCDatasets.dimnames(ds[coordinate])) : nothing
+        haskey(ds, coordinate) ? get(NCDatasets.dimnames(ds[coordinate]), 1, nothing) :
+        nothing
     lon_dim, lat_dim, time_dim =
         map(coordinate_dim, ("longitude", "latitude", "valid_time"))
     indices = map(dims) do dim

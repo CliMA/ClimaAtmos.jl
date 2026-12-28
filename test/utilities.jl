@@ -120,6 +120,14 @@ end
         @test CA.weather_model_data_path(
             "20200101", target_levels, dir; latlong_box,
         ) == midnight_file
+        # A raw file on pressure levels cannot be subset, so the global file stays
+        NCDataset(joinpath(dir, "era5_raw_20200101_0000.nc"), "c") do ds
+            defDim(ds, "pressure_level", 2)
+            defVar(ds, "pressure_level", [1000.0, 500.0], ("pressure_level",))
+        end
+        @test CA.weather_model_data_path(
+            "20200101", target_levels, dir; latlong_box,
+        ) == midnight_file
         regional_file = joinpath(
             dir,
             "era5_init_processed_internal_20200101_0000_lon-131to-69_lat9to67_ztop3000.nc",

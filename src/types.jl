@@ -2405,9 +2405,11 @@ Time series of the state that drives the lateral boundaries of a limited-area gr
   - `interval`: time between consecutive files [s]. The target state is
     interpolated linearly in time between them.
 """
-struct LateralForcingFiles{FT}
-    files::Vector{String}
+struct LateralForcingFiles{FT, N}
+    files::NTuple{N, String}
     interval::FT
+    LateralForcingFiles(files, interval::FT) where {FT} =
+        new{FT, length(files)}(Tuple(String.(files)), interval)
 end
 
 """
@@ -2453,6 +2455,20 @@ it in a zone along the boundary (Davies relaxation).
 end
 
 """
+    HostLateralForcing()
+
+Stands in for the forcing of a [`LateralRelaxation`](@ref) that was adapted to a
+device. The forcing is read on the host only, and its file names are not isbits.
+"""
+struct HostLateralForcing end
+
+Adapt.adapt_structure(to, lr::LateralRelaxation) = LateralRelaxation(
+    lr.width,
+    lr.timescale,
+    isnothing(lr.forcing) ? nothing : HostLateralForcing(),
+)
+
+"""
     AtmosSponge{VS, RS, LR}(;
         viscous_sponge = nothing,
         rayleigh_sponge = nothing,
@@ -2473,6 +2489,14 @@ lateral relaxation zone of a limited-area grid.
     rayleigh_sponge::RS = nothing
     lateral_relaxation::LR = nothing
 end
+
+# The forcing of the lateral relaxation is the only part of the sponge that is
+# not isbits; see `HostLateralForcing`.
+Adapt.adapt_structure(to, sponge::AtmosSponge) = AtmosSponge(
+    Adapt.adapt(to, sponge.viscous_sponge),
+    Adapt.adapt(to, sponge.rayleigh_sponge),
+    Adapt.adapt(to, sponge.lateral_relaxation),
+)
 
 """
     AtmosSurface{FS, ST, BO, AL}(; flux_scheme, temperature, boundary_overrides, surface_albedo)

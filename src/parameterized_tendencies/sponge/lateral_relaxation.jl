@@ -58,7 +58,7 @@ function lateral_relaxation_cache(Y, lr::LateralRelaxation, params, dt)
         "The lateral relaxation requires a regional grid, but the horizontal \
          mesh is a $(nameof(typeof(mesh)))",
     )
-    (; width, timescale) = lr
+    (width, timescale) = oftype.(dt, (lr.width, lr.timescale))
     2 * width < min(mesh.nx, mesh.ny) ||
         @warn "The lateral relaxation zones, $(width) elements wide, cover the whole \
                regional grid of $(mesh.nx) × $(mesh.ny) elements, so no part of it \
@@ -113,6 +113,9 @@ interpolated linearly in time between the two forcing states that bracket `t`,
 which are read when `t` enters their interval.
 """
 update_lateral_target!(p, t, ::Nothing) = nothing
+update_lateral_target!(p, t, ::HostLateralForcing) = error(
+    "The lateral forcing is not available in an AtmosModel that was adapted to a device",
+)
 function update_lateral_target!(p, t, forcing)
     (; Y_target, Y_prev, Y_next, interval_index) = p.lateral_relaxation
     FT = eltype(p.params)
@@ -203,5 +206,26 @@ function hold_lateral_boundary!(Yₜ, Yₜ_lim, p, ::LateralRelaxation)
     foreach_component(scale!, Yₜ.f, Yₜ.f, ᶠinterior)
     foreach_component(scale!, Yₜ_lim.c, Yₜ_lim.c, ᶜinterior)
     foreach_component(scale!, Yₜ_lim.f, Yₜ_lim.f, ᶠinterior)
+    return nothing
+end
+
+"""
+    hold_hyperdiffusion_boundary!(p, lr)
+
+Zero the Laplacians `p.hyperdiff.ᶜ∇²` on the lateral boundary nodes, in place. A
+no-op when `lr` is `nothing`.
+
+The hyperdiffusion applies the weak Laplacian twice. The first one lacks the
+boundary integral on the boundary nodes, and the second one reads those values at
+the interior nodes of the elements along the boundary, whose tendencies are not
+zeroed by [`hold_lateral_boundary!`](@ref). Zero Laplacians on the boundary, with
+the state held there, close the fourth-order operator.
+"""
+hold_hyperdiffusion_boundary!(p, ::Nothing) = nothing
+function hold_hyperdiffusion_boundary!(p, ::LateralRelaxation)
+    (; ᶜinterior) = p.lateral_relaxation
+    MatrixFields.unrolled_foreach(values(p.hyperdiff.ᶜ∇²)) do ᶜ∇²χ
+        foreach_component(scale!, ᶜ∇²χ, ᶜ∇²χ, ᶜinterior)
+    end
     return nothing
 end

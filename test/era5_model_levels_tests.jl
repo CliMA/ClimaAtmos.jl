@@ -139,6 +139,23 @@ end
         end
     end
 
+    @testset "scalar time coordinate" begin
+        mktempdir() do dir
+            path = joinpath(dir, "scalar_time.nc")
+            NCDatasets.NCDataset(path, "c") do ds
+                NCDatasets.defDim(ds, "longitude", 3)
+                NCDatasets.defDim(ds, "latitude", 2)
+                NCDatasets.defVar(ds, "longitude", [0.0, 1.0, 2.0], ("longitude",))
+                NCDatasets.defVar(ds, "latitude", [1.0, 0.0], ("latitude",))
+                NCDatasets.defVar(ds, "valid_time", 0.0, ())
+                NCDatasets.defVar(ds, "sp", fill(SP, 3, 2), ("longitude", "latitude"))
+            end
+            NCDatasets.NCDataset(path) do ds
+                @test CA.read_surface_pressure(ds, Float32) == fill(SP, 3, 2)
+            end
+        end
+    end
+
     @testset "rejects pressure-level input" begin
         mktempdir() do dir
             path = joinpath(dir, "plev.nc")

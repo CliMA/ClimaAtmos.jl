@@ -62,8 +62,11 @@ function overwrite_initial_state!(setup::WeatherModel, Y, thermo_params)
         (periodic_in_long ? Intp.Periodic() : Intp.Flat(), Intp.Flat(), Intp.Flat())
 
     # Compute target vertical levels for 1D interpolation
+    # The top is taken over all processes, so that each of them asks for the
+    # same levels and the same file
     z_arr = Array(Fields.field2array(Fields.coordinate_field(Y.c).z))
-    z_top = round(maximum(z_arr))
+    comms_ctx = ClimaComms.context(Fields.axes(Y.c))
+    z_top = round(ClimaComms.allreduce(comms_ctx, maximum(z_arr), max))
     target_levels = collect(0.0:300.0:z_top)
 
     era5_dir = _ERA5_IC_DIR[]
@@ -77,7 +80,7 @@ function overwrite_initial_state!(setup::WeatherModel, Y, thermo_params)
         target_levels,
         era5_dir;
         latlong_box,
-        comms_ctx = ClimaComms.context(Fields.axes(Y.c)),
+        comms_ctx,
     )
 
     if !setup.use_full_pressure

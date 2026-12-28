@@ -49,8 +49,8 @@ Copernicus Climate Data Store by `ClimaInitialConditions.ERA5`.
     [`input_data_latlong_box`](@ref). The raw model-level file is then
     interpolated for this region only, into a file whose name carries the box and
     the highest target level. A global file is returned instead when it is all
-    there is: the artifact file, or a preprocessed file without a raw file to
-    subset.
+    there is: the artifact file, or a preprocessed file without a raw file on
+    model levels to subset.
 
 # Notes
 
@@ -103,10 +103,13 @@ function weather_model_data_path(
             "$(latlong_box_tag(latlong_box))_ztop$(round(Int, maximum(target_levels))).nc",
         )
     end
-    # A regional file is cheap to make from a raw file, so the global file is
-    # only used for a region when there is no raw file
+    # A regional file is cheap to make from a raw file on model levels, so the
+    # global file is only used for a region when there is no such raw file
+    raw_on_model_levels = isfile(raw_data_path) && NCDataset(raw_data_path) do ds
+        !haskey(ds, "pressure_level")
+    end
     for path in (ic_data_path, global_ic_data_path)
-        path == global_ic_data_path && path != ic_data_path && isfile(raw_data_path) &&
+        path == global_ic_data_path && path != ic_data_path && raw_on_model_levels &&
             continue
         if isfile(path)
             @info "Using existing interpolated IC file: $path"
