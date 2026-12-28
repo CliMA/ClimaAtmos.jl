@@ -119,15 +119,18 @@ center_long:
   value: 0.0
 lateral_relaxation_width:
   help: "Width of the lateral relaxation zone of the `regional` configuration, in horizontal elements"
-  value: 2.0
+  value: 4.0
 lateral_relaxation_timescale:
   help: "Relaxation timescale at the lateral boundary of the `regional` configuration; the relaxation rate decreases to zero across the relaxation zone"
   value: "10mins"
 lateral_forcing_files:
   help: "List of NetCDF files with the state that drives the lateral boundaries of the `regional` configuration, in the layout of the `MoistFromFile` initial condition and in time order, the first valid at `start_date`. By default (`~`), the boundaries are held at the initial state."
   value: ~
+lateral_forcing_weather_model:
+  help: "Drive the lateral boundaries of the `regional` configuration with ERA5 states, read as the `WeatherModel` initial condition is (from `era5_initial_condition_dir`, fetched if missing), one every `lateral_forcing_interval` from `start_date` [`false` (default), `true`]"
+  value: false
 lateral_forcing_interval:
-  help: "Time between consecutive `lateral_forcing_files`; the boundary state is interpolated linearly in time between them"
+  help: "Time between consecutive lateral forcing states; the boundary state is interpolated linearly in time between them"
   value: "1hours"
 FLOAT_TYPE:
   help: "Float type"

@@ -1416,14 +1416,35 @@ function AtmosSponge(config::AtmosConfig, params)
         LateralRelaxation(;
             width = FT(pa["lateral_relaxation_width"]),
             timescale = FT(time_to_seconds(pa["lateral_relaxation_timescale"])),
-            forcing = isnothing(pa["lateral_forcing_files"]) ? nothing :
-                      LateralForcingFiles(
-                String.(pa["lateral_forcing_files"]),
-                FT(time_to_seconds(pa["lateral_forcing_interval"])),
-            ),
+            forcing = lateral_forcing(pa, FT),
         ) : nothing
 
     return AtmosSponge(; viscous_sponge, rayleigh_sponge, lateral_relaxation)
+end
+
+"""
+    lateral_forcing(parsed_args, FT)
+
+Return the source of the target state of the lateral relaxation: `nothing` (the
+initial state), a `LateralForcingFiles` when `lateral_forcing_files` is set, or a
+`LateralForcingWeatherModel` when `lateral_forcing_weather_model` is `true`.
+"""
+function lateral_forcing(pa, ::Type{FT}) where {FT}
+    interval = FT(time_to_seconds(pa["lateral_forcing_interval"]))
+    files = pa["lateral_forcing_files"]
+    from_weather_model = pa["lateral_forcing_weather_model"]
+    isnothing(files) || !from_weather_model ||
+        error(
+            "Set only one of `lateral_forcing_files` and `lateral_forcing_weather_model`",
+        )
+    isnothing(files) || return LateralForcingFiles(String.(files), interval)
+    from_weather_model || return nothing
+    pa["initial_condition"] == "WeatherModel" || error(
+        "`lateral_forcing_weather_model` requires the `WeatherModel` initial condition",
+    )
+    return LateralForcingWeatherModel(
+        parse_date(pa["start_date"]), interval, pa["era5_ic_full_pressure"],
+    )
 end
 
 """

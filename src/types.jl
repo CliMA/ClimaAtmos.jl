@@ -2411,6 +2411,26 @@ struct LateralForcingFiles{FT}
 end
 
 """
+    LateralForcingWeatherModel(start_date, interval, use_full_pressure)
+
+ERA5 time series of the state that drives the lateral boundaries of a limited-area
+grid, read as the `WeatherModel` initial condition is, once per forcing time.
+
+# Fields
+
+  - `start_date`: the simulation epoch, and the time of the first forcing state.
+  - `interval`: time between consecutive forcing states [s], a whole number of
+    hours. The target state is interpolated linearly in time between them.
+  - `use_full_pressure`: whether to read the 3D pressure from the files instead of
+    integrating it hydrostatically, as for the `WeatherModel` initial condition.
+"""
+struct LateralForcingWeatherModel{FT}
+    start_date::Dates.DateTime
+    interval::FT
+    use_full_pressure::Bool
+end
+
+"""
     LateralRelaxation{FT, F}(; width, timescale, forcing = nothing)
 
 Lateral boundary treatment of a limited-area grid ([`RegionalGrid`](@ref)): the
@@ -2423,7 +2443,8 @@ it in a zone along the boundary (Davies relaxation).
   - `timescale`: relaxation timescale at the boundary edge of the zone [s]. The
     relaxation rate falls off as `cos²` to zero at the inner edge of the zone.
   - `forcing`: the source of the target state: `nothing` for the initial state, held
-    fixed, or a [`LateralForcingFiles`](@ref).
+    fixed, a [`LateralForcingFiles`](@ref), or a
+    [`LateralForcingWeatherModel`](@ref).
 """
 @kwdef struct LateralRelaxation{FT, F}
     width::FT
