@@ -4,7 +4,9 @@ using ClimaUtilities: SpaceVaryingInputs.SpaceVaryingInput
 import .AtmosArtifacts as AA
 import ClimaComms
 
-export SphereGrid, ColumnGrid, MultiColumnGrid, BoxGrid, PlaneGrid
+export SphereGrid, RegionalGrid, ColumnGrid, MultiColumnGrid, BoxGrid, PlaneGrid
+
+include("cubed_sphere_patch.jl")
 
 """
     SphereGrid(::Type{FT}; kwargs...)
@@ -92,6 +94,86 @@ function SphereGrid(
     )
 
     return grid
+end
+
+"""
+    RegionalGrid(::Type{FT}; kwargs...)
+
+Create a limited-area grid on the sphere: an extruded [`CubedSpherePatch`](@ref)
+with topography support. The grid has latitude-longitude coordinates and the
+spherical metric, like [`SphereGrid`](@ref), but covers only a rectangular block of
+elements centered at (`center_lat`, `center_long`), with lateral boundaries named
+`:west`, `:east`, `:south`, and `:north`.
+
+# Arguments
+
+  - `FT`: the floating-point type [`Float32`, `Float64`]
+
+# Keyword Arguments
+
+  - `h_elem = 30`: the horizontal resolution, as the number of elements per side of
+    a full cubed-sphere panel (each element spans `90° / h_elem`)
+  - `x_elem = 8`: the number of elements of the patch along its local east direction
+  - `y_elem = 8`: the number of elements of the patch along its local north direction
+  - `center_lat = 0.0`: the latitude of the patch center, in degrees
+  - `center_long = 0.0`: the longitude of the patch center, in degrees
+
+The remaining keyword arguments are those of [`SphereGrid`](@ref).
+"""
+function RegionalGrid(
+    ::Type{FT};
+    context = ClimaComms.context(),
+    z_elem = 10,
+    z_max = 30000.0,
+    z_stretch = false,
+    dz_bottom = 500.0,
+    dz_top = 3000.0,
+    z_pbl = 2200.0,
+    radius = 6.371229e6,
+    h_elem = 30,
+    x_elem = 8,
+    y_elem = 8,
+    center_lat = 0.0,
+    center_long = 0.0,
+    nh_poly = 3,
+    bubble = false,
+    deep_atmosphere = true,
+    topography::AbstractTopography = NoTopography(),
+    topography_damping_factor = 2.0,
+    mesh_warp_type::MeshWarpType = SLEVEWarp{FT}(),
+    topo_smoothing = false,
+    z_mesh = get_z_mesh(FT; z_max, z_elem, z_stretch, dz_bottom, dz_top, z_pbl),
+) where {FT}
+    n_quad_points = nh_poly + 1
+    hypsography_fun = hypsography_function_from_topography(
+        FT, topography, topography_damping_factor, mesh_warp_type, topo_smoothing,
+    )
+
+    global_geometry = if deep_atmosphere
+        Geometry.DeepSphericalGlobalGeometry{FT}(radius)
+    else
+        Geometry.ShallowSphericalGlobalGeometry{FT}(radius)
+    end
+
+    h_mesh = CubedSpherePatch(
+        Domains.SphereDomain{FT}(radius), h_elem, x_elem, y_elem;
+        center_lat, center_long,
+    )
+    h_topology =
+        Topologies.Topology2D(context, h_mesh, Topologies.spacefillingcurve(h_mesh))
+
+    return CommonGrids.ExtrudedCubedSphereGrid(
+        FT;
+        z_elem, z_min = 0, z_max, z_mesh, radius, h_elem,
+        n_quad_points,
+        device = ClimaComms.device(context),
+        context,
+        hypsography_fun,
+        global_geometry,
+        enable_bubble = bubble,
+        h_mesh,
+        h_topology,
+    )
 end
 
 """

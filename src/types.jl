@@ -2392,18 +2392,65 @@ Group of gravity-wave drag parameterizations inside an `AtmosModel`.
 end
 
 """
-    AtmosSponge{VS, RS}(; viscous_sponge = nothing, rayleigh_sponge = nothing)
+    LateralForcingFiles(files, interval)
 
-Group of model-top sponge layers inside an `AtmosModel`.
+Time series of the state that drives the lateral boundaries of a limited-area grid.
+
+# Fields
+
+  - `files`: paths of NetCDF files in the layout read by
+    `Setups.overwrite_from_file!` (as for the `MoistFromFile` and `WeatherModel`
+    initial conditions), one per forcing time. The first file is valid at the
+    simulation epoch (`start_date`).
+  - `interval`: time between consecutive files [s]. The target state is
+    interpolated linearly in time between them.
+"""
+struct LateralForcingFiles{FT}
+    files::Vector{String}
+    interval::FT
+end
+
+"""
+    LateralRelaxation{FT, F}(; width, timescale, forcing = nothing)
+
+Lateral boundary treatment of a limited-area grid ([`RegionalGrid`](@ref)): the
+prognostic state is held at a target state on the boundary nodes and relaxed toward
+it in a zone along the boundary (Davies relaxation).
+
+# Fields
+
+  - `width`: width of the relaxation zone, in horizontal elements.
+  - `timescale`: relaxation timescale at the boundary edge of the zone [s]. The
+    relaxation rate falls off as `cos²` to zero at the inner edge of the zone.
+  - `forcing`: the source of the target state: `nothing` for the initial state, held
+    fixed, or a [`LateralForcingFiles`](@ref).
+"""
+@kwdef struct LateralRelaxation{FT, F}
+    width::FT
+    timescale::FT
+    forcing::F = nothing
+end
+
+"""
+    AtmosSponge{VS, RS, LR}(;
+        viscous_sponge = nothing,
+        rayleigh_sponge = nothing,
+        lateral_relaxation = nothing,
+    )
+
+Group of sponge layers inside an `AtmosModel`: the model-top sponges and the
+lateral relaxation zone of a limited-area grid.
 
 # Fields
 
   - `viscous_sponge`: `nothing`, or a `ViscousSponge`.
   - `rayleigh_sponge`: `nothing`, or a `RayleighSponge`.
+  - `lateral_relaxation`: `nothing`, or a `LateralRelaxation`.
 """
-@kwdef struct AtmosSponge{VS, RS}
+@kwdef struct AtmosSponge{VS, RS, LR}
     viscous_sponge::VS = nothing
     rayleigh_sponge::RS = nothing
+    lateral_relaxation::LR = nothing
 end
 
 """
@@ -2779,7 +2826,7 @@ struct's docstring for the full list of admissible values.
     `smagorinsky_lilly`, `amd_les`, `constant_horizontal_diffusion`.
   - [`AtmosGravityWave`](@ref): `non_orographic_gravity_wave`,
     `orographic_gravity_wave`.
-  - [`AtmosSponge`](@ref): `viscous_sponge`, `rayleigh_sponge`.
+  - [`AtmosSponge`](@ref): `viscous_sponge`, `rayleigh_sponge`, `lateral_relaxation`.
   - [`AtmosSurface`](@ref): `flux_scheme`, `temperature`, `boundary_overrides`,
     `surface_albedo`.
   - `AtmosNumerics`: the two `*_upwinding` options, `dt_physics_substep`,

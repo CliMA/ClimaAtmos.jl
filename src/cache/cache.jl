@@ -69,6 +69,7 @@ mutable struct AtmosCache{
     NETFLUXSFC,
     SSV,
     CONSCHECK,
+    LATREL,
 }
     # Timestep of the simulation (in seconds); also used by callbacks and tendencies
     const dt::FT
@@ -122,6 +123,9 @@ mutable struct AtmosCache{
 
     # Conservation check for prognostic surface temperature
     const conservation_check::CONSCHECK
+
+    # Target state and weights of the lateral relaxation zone of a limited-area grid
+    const lateral_relaxation::LATREL
 end
 
 # Allow cache to be moved on the CPU. Used by ClimaCoupler to save checkpoints
@@ -318,7 +322,7 @@ function build_cache(
     radiation = radiation_model_cache(Y, atmos, radiation_args...)
     tracers = tracer_cache(Y, aerosol_names, time_varying_trace_gas_names, start_date)
 
-    # `dt` and `dtγ` share `FT`. The remaining 18 args supply the parametric
+    # `dt` and `dtγ` share `FT`. The remaining 19 args supply the parametric
     # slots of `AtmosCache`.
     parametric_args = (
         atmos,
@@ -339,6 +343,7 @@ function build_cache(
         net_energy_flux_sfc,
         steady_state_velocity,
         conservation_check,
+        lateral_relaxation_cache(Y, atmos.lateral_relaxation, params, dt),
     )
 
     return AtmosCache{FT, map(typeof, parametric_args)...}(

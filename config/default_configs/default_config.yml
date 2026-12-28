@@ -109,8 +109,26 @@ aerosol_radiation_nd:
   help: "Diagnose liquid cloud droplet number concentration from prescribed submicron aerosols in radiation [`false` (default), `true`]"
   value: false
 config:
-  help: "Spatial configuration [`sphere` (default), `column`, `box`, `plane`]"
+  help: "Spatial configuration [`sphere` (default), `regional`, `column`, `box`, `plane`]"
   value: "sphere"
+center_lat:
+  help: "Latitude of the center of the `regional` configuration, in degrees. The regional grid is a patch of `x_elem` by `y_elem` elements, each spanning 90/`h_elem` degrees."
+  value: 0.0
+center_long:
+  help: "Longitude of the center of the `regional` configuration, in degrees"
+  value: 0.0
+lateral_relaxation_width:
+  help: "Width of the lateral relaxation zone of the `regional` configuration, in horizontal elements"
+  value: 2.0
+lateral_relaxation_timescale:
+  help: "Relaxation timescale at the lateral boundary of the `regional` configuration; the relaxation rate decreases to zero across the relaxation zone"
+  value: "10mins"
+lateral_forcing_files:
+  help: "List of NetCDF files with the state that drives the lateral boundaries of the `regional` configuration, in the layout of the `MoistFromFile` initial condition and in time order, the first valid at `start_date`. By default (`~`), the boundaries are held at the initial state."
+  value: ~
+lateral_forcing_interval:
+  help: "Time between consecutive `lateral_forcing_files`; the boundary state is interpolated linearly in time between them"
+  value: "1hours"
 FLOAT_TYPE:
   help: "Float type"
   value: "Float32"

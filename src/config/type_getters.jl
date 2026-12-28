@@ -444,7 +444,7 @@ end
     get_grid(parsed_args, params, context)
 
 Build the computational grid selected by the `config` key: `"sphere"` gives a
-`SphereGrid`, `"column"` a `ColumnGrid` (or a `MultiColumnGrid` of `n_columns`
+`SphereGrid`, `"regional"` a `RegionalGrid`, `"column"` a `ColumnGrid` (or a `MultiColumnGrid` of `n_columns`
 columns when `n_columns` is not 1), `"box"` a `BoxGrid`, and `"plane"` a
 `PlaneGrid`.
 
@@ -452,7 +452,9 @@ All grids read the vertical discretization keys `z_elem`, `z_max`, `z_stretch`,
 `dz_bottom`, `dz_top`, and `z_pbl`. Every grid except the column also reads the
 topography keys `topography`, `topography_damping_factor`, `mesh_warp_type`, and
 `topo_smoothing`. The sphere reads `h_elem`, `nh_poly`, `bubble`, and
-`deep_atmosphere`, with the planet radius taken from `params`; the box and plane read
+`deep_atmosphere`, with the planet radius taken from `params`; the regional grid
+reads the same keys, with `h_elem` setting the resolution, plus its extent
+`x_elem`/`y_elem` and center `center_lat`/`center_long`; the box and plane read
 `x_elem`/`x_max` (and, for the box, `y_elem`/`y_max`) and are periodic in the
 horizontal.
 """
@@ -491,6 +493,21 @@ function get_grid(parsed_args, params, context)
             context,
             radius = CAP.planet_radius(params),
             h_elem = parsed_args["h_elem"],
+            nh_poly = parsed_args["nh_poly"],
+            bubble = parsed_args["bubble"],
+            deep_atmosphere = parsed_args["deep_atmosphere"],
+            kwargs...,
+        )
+    elseif config == "regional"
+        RegionalGrid(
+            FT;
+            context,
+            radius = CAP.planet_radius(params),
+            h_elem = parsed_args["h_elem"],
+            x_elem = parsed_args["x_elem"],
+            y_elem = parsed_args["y_elem"],
+            center_lat = parsed_args["center_lat"],
+            center_long = parsed_args["center_long"],
             nh_poly = parsed_args["nh_poly"],
             bubble = parsed_args["bubble"],
             deep_atmosphere = parsed_args["deep_atmosphere"],

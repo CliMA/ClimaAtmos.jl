@@ -34,6 +34,7 @@ timestepper runs them through its own `dss!` and `cache!` hooks. Returns `nothin
 """
 NVTX.@annotate function constrain_state!(Y, p, t)
     prescribe_flow!(Y, p, t, p.atmos.prescribed_flow)
+    lateral_relaxation!(Y, p, t, p.atmos.lateral_relaxation)
     tracer_nonnegativity_constraint!(Y, p, t, p.atmos.water.tracer_nonnegativity_method)
     enforce_physical_constraints!(Y, p, t, p.atmos)
     return nothing

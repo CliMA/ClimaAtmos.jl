@@ -1019,7 +1019,7 @@ end
 
 Assert that the configuration describes a self-consistent case, erroring otherwise.
 
-Checks that `config` is one of `"sphere"`, `"column"`, `"box"`, `"plane"`; that an ISDAC
+Checks that `config` is one of `"sphere"`, `"regional"`, `"column"`, `"box"`, `"plane"`; that an ISDAC
 run (`initial_condition: ISDAC`) uses a moist microphysics model; and that
 prescribed flow is used only with flat topography. Each check is independent.
 Called at the top of `get_atmos`.
@@ -1043,7 +1043,7 @@ function check_case_consistency(parsed_args)
 
     # Geometry consistency (always checked, independent of the case-specific
     # checks below)
-    valid_configs = ("sphere", "column", "box", "plane")
+    valid_configs = ("sphere", "regional", "column", "box", "plane")
     @assert(
         config in valid_configs,
         "Unknown `config = $(repr(config))`. Valid options are: $(join(valid_configs, ", "))."
@@ -1410,7 +1410,20 @@ function AtmosSponge(config::AtmosConfig, params)
     viscous_sponge = pa["viscous_sponge"] ? ViscousSponge(params) : nothing
     rayleigh_sponge = pa["rayleigh_sponge"] ? RayleighSponge(params) : nothing
 
-    return AtmosSponge(; viscous_sponge, rayleigh_sponge)
+    FT = eltype(params)
+    lateral_relaxation =
+        pa["config"] == "regional" ?
+        LateralRelaxation(;
+            width = FT(pa["lateral_relaxation_width"]),
+            timescale = FT(time_to_seconds(pa["lateral_relaxation_timescale"])),
+            forcing = isnothing(pa["lateral_forcing_files"]) ? nothing :
+                      LateralForcingFiles(
+                String.(pa["lateral_forcing_files"]),
+                FT(time_to_seconds(pa["lateral_forcing_interval"])),
+            ),
+        ) : nothing
+
+    return AtmosSponge(; viscous_sponge, rayleigh_sponge, lateral_relaxation)
 end
 
 """

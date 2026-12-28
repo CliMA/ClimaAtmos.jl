@@ -76,7 +76,25 @@ function setup_diagnostics_and_writers(
 
     all_diagnostics = CAD.ScheduledDiagnostic[]
 
-    num_points = if isnothing(interpolation_num_points)
+    # A regional grid is interpolated to a latitude-longitude rectangle inside it;
+    # the other grids to the default points of the writer.
+    h_space = Spaces.horizontal_space(axes(Y.c))
+    h_mesh =
+        h_space isa Spaces.SpectralElementSpace2D ? Spaces.topology(h_space).mesh : nothing
+    horizontal_pts =
+        h_mesh isa CubedSpherePatch ?
+        latlong_output_points(
+            h_mesh,
+            Quadratures.degrees_of_freedom(Spaces.quadrature_style(h_space)),
+            interpolation_num_points,
+        ) : nothing
+    num_points = if !isnothing(horizontal_pts)
+        (
+            length.(horizontal_pts)...,
+            isnothing(interpolation_num_points) ? Spaces.nlevels(axes(Y.c)) :
+            last(interpolation_num_points),
+        )
+    elseif isnothing(interpolation_num_points)
         ClimaDiagnostics.Writers.default_num_points(axes(Y.c))
     else
         tuple(interpolation_num_points...)
@@ -90,6 +108,7 @@ function setup_diagnostics_and_writers(
         axes(Y.c),
         output_dir;
         num_points,
+        horizontal_pts,
         z_sampling_method,
         horizontal_method,
         sync_schedule = CAD.EveryStepSchedule(),

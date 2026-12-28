@@ -95,6 +95,7 @@ function add_remaining_tendency!(Yₜ, Yₜ_lim, Y, p, t)
     finish_hyperdiffusion_tendency!(Yₜ, Yₜ_lim, Y, p, t)
     explicit_vertical_advection_tendency!(Yₜ, Y, p, t)
     additional_tendency!(Yₜ, Y, p, t)
+    hold_lateral_boundary!(Yₜ, Yₜ_lim, p, p.atmos.lateral_relaxation)
     return Yₜ
 end
 
