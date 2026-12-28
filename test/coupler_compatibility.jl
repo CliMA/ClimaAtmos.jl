@@ -90,6 +90,7 @@ const T2 = 290
         p.net_energy_flux_sfc,
         p.steady_state_velocity,
         p.conservation_check,
+        p.lateral_relaxation,
     )
 
     @. T_field = FT(T1)
