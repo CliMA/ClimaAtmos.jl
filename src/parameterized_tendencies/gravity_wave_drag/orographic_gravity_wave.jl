@@ -1565,6 +1565,13 @@ function compute_ogw_drag(
     cg_lat = Fields.level(Fields.coordinate_field(Y.f).lat, half)
 
     if topography == Val(:Earth)
+        # The preprocessed drag files hold fields on the global cubed sphere
+        Spaces.topology(Spaces.horizontal_space(center_space)).mesh isa
+        CubedSpherePatch && error(
+            "The preprocessed orographic drag (orographic_gravity_wave: \"raw_topo\") \
+             is only available on the global grid; on a regional grid set \
+             orographic_gravity_wave: \"raw_topo_online\"",
+        )
         # Try local file first (for development when preprocessing has been run)
         local_filename = "computed_drag_Earth_false_1_$(h_elem)"
         local_path = joinpath(pkgdir(@__MODULE__), "$(local_filename).hdf5")

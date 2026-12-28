@@ -109,10 +109,10 @@ function update_lateral_target!(p, t, forcing)
     FT = eltype(p.params)
     thermo_params = CAP.thermodynamics_params(p.params)
     elapsed_intervals = FT(t) / forcing.interval
-    # The last interval also covers its end time, so that a simulation can end at
-    # the time of the last forcing state.
+    # Each interval includes its end time, so that a simulation can end at the time of
+    # the last forcing state without reading the one after it.
     last_interval = last_lateral_interval(forcing)
-    index = clamp(floor(Int, elapsed_intervals) + 1, 1, last_interval)
+    index = clamp(ceil(Int, elapsed_intervals), 1, last_interval)
     fraction = elapsed_intervals - (index - 1)
     0 <= fraction <= 1 || error(
         "The lateral forcing covers the times 0 to \
