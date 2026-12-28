@@ -46,14 +46,23 @@ Build the cache of the lateral relaxation `lr`. Returns `nothing` when `lr` is
     that bracket the current time and the index of the first of them (zero before
     any state is read).
 """
-lateral_relaxation_cache(Y, ::Nothing, params, dt) = nothing
+function lateral_relaxation_cache(Y, ::Nothing, params, dt)
+    horizontal_mesh(axes(Y.c)) isa CubedSpherePatch &&
+        @warn "The regional grid has no lateral relaxation, so nothing holds the \
+               state on its lateral boundary"
+    return nothing
+end
 function lateral_relaxation_cache(Y, lr::LateralRelaxation, params, dt)
-    mesh = Spaces.topology(Spaces.horizontal_space(axes(Y.c))).mesh
+    mesh = horizontal_mesh(axes(Y.c))
     mesh isa CubedSpherePatch || error(
         "The lateral relaxation requires a regional grid, but the horizontal \
          mesh is a $(nameof(typeof(mesh)))",
     )
     (; width, timescale) = lr
+    2 * width < min(mesh.nx, mesh.ny) ||
+        @warn "The lateral relaxation zones, $(width) elements wide, cover the whole \
+               regional grid of $(mesh.nx) × $(mesh.ny) elements, so no part of it \
+               evolves freely"
     weight(coord) =
         lateral_relaxation_weight(width, timescale, boundary_distance(mesh, coord), dt)
     ᶜweight = weight.(Fields.coordinate_field(Y.c))

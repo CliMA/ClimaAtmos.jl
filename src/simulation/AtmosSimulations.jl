@@ -79,8 +79,7 @@ function setup_diagnostics_and_writers(
     # A regional grid is interpolated to a latitude-longitude rectangle inside it;
     # the other grids to the default points of the writer.
     h_space = Spaces.horizontal_space(axes(Y.c))
-    h_mesh =
-        h_space isa Spaces.SpectralElementSpace2D ? Spaces.topology(h_space).mesh : nothing
+    h_mesh = horizontal_mesh(axes(Y.c))
     horizontal_pts =
         h_mesh isa CubedSpherePatch ?
         latlong_output_points(

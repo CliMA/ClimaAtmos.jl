@@ -209,11 +209,8 @@ of `space` or of the horizontal `mesh`, or `nothing` when that is the whole
 globe. Longitudes are in [-180°, 180°].
 """
 input_data_latlong_box(mesh) = nothing
-function input_data_latlong_box(space::Spaces.AbstractSpace)
-    h_space = Spaces.horizontal_space(space)
-    h_space isa Spaces.SpectralElementSpace2D || return nothing
-    return input_data_latlong_box(Spaces.topology(h_space).mesh)
-end
+input_data_latlong_box(space::Spaces.AbstractSpace) =
+    input_data_latlong_box(horizontal_mesh(space))
 
 
 """

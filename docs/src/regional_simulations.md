@@ -170,7 +170,6 @@ overlaps the relaxation zone, which should be excluded from the analysis.
   - Only ClimaAtmos can read a checkpoint of a regional grid, through
     [`cache_patch_meshes!`](@ref ClimaAtmos.cache_patch_meshes!), so a coupled
     simulation can write checkpoints but not restart from them.
-  - Runs under MPI have not been tested.
   - A patch that contains a pole is not supported, because no latitude–longitude
     output box fits in it.
   - The orography is not blended toward that of the driving data at the edges of the

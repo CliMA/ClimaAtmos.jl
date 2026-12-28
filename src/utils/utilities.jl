@@ -700,6 +700,18 @@ function do_dss(::ColumnSpace)
     return false
 end
 
+"""
+    horizontal_mesh(space)
+
+The two-dimensional horizontal mesh of `space`, or `nothing` for a space without
+one, such as a column or a plane.
+"""
+function horizontal_mesh(space::Spaces.AbstractSpace)
+    h_space = Spaces.horizontal_space(space)
+    return h_space isa Spaces.SpectralElementSpace2D ? Spaces.topology(h_space).mesh :
+           nothing
+end
+
 using ClimaComms
 """
     is_distributed(context)
