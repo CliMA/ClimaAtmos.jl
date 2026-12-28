@@ -86,17 +86,24 @@ end
     hydrostatic_pressure(p_sfc, ᶜT, ᶜq_tot, ᶜq_liq, ᶜq_ice, face_space, thermo_params)
 
 Compute face pressure by hydrostatic integration from surface pressure.
-Solves ∂(ln p)/∂z = -g/(Rₘ(q)T) using `column_integral_indefinite!`, where
+Solves ∂(ln p)/∂z = -g/(Rₘ(q)T) by summing over the layers of each column, where
 `Rₘ` uses the full moisture partition `(ᶜq_tot, ᶜq_liq, ᶜq_ice)`.
+
+`column_integral_indefinite!` does not apply here. It weights each layer by its
+area, which grows with height in a deep atmosphere, and `ln p` is not an amount
+per area.
 """
 function hydrostatic_pressure(
     p_sfc, ᶜT, ᶜq_tot, ᶜq_liq, ᶜq_ice, face_space, thermo_params,
 )
-    ᶜ∂lnp∂z = @. -thermo_params.grav / (
+    ᶜΔz = Fields.Δz_field(ᶜT)
+    ᶜΔlnp = @. -thermo_params.grav * ᶜΔz / (
         TD.gas_constant_air(thermo_params, ᶜq_tot, ᶜq_liq, ᶜq_ice) * ᶜT
     )
     ᶠlnp_over_psfc = zeros(face_space)
-    Operators.column_integral_indefinite!(ᶠlnp_over_psfc, ᶜ∂lnp∂z)
+    Operators.column_accumulate!(
+        +, ᶠlnp_over_psfc, ᶜΔlnp; init = zero(eltype(ᶠlnp_over_psfc)),
+    )
     return p_sfc .* exp.(ᶠlnp_over_psfc)
 end
 

@@ -15,6 +15,13 @@ main
   detrainment mass rates per unit volume, `mcentr` and `mcdetr`. The products
   are formed before time averaging, so their time means include the covariance
   of the factors.
+- ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ] Initial conditions read from a file
+  start from the right pressure in a deep atmosphere (the default). The
+  hydrostatic integral weighted each layer by its area, which grows with height,
+  so the pressure was too low, by about 1% at 20 km, 4% at 40 km, and 10% at 66 km.
+  This started runs with a strong vertical-velocity transient. It affects
+  `WeatherModel` with `era5_ic_full_pressure: false` (the default),
+  `AMIPFromERA5`, and `MoistFromFile`. Shallow-atmosphere runs do not change.
 - [#5075](https://github.com/CliMA/ClimaAtmos.jl/pull/5075)
   ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ] `EarthTopography` holds ocean
   at sea level during the topography diffusion, using the ETOPO-derived

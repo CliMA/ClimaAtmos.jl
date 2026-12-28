@@ -25,6 +25,7 @@ if TEST_GROUP in ("infrastructure", "all")
     @safetestset "Callbacks" begin @time include("callbacks.jl") end
     @safetestset "Configuration tests" begin @time include("config.jl") end
     @safetestset "Grids" begin @time include("grids.jl") end
+    @safetestset "Hydrostatic pressure" begin @time include("hydrostatic_pressure.jl") end
     @safetestset "Utilities" begin @time include("utilities.jl") end
     @safetestset "Variable manipulations" begin @time include("variable_manipulations_tests.jl") end
     @safetestset "Tracer processes" begin @time include("tracer_processes_tests.jl") end
