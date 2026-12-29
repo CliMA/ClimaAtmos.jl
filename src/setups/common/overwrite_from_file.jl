@@ -78,6 +78,49 @@ function correct_surface_pressure_for_topography!(
     return true
 end
 
+"""
+    surface_pressure_from_file(
+        file_path, face_space, Y, ᶜT, ᶜq_tot, ᶜq_liq, ᶜq_ice,
+        thermo_params, regridder_kwargs, svi_kwargs,
+    )
+
+Return the pressure at the model surface [Pa], where the hydrostatic integration
+starts.
+
+If the file holds the 3D pressure `p_3d`, this is `p_3d` at the altitude of the
+model surface. The integrated pressure then matches the file aloft, also where the
+model orography differs from that of the file. Otherwise this is the file's surface
+pressure `p`, which `correct_surface_pressure_for_topography!` moves to the model
+surface in one isothermal step if the file has `z_sfc`. The error of that step
+grows with the altitude difference and is carried up the whole column.
+"""
+function surface_pressure_from_file(
+    file_path, face_space, Y, ᶜT, ᶜq_tot, ᶜq_liq, ᶜq_ice,
+    thermo_params, regridder_kwargs, svi_kwargs,
+)
+    (has_p_3d, has_surface_altitude) = NC.NCDataset(file_path) do ds
+        (haskey(ds, "p_3d"), haskey(ds, "z_sfc"))
+    end
+    p_sfc = Fields.level(
+        SpaceVaryingInputs.SpaceVaryingInput(
+            file_path, has_p_3d ? "p_3d" : "p", face_space; svi_kwargs...,
+        ),
+        Fields.half,
+    )
+    if has_p_3d
+        @info "Starting the hydrostatic integration from `p_3d` at the model surface."
+    elseif has_surface_altitude
+        correct_surface_pressure_for_topography!(
+            p_sfc, file_path, face_space, Y, ᶜT, ᶜq_tot, ᶜq_liq, ᶜq_ice,
+            thermo_params, regridder_kwargs,
+        )
+    else
+        @info "Skipping topographic correction because variable `z_sfc` is " *
+              "missing from $(file_path)."
+    end
+    return p_sfc
+end
+
 # ============================================================================
 # Internal helpers (shared by overwrite_from_file! and WeatherModel)
 # ============================================================================
@@ -478,7 +521,10 @@ Expected variables in the file:
   - `clwc, ciwc`: cloud liquid and ice water content (optional, initializes
     condensate for the 1-moment / 2-moment schemes)
   - `cswc, crwc`: snow and rain water content (optional, for 1-moment microphysics)
-  - `z_sfc`: surface altitude (optional, for topographic pressure correction)
+  - `p_3d`: pressure (3D, optional). The surface pressure is taken from it at the
+    altitude of the model surface; see `surface_pressure_from_file`
+  - `z_sfc`: surface altitude (optional, for topographic pressure correction of
+    `p` when there is no `p_3d`)
 """
 function overwrite_from_file!(
     file_path::String,
@@ -517,26 +563,10 @@ function overwrite_from_file!(
     (; ᶜq_tot, ᶜq_liq, ᶜq_ice) =
         thermodynamic_partition(Y, ᶜq_vap, ᶜq_lcl, ᶜq_icl, ᶜq_rai, ᶜq_sno)
 
-    # Surface pressure with optional topographic correction
-    p_sfc = Fields.level(
-        SpaceVaryingInputs.SpaceVaryingInput(
-            file_path, "p", face_space; svi_kwargs...,
-        ),
-        Fields.half,
+    p_sfc = surface_pressure_from_file(
+        file_path, face_space, Y, ᶜT, ᶜq_tot, ᶜq_liq, ᶜq_ice,
+        thermo_params, regridder_kwargs, svi_kwargs,
     )
-
-    surface_altitude_var = "z_sfc"
-    has_surface_altitude = NC.NCDataset(file_path) do ds
-        haskey(ds, surface_altitude_var)
-    end
-    if has_surface_altitude
-        correct_surface_pressure_for_topography!(
-            p_sfc, file_path, face_space, Y, ᶜT,
-            ᶜq_tot, ᶜq_liq, ᶜq_ice,
-            thermo_params, regridder_kwargs;
-            surface_altitude_var,
-        )
-    end
 
     # Hydrostatic pressure integration
     ᶠp = hydrostatic_pressure(

@@ -126,27 +126,10 @@ function overwrite_initial_state!(setup::WeatherModel, Y, thermo_params)
         @warn "Requested full pressure initialization, but variable `p_3d` " *
               "is missing in $(file_path). Falling back to hydrostatic " *
               "integration from surface pressure."
-        p_sfc = Fields.level(
-            SpaceVaryingInputs.SpaceVaryingInput(
-                file_path, "p", face_space; svi_kwargs...,
-            ),
-            Fields.half,
+        p_sfc = surface_pressure_from_file(
+            file_path, face_space, Y, ᶜT, ᶜq_tot, ᶜq_liq, ᶜq_ice,
+            thermo_params, regridder_kwargs, svi_kwargs,
         )
-        surface_altitude_var = "z_sfc"
-        has_surface_altitude = NC.NCDataset(file_path) do ds
-            haskey(ds, surface_altitude_var)
-        end
-        if has_surface_altitude
-            correct_surface_pressure_for_topography!(
-                p_sfc, file_path, face_space, Y, ᶜT,
-                ᶜq_tot, ᶜq_liq, ᶜq_ice,
-                thermo_params, regridder_kwargs;
-                surface_altitude_var,
-            )
-        else
-            @warn "Skipping topographic correction because variable " *
-                  "`$surface_altitude_var` is missing from $(file_path)."
-        end
         hydrostatic_pressure(
             p_sfc, ᶜT, ᶜq_tot, ᶜq_liq, ᶜq_ice, face_space,
             thermo_params,

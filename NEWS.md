@@ -22,6 +22,12 @@ main
   This started runs with a strong vertical-velocity transient. It affects
   `WeatherModel` with `era5_ic_full_pressure: false` (the default),
   `AMIPFromERA5`, and `MoistFromFile`. Shallow-atmosphere runs do not change.
+- ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ] When the initial condition file
+  holds the 3D pressure `p_3d`, as ERA5 files for `WeatherModel` do, the
+  hydrostatic integral starts from `p_3d` at the altitude of the model surface.
+  Before, the ERA5 surface pressure was moved to the model surface in one
+  isothermal step, and the error of that step was carried up the whole column.
+  Where the two surfaces differ by over 500 m, this was 7 m of height (RMS).
 - [#5075](https://github.com/CliMA/ClimaAtmos.jl/pull/5075)
   ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ] `EarthTopography` holds ocean
   at sea level during the topography diffusion, using the ETOPO-derived
