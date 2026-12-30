@@ -9,6 +9,9 @@ The vertical eddy viscosity is
 
 |S| contains the strain rate components in the vertical momentum fluxes (S₃₃, S₁₃, S₂₃).
 For the coupled `:UVW` closure, it contains all components.
+
+The momentum fluxes are -2 ν_h S for S₁₁, S₂₂ and S₁₂, and -2 ν_v S for S₁₃, S₂₃ and S₃₃.
+With `:UV`, all of them use ν_h.
 =#
 using Test
 import ClimaComms
@@ -21,7 +24,7 @@ include("../test_helpers.jl")
 
 const z_max = 3000.0
 
-config = CA.AtmosConfig(
+box_config(; x_max, topography) = CA.AtmosConfig(
     Dict{String, Any}(
         "config" => "box",
         "initial_condition" => "Bomex",
@@ -29,9 +32,10 @@ config = CA.AtmosConfig(
         "microphysics_model" => "1M",
         "smagorinsky_lilly" => "UV_W",
         "hyperdiff" => nothing,
-        "x_max" => 6400.0,
+        "topography" => topography,
+        "x_max" => x_max,
         "x_elem" => 2,
-        "y_max" => 6400.0,
+        "y_max" => x_max,
         "y_elem" => 2,
         "z_max" => z_max,
         "z_elem" => 20,
@@ -43,9 +47,12 @@ config = CA.AtmosConfig(
         "t_end" => "10secs",
         "output_default_diagnostics" => false,
     );
-    job_id = "smagorinsky_lilly_tests",
+    job_id = "smagorinsky_lilly_tests_$topography",
 )
-(; Y, p, simulation) = generate_test_simulation(config)
+(; Y, p, simulation) =
+    generate_test_simulation(box_config(; x_max = 6400.0, topography = "NoWarp"))
+# A box as wide as the wavelength of the hills
+hills = generate_test_simulation(box_config(; x_max = 25e3, topography = "Cosine3D"))
 t = simulation.integrator.t
 
 u_component(u) = u.u
@@ -151,10 +158,10 @@ end
     @test maximum(abs, p.precomputed.ᶜS_norm_v .- s) < 1e-10 * s
 end
 
-@testset "Vertical viscosity with all gradients ($axes)" for axes in (:W, :UV_W, :UVW)
+function set_velocity_with_all_gradients!(Y, p; x_max = 6400)
     ᶜ = Fields.coordinate_field(Y.c)
     ᶠ = Fields.coordinate_field(Y.f)
-    k = 2π / 6400
+    k = 2π / x_max
     @. Y.c.uₕ = CA.C12(
         Geometry.UVVector(
             0.012 * ᶜ.z + 8 * sin(k * ᶜ.y) + 3 * sin(k * ᶜ.x),
@@ -165,6 +172,59 @@ end
         Geometry.WVector(4 * (sin(k * ᶠ.x) + cos(k * ᶠ.y)) * sin(π * ᶠ.z / z_max)),
     )
     CA.set_precomputed_quantities!(Y, p, t)
+    return nothing
+end
 
+@testset "Vertical viscosity with all gradients ($axes)" for axes in (:W, :UV_W, :UVW)
+    set_velocity_with_all_gradients!(Y, p)
     test_viscosity(Y, p, axes)
+end
+
+@testset "Momentum flux tensor ($FT)" for FT in (Float32, Float64)
+    UVW(x, y, z) = Geometry.UVWVector(FT(x), FT(y), FT(z))
+    ν_h, ν_v = FT(150), FT(2)
+    ∇u =
+        Geometry.outer(UVW(1, 0, 0), UVW(0.1, -0.4, 0.7)) +
+        Geometry.outer(UVW(0, 1, 0), UVW(0.25, 0.05, -0.6)) +
+        Geometry.outer(UVW(0, 0, 1), UVW(0.3, -0.2, 0.5))
+    S = CA.symmetric_part(∇u)
+    τ = @inferred CA.smagorinsky_lilly_stress(ν_h, ν_v, S)
+    @test eltype(parent(τ)) == FT
+    @test parent(τ) ≈ parent(τ)'
+    # The fluxes remove the energy from which the two viscosities follow
+    S_uv = Geometry.project(Geometry.UVAxis(), S, Geometry.UVAxis())
+    production = ν_h * 2 * norm_sqr(S_uv) + ν_v * CA.vertical_strain_rate_norm_sqr(S)
+    @test -sum(parent(τ) .* parent(∇u)) ≈ production
+    @test CA.smagorinsky_lilly_stress(ν_h, ν_h, S) ≈ -2 * ν_h * S
+end
+
+function test_horizontal_momentum_fluxes(Y, p, axes)
+    model = CA.SmagorinskyLilly(; axes)
+    CA.set_smagorinsky_lilly_precomputed_quantities!(Y, p, model)
+    Yₜ = similar(Y)
+    Yₜ .= 0
+    CA.horizontal_smagorinsky_lilly_tendency!(Yₜ, Y, p, t, model)
+
+    # The fluxes of w use the vertical viscosity, if there is one
+    (; ᶜS, ᶠS, ᶜνₜ_h, ᶜνₜ_v) = p.precomputed
+    ᶜν_w = axes == :UV ? ᶜνₜ_h : ᶜνₜ_v
+    axes == :UV_W && @test maximum(ᶜνₜ_h) > 10 * maximum(ᶜνₜ_v)
+    ᶜτ = @. CA.smagorinsky_lilly_stress(ᶜνₜ_h, ᶜν_w, ᶜS)
+    ᶠτ = @. CA.smagorinsky_lilly_stress(CA.ᶠinterp(ᶜνₜ_h), CA.ᶠinterp(ᶜν_w), ᶠS)
+    ᶠρ = @. CA.ᶠinterp(Y.c.ρ)
+    ᶜuₕₜ = @. -CA.C12(CA.wdivₕ(Y.c.ρ * ᶜτ) / Y.c.ρ)
+    ᶠu₃ₜ = @. -CA.C3(CA.wdivₕ(ᶠρ * ᶠτ) / ᶠρ)
+    @test parent(Yₜ.c.uₕ) ≈ parent(ᶜuₕₜ) rtol = 1e-10
+    @test parent(Yₜ.f.u₃) ≈ parent(ᶠu₃ₜ) rtol = 1e-10
+
+    axes == :UVW ||
+        @test parent(ᶜνₜ_h) ≈ parent(reference_horizontal_viscosity(Y, p)) rtol = 1e-10
+end
+
+@testset "Horizontal fluxes of momentum ($axes)" for axes in (:UV, :UV_W, :UVW)
+    set_velocity_with_all_gradients!(Y, p)
+    test_horizontal_momentum_fluxes(Y, p, axes)
+    # Over sloped layers, the tendency of uₕ also contains S₁₃ and S₂₃
+    set_velocity_with_all_gradients!(hills.Y, hills.p; x_max = 25e3)
+    test_horizontal_momentum_fluxes(hills.Y, hills.p, axes)
 end

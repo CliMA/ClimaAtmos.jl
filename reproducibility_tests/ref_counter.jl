@@ -1,4 +1,4 @@
-507
+508
 
 # **README**
 #
@@ -32,6 +32,10 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+508
+- 2026-12-30 (PR #5095): Use the vertical viscosity for the horizontal fluxes of
+  `w` in the Smagorinsky-Lilly closure with `UV_W`. Changes `rcemipii_box_CRM_1M`.
+
 507
 - 2026-12-27 (PR #5075): Hold ocean at sea level during the `EarthTopography`
   diffusion, using the coupler's land-sea mask.

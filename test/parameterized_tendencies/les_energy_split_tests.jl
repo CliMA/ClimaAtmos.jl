@@ -140,12 +140,12 @@ end
 @testset "Smagorinsky-Lilly energy flux is split" begin
     config = les_box_config(
         "les_energy_split_smag";
-        smagorinsky_lilly = "UVW",
+        smagorinsky_lilly = "UV_W",
         disable_surface_flux_tendency = true,
     )
     (; Y, p, simulation) = generate_test_simulation(config)
     t = simulation.integrator.t
-    perturb!(Y, p, t)
+    perturb!(Y, p, t; velocity = true)
     ref = reference_fluxes(Y, p)
     (; ᶜcp, ᶜT, ᶜΦ, ᶜh_lv, ᶜh_iv, ᶜq_lcl, ᶜq_rai, ᶜq_liq, ᶜq_ice) = ref
     (; ᶜh_vap_plus_Φ, ᶜq_tot) = ref
