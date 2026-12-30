@@ -6,29 +6,31 @@ import ClimaCore.Fields as Fields
 import ClimaCore: Geometry
 
 """
-    lilly_stratification_correction(Y, p, ᶜS)
+    lilly_stratification_correction(Y, p, ᶜS_norm)
 
-Return a lazy broadcast of the Lilly stratification correction factor
-`fb = (1 - Ri/Pr_t)^(1/4)` for `0 < Ri < Pr_t`, and `fb = 1` for `Ri ≤ 0`, where
-`Ri = N²/|S|²` is the local gradient Richardson number [-].
+Return the factor `fb` by which stable stratification reduces the mixing length, as a lazy broadcast.
 
-The buoyancy frequency `N²` is computed from the virtual potential temperature, and `|S|`
-is the vertical (`WAxis`) strain rate norm. The vertical gradient of `θ_v` is materialized
-into `p.scratch.ᶜtemp_scalar`, so the returned broadcast must be consumed before that
-scratch field is reused.
+The factor depends on the gradient Richardson number `Ri = N² / |S|²`:
+
+  - `fb = 1` for `Ri ≤ 0` (unstable or neutral),
+  - `fb = (1 - Ri / Pr_t)^(1/4)` for `0 < Ri < Pr_t`,
+  - `fb = 0` for `Ri ≥ Pr_t`, which switches the closure off.
+
+The buoyancy frequency `N` is that of the virtual potential temperature.
+Its gradient is the mean over the two faces of each cell (`ᶜmean_gradient`).
 
 # Arguments
 
   - `Y`: The model state.
-  - `p`: The simulation cache (`AtmosCache`); reads `ᶜT`, `ᶜq_tot_nonneg`, `ᶜq_liq`, and
-    `ᶜq_ice` from `p.precomputed`.
-  - `ᶜS`: The cell-center strain rate tensor [1/s].
+  - `p`: The simulation cache (`AtmosCache`).
+  - `ᶜS_norm`: The strain rate norm `|S|` at cell centers [1/s].
 
-Called from `set_smagorinsky_lilly_precomputed_quantities!`.
+The broadcast reads `p.scratch.ᶠtemp_scalar`.
+Use it before another function overwrites this field.
 """
-function lilly_stratification_correction(Y, p, ᶜS)
+function lilly_stratification_correction(Y, p, ᶜS_norm)
     (; ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice) = p.precomputed
-    (; ᶜtemp_scalar) = p.scratch
+    (; ᶠtemp_scalar) = p.scratch
     grav = CAP.grav(p.params)
     Pr_t = CAP.Prandtl_number_0(CAP.turbconv_params(p.params))
     thermo_params = CAP.thermodynamics_params(p.params)
@@ -44,9 +46,9 @@ function lilly_stratification_correction(Y, p, ᶜS)
             ᶜq_ice,
         ),
     )
-    ᶜ∇ᵥθ = @. ᶜtemp_scalar = Geometry.WVector(ᶜgradᵥ(ᶠinterp(ᶜθ_v))).components.data.:1
-    ᶜN² = @. lazy(grav / ᶜθ_v * ᶜ∇ᵥθ)
-    ᶜS_norm = strain_rate_norm(ᶜS, Geometry.WAxis())
+    ᶠ∂θ_v∂z = @. ᶠtemp_scalar = w_component(Geometry.WVector(ᶠgradᵥ(ᶜθ_v)))
+    ᶜ∂θ_v∂z = ᶜmean_gradient(ᶠ∂θ_v∂z)
+    ᶜN² = @. lazy(grav / ᶜθ_v * ᶜ∂θ_v∂z)
 
     ᶜRi = @. lazy(ᶜN² / (ᶜS_norm^2 + eps(FT)))  # Ri = N² / |S|²
     ᶜfb = @. lazy(ifelse(ᶜRi ≤ 0, FT(1), sqrt(sqrt(max(0, 1 - ᶜRi / Pr_t)))))
@@ -55,33 +57,41 @@ end
 """
     set_smagorinsky_lilly_precomputed_quantities!(Y, p, model)
 
-Compute the Smagorinsky-Lilly quantities needed by the subgrid-scale diffusive tendencies
-and store them in `p.precomputed`; return `nothing`.
+Compute the eddy viscosities and diffusivities of the Smagorinsky-Lilly closure and store them in `p.precomputed`.
 
-The eddy viscosity is `νₜ = L² |S|` and the turbulent diffusivity is `D = νₜ / Pr_t`,
-where `Pr_t` is the turbulent Prandtl number at neutral stratification. For `axes = :UVW`
-a single isotropic mixing length `L = c_smag ∛(Δx Δy Δz) fb` is used; otherwise the
-horizontal length is `c_smag Δx` and the vertical length is `c_smag Δz fb`, with `fb` the
-Lilly stratification correction from `lilly_stratification_correction`.
+The viscosity is `νₜ = L² |S|` and the diffusivity is `D = νₜ / Pr_t`.
+The mixing length `L` and the strain rate norm `|S|` depend on the axes of `model`.
 
-Mutates the following fields of `p.precomputed`:
+For `:UVW`, the horizontal and the vertical viscosity are the same:
 
-  - `ᶜS`, `ᶠS`: strain rate tensor on centers and faces [1/s].
-  - `ᶜS_norm_h`, `ᶜS_norm_v`: horizontal and vertical strain rate norms on centers [1/s].
-  - `ᶜνₜ_h`, `ᶜνₜ_v`: horizontal and vertical eddy viscosities on centers [m²/s].
-  - `ᶜD_h`, `ᶜD_v`: horizontal and vertical eddy diffusivities on centers [m²/s].
+  - `L = c_smag ∛(Δx Δy Δz) fb`,
+  - `|S|` contains all components of the strain rate.
 
-The `::Nothing` method is a no-op for runs without a Smagorinsky-Lilly model.
+For the other axes, they differ:
+
+  - horizontal: `L = c_smag Δx`, and `|S|` contains `S₁₁`, `S₂₂` and `S₁₂` (`strain_rate_norm`),
+  - vertical: `L = c_smag Δz fb`, and `|S|` contains `S₃₃`, `S₁₃` and `S₂₃`
+    (`vertical_strain_rate_norm_sqr`).
+
+The factor `fb` reduces the length in stable stratification (`lilly_stratification_correction`).
+It uses the same `|S|` as the vertical viscosity.
+
+# Fields set in `p.precomputed`
+
+  - `ᶜS`, `ᶠS`: strain rate tensor [1/s] at centers and faces
+    (`compute_strain_rate_center_full!`, `compute_strain_rate_face_full!`).
+  - `ᶜS_norm_h`, `ᶜS_norm_v`: strain rate norms of the horizontal and the vertical viscosity [1/s].
+  - `ᶜνₜ_h`, `ᶜνₜ_v`: horizontal and vertical eddy viscosity [m²/s].
+  - `ᶜD_h`, `ᶜD_v`: horizontal and vertical eddy diffusivity [m²/s].
 
 # Arguments
 
   - `Y`: The model state.
   - `p`: The simulation cache (`AtmosCache`).
-  - `model`: The `SmagorinskyLilly` model instance (or `nothing`).
+  - `model`: The `SmagorinskyLilly` model, or `nothing`, for which the function does nothing.
 
-See also `horizontal_smagorinsky_lilly_tendency!`,
-`vertical_smagorinsky_lilly_explicit_tendency!`, and
-`step_vertical_diffusion_and_surface!`, which read these quantities.
+The tendencies that read these fields are `horizontal_smagorinsky_lilly_tendency!`,
+`vertical_smagorinsky_lilly_explicit_tendency!`, and `step_vertical_diffusion_and_surface!`.
 """
 function set_smagorinsky_lilly_precomputed_quantities!(Y, p, model)
     (; ᶜu, ᶜS, ᶠS, ᶜL_h, ᶜL_v, ᶜS_norm_h, ᶜS_norm_v, ᶜνₜ_h, ᶜνₜ_v, ᶜD_h, ᶜD_v) =
@@ -92,27 +102,31 @@ function set_smagorinsky_lilly_precomputed_quantities!(Y, p, model)
     c_smag = CAP.c_smag(p.params)
 
     # Precompute 3D strain rate tensor
-    compute_strain_rate_center_full!(ᶜS, ᶜu, ᶠu)
+    compute_strain_rate_center_full!(ᶜS, ᶜu, ᶠu, p.scratch.ᶠtemp_UVWxUVW)
     compute_strain_rate_face_full!(ᶠS, ᶜu, ᶠu)
 
     # filter scale
     h_space = Spaces.horizontal_space(axes(Y.c))
     Δx = Δy = Spaces.node_horizontal_length_scale(h_space)
     ᶜΔz = Fields.Δz_field(Y.c)
-    ax_xy = is_smagorinsky_UVW_coupled(model) ? Geometry.UVWAxis() : Geometry.UVAxis()
-    ax_z = is_smagorinsky_UVW_coupled(model) ? Geometry.UVWAxis() : Geometry.WAxis()
 
-    ᶜfb = lilly_stratification_correction(Y, p, ᶜS)
+    # Strain rate norms
+    if is_smagorinsky_UVW_coupled(model)
+        ᶜS_norm_h .= strain_rate_norm(ᶜS)
+        ᶜS_norm_v .= ᶜS_norm_h
+    else
+        ᶜS_norm_h .= strain_rate_norm(ᶜS, Geometry.UVAxis())
+        @. ᶜS_norm_v = sqrt(vertical_strain_rate_norm_sqr(ᶜS))
+    end
+
+    # Mixing lengths
+    ᶜfb = lilly_stratification_correction(Y, p, ᶜS_norm_v)
     if is_smagorinsky_UVW_coupled(model)
         ᶜL_h = ᶜL_v = @. lazy(c_smag * cbrt(Δx * Δy * ᶜΔz) * ᶜfb)
     else
         ᶜL_h = @. lazy(c_smag * Δx)
         ᶜL_v = @. lazy(c_smag * ᶜΔz * ᶜfb)
     end
-
-    # Cache strain rate norms for diagnostics
-    ᶜS_norm_h .= strain_rate_norm(ᶜS, ax_xy)
-    ᶜS_norm_v .= strain_rate_norm(ᶜS, ax_z)
 
     # Smagorinsky eddy viscosity
     @. ᶜνₜ_h = ᶜL_h^2 * ᶜS_norm_h

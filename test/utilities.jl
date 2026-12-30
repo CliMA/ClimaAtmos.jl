@@ -383,20 +383,24 @@ end
     ᶠu_vec = @. UVW(UVec(ᶠu)) + UVW(VVec(ᶠv)) + UVW(WVec(ᶠw))
 
     # Compute using functions under test
-    CA.compute_strain_rate_center_full!(ᶜε, ᶜu, ᶠu_vec)
+    CA.compute_strain_rate_center_full!(ᶜε, ᶜu, ᶠu_vec, similar(ᶠε))
     CA.compute_strain_rate_face_full!(ᶠε, ᶜu, ᶠu_vec)
 
     # Build reference: ε = (1/2)(∇u + (∇u)ᵀ)
     axis_uvw = (Geometry.UVWAxis(),)
     ᶜgradᵥ = Operators.GradientF2C()
     gradₕ = Operators.Gradient()
-    @. ᶜε_ref = Geometry.project(axis_uvw, ᶜgradᵥ(ᶠu_vec))
+    ∇bc = Operators.SetGradient(Geometry.outer(WVec(0), UVW(0, 0, 0)))
+    ᶠgradᵥ = Operators.GradientC2F(bottom = ∇bc, top = ∇bc)
+
+    # Center reference, with the mean of the face gradients for u and v
+    ᶠ∇ᵥuₕ = @. Geometry.project(axis_uvw, ᶠgradᵥ(UVW(UVec(u)) + UVW(VVec(v))))
+    ᶜ∇ᵥuₕ = CA.ᶜmean_gradient(ᶠ∇ᵥuₕ)
+    @. ᶜε_ref = ᶜ∇ᵥuₕ + Geometry.project(axis_uvw, ᶜgradᵥ(UVW(WVec(ᶠw))))
     @. ᶜε_ref += Geometry.project(axis_uvw, gradₕ(ᶜu))
     @. ᶜε_ref = (ᶜε_ref + adjoint(ᶜε_ref)) / 2
 
     # Face reference with zero-gradient BCs
-    ∇bc = Operators.SetGradient(Geometry.outer(WVec(0), UVW(0, 0, 0)))
-    ᶠgradᵥ = Operators.GradientC2F(bottom = ∇bc, top = ∇bc)
     @. ᶠε_ref = Geometry.project(axis_uvw, ᶠgradᵥ(ᶜu))
     @. ᶠε_ref += Geometry.project(axis_uvw, gradₕ(ᶠu_vec))
     @. ᶠε_ref = (ᶠε_ref + adjoint(ᶠε_ref)) / 2
@@ -450,6 +454,12 @@ end
     # Vertical shear of the horizontal wind only
     @test CA.vertical_shear_norm_sqr(Sᵥ) ≈ (a^2 + b^2) / 2
     @test CA.vertical_shear_norm_sqr(sym(Geometry.outer(UVW(0, 0, 1), UVW(0, 0, c)))) == 0
+
+    # Components of S in the vertical fluxes of momentum
+    S₁₃, S₂₃ = (a + ∂ₓw) / 2, (b + ∂ᵧw) / 2
+    @test CA.vertical_strain_rate_norm_sqr(S) ≈ 2 * (c^2 + 2 * S₁₃^2 + 2 * S₂₃^2)
+    pure_shear = sym(Geometry.outer(UVW(0, 0, 1), UVW(a, 0, 0)))
+    @test CA.vertical_strain_rate_norm_sqr(pure_shear) ≈ a^2
 
     # S : Sₕ is the work of the horizontal stress, S : ∇ₕu, and adds the
     # cross terms ∂_z uₕ · ∇ₕw to Sₕ : Sₕ
