@@ -149,6 +149,18 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
 end
 
 """
+    get_temperature_perturbation(parsed_args)
+
+Return the `Setups.RademacherPerturbation` set by the config keys
+`initial_temperature_perturbation` and `initial_perturbation_seed`. Called from
+`get_setup_type` for the file-based setups.
+"""
+get_temperature_perturbation(parsed_args) = Setups.RademacherPerturbation(;
+    amplitude = parsed_args["initial_temperature_perturbation"],
+    seed = parsed_args["initial_perturbation_seed"],
+)
+
+"""
     get_setup_type(parsed_args, thermo_params)
 
 Build the setup object named by the `initial_condition` config key.
@@ -176,6 +188,8 @@ values map to same-named types in `Setups`:
     `era5_initial_condition_dir` and `era5_ic_full_pressure`), and `"AMIPFromERA5"`.
 
 A value that names an existing file is read as a `Setups.MoistFromFile` initial state.
+`"WeatherModel"`, `"AMIPFromERA5"`, and `Setups.MoistFromFile` also read
+`initial_temperature_perturbation` and `initial_perturbation_seed`.
 Anything else raises an error.
 """
 function get_setup_type(parsed_args, thermo_params)
@@ -268,9 +282,13 @@ function get_setup_type(parsed_args, thermo_params)
             parsed_args["start_date"],
             parsed_args["era5_initial_condition_dir"];
             use_full_pressure = parsed_args["era5_ic_full_pressure"],
+            temperature_perturbation = get_temperature_perturbation(parsed_args),
         )
     elseif ic_name == "AMIPFromERA5"
-        return Setups.AMIPFromERA5(parsed_args["start_date"])
+        return Setups.AMIPFromERA5(
+            parsed_args["start_date"];
+            temperature_perturbation = get_temperature_perturbation(parsed_args),
+        )
     elseif ic_name == "DecayingProfile"
         return Setups.DecayingProfile(;
             perturb = parsed_args["perturb_initstate"],
@@ -322,7 +340,10 @@ function get_setup_type(parsed_args, thermo_params)
     elseif ic_name == "ShipwayHill2012"
         return Setups.ShipwayHill2012(; thermo_params)
     elseif isfile(ic_name)
-        return Setups.MoistFromFile(ic_name)
+        return Setups.MoistFromFile(
+            ic_name;
+            temperature_perturbation = get_temperature_perturbation(parsed_args),
+        )
     end
     error("Unknown initial_condition: $ic_name")
 end

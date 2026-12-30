@@ -38,6 +38,7 @@ if TEST_GROUP in ("infrastructure", "all")
     @safetestset "Surface albedo tests" begin @time include("surface_albedo.jl") end
     @safetestset "AtmosphericProfilesLibrary" begin @time include("atmospheric_profiles_library.jl") end
     @safetestset "Larcform1 setup" begin @time include("larcform1.jl") end
+    @safetestset "Initial temperature perturbation" begin @time include("initial_temperature_perturbation_tests.jl") end
 
     # Config tests
     @safetestset "SlabOcean SST warning" begin @time include("slab_ocean_warning.jl") end
