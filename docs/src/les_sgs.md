@@ -126,7 +126,7 @@ Ri = \frac{N^2}{|\boldsymbol{S}|^2} .
 
 In unstable air (``Ri \le 0``), ``f_b = 1``.
 In very stable air (``Ri \ge Pr_t``), ``f_b = 0``, and the closure does not mix at all.
-The buoyancy frequency ``N`` is that of the virtual potential temperature ``\theta_v``.
+The section [Buoyancy frequency](@ref) defines ``N``.
 
 !!! details "Derivation from the energy balance"
 
@@ -194,6 +194,49 @@ In the example, a vertical shear of 0.005 s⁻¹ alone would give ``\nu_h = 800`
 This division follows Bryan and Rotunno [BryanRotunno2009](@cite),
 who derive the two viscosities from separate energy balances for horizontal and vertical turbulence.
 
+### Buoyancy frequency
+
+The buoyancy frequency depends on whether the air is saturated.
+In saturated cloud, a displaced parcel condenses or evaporates water,
+and the latent heat offsets a large part of the stratification [DurranKlemp1982](@cite).
+With the virtual potential temperature ``\theta_v`` alone, most clouds would appear stable,
+and the correction would switch the closure off.
+At each face,
+
+```math
+N^2 = \begin{cases}
+C_\theta \dfrac{\partial \theta_{li}}{\partial z} + C_q \dfrac{\partial q}{\partial z}
+& \text{between two saturated cells,} \\[2ex]
+\dfrac{g}{\theta_v} \dfrac{\partial \theta_v}{\partial z} & \text{elsewhere,}
+\end{cases}
+```
+
+where ``q`` is the cloud water, vapor plus cloud condensate, and
+
+```math
+C_\theta = \frac{g}{\theta_v}
+\frac{1 + \frac{R_v}{R_d} \left( 1 + \frac{L}{R_v T} \right) q_{sat} - q}
+{1 + \frac{L^2 q_{sat}}{c_{pm} R_v T^2}} , \qquad
+C_q = \theta \left( \frac{L}{c_{pm} T} C_\theta - \frac{g}{\theta_v} \right) .
+```
+
+The first form is that of [PROPHET](@ref "Mixing-length scales") for a cloud fraction of one.
+The second form contains the weight of all water through ``\theta_v``.
+
+The cloud condensate is that of the cloud fraction,
+the cloud liquid and cloud ice of the microphysics scheme.
+Rain and snow are not part of it,
+because they evaporate too slowly to keep a displaced parcel saturated.
+A scheme with a single category for cloud and precipitation
+defines its cloud condensate once, for both uses.
+
+A cell is saturated if it contains cloud condensate,
+and if ``q`` reaches the saturation specific humidity ``q_{sat}``.
+This criterion is similar to that of Shi et al. [Shi2019](@cite).
+Condensate alone is not sufficient, because it also exists in subsaturated air,
+for example where ice falls into drier air below a cloud.
+A parcel that is displaced there does not release latent heat.
+
 ### Modeling choices and limitations
 
 The closure is simpler than the complete energy balance in some points,
@@ -242,9 +285,16 @@ and the energy balance gives ``f_b > 1``.
 The closure keeps ``f_b = 1``, so it mixes less in unstable layers than models without this limit.
 
 **Saturated air.**
-The buoyancy frequency is that of unsaturated air, also in cloud.
-In saturated air, latent heat offsets a large part of the stratification,
-so the closure mixes too little there.
+The saturated form of ``N^2`` is an approximation, which is too low where a cloud contains much condensate.
+On a moist adiabat, for which ``N^2 = 0``,
+it is about ``-6 \times 10^{-6}`` s⁻² at 2.5 g/kg of cloud liquid,
+and ``-2 \times 10^{-5}`` s⁻² at 4 g/kg of cloud ice.
+
+**Cloud edges.**
+The faces at the edge of a cloud have the form for unsaturated air.
+The saturated form can be negative there although a warm and dry layer lies above the cloud,
+and the closure would mix across the inversion.
+Such mixing reduces the cloud water of stratocumulus [Stevens2005](@cite).
 
 **Eddies between the two grid scales.**
 The vertical length ``c_s \Delta z`` represents only eddies that are about as large as a layer.
@@ -254,7 +304,7 @@ They are neither resolved nor represented by the closure.
 
 ### Values at cell centers
 
-At centers, the vertical gradients of the horizontal wind and of ``\theta_v``
+At centers, ``N^2`` and the vertical gradients of the horizontal wind
 are means over the two faces of the cell.
 In the lowest and highest cells, they are the values at the interior face,
 because the vertical gradients at the boundary faces are set to zero.
@@ -289,7 +339,7 @@ The value `"UV_W"` suits grids with a horizontal spacing much larger than the la
 
       - The Prandtl number ``Pr`` depends on ``Ri``. It is not the neutral constant ``Pr_t``.
       - The stratification ``N^2`` is the moist buoyancy gradient weighted by the cloud fraction,
-        not the vertical gradient of ``\theta_v``.
+        not that of either saturated or unsaturated air.
       - The strain rate norm is that of the vertical shear of the horizontal wind alone,
         without the gradients of ``w``.
 
@@ -412,18 +462,18 @@ exposes none.
 
 ## Symbols
 
-| Symbol                                   | Meaning                                                   | Units  |
-|:---------------------------------------- |:--------------------------------------------------------- |:------ |
-| ``c_s``, ``c_{amd}``                     | Smagorinsky and minimum-dissipation coefficients          |        |
-| ``D``, ``D_\psi``                        | Eddy diffusivity, of scalar ``\psi``                      | m² s⁻¹ |
-| ``f_b``                                  | Stratification correction to the mixing length            |        |
-| ``L_h``, ``L_v``                         | Horizontal and vertical mixing length                     | m      |
-| ``N``                                    | Buoyancy frequency from the virtual potential temperature | s⁻¹    |
-| ``Pr_t``                                 | Neutral turbulent Prandtl number                          |        |
-| ``Ri``                                   | Gradient Richardson number                                |        |
-| ``\boldsymbol{S}``, ``\boldsymbol{S}_v`` | Resolved strain-rate tensor and its vertical part         | s⁻¹    |
-| ``\Delta x``, ``\Delta y``, ``\Delta z`` | Horizontal node spacing and layer thickness               | m      |
-| ``\nu_t``                                | Eddy viscosity                                            | m² s⁻¹ |
+| Symbol                                   | Meaning                                                      | Units  |
+|:---------------------------------------- |:------------------------------------------------------------ |:------ |
+| ``c_s``, ``c_{amd}``                     | Smagorinsky and minimum-dissipation coefficients             |        |
+| ``D``, ``D_\psi``                        | Eddy diffusivity, of scalar ``\psi``                         | m² s⁻¹ |
+| ``f_b``                                  | Stratification correction to the mixing length               |        |
+| ``L_h``, ``L_v``                         | Horizontal and vertical mixing length                        | m      |
+| ``N``                                    | Buoyancy frequency, of unsaturated air or of saturated cloud | s⁻¹    |
+| ``Pr_t``                                 | Neutral turbulent Prandtl number                             |        |
+| ``Ri``                                   | Gradient Richardson number                                   |        |
+| ``\boldsymbol{S}``, ``\boldsymbol{S}_v`` | Resolved strain-rate tensor and its vertical part            | s⁻¹    |
+| ``\Delta x``, ``\Delta y``, ``\Delta z`` | Horizontal node spacing and layer thickness                  | m      |
+| ``\nu_t``                                | Eddy viscosity                                               | m² s⁻¹ |
 
 ## Where this is implemented
 

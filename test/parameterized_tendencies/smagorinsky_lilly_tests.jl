@@ -7,6 +7,8 @@ The vertical eddy viscosity of the Smagorinsky-Lilly closure against its formula
 
 |S| contains the strain rate components in the vertical momentum fluxes (S₃₃, S₁₃, S₂₃).
 For the coupled `:UVW` closure, it contains all components.
+
+At faces between saturated cells, N² is that of saturated air. It is compared with Durran and Klemp (1982), Eq. 36.
 =#
 using Test
 import ClimaComms
@@ -45,6 +47,7 @@ config = CA.AtmosConfig(
 )
 (; Y, p, simulation) = generate_test_simulation(config)
 t = simulation.integrator.t
+const Y₀ = copy(Y)
 
 u_component(u) = u.u
 v_component(u) = u.v
@@ -151,4 +154,122 @@ end
     CA.set_precomputed_quantities!(Y, p, t)
 
     test_viscosity(Y, p, axes)
+end
+
+@testset "Saturation of a cell" begin
+    thermo_params = CA.CAP.thermodynamics_params(p.params)
+    ρ = 0.6
+    for (T, q_lcl, q_icl) in ((285.0, 1e-3, 0.0), (250.0, 5e-4, 5e-4), (220.0, 0.0, 1e-4))
+        q_sat = CA.TD.q_vap_saturation(thermo_params, T, ρ, q_lcl, q_icl)
+        saturated(q_cloud, q_lcl, q_icl) =
+            CA.is_saturated_cloud(thermo_params, T, ρ, q_cloud, q_lcl, q_icl)
+        @test saturated(1.01 * q_sat, q_lcl, q_icl)
+        @test !saturated(0.99 * q_sat, q_lcl, q_icl)
+        @test !saturated(1.01 * q_sat, 0.0, 0.0)
+    end
+end
+
+column(field) = Array(Fields.field2array(field))[:, 1]
+
+# Set a wind u = 0.005 s⁻¹ z and the temperature profile of BOMEX, warmer by `ΔT` above 1500 m, with
+#   - cloud liquid of 1 g/kg in saturated air from 600 to 1500 m,
+#   - cloud liquid of 0.1 g/kg in air with the relative humidity `RH` from 1500 to 2100 m.
+function set_cloud!(Y, p; ΔT = 0.0, RH = 0.9)
+    thermo_params = CA.CAP.thermodynamics_params(p.params)
+    copyto!(Y, Y₀)
+    ᶜz = Fields.coordinate_field(Y.c).z
+    @. Y.c.uₕ = CA.C12(Geometry.UVVector(0.005 * ᶜz, zero(ᶜz)))
+    @. Y.f.u₃ = zero(Y.f.u₃)
+    CA.set_precomputed_quantities!(Y, p, t)
+    ᶜT = @. p.precomputed.ᶜT + ifelse(ᶜz > 1500, ΔT, 0.0)
+    ᶜq_lcl = @. ifelse(600 < ᶜz < 1500, 1e-3, ifelse(1500 < ᶜz < 2100, 1e-4, 0.0))
+    ᶜq_sat = @. CA.TD.q_vap_saturation(thermo_params, ᶜT, Y.c.ρ)
+    ᶜq_tot = @. ifelse(
+        600 < ᶜz < 1500,
+        ᶜq_sat + ᶜq_lcl,
+        ifelse(1500 < ᶜz < 2100, RH * ᶜq_sat, Y.c.ρq_tot / Y.c.ρ),
+    )
+    ᶜe_int = @. CA.TD.internal_energy(thermo_params, ᶜT, ᶜq_tot, ᶜq_lcl, 0.0)
+    @. Y.c.ρq_tot = Y.c.ρ * ᶜq_tot
+    @. Y.c.ρq_lcl = Y.c.ρ * ᶜq_lcl
+    @. Y.c.ρe_tot = Y.c.ρ * (ᶜe_int + p.precomputed.ᶜK + $(CA.CAP.grav(p.params)) * ᶜz)
+    CA.set_precomputed_quantities!(Y, p, t)
+    @test column(p.precomputed.ᶜT) ≈ column(ᶜT)
+    return nothing
+end
+
+function buoyancy_frequency_sqr(Y, p, microphysics_model)
+    ᶜN² = similar(p.precomputed.ᶜT)
+    CA.set_lilly_N²!(ᶜN², Y, p, microphysics_model)
+    return column(ᶜN²)
+end
+
+@testset "Stratification in saturated cloud" begin
+    set_cloud!(Y, p)
+    z = column(Fields.coordinate_field(Y.c).z)
+    in_cloud = findall(600 .< z .< 1500)
+    interior = in_cloud[2:(end - 1)]
+    N² = buoyancy_frequency_sqr(Y, p, p.atmos.microphysics_model)
+    N²_unsat = buoyancy_frequency_sqr(Y, p, CA.DryModel())
+    @test all(N²[in_cloud] .!= N²_unsat[in_cloud])
+    outside = setdiff(eachindex(z), in_cloud)
+    @test N²[outside] == N²_unsat[outside]
+
+    # Durran and Klemp (1982), Eq. 36, at the faces inside the cloud
+    thermo_params = CA.CAP.thermodynamics_params(p.params)
+    TDP = CA.TD.Parameters
+    g, R_d, R_v, cp_d =
+        TDP.grav(thermo_params), TDP.R_d(thermo_params), TDP.R_v(thermo_params),
+        TDP.cp_d(thermo_params)
+    T, pres = column(p.precomputed.ᶜT), column(p.precomputed.ᶜp)
+    L = CA.TD.latent_heat_vapor.(thermo_params, T)
+    q_w = column(p.precomputed.ᶜq_tot_nonneg)
+    q_s = q_w .- 1e-3
+    r_s = @. q_s / (1 - q_s)
+    lnθ = @. log(T) - R_d / cp_d * log(pres)
+    mean(a, k) = (a[k] + a[k + 1]) / 2
+    ddz(a, k) = (a[k + 1] - a[k]) / (z[k + 1] - z[k])
+    function N²_m(k)
+        L_f, r_f, T_f = mean(L, k), mean(r_s, k), mean(T, k)
+        return g * (
+            (1 + L_f * r_f / (R_d * T_f)) /
+            (1 + R_d / R_v * L_f^2 * r_f / (cp_d * R_d * T_f^2)) *
+            (ddz(lnθ, k) + L_f / (cp_d * T_f) * ddz(r_s, k)) - ddz(q_w, k)
+        )
+    end
+    for k in interior
+        N²_ref = (N²_m(k - 1) + N²_m(k)) / 2
+        @test N²[k] ≈ N²_ref atol = 0.05 * (N²_unsat[k] - N²_ref)
+        @test N²[k] < 0 < N²_unsat[k]
+    end
+
+    # The closure acts in this cloud, and not in the stable layer above it
+    ν = column(p.precomputed.ᶜνₜ_v)
+    @test all(ν[interior] .> 0)
+    @test all(ν[findall(1700 .< z .< 2100)] .== 0)
+end
+
+@testset "Cloud top below a warm and dry layer" begin
+    set_cloud!(Y, p; ΔT = 8.0, RH = 0.2)
+    z = column(Fields.coordinate_field(Y.c).z)
+    in_cloud = findall(600 .< z .< 1500)
+    N² = buoyancy_frequency_sqr(Y, p, p.atmos.microphysics_model)
+    ν = column(p.precomputed.ᶜνₜ_v)
+    # The face between cloud and clear air has the stability of unsaturated air
+    @test N²[last(in_cloud)] > 0
+    @test ν[last(in_cloud)] == 0
+    @test ν[last(in_cloud) - 1] > 0
+end
+
+@testset "Viscosity at the intermediate stages" begin
+    set_cloud!(Y, p)
+    ν = copy(p.precomputed.ᶜνₜ_v)
+    (; ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂q_cloud∂z, ᶜνₜ_v) = p.precomputed
+    foreach(f -> fill!(parent(f), NaN), (ᶜbg_coeffs, ᶠ∂θli∂z, ᶠ∂q_cloud∂z, ᶜνₜ_v))
+    # The stage buffer `U` selects the reduced update of the intermediate ARK stages
+    (; U) = CA.dynamics_cache(simulation.integrator)
+    copyto!(U, Y)
+    @test CA.is_stage_cache_update(U, p)
+    CA.set_precomputed_quantities!(U, p, t)
+    @test ᶜνₜ_v == ν
 end

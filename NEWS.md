@@ -3,6 +3,14 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- [#5093](https://github.com/CliMA/ClimaAtmos.jl/pull/5093)
+  ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ]
+  Inside saturated cloud, the stability correction of the Smagorinsky-Lilly closure now accounts for latent heat.
+  Before, it used the stability of unsaturated air everywhere, which switched the closure off in most clouds.
+
+  Moist runs with `smagorinsky_lilly` set to `UVW`, `W`, or `UV_W` change where they contain cloud.
+  With `UVW`, the horizontal viscosity changes too.
+  With `UV`, only the diagnostic `Dv_smag` changes in cloud.
 - [#5090](https://github.com/CliMA/ClimaAtmos.jl/pull/5090)
   ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ]
   The Smagorinsky-Lilly closure now responds to the vertical shear of the horizontal wind.

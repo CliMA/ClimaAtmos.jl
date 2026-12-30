@@ -350,7 +350,8 @@ stencils and the SGS variances share:
     condensate (all of the expensive saturation thermodynamics lives here);
   - `p.precomputed.ᶠ∂θli∂z`, `p.precomputed.ᶠ∂q_cloud∂z`: exact two-point
     face gradients of `θ_li` and `q_cloud`, projected to physical scalars.
-    Readers evaluate the centered gradients from them (`ᶜVanLeer_gradient`).
+    From them, the EDMF closures evaluate the centered gradients (`ᶜVanLeer_gradient`),
+    and the Smagorinsky-Lilly closure evaluates `N²` at faces.
 
 Both scalars leave out rain and snow, which fall through the air that carries
 them. The cloud water is `q_cloud = max(0, q_tot − q_rai − q_sno)` [kg/kg], with

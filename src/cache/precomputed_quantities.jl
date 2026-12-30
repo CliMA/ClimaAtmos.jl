@@ -841,7 +841,8 @@ on the current configuration.
 When `is_stage_cache_update(Y, p)` is `true` (intermediate ARK stages), skips
 surface conditions, vertical EDMF closures/diffusivities/mixing length, and
 covariances, updating only the horizontal EDMF and Smagorinsky-Lilly
-diffusivities (horizontal and vertical) read by `remaining_tendency!`.
+diffusivities (horizontal and vertical) read by `remaining_tendency!`,
+and the buoyancy-gradient inputs that they need (`set_buoyancy_gradient_inputs!`).
 
 When `keep_sfc_fluxes` is `true` (end-of-step finalization in
 `finish_post_ark_step!`), the surface conditions update keeps the realized
@@ -874,6 +875,10 @@ NVTX.@annotate function set_explicit_precomputed_quantities!(
         end
         sl = p.atmos.smagorinsky_lilly
         if !isnothing(sl)
+            if !(p.atmos.microphysics_model isa DryModel)
+                thermo_params = CAP.thermodynamics_params(p.params)
+                set_buoyancy_gradient_inputs!(Y, p, thermo_params)
+            end
             set_smagorinsky_lilly_precomputed_quantities!(Y, p, sl)
         end
         return nothing

@@ -3481,6 +3481,11 @@ without EDMF, by `_get_condensate_means`. With non-equilibrium
 microphysics, uses the prognostic cloud condensate only; the precomputed
 `ᶜq_liq` / `ᶜq_ice` include precipitation (`q_rai` / `q_sno`), which should
 not count as cloud.
+
+The moist buoyancy gradient (`set_buoyancy_gradient_inputs!`) uses it as well,
+as the condensate that keeps a displaced parcel saturated.
+A scheme with a single category for cloud and precipitation needs its own method,
+which chooses the part that counts as cloud, and a matching method of `_grid_mean_precipitation`.
 """
 _grid_mean_cloud_condensate(Y, p, ::NonEquilibriumMicrophysics) = (
     (@. lazy(max(0, specific(Y.c.ρq_lcl, Y.c.ρ)))),
