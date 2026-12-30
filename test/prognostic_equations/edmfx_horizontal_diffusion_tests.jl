@@ -158,7 +158,8 @@ box_config_dict(; extra...) = bomex_edmfx_config_dict(;
     uvw = CA.UVW(FT(0), FT(0), FT(0))
     ᶜτ = similar(Y.c.ρ, typeof(uvw * uvw'))
     ᶠu = Base.materialize(CA.compute_ᶠu(Y, p))
-    CA.compute_strain_rate_center_full!(ᶜτ, p.precomputed.ᶜu, ᶠu)
+    ᶜτ .= CA.compute_strain_rate_center_vertical(ᶠu)
+    ᶜτ .+= CA.compute_strain_rate_horizontal(p.precomputed.ᶜu)
     @. ᶜτ = -2 * p.precomputed.ᶜK_u_h * ᶜτ
     ᶜuₕ_ref = similar(Yₜ.c.uₕ)
     @. ᶜuₕ_ref = -CA.C12(CA.wdivₕ(Y.c.ρ * ᶜτ) / Y.c.ρ)

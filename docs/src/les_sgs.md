@@ -30,10 +30,10 @@ and the scalar flux is down-gradient,
 \boldsymbol{\mathcal{F}}_\psi = -\rho D \nabla \psi .
 ```
 
-The strain rate is assembled on both centers and faces from the full
-three-dimensional velocity gradient, and its norm is
-``|\boldsymbol{S}| = \sqrt{2 \boldsymbol{S} : \boldsymbol{S}}``, evaluated after
-projection onto whichever axes the closure uses.
+The strain rate is assembled on both centers and faces,
+from the full three-dimensional velocity gradient.
+Its norm is ``|\boldsymbol{S}| = \sqrt{2 \boldsymbol{S} : \boldsymbol{S}}``,
+over the components that the closure uses for each direction.
 
 The energy flux uses the sensible-heat and water-enthalpy decomposition of
 [Diffusion](diffusion.md), shared with the prescribed vertical diffusion and
@@ -77,29 +77,192 @@ not supported by the split column step).
 
 ## Smagorinsky–Lilly
 
-The eddy viscosity is the product of a squared mixing length and the strain-rate
-norm, and the diffusivity follows from a constant turbulent Prandtl number,
+The closure represents the mixing by eddies that the grid does not resolve.
+The strain rate of the resolved flow produces these eddies,
+and stable stratification suppresses them.
+The components of the strain rate are
 
 ```math
-\nu_t = L^2 |\boldsymbol{S}| , \qquad D = \frac{\nu_t}{Pr_t} .
+\boldsymbol{S} =
+\begin{pmatrix}
+S_{11} & S_{12} & S_{13} \\
+S_{12} & S_{22} & S_{23} \\
+S_{13} & S_{23} & S_{33}
+\end{pmatrix}
+=
+\begin{pmatrix}
+\partial_x u & \tfrac{1}{2} (\partial_y u + \partial_x v) & \tfrac{1}{2} (\partial_z u + \partial_x w) \\
+\cdot & \partial_y v & \tfrac{1}{2} (\partial_z v + \partial_y w) \\
+\cdot & \cdot & \partial_z w
+\end{pmatrix} .
 ```
 
-The mixing length is the filter scale times the Smagorinsky coefficient
-``c_s``, and it is reduced in stable stratification by the Lilly correction
+The first two columns give the horizontal fluxes of momentum,
+and the last column gives the vertical fluxes.
+
+### One viscosity for all directions
+
+The original closure is made for a grid with similar spacing in all directions.
+It makes two assumptions:
+
+  - The largest unresolved eddies have one size,
+    the grid scale ``\Delta = (\Delta x \Delta y \Delta z)^{1/3}``.
+  - Every component of the strain rate contributes to producing these eddies.
+
+One viscosity then acts on all fluxes,
+
+```math
+\nu_t = L^2 |\boldsymbol{S}| , \qquad L = c_s \Delta f_b , \qquad D = \frac{\nu_t}{Pr_t} ,
+```
+
+with the Smagorinsky coefficient ``c_s`` and a constant turbulent Prandtl number ``Pr_t``.
+In stable stratification,
+the correction of Lilly [Lilly1962](@cite) reduces the mixing length by the factor ``f_b``,
 
 ```math
 f_b = \left( 1 - \frac{Ri}{Pr_t} \right)^{1/4} , \qquad
+Ri = \frac{N^2}{|\boldsymbol{S}|^2} .
+```
+
+In unstable air (``Ri \le 0``), ``f_b = 1``.
+In very stable air (``Ri \ge Pr_t``), ``f_b = 0``, and the closure does not mix at all.
+The buoyancy frequency ``N`` is that of the virtual potential temperature ``\theta_v``.
+
+!!! details "Derivation from the energy balance"
+
+    In the energy balance of the unresolved eddies,
+    shear production equals the sum of buoyancy destruction and dissipation ``\epsilon``,
+
+    ```math
+    \nu_t |\boldsymbol{S}|^2 = \frac{\nu_t}{Pr_t} N^2 + \epsilon , \qquad
+    \epsilon = \frac{\nu_t^3}{(c_s \Delta)^4} .
+    ```
+
+    The solution is ``\nu_t = (c_s \Delta f_b)^2 |\boldsymbol{S}|``.
+    The Richardson number must therefore contain the same norm as the viscosity.
+
+### Separate horizontal and vertical viscosities
+
+Simulations of convection often use a horizontal spacing much larger than the layer thickness.
+With ``\Delta x = \Delta y = 2`` km, ``\Delta z = 100`` m and ``c_s = 0.2``, for example,
+both assumptions fail:
+
+  - The unresolved eddies do not have one size.
+    The length ``c_s \Delta`` is about 150 m, which suits neither direction.
+    It exceeds the layer thickness,
+    so the closure would smooth vertical differences that the grid resolves.
+    It is also much shorter than the horizontal length ``c_s \Delta x`` of 400 m.
+  - Not every component of the strain rate contributes to the mixing in every direction.
+    Vertical gradients are usually larger than horizontal gradients,
+    so the vertical shear would largely determine the horizontal mixing as well.
+    However, vertical shear produces eddies only about as large as the depth of the sheared layer,
+    and they do not mix over 400 m horizontally.
+
+The closure can therefore use two viscosities,
+``\nu_h`` for the horizontal fluxes and ``\nu_v`` for the vertical fluxes.
+Each has the length and the strain rate components of its own direction,
+
+```math
+\nu_h = (c_s \Delta x)^2 |\boldsymbol{S}_h| , \qquad
+\nu_v = (c_s \Delta z f_b)^2 |\boldsymbol{S}_v| , \qquad
 Ri = \frac{N^2}{|\boldsymbol{S}_v|^2} ,
 ```
 
-with ``f_b = 1`` where ``Ri \le 0``, and with ``N^2`` computed from the vertical
-gradient of virtual potential temperature. The Richardson number always uses the
-vertical strain-rate norm, whatever axes the closure acts on. The correction
-vanishes at ``Ri = Pr_t``, which switches the closure off in strongly stable
-layers.
+```math
+\begin{aligned}
+|\boldsymbol{S}_h|^2 &= 2 \left( S_{11}^2 + S_{22}^2 + 2 S_{12}^2 \right) , \\
+|\boldsymbol{S}_v|^2 &= 2 \left( S_{33}^2 + 2 S_{13}^2 + 2 S_{23}^2 \right) .
+\end{aligned}
+```
 
-The `smagorinsky_lilly` configuration key selects which axes the closure acts
-on, and that choice also sets the filter scale:
+The two squared norms add up to ``|\boldsymbol{S}|^2``.
+In a sheared wind ``u = s z``, the vertical norm equals the shear ``|s|``, and ``Ri = N^2 / s^2``.
+The correction for stable stratification applies to the vertical length only.
+
+Each norm contains the components that its viscosity multiplies in the fluxes of momentum.
+Only then do the two viscosities follow from the energy balance.
+The vertical norm therefore contains
+
+  - the components ``S_{13}`` and ``S_{23}``,
+    which give the vertical fluxes of ``u`` and ``v`` and contain the vertical shear,
+  - the component ``S_{33}``, which gives the vertical flux of ``w``.
+
+In the horizontal norm, ``S_{13}`` and ``S_{23}`` would cause strong mixing
+in a wind that does not vary horizontally.
+In the example, a vertical shear of 0.005 s⁻¹ alone would give ``\nu_h = 800`` m²/s.
+
+This division follows Bryan and Rotunno [BryanRotunno2009](@cite),
+who derive the two viscosities from separate energy balances for horizontal and vertical turbulence.
+
+### Modeling choices and limitations
+
+The closure is simpler than the complete energy balance in some points,
+and other models make different choices.
+
+**Horizontal fluxes of ``w``.**
+The components ``S_{13}`` and ``S_{23}`` give the vertical fluxes of ``u`` and ``v``,
+but also the horizontal fluxes of ``w``.
+Both fluxes represent the same covariance, for example ``\overline{u'w'}``, so they should be equal.
+Bryan and Rotunno use the vertical viscosity ``\nu_v`` for both, and the energy balance is exact.
+ClimaAtmos uses the horizontal viscosity ``\nu_h`` for the fluxes of ``w``, so the two fluxes differ.
+One term then remains in the energy balance, which vanishes where ``w`` does not vary horizontally.
+At the edge of an updraft in a sheared wind, it can exceed the other horizontal production,
+and it can have either sign.
+With ``\nu_v``, the horizontal mixing of ``w`` would be much weaker,
+because ``\nu_v`` is usually much smaller than ``\nu_h``.
+
+!!! details "Energy balance with two viscosities"
+
+    The fluxes of momentum remove kinetic energy from the resolved flow,
+    and the unresolved eddies receive it.
+    With ``\nu_v`` for the horizontal fluxes of ``w``, this production is
+
+    ```math
+    P = \nu_h |\boldsymbol{S}_h|^2 + \nu_v |\boldsymbol{S}_v|^2 .
+    ```
+
+    With ``\nu_h`` for these fluxes, as in ClimaAtmos with `"UV_W"`, it is
+
+    ```math
+    P = \nu_h |\boldsymbol{S}_h|^2 + \nu_v |\boldsymbol{S}_v|^2
+    + 2 (\nu_h - \nu_v) \left( S_{13} \, \partial_x w + S_{23} \, \partial_y w \right) .
+    ```
+
+    The two viscosities follow from the first form, so they do not account for the last term.
+
+**Other divisions of the components.**
+Some models divide the components differently.
+CM1 uses the horizontal viscosity for the vertical flux of ``w``,
+and accordingly has ``S_{33}`` in the horizontal norm.
+The three-dimensional Smagorinsky option of WRF uses the norm of the full tensor for both viscosities.
+
+**Unstable air.**
+Where ``Ri < 0``, buoyancy produces eddies in addition to the shear,
+and the energy balance gives ``f_b > 1``.
+The closure keeps ``f_b = 1``, so it mixes less in unstable layers than models without this limit.
+
+**Saturated air.**
+The buoyancy frequency is that of unsaturated air, also in cloud.
+In saturated air, latent heat offsets a large part of the stratification,
+so the closure mixes too little there.
+
+**Eddies between the two grid scales.**
+The vertical length ``c_s \Delta z`` represents only eddies that are about as large as a layer.
+With a horizontal spacing of a few kilometers,
+the eddies of the boundary layer are larger than a layer, but too small for the horizontal grid.
+They are neither resolved nor represented by the closure.
+
+### Values at cell centers
+
+At centers, the vertical gradients of the horizontal wind and of ``\theta_v``
+are means over the two faces of the cell.
+In the lowest and highest cells, they are the values at the interior face,
+because the vertical gradients at the boundary faces are set to zero.
+
+### Axes and parameters
+
+The `smagorinsky_lilly` configuration key selects the axes on which the closure acts,
+and thus the mixing lengths:
 
 | Value    | Acts on                                                   | Mixing lengths                                             |
 |:-------- |:--------------------------------------------------------- |:---------------------------------------------------------- |
@@ -108,13 +271,9 @@ on, and that choice also sets the filter scale:
 | `"W"`    | Vertical only                                             | ``L_v = c_s \Delta z f_b``                                 |
 | `"UV_W"` | Both, with separate horizontal and vertical coefficients  | ``L_h = c_s \Delta x``, ``L_v = c_s \Delta z f_b``         |
 
-Here, ``\Delta x`` is the horizontal node spacing and ``\Delta z`` the local
-layer thickness. In the coupled `"UVW"` case, one cube-root filter width and one
-strain-rate norm are used for both directions; in the other three cases the
-horizontal and vertical viscosities are formed from separate lengths and from
-strain-rate norms projected onto the corresponding axes. The stratification
-correction enters the vertical length only, except under `"UVW"`
-where there is a single length to correct.
+Here, ``\Delta x`` is the horizontal node spacing and ``\Delta z`` the local layer thickness.
+The value `"UVW"` suits grids with similar spacing in all directions.
+The value `"UV_W"` suits grids with a horizontal spacing much larger than the layer thickness.
 
 | Parameter | ClimaParams name                 | Default | Meaning                          |
 |:--------- |:-------------------------------- |:------- |:-------------------------------- |
@@ -123,20 +282,19 @@ where there is a single length to correct.
 
 !!! note "A second Smagorinsky length, for cloud fraction"
 
-    When no EDMF is active, the grid-mean subgrid-scale closure that supplies
-    the cloud fraction needs a mixing length of its own, and
-    `smagorinsky_lilly_length` in `gm_sgs_closures.jl` computes it. It is the
-    same expression as ``L_v`` above, ``c_s \Delta z (1 - Ri / Pr)^{1/4}``,
-    with the same coefficient ``c_s`` and the same vertical grid scale, but
-    with three different inputs: ``Pr`` is the Richardson-dependent turbulent
-    Prandtl number in place of the neutral constant ``Pr_t``; ``N^2`` is the
-    cloud-fraction-blended moist buoyancy gradient, not the vertical gradient of
-    ``\theta_v``; and the strain-rate norm is taken over the full tensor built
-    from vertical gradients, which includes the shear of the horizontal wind,
-    rather than over its vertical component alone. The result is
-    used as a mixing length for the subgrid-scale variances, never to form an
-    eddy viscosity ``L^2 |\boldsymbol{S}|``, so the two uses of the name do not
-    overlap.
+    When no EDMF is active, the grid-mean closure for the cloud fraction needs its own mixing length.
+    The function `smagorinsky_lilly_length` in `gm_sgs_closures.jl` computes it.
+    It has the form of ``L_v`` in the table, ``c_s \Delta z (1 - Ri / Pr)^{1/4}``,
+    with three different inputs:
+
+      - The Prandtl number ``Pr`` depends on ``Ri``. It is not the neutral constant ``Pr_t``.
+      - The stratification ``N^2`` is the moist buoyancy gradient weighted by the cloud fraction,
+        not the vertical gradient of ``\theta_v``.
+      - The strain rate norm is that of the vertical shear of the horizontal wind alone,
+        without the gradients of ``w``.
+
+    This length sets the subgrid-scale variances.
+    It never forms an eddy viscosity ``L^2 |\boldsymbol{S}|``.
 
 ## Anisotropic minimum dissipation
 
@@ -269,14 +427,14 @@ exposes none.
 
 ## Where this is implemented
 
-| Concept                                                            | Source                                                                                                                                                                                          |
-|:------------------------------------------------------------------ |:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Smagorinsky–Lilly viscosity, stratification correction, tendencies | [smagorinsky_lilly.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/les_sgs_models/smagorinsky_lilly.jl)                                                       |
-| Anisotropic minimum dissipation                                    | [anisotropic_minimum_dissipation.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/les_sgs_models/anisotropic_minimum_dissipation.jl)                           |
-| Constant horizontal diffusion                                      | [constant_horizontal_diffusion.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/les_sgs_models/constant_horizontal_diffusion.jl)                               |
-| Strain rate and its norm                                           | [src/utils/utilities.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/utils/utilities.jl)                                                                                               |
-| Prescribed vertical diffusion, for contrast                        | [Diffusion](diffusion.md)                                                                                                                                                                       |
-| Surface fluxes                                                     | [column_physics/vertical_diffusion.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/column_physics/vertical_diffusion.jl) (`step_vertical_diffusion_and_surface!`) |
-| Model types                                                        | [`ClimaAtmos.EddyViscosityModel`](@ref), [`ClimaAtmos.SmagorinskyLilly`](@ref), [`ClimaAtmos.AnisotropicMinimumDissipation`](@ref), [`ClimaAtmos.ConstantHorizontalDiffusion`](@ref)            |
+| Concept                                                            | Source                                                                                                                                                                                            |
+|:------------------------------------------------------------------ |:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Smagorinsky–Lilly viscosity, stratification correction, tendencies | [`smagorinsky_lilly.jl`](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/les_sgs_models/smagorinsky_lilly.jl)                                                       |
+| Anisotropic minimum dissipation                                    | [`anisotropic_minimum_dissipation.jl`](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/les_sgs_models/anisotropic_minimum_dissipation.jl)                           |
+| Constant horizontal diffusion                                      | [`constant_horizontal_diffusion.jl`](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/les_sgs_models/constant_horizontal_diffusion.jl)                               |
+| Strain rate and its norm                                           | [`src/utils/utilities.jl`](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/utils/utilities.jl)                                                                                               |
+| Prescribed vertical diffusion, for contrast                        | [Diffusion](diffusion.md)                                                                                                                                                                         |
+| Surface fluxes                                                     | [`column_physics/vertical_diffusion.jl`](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/column_physics/vertical_diffusion.jl) (`step_vertical_diffusion_and_surface!`) |
+| Model types                                                        | [`ClimaAtmos.EddyViscosityModel`](@ref), [`ClimaAtmos.SmagorinskyLilly`](@ref), [`ClimaAtmos.AnisotropicMinimumDissipation`](@ref), [`ClimaAtmos.ConstantHorizontalDiffusion`](@ref)              |
 
 See [Configuration Options](configuration_options.md) for the keys named here.

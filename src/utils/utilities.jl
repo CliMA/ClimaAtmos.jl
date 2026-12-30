@@ -266,20 +266,38 @@ end
 """
     vertical_shear_norm_sqr(S)
 
-Return `2 (S₁₃² + S₂₃²) = |∂uₕ/∂z|² / 2` [1/s²] for a vertical-gradient strain
-rate `S` (`compute_strain_rate_center_vertical`): the squared Frobenius norm
-`SᵢⱼSᵢⱼ` without the `S₃₃² = (∂w/∂z)²` term.
+Return `2 (S₁₃² + S₂₃²)` [1/s²], the squared norm of the vertical shear of the horizontal wind.
 
-This is the part of `S` on which the vertical SGS momentum flux acts: the flux
-is applied to the horizontal wind only (`w'w'` is represented by the TKE, the
-mass flux, and the pressure closure), so `2 K_u` times this norm is the
-resolved kinetic energy the flux removes. The two components are summed
-directly; the difference `SᵢⱼSᵢⱼ - S₃₃²` cancels catastrophically where
-`|∂w/∂z| ≫ |∂uₕ/∂z|`.
+For a strain rate `S` of vertical gradients only (`compute_strain_rate_center_vertical`),
+it equals `|∂uₕ/∂z|² / 2`.
+
+It leaves out `S₃₃ = ∂w/∂z`,
+because the vertical SGS momentum flux that uses this norm acts on the horizontal wind only.
+`2 K_u` times this norm is the resolved kinetic energy that the flux removes.
+`w'w'` is represented by the TKE, the mass flux, and the pressure closure.
+
+The function sums the two components directly.
+The difference `SᵢⱼSᵢⱼ - S₃₃²` would lose all accuracy where `|∂w/∂z|` is much larger than the shear.
 """
 function vertical_shear_norm_sqr(S)
-    c = parent(S)
-    return 2 * (abs2(c[1, 3]) + abs2(c[2, 3]))
+    S_uv_w = Geometry.project(Geometry.UVAxis(), S, Geometry.WAxis())  # (S₁₃, S₂₃)
+    return 2 * norm_sqr(S_uv_w)
+end
+
+"""
+    vertical_strain_rate_norm_sqr(S)
+
+Return `2 (S₃₃² + 2 S₁₃² + 2 S₂₃²)` [1/s²], the squared strain rate norm for vertical mixing.
+
+It contains the components of `S` that appear in the vertical fluxes of momentum.
+In a sheared wind `u = s z`, it equals `s²`.
+
+The remaining components give the squared horizontal norm, `2 (S₁₁² + S₂₂² + 2 S₁₂²)`.
+The two add up to the squared norm of the full tensor, `2 SᵢⱼSᵢⱼ`.
+"""
+function vertical_strain_rate_norm_sqr(S)
+    S_ww = Geometry.project(Geometry.WAxis(), S, Geometry.WAxis())  # S₃₃
+    return 2 * norm_sqr(S_ww) + 2 * vertical_shear_norm_sqr(S)
 end
 
 """
@@ -324,20 +342,23 @@ Compute the strain rate from the velocity `u`, with horizontal gradients only.
 end
 
 """
-    compute_strain_rate_center_full!(ᶜε, ᶜu, ᶠu)
+    compute_strain_rate_center_full!(ᶜε, ᶜu, ᶠu, ᶠ∇ᵥuₕ)
 
 Compute the full strain rate tensor at cell centers, mutating `ᶜε`.
 
-The vertical part is the face-to-center gradient of `ᶠu`, the horizontal part the
-spectral gradient of `ᶜu`; their sum is then symmetrized.
+The gradients of the velocity `(u, v, w)` are:
+
+  - vertical gradient of `u` and `v`: mean of the gradients at the two faces of the cell (`ᶜmean_gradient`),
+  - vertical gradient of `w`: difference of `w` between the two faces,
+  - horizontal gradients: spectral gradient at centers.
 
 # Arguments
 
-  - `ᶜε`: Preallocated `UVW × UVW` tensor center `Field`, overwritten with the
-    strain rate [1/s].
+  - `ᶜε`: Preallocated `UVW × UVW` tensor center `Field`, overwritten with the strain rate [1/s].
   - `ᶜu`: Velocity at cell centers.
-  - `ᶠu`: Velocity at cell faces. Both reconstructions are needed for the full
-    tensor.
+  - `ᶠu`: Velocity at cell faces, of which only the vertical component is used.
+  - `ᶠ∇ᵥuₕ`: Preallocated `UVW × UVW` tensor face `Field`,
+    overwritten with the vertical gradient of `u` and `v` [1/s].
 
 # Returns
 
@@ -352,9 +373,13 @@ spectral gradient of `ᶜu`; their sum is then symmetrized.
 
 See also `compute_strain_rate_face_full!` for the face-centered version.
 """
-function compute_strain_rate_center_full!(ᶜε, ᶜu, ᶠu)
+function compute_strain_rate_center_full!(ᶜε, ᶜu, ᶠu, ᶠ∇ᵥuₕ)
     axis_uvw = (Geometry.UVWAxis(),)
-    @. ᶜε = Geometry.project(axis_uvw, ᶜgradᵥ(UVW(ᶠu)))  # vertical component
+    ∇bc = Operators.SetGradient(Geometry.outer(Geometry.WVector(0), UVW(0, 0, 0)))
+    ᶠgradᵥ = Operators.GradientC2F(bottom = ∇bc, top = ∇bc)
+    @. ᶠ∇ᵥuₕ = Geometry.project(axis_uvw, ᶠgradᵥ(UVW(ᶜu) - UVW(Geometry.WVector(ᶜu))))
+    ᶜ∇ᵥuₕ = ᶜmean_gradient(ᶠ∇ᵥuₕ)
+    @. ᶜε = ᶜ∇ᵥuₕ + Geometry.project(axis_uvw, ᶜgradᵥ(UVW(Geometry.WVector(ᶠu))))
     @. ᶜε += Geometry.project(axis_uvw, gradₕ(UVW(ᶜu)))  # horizontal component
     @. ᶜε = symmetric_part(ᶜε)
     return ᶜε
@@ -405,17 +430,17 @@ end
 """
     strain_rate_norm(S, axis = Geometry.UVWAxis())
 
-Return a lazy representation of the strain rate norm `|S| = √(2 S:S)` [1/s].
+Return the strain rate norm `|S| = √(2 SᵢⱼSᵢⱼ)` [1/s] over the components of `S` along `axis`, as a lazy broadcast.
 
-The tensor `S` is first projected onto `axis`, so that
+  - `Geometry.UVWAxis()`: all components.
+  - `Geometry.UVAxis()`: the horizontal components `S₁₁`, `S₂₂` and `S₁₂`.
 
-  - `axis = Geometry.UVAxis()` gives the horizontal strain rate norm, and
-  - `axis = Geometry.WAxis()` gives the vertical strain rate norm.
+The norm for vertical mixing is `vertical_strain_rate_norm_sqr`, because it also needs `S₁₃` and `S₂₃`.
 
 # Arguments
 
-  - `S`: Strain-rate tensor field [1/s].
-  - `axis = Geometry.UVWAxis()`: Axis to project onto before taking the norm.
+  - `S`: Strain rate tensor field [1/s].
+  - `axis`: Axis onto which `S` is projected.
 """
 function strain_rate_norm(S, axis = Geometry.UVWAxis())
     S_proj = @. lazy(Geometry.project((axis,), S, (axis,)))
