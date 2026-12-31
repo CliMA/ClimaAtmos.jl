@@ -51,13 +51,15 @@ or
 utilities in its cache method. It can instead store arrays or callables for a
 fully in-memory experiment.
 
-If forcing data must be refreshed by a scheduled callback, also extend
-`CA.default_model_callbacks(::MyCaseForcing; kwargs...)` and return the callback
-tuple for that type. It will be composed with the model's other default
-callbacks. Supplying `callbacks` directly to
-[`AtmosSimulation`](@ref ClimaAtmos.AtmosSimulation) requires
-`default_callbacks = false` and replaces the complete default callback set, so
-the component extension is normally the safer hook.
+If forcing data must be refreshed by a scheduled callback,
+also extend `CA.default_model_callbacks(::MyCaseForcing; kwargs...)`
+and return the callback tuple for that type.
+Each simulation with this forcing then installs the callback by default,
+and it runs before the radiation callback.
+
+For a single simulation, you can instead pass the callback
+to [`AtmosSimulation`](@ref ClimaAtmos.AtmosSimulation) with the `callbacks` keyword.
+It then runs after all default callbacks (see [Callbacks](scripting_simulations.md#Callbacks)).
 
 ## Generating ERA5 forcing data
 

@@ -1,3 +1,10 @@
+# A callback calls a function of the integrator after a time step.
+# This file defines most of the functions that the default callbacks call,
+# such as `rrtmgp_solver_callback!`.
+# `callback_helpers.jl` builds a callback from such a function and an interval,
+# and `get_callbacks.jl` selects the default callbacks of a simulation.
+# The section "Callbacks" in `docs/src/scripting_simulations.md` explains how to add a user callback.
+
 import ClimaCore.DataLayouts as DL
 import .RRTMGPInterface as RRTMGPI
 import Thermodynamics as TD

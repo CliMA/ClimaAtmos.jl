@@ -136,7 +136,8 @@ ignores the `skip_first` and `call_at_end` adjustments and does not round to who
 so small discrepancies against `n_measured_calls` are expected. The collection and
 integrator forms return one count per attached `AtmosCallback`.
 """
-n_expected_calls(cbf::EveryΔt, _, tspan) = (tspan[2] - tspan[1]) / cbf.Δt
+n_expected_calls(cbf::EveryΔt, _, tspan) =
+    (tspan[2] - tspan[1]) / interval_as_time(tspan[1], cbf.Δt)
 n_expected_calls(cbf::EveryNSteps, dt, tspan) =
     ((tspan[2] - tspan[1]) / dt) / cbf.n
 n_expected_calls(cb::AtmosCallback, dt, tspan) =
@@ -155,6 +156,8 @@ Build a `DiscreteCallback` that calls `f!(integrator)` every `n` timesteps.
 The step function is wrapped in an `AtmosCallback` so that its calls are counted.
 Unless `skip_first` is set, `f!` also runs once at initialization, before the first step;
 that initial call is not governed by `n`.
+
+The callback counts the steps itself, so build a new one for each simulation.
 
 # Arguments
 
@@ -199,6 +202,14 @@ function call_every_n_steps(
 end
 
 """
+    interval_as_time(t, dt)
+
+Return the interval `dt` in a type that can be added to the time `t`.
+"""
+interval_as_time(t, dt) = dt
+interval_as_time(t::ITime, dt::Number) = ITime(dt)
+
+"""
     call_every_dt(f!, dt; skip_first = false, call_at_end = false)
 
 Build a `DiscreteCallback` that calls `f!(integrator)` every `dt` of simulation time.
@@ -208,10 +219,12 @@ after each target time, and the next target is advanced from that target rather 
 the actual firing time, so the cadence does not drift. Unless `skip_first` is set, `f!`
 also runs once at initialization.
 
+The callback stores the time of its next call, so build a new one for each simulation.
+
 # Arguments
 
   - `f!`: Step function called as `f!(integrator)`.
-  - `dt`: Interval between calls [s]. Must be finite.
+  - `dt`: Interval between calls [s], a number or an `ITime`. Must be finite.
 
 # Keyword Arguments
 
@@ -226,13 +239,13 @@ A `ClimaTimeSteppers.DiscreteCallback`.
 function call_every_dt(f!, dt; skip_first = false, call_at_end = false)
     cb! = AtmosCallback(f!, EveryΔt(dt))
     @assert Float64(dt) ≠ Inf "Adding callback that never gets called!"
-    next_t = Ref{typeof(dt)}()
+    next_t = Ref{Any}() # The type of the time is known only at initialization.
     affect! = function (integrator)
         cb!(integrator)
 
         t = integrator.t
         t_end = integrator.sol.prob.tspan[2]
-        next_t[] = max(t, next_t[] + dt)
+        next_t[] = max(t, next_t[] + interval_as_time(t, dt))
         if call_at_end
             next_t[] = min(next_t[], t_end)
         end
@@ -243,8 +256,8 @@ function call_every_dt(f!, dt; skip_first = false, call_at_end = false)
         initialize = (cb, u, t, integrator) -> begin
             skip_first || cb!(integrator)
             t_end = integrator.sol.prob.tspan[2]
-            next_t[] =
-                (call_at_end && t < t_end) ? min(t_end, t + dt) : t + dt
+            first_t = t + interval_as_time(t, dt)
+            next_t[] = (call_at_end && t < t_end) ? min(t_end, first_t) : first_t
         end,
     )
 end
@@ -330,7 +343,7 @@ function n_steps_per_cycle_per_cb(cbs, dt)
     return map(atmos_callbacks(cbs)) do cb
         cbf = callback_frequency(cb)
         if cbf isa EveryΔt
-            cbf.Δt / dt
+            interval_as_time(dt, cbf.Δt) / dt
         elseif cbf isa EveryNSteps
             cbf.n
         else

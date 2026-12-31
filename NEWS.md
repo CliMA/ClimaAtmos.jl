@@ -3,6 +3,16 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- [#5099](https://github.com/CliMA/ClimaAtmos.jl/pull/5099)
+  ![][badge-✨feature/enhancement] ![][badge-🔥behavioralΔ]
+  `AtmosSimulation` now runs user callbacks together with the default callbacks.
+  Before, it ignored the keyword `callbacks` without a message,
+  unless `default_callbacks = false` switched off all default callbacks, such as radiation and checkpoints.
+  - A simulation from a configuration accepts user callbacks too: `AtmosSimulation(config; callbacks)`.
+  - `call_every_dt` accepts an interval in seconds, such as `3600`.
+    Before, a number caused an error at initialization.
+
+  Results do not change without user callbacks.
 - [#5084](https://github.com/CliMA/ClimaAtmos.jl/pull/5084)
   ![][badge-✨feature/enhancement] Added diagnostics of the cloud optics inputs
   of all-sky radiation: `cdncrad`, the in-cloud droplet number concentration

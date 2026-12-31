@@ -25,6 +25,8 @@ ClimaAtmos.AtmosConfig(::String)
 ClimaAtmos.AtmosConfig(::AbstractDict)
 ClimaAtmos.solve_atmos!
 ClimaAtmos.get_simulation
+ClimaAtmos.call_every_dt
+ClimaAtmos.call_every_n_steps
 ClimaAtmos.AtmosSolveResults
 ```
 

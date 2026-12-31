@@ -203,15 +203,15 @@ function convert_time_args(dt, t_start, t_end, start_date)
 end
 
 """
-    AtmosSimulation(config::AtmosConfig)
+    AtmosSimulation(config::AtmosConfig; callbacks = ())
 
 Construct a simulation from a YAML-based configuration, with the float type taken
 from `config`.
 
-Equivalent to `get_simulation(config)`, which also writes the parameter manifest and
-config snapshot into the output directory.
+Equivalent to `get_simulation(config; callbacks)`,
+which also writes the parameter manifest and config snapshot into the output directory.
 """
-AtmosSimulation(config::AtmosConfig) = get_simulation(config)
+AtmosSimulation(config::AtmosConfig; kwargs...) = get_simulation(config; kwargs...)
 
 """
     AtmosSimulation(model::AtmosModel; kwargs...)
@@ -258,8 +258,10 @@ entry point for simulations written as scripts; configuration-driven runs go thr
 
   - `default_callbacks = true`: Add the default model and common callbacks. When `false`,
     only `callbacks` runs.
-  - `callbacks = ()`: User-provided callbacks, used only when `default_callbacks` is
-    `false`.
+  - `callbacks = ()`: User-provided callbacks: a `DiscreteCallback`, a `CallbackSet`,
+    a collection of `DiscreteCallback`s, or `nothing`.
+    They run after the default callbacks, so a checkpoint does not contain a change
+    that a user callback makes to the state after the same step.
   - `callback_kwargs = ()`: Extra keyword arguments forwarded to the default callbacks.
 
 ### Restarts
@@ -406,11 +408,14 @@ function AtmosSimulation(
                 callback_kwargs...,
             )...)
     else
+        ()
+    end
+    user_callbacks =
+        isnothing(callbacks) ? () :
         callbacks isa CTS.DiscreteCallback ? (callbacks,) :
         callbacks isa CTS.CallbackSet ? callbacks.discrete_callbacks :
         Tuple(callbacks)
-    end
-    callback_set = CTS.CallbackSet(discrete_callbacks...)
+    callback_set = CTS.CallbackSet(discrete_callbacks..., user_callbacks...)
 
     integrator_args, integrator_kwargs = args_integrator(
         Y, p, (t_start, t_end), ode_config,

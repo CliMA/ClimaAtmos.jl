@@ -144,6 +144,71 @@ simulation = CA.AtmosSimulation(model;
 See [Computing and saving diagnostics](diagnostics.md) for the accepted entry
 forms and the output layout.
 
+## Callbacks
+
+A callback calls a function `f!(integrator)` after a time step, for example once per simulated hour.
+The integrator contains the prognostic state `integrator.u`, the cache `integrator.p`,
+and the time `integrator.t`, which `float` converts to seconds.
+
+By default, ClimaAtmos installs callbacks for tasks such as RRTMGP radiation,
+the check of the state, and the checkpoints that `checkpoint_frequency` requests.
+The `callbacks` keyword adds your own callbacks to them.
+The following example records the lowest air temperature every hour:
+
+```julia
+times, T_min = Float64[], Float64[]
+record_T_min = CA.call_every_dt(3600) do integrator
+    push!(times, float(integrator.t))
+    push!(T_min, minimum(integrator.p.precomputed.ᶜT))
+end
+
+simulation = CA.AtmosSimulation(model; callbacks = record_T_min)
+```
+
+A simulation from a configuration takes the same keyword,
+`CA.AtmosSimulation(config; callbacks = record_T_min)`.
+
+### Building a callback
+
+Two functions build a callback:
+
+| Function                       | Calls `f!(integrator)`                   |
+|:------------------------------ |:---------------------------------------- |
+| `CA.call_every_dt(f!, dt)`     | every `dt` seconds, at the end of a step |
+| `CA.call_every_n_steps(f!, n)` | every `n` steps                          |
+
+Both also call `f!` once before the first step, while `AtmosSimulation` builds the simulation,
+unless `skip_first = true`.
+See [`call_every_dt`](@ref ClimaAtmos.call_every_dt)
+and [`call_every_n_steps`](@ref ClimaAtmos.call_every_n_steps) for all keywords.
+
+For any other condition, build a [`ClimaTimeSteppers.DiscreteCallback`](@extref)`(condition, f!)`.
+It calls `f!(integrator)` after each step for which `condition(u, t, integrator)` is `true`.
+
+Build a new callback for each simulation, because a callback stores when it runs next.
+After a restart, the interval starts again at the restart time.
+
+### Order of the callbacks
+
+After each step, the default callbacks run first, yours follow in the given order,
+and the diagnostics are computed last.
+
+If your callback changes the state `integrator.u`, note two consequences:
+
+  - A checkpoint of the same step does not contain the change.
+  - The cache `integrator.p` still belongs to the state before the change,
+    and the diagnostics and the next step read this cache.
+    Update it at the end of your callback,
+    with `CA.set_end_of_step_precomputed_quantities!(integrator.u, integrator.p, integrator.t)`.
+
+With `default_callbacks = false`, only your callbacks run.
+
+!!! warning
+
+    Do not use `default_callbacks = false` to switch off RRTMGP radiation or a time-varying forcing.
+    The model still applies their tendencies, with values that no callback has computed.
+    To run without radiation, build the model with `radiation_mode = nothing`.
+
 ## Running the integration
 
 `solve_atmos!` runs the integration loop:
