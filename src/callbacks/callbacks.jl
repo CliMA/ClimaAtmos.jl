@@ -273,19 +273,29 @@ function set_insolation_variables!(Y, p, t, tvi::TimeVaryingInsolation)
 end
 
 """
-    save_state_to_disk_func(integrator, output_dir)
+    save_state_to_disk_func(integrator, output_dir; crashed = false)
 
-Write a checkpoint of the prognostic state to an HDF5 file.
+Write the prognostic state to an HDF5 file.
 
-The file is named `day\$day.\$sec.hdf5` from the elapsed simulation time, and the state is
-written under the field name `"Y"`. Two attributes are attached: `"time"`, the simulation
-time in seconds, and `"atmos_model_hash"`, a hash of `p.atmos` that a restart checks
-against so a checkpoint is not silently loaded into a different model configuration.
+The file name contains the elapsed simulation time:
 
-Returns `nothing`. Installed by `checkpoint_callback` when `checkpoint_frequency` is
-finite.
+  - `day\$day.\$sec.hdf5` for a checkpoint.
+  - `crash_day\$day.\$sec.hdf5` for the state of a crashed run, with `crashed = true`.
+    `auto_detect_restart_file` ignores this file.
+
+The state is written under the field name `"Y"`.
+Two attributes are attached: `"time"`, the simulation time in seconds,
+and `"atmos_model_hash"`, a hash of `p.atmos` that a restart checks against
+so a checkpoint is not silently loaded into a different model configuration.
+
+Returns `nothing`.
+Called by `checkpoint_callback`, and by `solve_atmos!` after a crash.
 """
-NVTX.@annotate function save_state_to_disk_func(integrator, output_dir)
+NVTX.@annotate function save_state_to_disk_func(
+    integrator,
+    output_dir;
+    crashed = false,
+)
     (; t, u, p) = integrator
     Y = u
     FT = eltype(p.params)
@@ -294,8 +304,10 @@ NVTX.@annotate function save_state_to_disk_func(integrator, output_dir)
     t = FT(t)
     day = floor(Int, t / (60 * 60 * 24))
     sec = floor(Int, t % (60 * 60 * 24))
-    @info "Saving state to HDF5 file on day $day second $sec"
-    output_file = joinpath(output_dir, "day$day.$sec.hdf5")
+    prefix = crashed ? "crash_" : ""
+    file_name = "$(prefix)day$day.$sec.hdf5"
+    @info "Saving state to HDF5 file $file_name"
+    output_file = joinpath(output_dir, file_name)
     comms_ctx = ClimaComms.context(integrator.u.c)
     hdfwriter = InputOutput.HDF5Writer(output_file, comms_ctx)
     # TODO: a better way to write metadata
@@ -410,32 +422,33 @@ end
 """
     check_nans(integrator)
 
-Abort the simulation if any prognostic variable has gone to `NaN` on any rank.
+Stop the run if the prognostic state contains a non-finite value on any rank.
 
-Scans each top-level field of `integrator.u` locally and logs every
-`Y.<subfield>.<variable>` (and `sgsʲs` subfield) that holds a `NaN`, with
-element counts. Non-root MPI ranks under `OnlyRootLogger` have a `NullLogger`,
-so the report falls back to `ConsoleLogger(stderr)`. The local flag is combined
-with `ClimaComms.allreduce` before the report, and every rank throws
-`error("Found NaN")` together, so no rank hangs in a later collective.
+Each rank with such a value logs every `Y.<subfield>.<variable>` (and `sgsʲs` subfield) that contains one,
+with the number of non-finite elements and the total number of elements.
+A rank whose logger is a `NullLogger`, such as a non-root rank under `OnlyRootLogger`,
+logs to `stderr` instead.
+Every rank then throws `error("Found a non-finite value")`, so no rank waits for another one.
 
-Returns `nothing` when no field holds a `NaN`. Installed by
-`nan_checking_callback`, whose `check_nan_every` cadence sets how often the
-state is scanned and so how soon a `NaN` is detected.
+Returns `nothing` when every value is finite.
+Called by `nan_checking_callback` at initialization and every `check_nan_every` steps,
+and by `checkpoint_callback` before each checkpoint.
 """
 function check_nans(integrator)
     Y = integrator.u
     # Scan the top-level Fields with an unrolled loop over the FieldVector's
     # value tuple: `parent(Y)` allocates a FieldVectorView wrapper on every
     # call, and `getproperty(Y, ::Symbol)` with a runtime name is not inferable.
-    local_has_nan = unrolled_any(Tuple(Fields.field_vector_values(Y))) do field
-        any(isnan, parent(field))
-    end
+    local_has_nonfinite =
+        unrolled_any(Tuple(Fields.field_vector_values(Y))) do field
+            any(!isfinite, parent(field))
+        end
     # The collective comes before the local report, so an exception while
     # logging on one rank cannot leave the other ranks waiting in it.
     comms_ctx = ClimaComms.context(Y.c)
-    any_has_nan = ClimaComms.allreduce(comms_ctx, Int(local_has_nan), +) > 0
-    if local_has_nan
+    any_has_nonfinite =
+        ClimaComms.allreduce(comms_ctx, Int(local_has_nonfinite), +) > 0
+    if local_has_nonfinite
         rank = ClimaComms.mypid(comms_ctx)
         t = integrator.t
         logger =
@@ -446,26 +459,26 @@ function check_nans(integrator)
                 sub = getproperty(Y, pn)
                 for fn in propertynames(sub)
                     field = getproperty(sub, fn)
-                    if any(isnan, parent(field))
-                        n_nan = count(isnan, parent(field))
+                    if any(!isfinite, parent(field))
+                        n_bad = count(!isfinite, parent(field))
                         n_tot = length(parent(field))
                         @error(
-                            "NaN found on rank $rank in Y.$pn.$fn: " *
-                            "$n_nan / $n_tot elements (t = $t)"
+                            "Non-finite value on rank $rank in Y.$pn.$fn: " *
+                            "$n_bad / $n_tot elements (t = $t)"
                         )
                         if fn == :sgsʲs
                             for j in propertynames(field)
                                 sgsʲ = getproperty(field, j)
                                 for sfn in propertynames(sgsʲ)
                                     subfield = getproperty(sgsʲ, sfn)
-                                    if any(isnan, parent(subfield))
-                                        n_sub_nan =
-                                            count(isnan, parent(subfield))
+                                    if any(!isfinite, parent(subfield))
+                                        n_sub_bad =
+                                            count(!isfinite, parent(subfield))
                                         n_sub_tot = length(parent(subfield))
                                         @error(
-                                            "NaN found on rank $rank in " *
+                                            "Non-finite value on rank $rank in " *
                                             "Y.$pn.sgsʲs.:($j).$sfn: " *
-                                            "$n_sub_nan / $n_sub_tot " *
+                                            "$n_sub_bad / $n_sub_tot " *
                                             "elements (t = $t)"
                                         )
                                     end
@@ -478,6 +491,6 @@ function check_nans(integrator)
         end
         flush(stderr)
     end
-    any_has_nan && error("Found NaN")
+    any_has_nonfinite && error("Found a non-finite value")
     return nothing
 end

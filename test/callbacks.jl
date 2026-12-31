@@ -106,8 +106,46 @@ end
     @test (@allocated CA.check_nans(integrator)) == 0
     parent(Y.c.sgsʲs.:(1).mse)[3] = NaN
     @test_logs (:error, r"Y\.c\.sgsʲs:") (:error, r"Y\.c\.sgsʲs\.:\(1\)\.mse:") @test_throws ErrorException(
-        "Found NaN",
+        "Found a non-finite value",
     ) CA.check_nans(integrator)
+    # `Inf` and `-Inf` without any `NaN` also stop the run.
+    fill!(parent(Y), 1.0)
+    parent(Y.c.ρ)[2] = Inf
+    @test_logs (:error, r"Y\.c\.ρ: 1 / ") @test_throws ErrorException(
+        "Found a non-finite value",
+    ) CA.check_nans(integrator)
+    fill!(parent(Y), 1.0)
+    parent(Y.c.sgsʲs.:(1).mse)[3] = -Inf
+    @test_logs (:error, r"Y\.c\.sgsʲs: 1 / ") (:error, r"Y\.c\.sgsʲs\.:\(1\)\.mse: 1 / ") @test_throws ErrorException(
+        "Found a non-finite value",
+    ) CA.check_nans(integrator)
+end
+
+@testset "Restart after a crash" begin
+    base_output_dir = mktempdir()
+    simulation = CA.AtmosSimulation(
+        CA.AtmosModel(CA.ColumnGrid(Float64; z_elem = 10));
+        dt = 10,
+        t_end = 120,
+        checkpoint_frequency = 30,
+        callback_kwargs = (; check_nan_every = 0),
+        output_dir = base_output_dir,
+        diagnostics = CA.DiagnosticsConfig(; default = false),
+    )
+    (; integrator, output_dir) = simulation
+    foreach(_ -> CTS.step!(integrator), 1:4)
+    parent(integrator.u.c.ρ)[2] = Inf
+    results = @test_logs (:error, r"simulation crashed") match_mode = :any CA.solve_atmos!(
+        simulation,
+    )
+    @test results.ret_code == :simulation_crashed
+    # The run stops before the checkpoint at 60 s.
+    @test filter(endswith(".hdf5"), readdir(output_dir)) ==
+          ["crash_day0.60.hdf5", "day0.30.hdf5"]
+    @test CA.auto_detect_restart_file(
+        CA.OutputPathGenerator.ActiveLinkStyle(),
+        base_output_dir,
+    ) == joinpath(base_output_dir, "output_0000", "day0.30.hdf5")
 end
 
 # query functions

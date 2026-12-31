@@ -101,10 +101,16 @@ end
 Run `simulation` to its end time and return an `AtmosSolveResults` with the solution,
 the return code (`:success` or `:simulation_crashed`), and the walltime [s].
 
-The first step is taken outside the timed solve so that compilation is not counted, and
-the callbacks are precompiled. Failures are caught rather than rethrown, so that partial
-results can still be inspected: in a serial run the crashed state is written to the
-output directory first. The diagnostic writers are closed on every path.
+The first step is taken outside the timed solve so that compilation is not counted,
+and the callbacks are precompiled.
+An error in the first step is thrown to the caller.
+An error in a later step is caught, so that partial results can still be inspected:
+
+  - The return code is `:simulation_crashed`.
+  - In a run without MPI, the crashed state is written
+    to `crash_day<day>.<second>.hdf5` in the output directory.
+
+After the first step, the diagnostic writers are closed whether or not the run crashes.
 
 # Examples
 
@@ -141,7 +147,7 @@ function solve_atmos!(simulation)
             # We can only save when not distributed because we don't have a way to sync the
             # MPI processes (maybe just one MPI rank crashes, leading to a hanging
             # simulation)
-            save_state_to_disk_func(integrator, simulation.output_dir)
+            save_state_to_disk_func(integrator, simulation.output_dir; crashed = true)
         end
         @error "ClimaAtmos simulation crashed. Stacktrace for failed simulation" exception =
             (ret_code, catch_backtrace())

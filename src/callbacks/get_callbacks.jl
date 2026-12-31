@@ -316,10 +316,11 @@ end
 """
     nan_checking_callback(check_nan_every::Int)
 
-Build the callback that scans the prognostic state for `NaN`.
+Build the callback that stops the run if the prognostic state is not finite.
 
-Returns an empty tuple when `check_nan_every` is zero or negative, disabling the check.
-See `check_nans`.
+The callback calls `check_nans` at initialization and every `check_nan_every` steps.
+Returns an empty tuple when `check_nan_every` is zero or negative, which disables these checks.
+The check before each checkpoint does not depend on this value; see `checkpoint_callback`.
 """
 function nan_checking_callback(check_nan_every::Int)
     if check_nan_every > 0
@@ -393,9 +394,10 @@ end
 
 Build the callback that writes state checkpoints to `output_dir`.
 
-Fires on a calendar schedule anchored at the date of `t_start`. Returns an empty tuple
-when `checkpoint_frequency` is `Inf`, disabling checkpointing. See
-`save_state_to_disk_func` for the file naming and contents.
+Fires on a calendar schedule anchored at the date of `t_start`.
+If the state is not finite, `check_nans` stops the run before the checkpoint is written.
+Returns an empty tuple when `checkpoint_frequency` is `Inf`, disabling checkpointing.
+See `save_state_to_disk_func` for the file naming and contents.
 """
 function checkpoint_callback(
     checkpoint_frequency,
@@ -410,7 +412,10 @@ function checkpoint_callback(
             date_last = ClimaUtilities.TimeManager.date(t_start),
         )
         cond = (u, t, integrator) -> schedule(integrator)
-        affect! = (integrator) -> save_state_to_disk_func(integrator, output_dir)
+        affect! = function (integrator)
+            check_nans(integrator)
+            save_state_to_disk_func(integrator, output_dir)
+        end
         return (CTS.DiscreteCallback(cond, affect!),)
     end
     return ()
@@ -755,15 +760,17 @@ default_model_callbacks(::ExternalDrivenTVForcing; kwargs...) =
 
 Assemble the infrastructure callbacks that are not tied to any physics component.
 
-In order: progress logging, NaN detection, graceful exit, checkpointing, garbage
-collection, and conservation checking. Graceful exit is always installed; the rest are
-conditional on their keyword arguments, on `checkpoint_frequency` being finite, or on the
-context being distributed.
+In order: progress logging, the check for non-finite values, graceful exit, checkpointing,
+garbage collection, and conservation checking.
+Graceful exit is always installed; the rest are conditional on their keyword arguments,
+on `checkpoint_frequency` being finite, or on the context being distributed.
 
-Together with `default_model_callbacks`, this is what `AtmosSimulation` installs when its
-`default_callbacks` keyword is `true`, which is the default. Setting `default_callbacks = false` *replaces* both sets with the user's `callbacks` tuple rather than adding to them,
-so a simulation configured that way has no checkpointing, NaN checks, or progress logging
-unless the user supplies them.
+Together with `default_model_callbacks`, this is what `AtmosSimulation` installs
+when its `default_callbacks` keyword is `true`, which is the default.
+Setting `default_callbacks = false` *replaces* both sets with the user's `callbacks` tuple
+rather than adding to them,
+so a simulation configured that way has no checkpointing, no check for non-finite values,
+and no progress logging unless the user supplies them.
 
 # Arguments
 
@@ -779,8 +786,9 @@ unless the user supplies them.
 # Keyword Arguments
 
   - `log_progress::Bool = true`: Whether to emit periodic walltime reports.
-  - `check_nan_every::Int = 1024`: Step cadence of the NaN-detection callback. Set to `0` to
-    disable. Scanning the whole state is not free, hence the cadence.
+  - `check_nan_every::Int = 1024`: Number of steps between checks of the state for non-finite values.
+    Set to `0` to disable these checks; the check before each checkpoint remains.
+    Scanning the whole state is not free, hence the interval.
   - `check_conservation::Bool = false`: Whether to accumulate boundary energy fluxes for the
     conservation diagnostics.
 
@@ -805,7 +813,7 @@ function common_callbacks(
         callbacks = (callbacks..., progress_logging_callback(dt, t_start, t_end)...)
     end
 
-    # NaN checking
+    # Check for non-finite values
     callbacks = (callbacks..., nan_checking_callback(check_nan_every)...)
 
     # Graceful exit
