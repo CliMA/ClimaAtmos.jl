@@ -184,7 +184,10 @@ end
 # Shared algebraic balance closing the post-microphysics temperature `T_k` and
 # outgoing static-energy (`F_hΦ_out`) and kinetic-energy (`F_K_out`) fluxes
 # under `FixedDensityEnergy` (grid mean / environment `ρe_tot` balance) or
-# `FixedPressureEnthalpy` (updraft `ρa mse` balance).
+# `FixedPressureEnthalpy` (updraft `ρa mse` balance). The balance also contains
+# the condensate `m_out_sh` [kg/m³] with the kinetic energy `mK_out_sh` [J/m³]
+# that leaves the cell in the protected precipitation shafts at `T_k`; the
+# returned fluxes leave it out.
 @inline function _post_microphysics_temperature_and_fluxes(
     constraint,
     tps,
@@ -200,6 +203,8 @@ end
     Φ_k,
     V_k,
     dt,
+    m_out_sh = zero(q_out),
+    mK_out_sh = zero(ρ_old),
 )
     FT = typeof(ρ_old)
     T_0 = FT(TD.Parameters.T_0(tps))
@@ -213,7 +218,8 @@ end
     )
     c_air = _heat_capacity(constraint, tps, q_tot_post, q_liq_post, q_ice_post)
     m_out = ρ_old .* q_out
-    m_out_tot = sum(m_out)
+    m_all = m_out .+ m_out_sh
+    m_out_tot = sum(m_all)
     if m_out_tot <= zero(FT)
         E_ref_T0 = ρ_new * (e_air_T0 + Φ_k)
         T_k = T_0 + (E_avail - E_ref_T0) / max(ρ_new * c_air, floatmin(FT))
@@ -227,14 +233,17 @@ end
         m_out[3] * sedimentation_kinetic_energy(w_sed[3], uvw_air) +
         m_out[4] * sedimentation_kinetic_energy(w_sed[4], uvw_air)
 
-    ke_in_balance = constraint isa MS.FixedDensityEnergy ? sum_mK : zero(FT)
+    m_all_liq = m_all[1] + m_all[3]
+    m_all_ice = m_all[2] + m_all[4]
+    ke_in_balance =
+        constraint isa MS.FixedDensityEnergy ? sum_mK + mK_out_sh : zero(FT)
     E_ref_T0 =
         ρ_new * (e_air_T0 + Φ_k) +
         m_out_tot * Φ_k +
         ke_in_balance +
-        m_out_liq * e_liq_T0 +
-        m_out_ice * e_ice_T0
-    C_tot = muladd(ρ_new, c_air, muladd(m_out_liq, cv_l, m_out_ice * cv_i))
+        m_all_liq * e_liq_T0 +
+        m_all_ice * e_ice_T0
+    C_tot = muladd(ρ_new, c_air, muladd(m_all_liq, cv_l, m_all_ice * cv_i))
     T_k = T_0 + (E_avail - E_ref_T0) / max(C_tot, floatmin(FT))
 
     e_int_liq = TD.internal_energy_liquid(tps, T_k)
@@ -251,6 +260,7 @@ end
     _donor_post_microphysics_temperature_and_energy_out(
         tps, ρ_old, ρe_tot_old, F_e_in, V_k, dt,
         ρ_new, ρq_tot_new, ρq_new, q_out, w_sed, uvw_air, Φ_k,
+        m_out_sh = zero(q_out), mK_out_sh = 0,
     )
 
 Diagnose the post-microphysics donor-cell temperature `T_k` and bottom-face
@@ -261,7 +271,10 @@ condensate mass `m_out,s = ρ_old * q_out,s` leaves cell `k` carrying
 matches `TD.internal_energy(tps, T_k, ...)` of the remaining moist air.
 `K_s = sedimentation_kinetic_energy(w_sed,s, uvw_air)` uses the fall speed of
 the cell's own pool. Returns `(T_k, F_e_out, F_K_out)`, where `F_K_out` is the
-kinetic-energy part `Σ_s m_out,s K_s` of `F_e_out`.
+kinetic-energy part `Σ_s m_out,s K_s` of `F_e_out`. The temperature also
+accounts for the condensate `m_out_sh` [kg/m³] of kinetic energy `mK_out_sh`
+[J/m³] that leaves the cell in the protected precipitation shafts, whose energy
+flux `F_e_out` leaves out.
 """
 @inline function _donor_post_microphysics_temperature_and_energy_out(
     tps,
@@ -277,6 +290,8 @@ kinetic-energy part `Σ_s m_out,s K_s` of `F_e_out`.
     w_sed::SA.SVector{4},
     uvw_air,
     Φ_k,
+    m_out_sh = zero(q_out),
+    mK_out_sh = zero(ρ_old),
 )
     FT = typeof(ρ_old)
     inv_ρ_new = one(FT) / max(ρ_new, floatmin(FT))
@@ -299,6 +314,8 @@ kinetic-energy part `Σ_s m_out,s K_s` of `F_e_out`.
         Φ_k,
         V_k,
         dt,
+        m_out_sh,
+        mK_out_sh,
     )
     return (T_k, F_hΦ_out + F_K_out, F_K_out)
 end

@@ -612,6 +612,18 @@ function TurbulenceConvectionParameters(
         turb_entr_tke_coeff = FT(0),
         pressure_drag_plume_radius_slope = FT(0),
         pressure_drag_plume_radius_max = FT(0),
+        # Protected convective precipitation shafts of the coupled 1M sweep
+        # (zero timescales turn them off).
+        edmf_rain_shaft_export_timescale = FT(900),
+        edmf_rain_shaft_velocity_weight = FT(1),
+        edmf_rain_shaft_exposure = FT(0.1),
+        edmf_snow_shaft_export_timescale = FT(600),
+        edmf_snow_shaft_exposure = FT(0),
+        edmf_snow_shaft_asp_lo = FT(1),
+        edmf_snow_shaft_asp_width = FT(1),
+        edmf_precip_shaft_scale_c_op = FT(1),
+        edmf_precip_shaft_eta_q = FT(0.01),
+        edmf_precip_shaft_eta_h = FT(0.05),
     )
     provisional_present = filter(collect(keys(provisional_defaults))) do name
         haskey(toml_dict.data, string(name))
@@ -643,6 +655,35 @@ function TurbulenceConvectionParameters(
     # the draft and environment humidities meet.
     entr_subsat_power >= 1 || throw(
         ArgumentError("entr_subsat_power must be at least 1; got $entr_subsat_power"),
+    )
+    for name in (
+        :edmf_rain_shaft_export_timescale,
+        :edmf_rain_shaft_velocity_weight,
+        :edmf_snow_shaft_export_timescale,
+        :edmf_snow_shaft_asp_lo,
+    )
+        value = getproperty(parameters, name)
+        value >= 0 && isfinite(value) || throw(
+            ArgumentError("$name must be nonnegative and finite; got $value"),
+        )
+    end
+    for name in (:edmf_rain_shaft_exposure, :edmf_snow_shaft_exposure)
+        value = getproperty(parameters, name)
+        0 <= value <= 1 ||
+            throw(ArgumentError("$name must lie in [0, 1]; got $value"))
+    end
+    for name in (
+        :edmf_snow_shaft_asp_width,
+        :edmf_precip_shaft_scale_c_op,
+        :edmf_precip_shaft_eta_q,
+    )
+        value = getproperty(parameters, name)
+        value > 0 && isfinite(value) ||
+            throw(ArgumentError("$name must be positive and finite; got $value"))
+    end
+    η_h = parameters.edmf_precip_shaft_eta_h
+    0 < η_h < 1 || throw(
+        ArgumentError("edmf_precip_shaft_eta_h must lie in (0, 1); got $η_h"),
     )
     parameters = to_tuple(parameters)
     # Held in the type, which keeps it out of GPU kernel arguments.

@@ -338,13 +338,13 @@ Base.@propagate_inbounds Operators.stencil_interior(::_CellLevelIndex, space, id
 
 # Pointwise EDMFX cell inertness check delegating to `_is_inert_cell_1m_edmfx_core`
 # under zero empty fall speeds and zero inflow from above. Returns `k` if
-# active and `Int32(0)` if inert.
-struct _CellActive1MEDMFXOp{HasSGS, SW}
+# active and `Int32(0)` if inert. The sweeps without SGS quadrature leave out
+# `sgs_m_k` and `TT_k`.
+struct _CellActive1MEDMFXOp{SW}
     sw::SW
 end
 
-@inline function _cell_active_1m_edmfx_core(
-    sw::Coupled1MColumnSweep{true, HasSGS},
+@inline function (op::_CellActive1MEDMFXOp)(
     k::Int32,
     ρ_old,
     ρqt_old,
@@ -357,9 +357,12 @@ end
     T1_k,
     T0_e,
     p_k,
-    sgs_m_k,
-    TT_k,
-) where {HasSGS}
+    ρq_rai_sh_k,
+    ρq_sno_sh_k,
+    sgs_m_k = nothing,
+    TT_k = nothing,
+)
+    sw = op.sw
     FT = typeof(sw.dt)
     z = zero(FT)
     if !(
@@ -367,6 +370,8 @@ end
         (ρqi_k == z) &
         (ρqr_k == z) &
         (ρqs_k == z) &
+        (ρq_rai_sh_k == z) &
+        (ρq_sno_sh_k == z) &
         (ρqt_old >= z)
     )
         return k
@@ -394,21 +399,6 @@ end
     return is_inert ? Int32(0) : k
 end
 
-@inline (op::_CellActive1MEDMFXOp{true})(
-    k, ρ_old, ρqt_old, ρql_k, ρqi_k, ρqr_k, ρqs_k, sgs1_k, ρ1_k, T1_k, T0_e, p_k, sgs_m_k,
-    TT_k,
-) = _cell_active_1m_edmfx_core(
-    op.sw, k, ρ_old, ρqt_old, ρql_k, ρqi_k, ρqr_k, ρqs_k, sgs1_k, ρ1_k, T1_k, T0_e, p_k,
-    sgs_m_k, TT_k,
-)
-
-@inline (op::_CellActive1MEDMFXOp{false})(
-    k, ρ_old, ρqt_old, ρql_k, ρqi_k, ρqr_k, ρqs_k, sgs1_k, ρ1_k, T1_k, T0_e, p_k,
-) = _cell_active_1m_edmfx_core(
-    op.sw, k, ρ_old, ρqt_old, ρql_k, ρqi_k, ρqr_k, ρqs_k, sgs1_k, ρ1_k, T1_k, T0_e, p_k,
-    nothing, nothing,
-)
-
 struct _Coupled1MEDMFXPrescan{SW, F, KT} <: Function
     sw::SW
     flags::F
@@ -418,7 +408,7 @@ struct _Coupled1MEDMFXPrescan{SW, F, KT} <: Function
 end
 Adapt.@adapt_structure _Coupled1MEDMFXPrescan
 
-@inline function (ps::_Coupled1MEDMFXPrescan{SW})(
+@inline function (ps::_Coupled1MEDMFXPrescan)(
     index::CartesianIndex{3},
     ᶜρ,
     ᶜρqt,
@@ -431,36 +421,24 @@ Adapt.@adapt_structure _Coupled1MEDMFXPrescan
     ᶜT1,
     ᶜT0,
     ᶜp,
+    ᶜρq_rai_sh,
+    ᶜρq_sno_sh,
     sgs_args,
     ᶜk_1,
-) where {HasSGS, SW <: Coupled1MColumnSweep{true, HasSGS}}
+)
     k_op = _CellLevelIndex()
-    act_op = _CellActive1MEDMFXOp{HasSGS, SW}(ps.sw)
+    act_op = _CellActive1MEDMFXOp(ps.sw)
     s_ktop = Operators.register_similar(ᶜk_1, Int32)
-    if HasSGS
-        (ᶜsgs_moments, ᶜT′T′) = sgs_args
-        Operators.column_reduce!(
-            max,
-            s_ktop,
-            @. lazy(
-                act_op(
-                    k_op(ᶜρ), ᶜρ, ᶜρqt, ᶜρql, ᶜρqi, ᶜρqr, ᶜρqs,
-                    ᶜsgs1, ᶜρ1, ᶜT1, ᶜT0, ᶜp, ᶜsgs_moments, ᶜT′T′,
-                ),
-            )
+    Operators.column_reduce!(
+        max,
+        s_ktop,
+        @. lazy(
+            act_op(
+                k_op(ᶜρ), ᶜρ, ᶜρqt, ᶜρql, ᶜρqi, ᶜρqr, ᶜρqs, ᶜsgs1, ᶜρ1, ᶜT1, ᶜT0,
+                ᶜp, ᶜρq_rai_sh, ᶜρq_sno_sh, sgs_args...,
+            ),
         )
-    else
-        Operators.column_reduce!(
-            max,
-            s_ktop,
-            @. lazy(
-                act_op(
-                    k_op(ᶜρ), ᶜρ, ᶜρqt, ᶜρql, ᶜρqi, ᶜρqr, ᶜρqs,
-                    ᶜsgs1, ᶜρ1, ᶜT1, ᶜT0, ᶜp,
-                ),
-            )
-        )
-    end
+    )
     if DataLayouts.owns_point(DataLayouts.DataScope(Fields.field_values(ᶜk_1)), 1)
         k_top = @inbounds Fields.field_values(s_ktop)[]
         col_idx = _column_linear_index(index, ps.Ni, ps.Nj)
@@ -518,6 +496,8 @@ function prescan_coupled_1m_edmfx!(
         edmf.ᶜT¹,
         edmf.ᶜT⁰,
         edmf.ᶜp,
+        Yc.shaft_ρq_rai,
+        Yc.shaft_ρq_sno,
         sgs_args,
         ᶜk_1;
         enumerate = Val(true),

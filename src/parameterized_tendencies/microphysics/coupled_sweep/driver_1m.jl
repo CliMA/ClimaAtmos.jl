@@ -124,14 +124,41 @@ function _launch_coupled_1m_edmfx_sweep!(
     s = _sweep_1m_settings(p, FT)
     (; precomputed) = p
     vc = VelocityConfig1M(p.atmos.water, p.params, mp)
+    tcp = CAP.turbconv_params(p.params)
     updraft = (;
         mp_up,
         passive_names = passive_sgs_tracer_names(Y),
         turbconv_model,
         c_w = FT(CAP.sgs_env_autoconversion_updraft_velocity_weight(p.params)),
         w_d = FT(CAP.sgs_env_autoconversion_detrained_velocity(p.params)),
-        a_min = FT(CAP.min_area(CAP.turbconv_params(p.params))),
+        a_min = FT(CAP.min_area(tcp)),
+        # Protected precipitation shafts (`step_edmfx_precip_shaft!`).
+        τ_rai_sh = CAP.edmf_rain_shaft_export_timescale(tcp),
+        c_w_sh = CAP.edmf_rain_shaft_velocity_weight(tcp),
+        ε_rai_sh = CAP.edmf_rain_shaft_exposure(tcp),
+        τ_sno_sh = CAP.edmf_snow_shaft_export_timescale(tcp),
+        ε_sno_sh = CAP.edmf_snow_shaft_exposure(tcp),
+        asp_lo = CAP.edmf_snow_shaft_asp_lo(tcp),
+        asp_width = CAP.edmf_snow_shaft_asp_width(tcp),
+        η_q = CAP.edmf_precip_shaft_eta_q(tcp),
+        η_h = CAP.edmf_precip_shaft_eta_h(tcp),
+        a_sh_min = CAP.sgs_precip_fraction_floor(p.params),
+        Δ_eff =
+        CAP.edmf_precip_shaft_scale_c_op(tcp) *
+        horizontal_filter_scale(axes(Y.c)),
+        closure_consts = updraft_closure_consts(p.params),
     )
+    (; τ_rai_sh, τ_sno_sh, a_sh_min) = updraft
+    # The floor bounds the in-shaft content `q̄ / a_sh` of vanishing updrafts.
+    if (τ_rai_sh > 0 || τ_sno_sh > 0) && !(isfinite(a_sh_min) && a_sh_min > 0)
+        throw(
+            ArgumentError(
+                "sgs_precip_fraction_floor must be positive and finite when \
+                the protected precipitation shafts are on: it is the smallest \
+                area fraction of a shaft.",
+            ),
+        )
+    end
     sw = Coupled1MColumnSweep{true, s.has_sgs, s.has_precip_frac, HasEnvAcnvVel}(
         mp,
         s.tps,
@@ -165,6 +192,21 @@ function _launch_coupled_1m_edmfx_sweep!(
             Val(HasEnvAcnvVel),
         )...,
     )
+    ᶜb_cld = p.scratch.ᶜtemp_scalar_3
+    ᶜχ_sno = p.scratch.ᶜtemp_scalar_4
+    ᶜH_cld = p.scratch.ᶜtemp_scalar_5
+    ᶜb_rai = p.scratch.ᶜtemp_scalar_6
+    ᶜJ_sno = p.scratch.ᶜtemp_scalar_7
+    if sw.updraft.τ_rai_sh == zero(FT) && sw.updraft.τ_sno_sh == zero(FT)
+        fill!(parent(ᶜb_cld), zero(FT))
+        fill!(parent(ᶜb_rai), zero(FT))
+    else
+        set_connected_cloud_depth!(
+            ᶜH_cld, ᶜb_cld, ᶜχ_sno, ᶜb_rai, ᶜJ_sno, Y, p, sw.tps, sw.vc,
+            sw.updraft,
+        )
+    end
+    fill!(parent(precomputed.ᶜP_sno_sh), zero(FT))
     edmf = (;
         ᶜρ¹ = precomputed.ᶜρʲs.:(1),
         ᶜT¹ = precomputed.ᶜTʲs.:(1),
@@ -176,6 +218,11 @@ function _launch_coupled_1m_edmfx_sweep!(
         precomputed.ᶜT⁰,
         precomputed.ᶜp,
         precomputed.ᶜu⁰,
+        precomputed.ᶜP_sno_sh,
+        ᶜH_cld,
+        ᶜb_cld,
+        ᶜχ_sno,
+        ᶜb_rai,
     )
     geom = _sweep_geometry(Y, p)
     sfc = _sweep_surface(p)

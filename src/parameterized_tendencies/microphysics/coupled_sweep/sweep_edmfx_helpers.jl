@@ -385,6 +385,7 @@ end
         tps, ρ_old, ρqt_old, ρe_old, ρq_gs_pos, ρa0_old, ρa1_old,
         q0_env, q0_ode, q0_out, q1_0, q1_ode, F_in, F_out,
         ρa1_new_eff, qt1_new_eff, ρe1_post, w0_k, uvw0, Φ_k, V_k, dt,
+        shaft = no_precip_shaft(typeof(dt)),
     )
 
 Grid-mean update of one cell from its subdomain steps, with the environment
@@ -411,6 +412,10 @@ kinetic part `F_K_out_0`.
 `F_in` and `F_out` hold the fluxes through the top and bottom faces: the
 condensate mass fluxes `mass_1`, `mass_0` and the static-energy and
 kinetic-energy fluxes `hΦ_1`, `K_1` (and `hΦ_0`, `K_0` in `F_in`).
+
+`shaft` is the state of the protected precipitation shafts (`no_precip_shaft`),
+which exchange mass and energy with the cell in addition to the two subdomains.
+Their precipitation leaves with the energy flux `F_e_out_sh` at `T0_post`.
 """
 @inline function _sweep_grid_mean_update(
     tps,
@@ -435,10 +440,11 @@ kinetic-energy fluxes `hΦ_1`, `K_1` (and `hΦ_0`, `K_0` in `F_in`).
     Φ_k,
     V_k,
     dt,
+    shaft = no_precip_shaft(typeof(dt)),
 )
     FT = typeof(dt)
-    F_in_tot = sum(F_in.mass_1) + sum(F_in.mass_0)
-    F_out_tot = sum(F_out.mass_1) + sum(F_out.mass_0)
+    F_in_tot = sum(F_in.mass_1) + sum(F_in.mass_0) + sum(shaft.F_in)
+    F_out_tot = sum(F_out.mass_1) + sum(F_out.mass_0) + sum(shaft.F_out)
     Δρ_sed = (dt / V_k) * (F_in_tot - F_out_tot)
 
     z = zero(FT)
@@ -448,7 +454,8 @@ kinetic-energy fluxes `hΦ_1`, `K_1` (and `hΦ_0`, `K_0` in `F_in`).
     ρq_new = max.(
         z,
         ρq_gs_pos .+ ρa0_old .* (q0_ode .- q0_env) .+
-        ρa1_old .* (q1_ode .- q1_0),
+        ρa1_old .* (q1_ode .- q1_0) .+ (shaft.ρq_new .- shaft.ρq_0) .+
+        shaft.ρq_rel_loc,
     )
     # `_cap_condensate_to_budget` returns the excess to vapor; `ρ_new`,
     # `ρqt_new`, and the energy are unchanged, while `ρq0_new` is scaled by
@@ -463,11 +470,14 @@ kinetic-energy fluxes `hΦ_1`, `K_1` (and `hΦ_0`, `K_0` in `F_in`).
 
     ρa0_new = max(eps(FT), ρ_new - ρa1_new_eff)
     ρqt0_new = max(zero(FT), ρqt_new - ρa1_new_eff * qt1_new_eff)
-    ρq0_new = (q0_ode .* ρa0_old) .* ρq_keep
-    F_e_in_tot = F_in.hΦ_1 + F_in.K_1 + F_in.hΦ_0 + F_in.K_0
+    ρq0_new = (q0_ode .* ρa0_old .+ shaft.ρq_new) .* ρq_keep
+    F_e_in_tot = F_in.hΦ_1 + F_in.K_1 + F_in.hΦ_0 + F_in.K_0 + shaft.F_e_in
     F_e_out_1 = F_out.hΦ_1 + F_out.K_1
     ρe_rem = ρe_old + (dt / V_k) * (F_e_in_tot - F_e_out_1)
     ρe0_avail = ρe_rem - ρe1_post
+    F_K_out_sh =
+        shaft.F_out[3] * sedimentation_kinetic_energy(shaft.w[3], uvw0) +
+        shaft.F_out[4] * sedimentation_kinetic_energy(shaft.w[4], uvw0)
     T0_post, F_e_out_0, F_K_out_0 = _donor_post_microphysics_temperature_and_energy_out(
         tps,
         ρa0_old,
@@ -482,10 +492,16 @@ kinetic-energy fluxes `hΦ_1`, `K_1` (and `hΦ_0`, `K_0` in `F_in`).
         w0_k,
         uvw0,
         Φ_k,
+        (dt / V_k) .* shaft.F_out,
+        (dt / V_k) * F_K_out_sh,
     )
-    ρe_new = ρe_rem - (dt / V_k) * F_e_out_0
+    F_e_out_sh =
+        shaft.F_out[3] * (TD.internal_energy_liquid(tps, T0_post) + Φ_k) +
+        shaft.F_out[4] * (TD.internal_energy_ice(tps, T0_post) + Φ_k) +
+        F_K_out_sh
+    ρe_new = ρe_rem - (dt / V_k) * (F_e_out_0 + F_e_out_sh)
     return (;
         ρ_new, ρqt_new, ρq_new, ρq_keep, ρe_new, T0_post, F_e_out_0, F_K_out_0,
-        F_e_out_1,
+        F_e_out_1, F_e_out_sh,
     )
 end

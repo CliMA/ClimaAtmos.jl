@@ -189,7 +189,10 @@ function test_worklist_agrees(Y_wl, p_wl, Y_ref, p_ref)
         norm = x -> maximum(abs, x),
     )
     for fname in
-        (:ρ, :ρe_tot, :ρq_tot, :ρq_lcl, :ρq_icl, :ρq_rai, :ρq_sno)
+        (
+        :ρ, :ρe_tot, :ρq_tot, :ρq_lcl, :ρq_icl, :ρq_rai, :ρq_sno,
+        :shaft_ρq_rai, :shaft_ρq_sno,
+    )
         agree(getproperty(Y_wl.c, fname), getproperty(Y_ref.c, fname))
     end
     for sname in (:ρa, :mse, :q_tot, :q_lcl, :q_icl, :q_rai, :q_sno)
@@ -205,6 +208,7 @@ function test_worklist_agrees(Y_wl, p_wl, Y_ref, p_ref)
         :ᶜwₛ,
         :ᶜT⁰,
         :ᶜprecip_frac,
+        :ᶜP_sno_sh,
         :surface_rain_flux,
         :surface_snow_flux,
         :col_integrated_precip_energy_tendency,
@@ -229,13 +233,18 @@ _edmfx_face_state(u3) = (;
     sgsʲs = ((; u₃ = Geometry.Covariant3Vector(u3)),),
 )
 
-# The draft-velocity scratch of `set_draft_velocities!`, which the EDMFX sweeps
-# read the draft velocity from.
+# The scratch fields of the EDMFX sweeps: the draft velocity of
+# `set_draft_velocities!` and the cloud depth of `set_connected_cloud_depth!`.
 _edmfx_scratch(Y) = (;
     ᶜtemp_C123s = similar(
         Y.c,
         Tuple{Geometry.Covariant123Vector{Spaces.undertype(axes(Y.c))}},
     ),
+    ᶜtemp_scalar_3 = similar(Y.c.ρ),
+    ᶜtemp_scalar_4 = similar(Y.c.ρ),
+    ᶜtemp_scalar_5 = similar(Y.c.ρ),
+    ᶜtemp_scalar_6 = similar(Y.c.ρ),
+    ᶜtemp_scalar_7 = similar(Y.c.ρ),
 )
 
 # Set the draft vertical velocity to the uniform `w`.
@@ -386,6 +395,9 @@ function _build_synthetic_1m_state(
                 ρq_icl = args[5],
                 ρq_rai = args[6],
                 ρq_sno = args[7],
+                shaft_ρq_rai = zero(args[1]),
+                shaft_ρq_sno = zero(args[1]),
+                ρtke = zero(args[1]),
                 uₕ = Geometry.Covariant12Vector(zero(args[1]), zero(args[1])),
                 sgsʲs = ((;
                     ρa = args[8],
@@ -420,6 +432,10 @@ function _build_synthetic_1m_state(
     # Populate moist hydrostatic-like state.
     ᶜlg = Fields.local_geometry_field(cspace)
     @. Y.c.ρ = FT(1.15) * exp(-z_c / FT(8000))
+    if with_edmfx
+        @. Y.c.ρtke =
+            Y.c.ρ * FT(0.25) * (one(FT) + FT(0.5) * sin(z_c / FT(1500)))
+    end
     @. Y.c.ρq_lcl = FT(0)
     @. Y.c.ρq_icl = FT(0)
     @. Y.c.ρq_rai = FT(0)
@@ -496,6 +512,7 @@ function _build_synthetic_1m_state(
             ᶜT⁰,
             ᶜp,
             ᶜu⁰ = copy(ᶜu),
+            ᶜP_sno_sh = zeros(cspace),
         )
     else
         (; pre_base..., sgs_extra...)
@@ -3145,6 +3162,12 @@ type = "float"
                     w_mode_sno = CA.Chen2022TerminalVelocity(),
                     with_edmfx = true,
                     with_sgs,
+                    # Shaft snow sublimates only at a positive exposure.
+                    extra_toml = """
+                    [edmf_snow_shaft_exposure]
+                    value = 0.2
+                    type = "float"
+                    """,
                 )
                 tps = CAP.thermodynamics_params(p_plain_base.params)
                 mp = CAP.microphysics_1m_params(p_plain_base.params)
@@ -3248,12 +3271,18 @@ type = "float"
                     FT(3e-4),
                     zero(FT),
                 )
+                # Keep the deep-cloud updraft (regime 2) saturated over ice so
+                # the moisture-evidenced snow-shaft support stays active.
                 qv1 = @. ifelse(
                     ((col_regime == 1) | (col_regime == 3)) & (col_level <= 11),
                     FT(1.0e-2),
                     ifelse(
                         (col_regime == 2) & (col_level <= 27),
-                        FT(1.2e-3),
+                        max(
+                            FT(1.2e-3),
+                            FT(1.02) *
+                            TD.q_vap_saturation(tps, T_prof, ρ, TD.Ice()),
+                        ),
                         ifelse(
                             (col_regime == 3) & (col_level <= 30),
                             FT(1e-6),
@@ -3563,6 +3592,73 @@ type = "float"
                 @test all(
                     !=(sentinel),
                     _arr(p_comp.precomputed.surface_rain_flux),
+                )
+
+                # The clouds of regimes 1 and 2 have rain and snow shafts, whose
+                # masses are parts of the grid-mean rain and snow. The next
+                # step starts from these masses and conserves water and energy.
+                for (shaft_name, name) in
+                    ((:shaft_ρq_rai, :ρq_rai), (:shaft_ρq_sno, :ρq_sno))
+                    ρq_sh = _arr(getproperty(Y_plain.c, shaft_name))
+                    @test all(>=(0), ρq_sh) && any(>(0), ρq_sh)
+                    @test all(
+                        ρq_sh .<= _arr(getproperty(Y_plain.c, name)) .* (1 + 4 * eps(FT)),
+                    )
+                end
+                @test any(>(0), _arr(p_plain.precomputed.ᶜP_sno_sh))
+                (Y_next, p_next) = (deepcopy(Y_plain), deepcopy(p_plain))
+                CA.step_coupled_microphysics_sedimentation!(Y_next, p_next, dt)
+                _assert_column_conservation(
+                    _column_integrals(Y_plain, p_plain),
+                    _column_integrals(Y_next, p_next),
+                    dt,
+                    _arr(p_next.precomputed.surface_rain_flux),
+                    _arr(p_next.precomputed.surface_snow_flux),
+                    _arr(p_next.precomputed.col_integrated_precip_energy_tendency),
+                    nz,
+                )
+
+                # Setting both export timescales to zero skips the cloud-depth
+                # prepass (leaving `ᶜtemp_scalar_5` untouched) while zeroing
+                # `ᶜb_cld`/`ᶜb_rai` and returning resident shaft mass cleanly.
+                (Y_off, p_off_raw) = (deepcopy(Y_plain), deepcopy(p_plain))
+                td_off = CA.create_toml_dict(FT)
+                td_off.data["edmf_rain_shaft_export_timescale"] =
+                    Dict{Any, Any}("value" => zero(FT), "type" => "float")
+                td_off.data["edmf_snow_shaft_export_timescale"] =
+                    Dict{Any, Any}("value" => zero(FT), "type" => "float")
+                p_off = (; p_off_raw..., params = CA.ClimaAtmosParameters(td_off))
+                fill!(parent(p_off.scratch.ᶜtemp_scalar_3), sentinel)
+                fill!(parent(p_off.scratch.ᶜtemp_scalar_5), sentinel)
+                fill!(parent(p_off.scratch.ᶜtemp_scalar_6), sentinel)
+                CA.step_coupled_microphysics_sedimentation!(Y_off, p_off, dt)
+                @test all(iszero, _arr(p_off.scratch.ᶜtemp_scalar_3))
+                @test all(==(sentinel), _arr(p_off.scratch.ᶜtemp_scalar_5))
+                @test all(iszero, _arr(p_off.scratch.ᶜtemp_scalar_6))
+                @test all(iszero, _arr(p_off.precomputed.ᶜP_sno_sh))
+                @test all(iszero, _arr(Y_off.c.shaft_ρq_rai))
+                @test all(iszero, _arr(Y_off.c.shaft_ρq_sno))
+                _assert_column_conservation(
+                    _column_integrals(Y_plain, p_off),
+                    _column_integrals(Y_off, p_off),
+                    dt,
+                    _arr(p_off.precomputed.surface_rain_flux),
+                    _arr(p_off.precomputed.surface_snow_flux),
+                    _arr(p_off.precomputed.col_integrated_precip_energy_tendency),
+                    nz,
+                )
+
+                # Active shafts need a positive smallest area.
+                td_floor = CA.create_toml_dict(FT)
+                for name in
+                    ("sgs_precip_fraction_floor", "sgs_precip_incloud_fraction")
+                    td_floor.data[name] =
+                        Dict{Any, Any}("value" => zero(FT), "type" => "float")
+                end
+                p_floor =
+                    (; p_off_raw..., params = CA.ClimaAtmosParameters(td_floor))
+                @test_throws ArgumentError CA.step_coupled_microphysics_sedimentation!(
+                    deepcopy(Y_plain), p_floor, dt,
                 )
 
                 if with_sgs

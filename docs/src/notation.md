@@ -66,27 +66,30 @@ velocities per unit reference-element length.
 
 ## Prognostic variables
 
-| Paper symbol         | Code name  | Location | Description                                              |
-|:-------------------- |:---------- |:-------- |:-------------------------------------------------------- |
-| ``\rho``             | `ρ`        | center   | Moist air density [kg/m³].                               |
-| ``\boldsymbol{u}_h`` | `uₕ`       | center   | Horizontal covariant velocity.                           |
-| ``u_3``              | `u₃`       | face     | Vertical covariant velocity.                             |
-| ``\rho e_{tot}``     | `ρe_tot`   | center   | Total energy density [J/m³].                             |
-| ``\rho q_t``         | `ρq_tot`   | center   | Total water content [kg/m³].                             |
-| ``\rho q_l^{cl}``    | `ρq_lcl`   | center   | Cloud liquid water content [kg/m³].                      |
-| ``\rho q_i^{cl}``    | `ρq_icl`   | center   | Cloud ice content [kg/m³].                               |
-| ``\rho q_r``         | `ρq_rai`   | center   | Rain water content [kg/m³].                              |
-| ``\rho q_s``         | `ρq_sno`   | center   | Snow content [kg/m³].                                    |
-| ``\rho n_l``         | `ρn_lcl`   | center   | Cloud droplet number concentration [1/m³].               |
-| ``\rho n_r``         | `ρn_rai`   | center   | Rain drop number concentration [1/m³].                   |
-| ``\rho n_i``         | `ρn_ice`   | center   | Cloud ice number concentration, `2MP3` only [1/m³].      |
-| ``\rho q_{rim}``     | `ρq_rim`   | center   | Rime mass content, `2MP3` only [kg/m³].                  |
-| ``\rho b_{rim}``     | `ρb_rim`   | center   | Rime volume per unit volume, `2MP3` only [m³/m³].        |
-| ``\rho q_{A}``       | `ρq_gas_A` | center   | Passive chemical tracer, with a chemistry model [kg/m³]. |
-| ``\rho e_{tke}``     | `ρtke`     | center   | Turbulence kinetic energy density [J/m³].                |
+| Paper symbol         | Code name      | Location | Description                                              |
+|:-------------------- |:-------------- |:-------- |:-------------------------------------------------------- |
+| ``\rho``             | `ρ`            | center   | Moist air density [kg/m³].                               |
+| ``\boldsymbol{u}_h`` | `uₕ`           | center   | Horizontal covariant velocity.                           |
+| ``u_3``              | `u₃`           | face     | Vertical covariant velocity.                             |
+| ``\rho e_{tot}``     | `ρe_tot`       | center   | Total energy density [J/m³].                             |
+| ``\rho q_t``         | `ρq_tot`       | center   | Total water content [kg/m³].                             |
+| ``\rho q_l^{cl}``    | `ρq_lcl`       | center   | Cloud liquid water content [kg/m³].                      |
+| ``\rho q_i^{cl}``    | `ρq_icl`       | center   | Cloud ice content [kg/m³].                               |
+| ``\rho q_r``         | `ρq_rai`       | center   | Rain water content [kg/m³].                              |
+| ``\rho q_s``         | `ρq_sno`       | center   | Snow content [kg/m³].                                    |
+| ``\rho n_l``         | `ρn_lcl`       | center   | Cloud droplet number concentration [1/m³].               |
+| ``\rho n_r``         | `ρn_rai`       | center   | Rain drop number concentration [1/m³].                   |
+| ``\rho n_i``         | `ρn_ice`       | center   | Cloud ice number concentration, `2MP3` only [1/m³].      |
+| ``\rho q_{rim}``     | `ρq_rim`       | center   | Rime mass content, `2MP3` only [kg/m³].                  |
+| ``\rho b_{rim}``     | `ρb_rim`       | center   | Rime volume per unit volume, `2MP3` only [m³/m³].        |
+| ``\rho q_{A}``       | `ρq_gas_A`     | center   | Passive chemical tracer, with a chemistry model [kg/m³]. |
+| ``\rho e_{tke}``     | `ρtke`         | center   | Turbulence kinetic energy density [J/m³].                |
+| ``\rho q_{r,sh}``    | `shaft_ρq_rai` | center   | Shaft rain, part of `ρq_rai`, 1M EDMFX only [kg/m³].     |
+| ``\rho q_{s,sh}``    | `shaft_ρq_sno` | center   | Shaft snow, part of `ρq_sno`, 1M EDMFX only [kg/m³].     |
 
 Which of these exist depends on the configuration: the moisture and
-precipitation variables are added by the microphysics model, and `ρtke` by the
+precipitation variables are added by the microphysics model, and `ρtke` and the
+masses of the [protected precipitation shafts](microphysics.md) by the
 turbulence-convection model. Note the code writes cloud condensate as `lcl`/
 `icl` (liquid-cloud, ice-cloud) to distinguish it from precipitating species.
 

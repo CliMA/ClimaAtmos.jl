@@ -3,6 +3,16 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- [#5081](https://github.com/CliMA/ClimaAtmos.jl/pull/5081)
+  ![][badge-✨feature/enhancement] ![][badge-🔥behavioralΔ] Added protected
+  convective rain and snow shafts to the coupled 1M `PrognosticEDMFX` sweep
+  (`edmf_rain_shaft_export_timescale = 900` s,
+  `edmf_snow_shaft_export_timescale = 600` s), with diagnostic `psnsh` and
+  prognostic shaft masses `shaft_ρq_rai` and `shaft_ρq_sno`. Earlier 1M
+  `PrognosticEDMFX` restart files without those fields cannot be read. Active
+  shafts require `sgs_precip_fraction_floor > 0`. Setting both export
+  timescales to `0` disables the shafts; dry, 0M, 2M, grid-mean 1M, and
+  `DiagnosticEDMFX` runs are unchanged.
 - [#5084](https://github.com/CliMA/ClimaAtmos.jl/pull/5084)
   ![][badge-✨feature/enhancement] Added diagnostics of the cloud optics inputs
   of all-sky radiation: `cdncrad`, the in-cloud droplet number concentration
