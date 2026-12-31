@@ -406,35 +406,52 @@ NVTX.@annotate function set_buoyancy_gradient_inputs!(Y, p, thermo_params)
 end
 
 """
-    ᶜVanLeer_gradient(ᶠ∂ψ∂z)
+    ᶜadjacent_face_gradients(ᶠ∇ψ)
 
-Return a lazy center field of the Van Leer-limited vertical gradient of a
-center scalar field, in physical units, from its physical face gradient
-`ᶠ∂ψ∂z`. At each center the two adjacent face gradients are combined using the
-harmonic-mean limiter `2ab/(a+b)` (zero when they differ in sign).
+Return the values of the gradient `ᶠ∇ψ` at the face below and at the face above each cell, as two lazy center fields.
 
-For the bottom and top cells, the center gradient is taken from the adjacent
-interior face gradient rather than blending the gradients at the two bounding
-faces, since the boundary face gradients are imposed by the zero-gradient BC
-and do not represent the physical slope.
+In the bottom and top cells, both are the value at the interior face.
+The value at the boundary face is the zero gradient of the boundary condition,
+not the physical slope.
 """
-function ᶜVanLeer_gradient(ᶠ∂ψ∂z)
-    nc = Spaces.nlevels(axes(ᶠ∂ψ∂z)) - 1
-    # At the domain boundaries, `ᶠ∂ψ∂z` carries `ᶠgradᵥ`'s zero-gradient BC
-    # (it is not the physical slope). Override via `SetValue` so the
-    # bottom (top) center's bias returns the first (last) *interior* face
-    # gradient; the limiter at that cell then reduces to that gradient.
+function ᶜadjacent_face_gradients(ᶠ∇ψ)
+    nc = Spaces.nlevels(axes(ᶠ∇ψ)) - 1
     ᶜbias_below = Operators.BottomBiasedF2C(
-        bottom = Operators.SetValue(
-            Fields.level(ᶠ∂ψ∂z, 1 + Fields.half),
-        ),
+        bottom = Operators.SetValue(Fields.level(ᶠ∇ψ, 1 + Fields.half)),
     )
     ᶜbias_above = Operators.TopBiasedF2C(
-        top = Operators.SetValue(
-            Fields.level(ᶠ∂ψ∂z, nc - Fields.half),
-        ),
+        top = Operators.SetValue(Fields.level(ᶠ∇ψ, nc - Fields.half)),
     )
-    return @. lazy(harmonic_mean(ᶜbias_below(ᶠ∂ψ∂z), ᶜbias_above(ᶠ∂ψ∂z)))
+    return (@. lazy(ᶜbias_below(ᶠ∇ψ))), (@. lazy(ᶜbias_above(ᶠ∇ψ)))
+end
+
+"""
+    ᶜmean_gradient(ᶠ∇ψ)
+
+Return the mean of the gradient `ᶠ∇ψ` over the two faces of each cell, as a lazy center field.
+
+  - It is exact for a linear profile on any vertical grid.
+  - In the bottom and top cells, it is the gradient at the interior face (`ᶜadjacent_face_gradients`).
+
+`ᶠ∇ψ` is the vertical gradient of a scalar or of a vector.
+"""
+function ᶜmean_gradient(ᶠ∇ψ)
+    ᶜ∇ψ_below, ᶜ∇ψ_above = ᶜadjacent_face_gradients(ᶠ∇ψ)
+    return @. lazy((ᶜ∇ψ_below + ᶜ∇ψ_above) / 2)
+end
+
+"""
+    ᶜVanLeer_gradient(ᶠ∂ψ∂z)
+
+Return the Van Leer-limited vertical gradient of a center scalar field, in physical units, as a lazy center field.
+
+It is the harmonic mean `2ab/(a+b)` of the face gradients `ᶠ∂ψ∂z` below and above each cell,
+and zero where they differ in sign (`harmonic_mean`).
+In the bottom and top cells, it is the gradient at the interior face (`ᶜadjacent_face_gradients`).
+"""
+function ᶜVanLeer_gradient(ᶠ∂ψ∂z)
+    ᶜ∂ψ∂z_below, ᶜ∂ψ∂z_above = ᶜadjacent_face_gradients(ᶠ∂ψ∂z)
+    return @. lazy(harmonic_mean(ᶜ∂ψ∂z_below, ᶜ∂ψ∂z_above))
 end
 
 """

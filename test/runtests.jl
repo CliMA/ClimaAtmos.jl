@@ -138,6 +138,7 @@ if TEST_GROUP in ("parameterizations", "all")
     # Sponge layers (combined for shared space setup)
     @safetestset "Sponge layers" begin @time include("parameterized_tendencies/sponge.jl") end
     @safetestset "LES energy flux split" begin @time include("parameterized_tendencies/les_energy_split_tests.jl") end
+    @safetestset "Smagorinsky-Lilly closure" begin @time include("parameterized_tendencies/smagorinsky_lilly_tests.jl") end
 
     # Microphysics tests
     @safetestset "Microphysics wrappers tests" begin @time include("parameterized_tendencies/microphysics/microphysics_wrappers.jl") end

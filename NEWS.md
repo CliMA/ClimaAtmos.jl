@@ -3,6 +3,20 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- [#5090](https://github.com/CliMA/ClimaAtmos.jl/pull/5090)
+  ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ]
+  The Smagorinsky-Lilly closure now responds to the vertical shear of the horizontal wind.
+  Before, its vertical strain rate contained only `∂w/∂z`, with two consequences:
+  - In a stable layer, the Lilly correction switched the closure off, however strong the shear.
+  - Under `W` and `UV_W`, the shear did not contribute to the vertical viscosity.
+
+  The shear and the stratification at cell centers are now means over the two faces of the cell.
+  Before, they were too small by up to a factor of two in the lowest and highest cells,
+  and inaccurate where the layer thickness changes.
+
+  Runs with `smagorinsky_lilly` set to `UVW`, `W`, or `UV_W` change.
+  With `UV`, the diagnostics `strainv_smag` and `Dv_smag` change.
+  Over topography, the horizontal tendencies change too.
 - [#5084](https://github.com/CliMA/ClimaAtmos.jl/pull/5084)
   ![][badge-✨feature/enhancement] Added diagnostics of the cloud optics inputs
   of all-sky radiation: `cdncrad`, the in-cloud droplet number concentration
