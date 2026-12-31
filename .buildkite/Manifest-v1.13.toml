@@ -2,7 +2,7 @@
 
 julia_version = "1.13.3"
 manifest_format = "2.1"
-project_hash = "2b629397db6f7ab11b29207199650dd79afc40b9"
+project_hash = "b14ff85b375d04eccbf444ae9e9dc0a8bcd3f20b"
 
 [[deps.ADTypes]]
 deps = ["PrecompileTools"]
@@ -128,6 +128,13 @@ git-tree-sha1 = "e092fa223bf66a3c41f9c022bd074d916dc303e7"
 registries = "General"
 uuid = "27a7e980-b3e6-11e9-2bcd-0b925532e340"
 version = "0.4.2"
+
+[[deps.Aqua]]
+deps = ["Compat", "Pkg", "Test"]
+git-tree-sha1 = "dcef9d014ddd0904947ccc0bec8f5c14f8b8add1"
+registries = "General"
+uuid = "4c88cf16-eb10-579e-8560-4a9242c79595"
+version = "0.8.19"
 
 [[deps.ArgCheck]]
 git-tree-sha1 = "f9e9a66c9b7be1ad7372bbd9b062d9230c30c5ce"
@@ -1322,6 +1329,13 @@ registries = "General"
 uuid = "34004b35-14d8-5ef3-9330-4cdb6864b03a"
 version = "0.3.31"
 
+[[deps.IOCapture]]
+deps = ["Logging", "Random"]
+git-tree-sha1 = "0ee181ec08df7d7c911901ea38baf16f755114dc"
+registries = "General"
+uuid = "b5f81e59-6552-4d32-b1f0-c071b021bf89"
+version = "1.0.0"
+
 [[deps.IRTools]]
 deps = ["InteractiveUtils", "MacroTools"]
 git-tree-sha1 = "eb7dbaba9b60b122c6526b369291695d25e4128a"
@@ -2072,6 +2086,13 @@ version = "0.24.17"
     [deps.Makie.weakdeps]
     DynamicQuantities = "06fc5a27-2a28-4c7c-a15d-362465fb6821"
 
+[[deps.Malt]]
+deps = ["Distributed", "Logging", "RelocatableFolders", "Serialization", "Sockets"]
+git-tree-sha1 = "3b0e05e491f2b32da90009fc6669ab8281d64533"
+registries = "General"
+uuid = "36869731-bdee-424d-aa32-cab38c994e3b"
+version = "1.5.0"
+
 [[deps.MappedArrays]]
 git-tree-sha1 = "0ee4497a4e80dbd29c058fcee6493f5219556f40"
 registries = "General"
@@ -2436,6 +2457,13 @@ git-tree-sha1 = "6c490af1fdadf975983184d5d6d6daea61acd830"
 registries = "General"
 uuid = "36c8627f-9965-5494-a995-c6b170f724f3"
 version = "1.58.3+0"
+
+[[deps.ParallelTestRunner]]
+deps = ["Dates", "FileWatching", "IOCapture", "Malt", "Printf", "Random", "Scratch", "Serialization", "Statistics", "StyledStrings", "Test"]
+git-tree-sha1 = "407e749c8ae954ee7062ca80aaa2ffc780192d84"
+registries = "General"
+uuid = "d3525ed8-44d0-4b2c-a655-542cee43accc"
+version = "2.11.0"
 
 [[deps.Parsers]]
 deps = ["Dates", "PrecompileTools"]

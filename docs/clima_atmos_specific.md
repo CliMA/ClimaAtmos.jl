@@ -47,37 +47,36 @@ A file under `src/parameterized_tendencies/` should not contain orchestration lo
 
 ## Test groups
 
-`test/runtests.jl` groups tests by `TEST_GROUP`: `infrastructure`, `diagnostics`, `dynamics`, `dynamics_edmfx`, `dynamics_split_vt`, `dynamics_split_vt_scalars`, `dynamics_split_col`, `dynamics_split_e2e`, `dynamics_split_e2e_extra`, `parameterizations`, `restarts`, `era5`. Map your changes to the relevant group.
+`test/runtests.jl` runs unit tests with `ParallelTestRunner` and groups them by `TEST_GROUP`: `infrastructure`, `diagnostics`, `dynamics`, `dynamics_edmfx`, `dynamics_split_vt`, `dynamics_split_vt_scalars`, `dynamics_split_col_diffusion`, `dynamics_split_col_edmf`, `dynamics_split_col_water`, `dynamics_split_col_stability` (aliased together as `dynamics_split_col`, and with the other `dynamics_split_*` groups as `split_dynamics`), `dynamics_split_e2e`, `dynamics_split_e2e_extra`, `parameterizations`, `restarts`, `era5`. Map your changes to the relevant group.
 
-| Change area                                  | Test group                  | Example Buildkite job    |
-|:-------------------------------------------- |:--------------------------- |:------------------------ |
-| Prognostic equations & wave core             | `dynamics`                  | `baroclinic_wave`        |
-| Split vertical scalar transport              | `dynamics_split_vt`         | `prognostic_edmfx_*`     |
-| Split vertical transport scalar checks       | `dynamics_split_vt_scalars` | `prognostic_edmfx_*`     |
-| Split column physics step                    | `dynamics_split_col`        | `prognostic_edmfx_*`     |
-| Split simulation end-to-end (0M/1M)          | `dynamics_split_e2e`        | `prognostic_edmfx_*`     |
-| Split simulation e2e (2M/3D terrain/Shipway) | `dynamics_split_e2e_extra`  | `prognostic_edmfx_*`     |
-| EDMFX diffusion / limiters                   | `dynamics_edmfx`            | `prognostic_edmfx_*`     |
-| Microphysics / EDMF                          | `parameterizations`         | `prognostic_edmfx_*`     |
-| Restarts                                     | Buildkite only              | `Restarting` group       |
-| Initialization from file                     | `restarts`                  | `test_init_with_file.jl` |
-| Diagnostics                                  | `diagnostics`               | any `--diagnostics` job  |
-| Config semantics                             | `infrastructure`            | `config.jl`              |
+| Change area                                  | Test group                   | Example Buildkite job    |
+|:-------------------------------------------- |:---------------------------- |:------------------------ |
+| Prognostic equations & wave core             | `dynamics`                   | `baroclinic_wave`        |
+| Split vertical scalar transport              | `dynamics_split_vt`          | `prognostic_edmfx_*`     |
+| Split vertical transport scalar checks       | `dynamics_split_vt_scalars`  | `prognostic_edmfx_*`     |
+| Split column physics step                    | `dynamics_split_col` (alias) | `prognostic_edmfx_*`     |
+| Split simulation end-to-end (0M/1M)          | `dynamics_split_e2e`         | `prognostic_edmfx_*`     |
+| Split simulation e2e (2M/3D terrain/Shipway) | `dynamics_split_e2e_extra`   | `prognostic_edmfx_*`     |
+| EDMFX diffusion / limiters                   | `dynamics_edmfx`             | `prognostic_edmfx_*`     |
+| Microphysics / EDMF                          | `parameterizations`          | `prognostic_edmfx_*`     |
+| Restarts                                     | Buildkite only               | `Restarting` group       |
+| Initialization from file                     | `restarts`                   | `test_init_with_file.jl` |
+| Diagnostics                                  | `diagnostics`                | any `--diagnostics` job  |
+| Config semantics                             | `infrastructure`             | `config.jl`              |
 
 ### Running a single test group
 
-`test/runtests.jl` selects the group from the `TEST_GROUP` environment
-variable (default `all`). `Pkg.test` inherits the calling process's environment, so set it inline:
+`test/runtests.jl` selects groups from `TEST_GROUP` (default `all`) or `--groups=` / `--exclude-groups=` CLI flags. `Pkg.test` inherits the calling process's environment, so set it inline:
 
 ```bash
 TEST_GROUP=parameterizations julia +1.13 --project -e 'import Pkg; Pkg.test()'
 ```
 
-The list of groups that GitHub CI runs lives in the default `test-groups` input of
-`.github/workflows/test-groups.yml`, a reusable workflow that `ci.yml` calls.
-Upstream packages call the same workflow
-(`uses: CliMA/ClimaAtmos.jl/.github/workflows/test-groups.yml@main`) to run
-every group against their own checkout.
+Heavy unit tests run in parallel on Buildkite (`.buildkite/full_pipeline.yml`);
+`.github/workflows/ci.yml` runs only `infrastructure` on GitHub Actions. The
+full group list remains the default `test-groups` input of
+`.github/workflows/test-groups.yml` for upstream packages
+(`uses: CliMA/ClimaAtmos.jl/.github/workflows/test-groups.yml@main`).
 
 ### Test layout
 

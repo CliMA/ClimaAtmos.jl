@@ -48,8 +48,11 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # The test-group list lives in test-groups.yml, which upstream packages also
-  # call to run these tests in their downstream tests
+  # Heavy unit tests and Codecov run in parallel on Buildkite. Keep the fast
+  # `infrastructure` group on GHA for fresh Project.toml [compat] resolution
+  # (Julia 1.13 & 1.10) and untrusted fork PR feedback.
+  # The full test-group list lives in test-groups.yml, which upstream packages
+  # call to run ClimaAtmos tests in their downstream workflows.
   test:
     name: ci 1.13
     needs: decide
@@ -57,11 +60,9 @@ jobs:
     uses: ./.github/workflows/test-groups.yml
     with:
       julia-version: '1.13'
+      test-groups: '["infrastructure"]'
       develop-caller: false
       save-cache: true
-      coverage: true
-    secrets:
-      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
   test-julia-1_10:
     name: ci 1.10

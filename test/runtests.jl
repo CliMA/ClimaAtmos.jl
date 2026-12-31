@@ -1,202 +1,250 @@
-# When Julia 1.10+ is used interactively, stacktraces contain reduced type information to make them shorter.
-# On the other hand, the full type information is printed when julia is not run interactively.
-# Given that ClimaCore objects are heavily parametrized, non-abbreviated stacktraces are hard to read,
-# so we force abbreviated stacktraces even in non-interactive runs.
-# (See also Base.type_limited_string_from_context())
-redirect_stderr(IOContext(stderr, :stacktrace_types_limited => Ref(false)))
-using SafeTestsets
-using Test
+# Unit test runner for both `Pkg.test()` / GitHub Actions and Buildkite.
+#
+# Usage:
+#   Pkg.test()                                # run all tests (or ENV["TEST_GROUP"])
+#   TEST_GROUP=infrastructure julia --project test/runtests.jl
+#   julia --project=.buildkite test/runtests.jl --jobs=8 --groups=split_dynamics
+#   julia --project=.buildkite test/runtests.jl --jobs=8 --exclude-groups=split_dynamics
+#   julia --project=.buildkite test/runtests.jl --list
 
-# Download test artifacts
+using ClimaAtmos
+using ParallelTestRunner
+
+# Download lazy test artifacts once in the parent process so workers do not race.
 include("download_artifacts.jl")
 
-# Get test group from environment variable (default: run all tests)
-TEST_GROUP = get(ENV, "TEST_GROUP", "all")
-
-#! format: off
-
-# ============================================================================
-# Infrastructure: Configuration, utilities, interfaces, and integration tests
-# ============================================================================
-if TEST_GROUP in ("infrastructure", "all")
-    @safetestset "Aqua" begin @time include("aqua.jl") end
-
-    @safetestset "Dependencies" begin @time include("dependencies.jl") end
-    @safetestset "Callbacks" begin @time include("callbacks.jl") end
-    @safetestset "Configuration tests" begin @time include("config.jl") end
-    @safetestset "Grids" begin @time include("grids.jl") end
-    @safetestset "Utilities" begin @time include("utilities.jl") end
-    @safetestset "Variable manipulations" begin @time include("variable_manipulations_tests.jl") end
-    @safetestset "Tracer processes" begin @time include("tracer_processes_tests.jl") end
-    @safetestset "Parameter tests" begin @time include("parameter_tests.jl") end
-
-    @safetestset "Check TOML path" begin @time include("test_output_yaml_path.jl") end
-
-    # Interface tests
-    @safetestset "Radiation interface tests" begin @time include("rrtmgp_interface.jl") end
-    @safetestset "Coupler compatibility" begin @time include("coupler_compatibility.jl") end
-    @safetestset "Surface albedo tests" begin @time include("surface_albedo.jl") end
-    @safetestset "AtmosphericProfilesLibrary" begin @time include("atmospheric_profiles_library.jl") end
-    @safetestset "Larcform1 setup" begin @time include("larcform1.jl") end
-    @safetestset "Initial temperature perturbation" begin @time include("initial_temperature_perturbation_tests.jl") end
-
-    # Config tests
-    @safetestset "SlabOcean SST warning" begin @time include("slab_ocean_warning.jl") end
-    @safetestset "Model getters" begin @time include("config/model_from_config.jl") end
-    @safetestset "AtmosModel" begin @time include("config/atmos_model.jl") end
-    @safetestset "Presets" begin @time include("presets.jl") end
-    @safetestset "Topography tests" begin @time include("topography.jl") end
+# Downstream Buildkite builds strip [compat] for UPSTREAM_PACKAGES in Initialize;
+# skip Aqua/dependencies checks that assume an unmodified Project.toml.
+if !isempty(get(ENV, "UPSTREAM_PACKAGES", ""))
+    ENV["CLIMAATMOS_SKIP_DEPS_TESTS"] = "true"
 end
 
-# ============================================================================
-# Diagnostics: Unit tests for diagnostic variables
-# ============================================================================
-if TEST_GROUP in ("diagnostics", "all")
-    @safetestset "Diagnostics unit tests" begin @time include("diagnostics/unit_diagnostics.jl") end
-    @safetestset "Radiative cloud optics diagnostics" begin @time include("diagnostics/radiation_cloud_optics_diagnostics_tests.jl") end
-    @safetestset "Realized tendency diagnostics" begin @time include("diagnostics/realized_tendency_tests.jl") end
-    @safetestset "DiagnosticsConfig" begin @time include("diagnostics/diagnostics_config.jl") end
-    @safetestset "COSP subcolumn tests" begin @time include("cosp/subcol_test.jl") end
-    @safetestset "COSP CloudSat optics tests" begin @time include("cosp/cloudsat_optics_test.jl") end
-    @safetestset "COSP CloudSat reflectivity tests" begin @time include("cosp/cloudsat_reflectivity_test.jl") end
-    @safetestset "COSP CloudSat cloud fraction tests" begin @time include("cosp/cloudsat_cloud_fraction_test.jl") end
-    @safetestset "COSP CloudSat CFAD tests" begin @time include("cosp/cloudsat_cfad_test.jl") end
+# Standalone Buildkite/GPU/musica/reproducibility scripts are intentionally
+# excluded here; they have dedicated CI steps.
+#
+# TODO: Most fine-grained test groups below can be deleted soon; they are
+# currently kept for ClimaCore.jl's downstream workflow calling
+# `.github/workflows/test-groups.yml`.
+const TEST_GROUPS = [
+    "infrastructure" => [
+        "aqua.jl",
+        "dependencies.jl",
+        "callbacks.jl",
+        "config.jl",
+        "grids.jl",
+        "utilities.jl",
+        "variable_manipulations_tests.jl",
+        "tracer_processes_tests.jl",
+        "parameter_tests.jl",
+        "test_output_yaml_path.jl",
+        "rrtmgp_interface.jl",
+        "coupler_compatibility.jl",
+        "surface_albedo.jl",
+        "atmospheric_profiles_library.jl",
+        "larcform1.jl",
+        "initial_temperature_perturbation_tests.jl",
+        "slab_ocean_warning.jl",
+        "config/model_from_config.jl",
+        "config/atmos_model.jl",
+        "presets.jl",
+        "topography.jl",
+    ],
+    "diagnostics" => [
+        "diagnostics/unit_diagnostics.jl",
+        "diagnostics/radiation_cloud_optics_diagnostics_tests.jl",
+        "diagnostics/realized_tendency_tests.jl",
+        "diagnostics/diagnostics_config.jl",
+        "cosp/subcol_test.jl",
+        "cosp/cloudsat_optics_test.jl",
+        "cosp/cloudsat_reflectivity_test.jl",
+        "cosp/cloudsat_cloud_fraction_test.jl",
+        "cosp/cloudsat_cfad_test.jl",
+    ],
+    "dynamics" => [
+        "prognostic_equations.jl",
+        "prognostic_equations/advection_tests.jl",
+        "prognostic_equations/moist_jacobian_tests.jl",
+        "prognostic_equations/block_tridiagonal_jacobian_tests.jl",
+        "prognostic_equations/pure_wave_core_tests.jl",
+        "prognostic_equations/hyperdiffusion_tests.jl",
+        "prognostic_equations/tendency_tests.jl",
+        "prognostic_equations/tracer_mass_consistency_tests.jl",
+        "prognostic_equations/post_step_hook_tests.jl",
+        "conservation/mass_conservation.jl",
+        "conservation/energy_conservation.jl",
+    ],
+    "dynamics_split_vt" => ["prognostic_equations/vertical_transport_step_tests.jl"],
+    "dynamics_split_vt_scalars" =>
+        ["prognostic_equations/vertical_transport_scalars_tests.jl"],
+    "dynamics_split_col_diffusion" =>
+        ["prognostic_equations/column_physics_step_diffusion_tests.jl"],
+    "dynamics_split_col_edmf" =>
+        ["prognostic_equations/column_physics_step_edmf_terrain_tests.jl"],
+    "dynamics_split_col_water" =>
+        ["prognostic_equations/column_physics_step_water_repair_tests.jl"],
+    "dynamics_split_col_stability" => [
+        "prognostic_equations/column_physics_step_stability_tests.jl",
+        "prognostic_equations/column_physics_strang_tests.jl",
+    ],
+    "dynamics_split_e2e" => ["prognostic_equations/split_simulation_e2e_tests.jl"],
+    "dynamics_split_e2e_extra" =>
+        ["prognostic_equations/split_simulation_e2e_extra_tests.jl"],
+    "dynamics_edmfx" => [
+        "prognostic_equations/updraft_reference_density_tests.jl",
+        "prognostic_equations/updraft_picard_solver_tests.jl",
+        "prognostic_equations/edmfx_horizontal_diffusion_tests.jl",
+        "prognostic_equations/vertical_water_borrowing_tests.jl",
+        "prognostic_equations/enforce_physical_constraints_tests.jl",
+        "prognostic_equations/eddy_diffusion_closures_tests.jl",
+        "prognostic_equations/edmfx_tail_entrainment_tests.jl",
+    ],
+    "parameterizations" => [
+        "parameterized_tendencies/sponge.jl",
+        "parameterized_tendencies/les_energy_split_tests.jl",
+        "parameterized_tendencies/microphysics/microphysics_wrappers.jl",
+        "parameterized_tendencies/microphysics/averaging_window.jl",
+        "parameterized_tendencies/microphysics/terminal_velocity.jl",
+        "parameterized_tendencies/microphysics/sgs_quadrature.jl",
+        "parameterized_tendencies/microphysics/precipitation_evaporation.jl",
+        "parameterized_tendencies/microphysics/sgs_moments.jl",
+        "parameterized_tendencies/microphysics/tendency_limiters.jl",
+        "parameterized_tendencies/microphysics/moisture_fixers.jl",
+        "parameterized_tendencies/microphysics/cloud_fraction.jl",
+        "parameterized_tendencies/microphysics/updraft_variance_fidelity.jl",
+        "parameterized_tendencies/microphysics/cloud_inhomogeneity.jl",
+        "parameterized_tendencies/microphysics/cloud_model_dispatch.jl",
+        "parameterized_tendencies/microphysics/displacement_length_wiring.jl",
+        "parameterized_tendencies/microphysics/sgs_saturation.jl",
+        "parameterized_tendencies/microphysics/displacement_condensate.jl",
+        "parameterized_tendencies/microphysics/conditional_nodes.jl",
+        "parameterized_tendencies/microphysics/node_projection.jl",
+        "parameterized_tendencies/microphysics/cloud_water_variance.jl",
+        "parameterized_tendencies/microphysics/truncated_displacement.jl",
+        "parameterized_tendencies/microphysics/coupled_microphysics_sweep_tests.jl",
+        "parameterized_tendencies/microphysics/allocations.jl",
+        "parameterized_tendencies/chemistry/chemistry_tendency.jl",
+        "checkbounds_sphere_simulation.jl",
+        "parameterized_tendencies/gravity_wave/non_orographic_gravity_wave/test_beres_unit.jl",
+        "parameterized_tendencies/gravity_wave/orographic_gravity_wave/test_ogw.jl",
+        "parameterized_tendencies/gravity_wave/non_orographic_gravity_wave/test_ad99_momentum_budget.jl",
+    ],
+    "restarts" => ["test_init_with_file.jl"],
+    "era5" => [
+        "era5_tests.jl",
+        "era5_model_levels_tests.jl",
+        "column_datasets_tests.jl",
+    ],
+]
+
+# Umbrella aliases preserved for backwards compatibility with local TEST_GROUP usage
+# and concise Buildkite partitioning.
+const TEST_GROUP_ALIASES = Dict(
+    "dynamics_split_col" => [
+        "dynamics_split_col_diffusion",
+        "dynamics_split_col_edmf",
+        "dynamics_split_col_water",
+        "dynamics_split_col_stability",
+    ],
+    "split_dynamics" => [
+        "dynamics_split_vt",
+        "dynamics_split_vt_scalars",
+        "dynamics_split_col_diffusion",
+        "dynamics_split_col_edmf",
+        "dynamics_split_col_water",
+        "dynamics_split_col_stability",
+        "dynamics_split_e2e",
+        "dynamics_split_e2e_extra",
+    ],
+)
+
+const VALID_TEST_GROUPS = Set(first.(TEST_GROUPS))
+
+function expand_test_groups(selected::AbstractVector{<:AbstractString})
+    out = Set{String}()
+    unknown = String[]
+    for g in selected
+        if haskey(TEST_GROUP_ALIASES, g)
+            union!(out, TEST_GROUP_ALIASES[g])
+        elseif g in VALID_TEST_GROUPS
+            push!(out, String(g))
+        else
+            push!(unknown, String(g))
+        end
+    end
+    if !isempty(unknown)
+        valid = sort!(collect(union(VALID_TEST_GROUPS, keys(TEST_GROUP_ALIASES))))
+        error(
+            "Unknown test group(s): $(join(unknown, ", ")). " *
+            "Valid groups/aliases: $(join(valid, ", "))",
+        )
+    end
+    return out
 end
 
-# ============================================================================
-# Dynamics: Prognostic equations and conservation tests
-# ============================================================================
-if TEST_GROUP in ("dynamics", "all")
-    @safetestset "Prognostic equations" begin @time include("prognostic_equations.jl") end
-    @safetestset "Advection operators" begin @time include("prognostic_equations/advection_tests.jl") end
-    @safetestset "Moist wave-core Jacobian" begin @time include("prognostic_equations/moist_jacobian_tests.jl") end
-    @safetestset "Block-tridiagonal Jacobian" begin @time include("prognostic_equations/block_tridiagonal_jacobian_tests.jl") end
-    @safetestset "Pure wave-core implicit solver" begin @time include("prognostic_equations/pure_wave_core_tests.jl") end
-    @safetestset "Hyperdiffusion" begin @time include("prognostic_equations/hyperdiffusion_tests.jl") end
-    @safetestset "Tendency computations" begin @time include("prognostic_equations/tendency_tests.jl") end
-    @safetestset "Tracer/mass transport consistency" begin @time include("prognostic_equations/tracer_mass_consistency_tests.jl") end
-    @safetestset "Post-step physics callback plumbing" begin @time include("prognostic_equations/post_step_hook_tests.jl") end
+function _build_testsuite(argv)
+    include_groups = nothing
+    exclude_groups = String[]
+    exclude_tests = Set{String}()
+    ptr_argv = String[]
 
-    # Conservation tests
-    @safetestset "Mass conservation" begin @time include("conservation/mass_conservation.jl") end
-    @safetestset "Energy conservation" begin @time include("conservation/energy_conservation.jl") end
+    for arg in argv
+        if startswith(arg, "--groups=")
+            val = split(arg, '='; limit = 2)[2]
+            include_groups =
+                expand_test_groups(split(val, ','; keepempty = false))
+        elseif startswith(arg, "--exclude-groups=")
+            val = split(arg, '='; limit = 2)[2]
+            append!(
+                exclude_groups,
+                collect(expand_test_groups(split(val, ','; keepempty = false))),
+            )
+        elseif startswith(arg, "--exclude-tests=")
+            val = split(arg, '='; limit = 2)[2]
+            union!(exclude_tests, split(val, ','; keepempty = false))
+        else
+            push!(ptr_argv, arg)
+        end
+    end
+
+    if isnothing(include_groups)
+        env_group = get(ENV, "TEST_GROUP", "all")
+        if env_group != "all"
+            include_groups =
+                expand_test_groups(split(env_group, ','; keepempty = false))
+        end
+    end
+
+    excluded_group_set = Set(exclude_groups)
+    testsuite = Dict{String, Expr}()
+    for (group_name, tests) in TEST_GROUPS
+        if !isnothing(include_groups) && !(group_name in include_groups)
+            continue
+        end
+        group_name in excluded_group_set && continue
+        for relpath in tests
+            test_name = splitext(relpath)[1]
+            test_name in exclude_tests && continue
+            abs_path = joinpath(@__DIR__, relpath)
+            testsuite[test_name] = :(include($abs_path))
+        end
+    end
+
+    return testsuite, ptr_argv
 end
 
-# ============================================================================
-# Dynamics (Split VT): Post-ARK vertical scalar transport
-# ============================================================================
-if TEST_GROUP in ("dynamics_split_vt", "all")
-    @safetestset "Post-ARK vertical scalar transport" begin @time include("prognostic_equations/vertical_transport_step_tests.jl") end
-end
+testsuite, ptr_argv = _build_testsuite(ARGS)
 
-# ============================================================================
-# Dynamics (Split VT Scalars): Hydrostatic energy & individual FCT scalars
-# ============================================================================
-if TEST_GROUP in ("dynamics_split_vt_scalars", "all")
-    @safetestset "Post-ARK vertical scalar conservation and FCT scalars" begin @time include("prognostic_equations/vertical_transport_scalars_tests.jl") end
-end
+# Force abbreviated stacktraces even in non-interactive runs since ClimaCore
+# types are heavily parameterized.
+init_worker_code =
+    :(redirect_stderr(IOContext(stderr, :stacktrace_types_limited => Ref(false))))
 
-# ============================================================================
-# Dynamics (Split Column): Coupled column physics step
-# ============================================================================
-if TEST_GROUP in ("dynamics_split_col", "all")
-    @safetestset "Column physics step" begin @time include("prognostic_equations/column_physics_step_tests.jl") end
-    @safetestset "Column physics Strang splitting and coupled updraft conversion" begin @time include("prognostic_equations/column_physics_strang_tests.jl") end
-end
-
-# ============================================================================
-# Dynamics (Split E2E): Coupled split simulation end-to-end tests
-# ============================================================================
-if TEST_GROUP in ("dynamics_split_e2e", "all")
-    @safetestset "Split simulation end-to-end" begin @time include("prognostic_equations/split_simulation_e2e_tests.jl") end
-end
-
-# ============================================================================
-# Dynamics (Split E2E Extra): 2M, 3D terrain, and ShipwayHill2012 e2e tests
-# ============================================================================
-if TEST_GROUP in ("dynamics_split_e2e_extra", "all")
-    @safetestset "Split simulation end-to-end extra" begin @time include("prognostic_equations/split_simulation_e2e_extra_tests.jl") end
-end
-
-# ============================================================================
-# Dynamics (EDMFX): SGS diffusion, limiters, and closures (split out for CI time)
-# ============================================================================
-if TEST_GROUP in ("dynamics_edmfx", "all")
-    @safetestset "EDMFX updraft reference density" begin @time include("prognostic_equations/updraft_reference_density_tests.jl") end
-    @safetestset "EDMFX updraft Picard solver" begin @time include("prognostic_equations/updraft_picard_solver_tests.jl") end
-    @safetestset "EDMFX horizontal diffusive flux" begin @time include("prognostic_equations/edmfx_horizontal_diffusion_tests.jl") end
-    @safetestset "Vertical water borrowing limiter" begin @time include("prognostic_equations/vertical_water_borrowing_tests.jl") end
-    @safetestset "Enforce physical constraints" begin @time include("prognostic_equations/enforce_physical_constraints_tests.jl") end
-    @safetestset "Eddy diffusion closures" begin @time include("prognostic_equations/eddy_diffusion_closures_tests.jl") end
-    @safetestset "EDMFX tail entrainment" begin @time include("prognostic_equations/edmfx_tail_entrainment_tests.jl") end
-end
-
-# ============================================================================
-# Parameterizations: Parameterized tendency tests (excluding ERA5)
-# ============================================================================
-if TEST_GROUP in ("parameterizations", "all")
-    # Sponge layers (combined for shared space setup)
-    @safetestset "Sponge layers" begin @time include("parameterized_tendencies/sponge.jl") end
-    @safetestset "LES energy flux split" begin @time include("parameterized_tendencies/les_energy_split_tests.jl") end
-
-    # Microphysics tests
-    @safetestset "Microphysics wrappers tests" begin @time include("parameterized_tendencies/microphysics/microphysics_wrappers.jl") end
-    @safetestset "Microphysics averaging window" begin @time include("parameterized_tendencies/microphysics/averaging_window.jl") end
-    @safetestset "Terminal velocity tests" begin @time include("parameterized_tendencies/microphysics/terminal_velocity.jl") end
-    @safetestset "SGS quadrature tests" begin @time include("parameterized_tendencies/microphysics/sgs_quadrature.jl") end
-    @safetestset "0M precipitation evaporation tests" begin @time include("parameterized_tendencies/microphysics/precipitation_evaporation.jl") end
-    @safetestset "SGS moments tests" begin @time include("parameterized_tendencies/microphysics/sgs_moments.jl") end
-    @safetestset "Tendency limiters tests" begin @time include("parameterized_tendencies/microphysics/tendency_limiters.jl") end
-    @safetestset "Moisture fixers tests" begin @time include("parameterized_tendencies/microphysics/moisture_fixers.jl") end
-    @safetestset "Cloud fraction tests" begin @time include("parameterized_tendencies/microphysics/cloud_fraction.jl") end
-    @safetestset "Updraft variance fidelity tests" begin @time include("parameterized_tendencies/microphysics/updraft_variance_fidelity.jl") end
-    @safetestset "Cloud inhomogeneity tests" begin @time include("parameterized_tendencies/microphysics/cloud_inhomogeneity.jl") end
-    @safetestset "Cloud model dispatch" begin @time include("parameterized_tendencies/microphysics/cloud_model_dispatch.jl") end
-    @safetestset "Displacement length wiring" begin @time include("parameterized_tendencies/microphysics/displacement_length_wiring.jl") end
-    @safetestset "SGS saturation tests" begin @time include("parameterized_tendencies/microphysics/sgs_saturation.jl") end
-    @safetestset "Displacement condensate tests" begin @time include("parameterized_tendencies/microphysics/displacement_condensate.jl") end
-    @safetestset "Conditional node rule tests" begin @time include("parameterized_tendencies/microphysics/conditional_nodes.jl") end
-    @safetestset "SGS node projection tests" begin @time include("parameterized_tendencies/microphysics/node_projection.jl") end
-    @safetestset "Cloud water variance tests" begin @time include("parameterized_tendencies/microphysics/cloud_water_variance.jl") end
-    @safetestset "Truncated displacement tests" begin @time include("parameterized_tendencies/microphysics/truncated_displacement.jl") end
-    @safetestset "Coupled microphysics sweep tests" begin @time include("parameterized_tendencies/microphysics/coupled_microphysics_sweep_tests.jl") end
-    @safetestset "Allocation tests" begin @time include("parameterized_tendencies/microphysics/allocations.jl") end
-
-    # Chemistry tests
-    @safetestset "Chemistry tendency tests" begin @time include("parameterized_tendencies/chemistry/chemistry_tendency.jl") end
-
-    # Full-physics sphere simulation
-    @safetestset "Checkbounds sphere simulation" begin @time include("checkbounds_sphere_simulation.jl") end
-
-    # Gravity wave: Beres convective NOGW and orographic OGW pure-function unit
-    # tests (no simulation build). Simulation-based gravity-wave tests run as
-    # standalone Buildkite steps.
-    @safetestset "Beres NOGW unit tests" begin @time include("parameterized_tendencies/gravity_wave/non_orographic_gravity_wave/test_beres_unit.jl") end
-    @safetestset "Orographic gravity wave" begin @time include("parameterized_tendencies/gravity_wave/orographic_gravity_wave/test_ogw.jl") end
-    @safetestset "AD99 NOGW momentum budget" begin @time include("parameterized_tendencies/gravity_wave/non_orographic_gravity_wave/test_ad99_momentum_budget.jl") end
-
-    # NOTE: Gravity wave visualization scripts (test_nogw_3d.jl, test_nogw_mima.jl,
-    # test_nogw_single_column.jl, and orographic_gravity_wave/scripts/) are not included
-    # in the test suite because they have no @test assertions - they only generate
-    # comparison plots for visual verification.
-end
-
-# ============================================================================
-# Restarts: Initialization from file. restart.jl and
-# unit_reproducibility_infra.jl run as Buildkite steps.
-# ============================================================================
-if TEST_GROUP in ("restarts", "all")
-    @safetestset "Init with file" begin @time include("test_init_with_file.jl") end
-end
-
-# ============================================================================
-# ERA5: External forcing data tests (heavy)
-# ============================================================================
-if TEST_GROUP in ("era5", "all")
-    @safetestset "ERA5 forcing" begin @time include("era5_tests.jl") end
-    @safetestset "ERA5 model levels" begin @time include("era5_model_levels_tests.jl") end
-    @safetestset "Column datasets" begin @time include("column_datasets_tests.jl") end
-end
-#! format: on
-
-nothing
+# ClimaAtmos workers regularly reach 3-7 GB RSS; assume 6 GiB/worker so default
+# sizing avoids OOM on 16 GB GitHub runners (explicit `--jobs` still overrides).
+runtests(
+    ClimaAtmos,
+    ptr_argv;
+    testsuite,
+    init_worker_code,
+    memory_per_worker = 6 * 2^30,
+)

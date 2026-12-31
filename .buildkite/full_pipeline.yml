@@ -101,6 +101,43 @@ steps:
         retry: *retry_policy
         command: "julia --color=yes --project=.buildkite test/unit_reproducibility_infra.jl"
 
+  - group: "Unit tests"
+    steps:
+      - label: ":test_tube: Unit tests (split dynamics)"
+        key: "unit_tests_split_dynamics"
+        retry: *retry_policy
+        command: >
+          .buildkite/run_with_coverage.sh --color=yes --project=.buildkite
+          test/runtests.jl --jobs=9
+          --groups=split_dynamics
+        agents:
+          slurm_cpus_per_task: 9
+          slurm_mem: 72GB
+
+      - label: ":test_tube: Unit tests (core & physics)"
+        key: "unit_tests_core_physics"
+        retry: *retry_policy
+        command: >
+          .buildkite/run_with_coverage.sh --color=yes --project=.buildkite
+          test/runtests.jl --jobs=8
+          --exclude-groups=split_dynamics
+          --exclude-tests=checkbounds_sphere_simulation
+        agents:
+          slurm_cpus_per_task: 8
+          slurm_mem: 48GB
+
+      - label: ":shield: Unit tests: checkbounds sphere simulation"
+        key: "unit_tests_checkbounds"
+        retry: *retry_policy
+        command: >
+          .buildkite/run_with_coverage.sh --color=yes --project=.buildkite
+          --check-bounds=yes test/checkbounds_sphere_simulation.jl
+        env:
+          JULIA_NUM_PRECOMPILE_TASKS: 8
+        agents:
+          slurm_cpus_per_task: 8
+          slurm_mem: 24GB
+
   - group: "Unit tests on GPU"
     steps:
       - label: ":umbrella: GPU: coupled microphysics and sedimentation sweep"
@@ -117,7 +154,7 @@ steps:
       - label: ":sun_with_face: Radiation: Gray"
         retry: *retry_policy
         command: >
-          julia --color=yes --project=.buildkite .buildkite/ci_driver.jl
+          .buildkite/run_with_coverage.sh --color=yes --project=.buildkite .buildkite/ci_driver.jl
           --config_file $COMMON_CONFIG_PATH/numerics_column_ze79.yml
           --config_file $CONFIG_PATH/single_column_radiative_equilibrium_gray.yml
           --job_id single_column_radiative_equilibrium_gray
@@ -126,7 +163,7 @@ steps:
       - label: ":sun_with_face: Radiation: Clear-sky, no clouds, idealized water."
         retry: *retry_policy
         command: >
-          julia --color=yes --project=.buildkite .buildkite/ci_driver.jl
+          .buildkite/run_with_coverage.sh --color=yes --project=.buildkite .buildkite/ci_driver.jl
           --config_file $COMMON_CONFIG_PATH/numerics_column_ze79.yml
           --config_file $CONFIG_PATH/single_column_radiative_equilibrium_clearsky.yml
           --job_id single_column_radiative_equilibrium_clearsky
@@ -135,7 +172,7 @@ steps:
       - label: ":sun_with_face: Radiation: Clear-sky, prognostic surface temperature (interactive slab)"
         retry: *retry_policy
         command: >
-          julia --color=yes --project=.buildkite .buildkite/ci_driver.jl
+          .buildkite/run_with_coverage.sh --color=yes --project=.buildkite .buildkite/ci_driver.jl
           --config_file $COMMON_CONFIG_PATH/numerics_column_ze79.yml
           --config_file $CONFIG_PATH/single_column_radiative_equilibrium_clearsky_prognostic_surface_temp.yml
           --job_id single_column_radiative_equilibrium_clearsky_prognostic_surface_temp
@@ -144,7 +181,7 @@ steps:
       - label: ":sun_with_face: Radiation: All-sky, idealized clouds, time-varying insolation"
         retry: *retry_policy
         command: >
-          julia --color=yes --project=.buildkite .buildkite/ci_driver.jl
+          .buildkite/run_with_coverage.sh --color=yes --project=.buildkite .buildkite/ci_driver.jl
           --config_file $COMMON_CONFIG_PATH/numerics_column_ze79.yml
           --config_file $CONFIG_PATH/single_column_radiative_equilibrium_allsky_idealized_clouds.yml
           --job_id single_column_radiative_equilibrium_allsky_idealized_clouds
@@ -155,7 +192,7 @@ steps:
       - label: ":umbrella: Microphysics: 1-moment sanity check"
         retry: *retry_policy
         command: >
-          julia --color=yes --project=.buildkite .buildkite/ci_driver.jl
+          .buildkite/run_with_coverage.sh --color=yes --project=.buildkite .buildkite/ci_driver.jl
           --config_file $CONFIG_PATH/single_column_precipitation_test.yml
           --job_id single_column_precipitation_test
         artifact_paths: "single_column_precipitation_test/output_active/*"
@@ -1032,7 +1069,7 @@ steps:
       - label: ":computer: Restart: Using manytests, sphere"
         retry: *retry_policy
         command: >
-          julia --color=yes --project=.buildkite test/restart.jl --manytests true
+          .buildkite/run_with_coverage.sh --color=yes --project=.buildkite test/restart.jl --manytests true
           --grid sphere
         agents:
           slurm_mem: 16GB
@@ -1040,7 +1077,7 @@ steps:
       - label: ":computer: Restart: Using manytests, box"
         retry: *retry_policy
         command: >
-          julia --color=yes --project=.buildkite test/restart.jl --manytests true
+          .buildkite/run_with_coverage.sh --color=yes --project=.buildkite test/restart.jl --manytests true
           --grid box
         agents:
           slurm_mem: 16GB
@@ -1048,7 +1085,7 @@ steps:
       - label: ":computer: Restart: Using manytests, column"
         retry: *retry_policy
         command: >
-          julia --color=yes --project=.buildkite test/restart.jl --manytests true
+          .buildkite/run_with_coverage.sh --color=yes --project=.buildkite test/restart.jl --manytests true
           --grid column
         agents:
           slurm_mem: 16GB
@@ -1056,7 +1093,7 @@ steps:
       - label: ":computer: Restart: Using manytests, multicolumn"
         retry: *retry_policy
         command: >
-          julia --color=yes --project=.buildkite test/restart.jl --manytests true
+          .buildkite/run_with_coverage.sh --color=yes --project=.buildkite test/restart.jl --manytests true
           --grid multicolumn
         agents:
           slurm_mem: 16GB
@@ -1438,6 +1475,12 @@ steps:
   - label: ":bar_chart: Tabulate performance summary"
     retry: *retry_policy
     command: "julia --color=yes --project=.buildkite perf/tabulate_perf_summary.jl"
+
+  - label: ":bar_chart: Upload Codecov"
+    if: 'build.env("UPSTREAM_PACKAGES") == null'
+    soft_fail: true
+    retry: *retry_policy
+    command: "julia --color=yes --project=.buildkite .buildkite/upload_coverage.jl"
 
   # - label: ":chart_with_downwards_trend: build history"
   #   command:

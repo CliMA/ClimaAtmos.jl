@@ -47,6 +47,7 @@ env:
 
 steps:
   - label: ":robot_face: Move reproducibility results to reference store"
+    key: "publish_reference"
     if: 'build.branch == "main" && build.env("UPSTREAM_PACKAGES") == null && build.env("FORCE_FULL_CI") == null'
     retry: &retry_policy
       automatic:
@@ -57,6 +58,16 @@ steps:
     command:
       - "julia --project=.buildkite -e 'using Pkg; Pkg.instantiate()'"
       - "julia --color=yes --project=.buildkite reproducibility_tests/publish_reference.jl"
+
+  - label: ":bar_chart: Upload Codecov baseline"
+    if: 'build.branch == "main" && build.env("UPSTREAM_PACKAGES") == null && build.env("FORCE_FULL_CI") == null'
+    depends_on:
+      - step: "publish_reference"
+        allow_failure: true
+    soft_fail: true
+    retry: *retry_policy
+    command:
+      - "julia --color=yes --project=.buildkite .buildkite/upload_coverage.jl --publish-main"
 
   - label: ":arrows_counterclockwise: Decide pipeline"
     if: 'build.branch != "main" || build.env("UPSTREAM_PACKAGES") != null || build.env("FORCE_FULL_CI") != null'
