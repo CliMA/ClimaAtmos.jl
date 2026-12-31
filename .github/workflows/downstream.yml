@@ -37,8 +37,9 @@ jobs:
         with:
           prefix: downstream-julia${{ matrix.version }}-${{ runner.os }}
           hash: ${{ hashFiles('Project.toml', 'ClimaCoupler.jl/experiments/AMIP/*.toml') }}
+          # Skip caching large coupler artifacts so the repo stays under GitHub's 10 GiB cache limit.
+          artifacts: 'false'
 
-      - uses: julia-actions/julia-buildpkg@v1
       - run: |
           julia --color=yes --project=ClimaCoupler.jl/experiments/AMIP/ -e 'using Pkg; Pkg.instantiate()'
           julia --color=yes --project=ClimaCoupler.jl/experiments/AMIP/ -e 'using Pkg; Pkg.develop(; path = ".")'
@@ -48,3 +49,4 @@ jobs:
         with:
           key: ${{ steps.depot.outputs.key }}
           cache-hit: ${{ steps.depot.outputs.cache-hit }}
+          artifacts: 'false'

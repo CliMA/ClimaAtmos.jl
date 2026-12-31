@@ -3,8 +3,9 @@ import ClimaComms
 ClimaComms.@import_required_backends
 import ClimaAtmos as CA
 
-# Pkg.test on Julia <1.13 forces bounds checks, so this also catches out-of-bounds indexing under `@inbounds`.
-# This does not work for Julia 1.13, where Pkg.test no longer forces bounds checks.
+# Runs in its own Buildkite step with `--check-bounds=yes` so out-of-bounds
+# indexing under `@inbounds` is caught even on Julia 1.13+, where `Pkg.test`
+# no longer forces bounds checks.
 @testset "Sphere simulation with radiation, surface fluxes, and vertical diffusion" begin
     config = CA.AtmosConfig(
         Dict(
