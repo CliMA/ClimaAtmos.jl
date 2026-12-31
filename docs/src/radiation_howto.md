@@ -163,7 +163,9 @@ The shortwave and longwave cloud radiative effects at the top of the atmosphere
 are then `rsutcs - rsut` and `rlutcs - rlut`.
 
 For diagnosing the cloud optics, `reffclw` and `reffcli`
-give the effective radii the radiation used, and `clt` and `cltl` the cloud
+give the effective radii the radiation used, `cdncrad` the in-cloud droplet
+number concentration, `swcldchi` the shortwave inhomogeneity factor of the
+in-cloud water paths, and `clt` and `cltl` the cloud
 cover the shortwave and longwave McICA sampling produced. Requesting a
 diagnostic that the active mode does not compute raises an error naming the
 variable and the mode.

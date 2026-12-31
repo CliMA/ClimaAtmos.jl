@@ -511,6 +511,71 @@ add_diagnostic_variable!(short_name = "reffcli", units = "m",
 )
 
 ###
+# Shortwave cloud optical depth inhomogeneity factor (3d)
+###
+compute_swcldchi(state, cache, time) =
+    compute_swcldchi(state, cache, time, cache.atmos.radiation_mode)
+compute_swcldchi(_, _, _, radiation_mode) =
+    error_diagnostic_variable("swcldchi", radiation_mode)
+
+function compute_swcldchi(
+    state,
+    cache,
+    _,
+    ::Union{
+        RRTMGPI.AllSkyRadiationWithClearSkyDiagnostics,
+        RRTMGPI.AllSkyRadiation,
+    },
+)
+    if hasproperty(cache.radiation, :ᶜsw_cloud_optical_depth_factor)
+        return cache.radiation.ᶜsw_cloud_optical_depth_factor
+    end
+    return @. lazy(one(state.c.ρ))
+end
+
+add_diagnostic_variable!(short_name = "swcldchi", units = "",
+    long_name = "Shortwave Cloud Optical Depth Inhomogeneity Factor",
+    comments = "Subgrid inhomogeneity factor in (0, 1] that multiplies the in-cloud \
+                liquid and ice water paths in the shortwave. Set to one where \
+                radiation applies no inhomogeneity scaling.",
+    compute = compute_swcldchi,
+)
+
+###
+# Cloud liquid droplet number concentration used by radiation (3d)
+###
+compute_cdncrad(state, cache, time) =
+    compute_cdncrad(state, cache, time, cache.atmos.radiation_mode)
+compute_cdncrad(_, _, _, radiation_mode) =
+    error_diagnostic_variable("cdncrad", radiation_mode)
+
+function compute_cdncrad(
+    _,
+    cache,
+    _,
+    radiation_mode::Union{
+        RRTMGPI.AllSkyRadiationWithClearSkyDiagnostics,
+        RRTMGPI.AllSkyRadiation,
+    },
+)
+    radiation_mode.idealized_clouds && error(
+        "cdncrad is undefined with idealized_clouds, which prescribe the effective radii",
+    )
+    return cache.radiation.ᶜN_d
+end
+
+add_diagnostic_variable!(short_name = "cdncrad", units = "m^-3",
+    long_name = "Cloud Liquid Droplet Number Concentration Used by Radiation",
+    standard_name = "number_concentration_of_cloud_liquid_water_particles_in_air",
+    comments = "In-cloud droplet number concentration that sets the liquid effective \
+                radius in radiation: a prescribed constant, or a value diagnosed from \
+                prescribed aerosols with `aerosol_radiation_nd`. Defined in all grid \
+                cells, including cloud-free ones, and independent of the prognostic \
+                droplet number `cdnc`.",
+    compute = compute_cdncrad,
+)
+
+###
 # Aerosol optical depth diagnostics (2d)
 ###
 

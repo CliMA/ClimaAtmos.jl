@@ -3,6 +3,12 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- [#5084](https://github.com/CliMA/ClimaAtmos.jl/pull/5084)
+  ![][badge-✨feature/enhancement] Added diagnostics of the cloud optics inputs
+  of all-sky radiation: `cdncrad`, the in-cloud droplet number concentration
+  that sets the liquid effective radius, and `swcldchi`, the subgrid
+  inhomogeneity factor on the in-cloud water paths in the shortwave. Results
+  are bitwise unchanged.
 - [#5082](https://github.com/CliMA/ClimaAtmos.jl/pull/5082)
   ![][badge-✨feature/enhancement] Added `initial_temperature_perturbation`
   (amplitude `A` in K, default `0.0`) and `initial_perturbation_seed` (default

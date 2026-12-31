@@ -496,7 +496,8 @@ VALID_CASES = [
     cases(("rsdcs", "rsdscs", "rsucs", "rsutcs"), :allsky)...,
     cases(("rsuscs", "rldcs", "rldscs", "rlucs", "rlutcs"), :allsky)...,
     cases(("clt", "cltl"), :allsky)...,
-    cases(("reffclw", "reffcli", "od550aer", "odsc550aer"), :allsky)...,
+    cases(("reffclw", "reffcli", "swcldchi", "cdncrad"), :allsky)...,
+    cases(("od550aer", "odsc550aer"), :allsky)...,
 
     # ---------------------
     # edmfx_diagnostics.jl
@@ -652,7 +653,7 @@ end
         end
     end
 
-    for name in ("lmixh", "edth", "evuh", "mc", "mcentr", "mcdetr")
+    for name in ("lmixh", "edth", "evuh", "mc", "mcentr", "mcdetr", "swcldchi", "cdncrad")
         @testset "$name errors on dry model" begin
             @test_throws Exception compute_diag(getdiag(name), Y_dry, p_dry)
         end
