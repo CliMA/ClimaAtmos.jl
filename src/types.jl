@@ -688,7 +688,8 @@ Smagorinsky-Lilly eddy viscosity model.
   - `:UVW` (all axes)
   - `:UV` (horizontal axes)
   - `:W` (vertical axis)
-  - `:UV_W` (horizontal and vertical axes treated separately).
+  - `:UV_W` (horizontal and vertical axes with separate viscosities;
+    the horizontal fluxes of `w` use the vertical viscosity).
 
 # Examples
 

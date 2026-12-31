@@ -3,6 +3,14 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- [#5095](https://github.com/CliMA/ClimaAtmos.jl/pull/5095)
+  ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ]
+  With `smagorinsky_lilly: UV_W`, the horizontal fluxes of `w` now use the vertical viscosity.
+  Before, they used the horizontal viscosity, and the closure could locally add kinetic energy to the resolved flow.
+
+  Runs with `UV_W` change.
+  Where the horizontal spacing is much larger than the layer thickness, the closure now mixes `w` very little horizontally.
+  Without hyperdiffusion, `w` then has almost no horizontal damping at the grid scale.
 - [#5090](https://github.com/CliMA/ClimaAtmos.jl/pull/5090)
   ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ]
   The Smagorinsky-Lilly closure now responds to the vertical shear of the horizontal wind.

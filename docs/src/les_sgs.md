@@ -259,8 +259,8 @@ In a sheared wind ``u = s z``, the vertical norm equals the shear ``|s|``, and `
     \end{aligned}
     ```
 
-    The resolved flow loses the sum, ``P = \nu_h |\boldsymbol{S}_h|^2 + \nu_v |\boldsymbol{S}_v|^2``,
-    which is never negative.
+    The resolved flow loses the sum, ``P = \nu_h |\boldsymbol{S}_h|^2 + \nu_v |\boldsymbol{S}_v|^2``.
+    It is never negative, so the closure never adds kinetic energy to the resolved flow.
 
     Bryan and Rotunno [BryanRotunno2009](@cite) derive two viscosities in the same way,
     from an energy balance whose dissipation they split into a horizontal and a vertical part.
@@ -269,37 +269,23 @@ Scalars follow the same division.
 Their horizontal fluxes do not contain ``w'`` and use the diffusivity ``D_h = \nu_h / Pr_t``.
 Their vertical flux contains ``w'`` and uses ``D_v = \nu_v / Pr_t``.
 
-ClimaAtmos departs from this division in one place:
-the horizontal fluxes of ``w`` use ``\nu_h``, although they contain ``w'``.
-All horizontal fluxes therefore use ``\nu_h`` or ``D_h``, and all vertical fluxes use ``\nu_v`` or ``D_v``.
-[Modeling choices and limitations](#Modeling-choices-and-limitations) describes the consequences.
+On grids with ``\Delta x \gg \Delta z``, ``\nu_v`` is usually much smaller than ``\nu_h``.
+The closure then mixes ``w`` much less in the horizontal than ``u``, ``v`` and scalars.
+Where ``Ri \ge Pr_t``, there are no vertical eddies, and the closure does not mix ``w`` at all.
 
 ### Modeling choices and limitations
 
-**Horizontal fluxes of ``w``.**
-The energy balance gives ``\nu_v`` for these fluxes, because they contain ``w'``.
-Bryan and Rotunno, [CM1](https://github.com/NCAR/CM1/blob/21.1/src/turb.F)
-and the three-dimensional Smagorinsky option of
-[WRF](https://github.com/wrf-model/WRF/blob/v4.8.1/dyn_em/module_diffusion_em.F) use it there.
-ClimaAtmos uses ``\nu_h`` instead, so the two fluxes that ``\overline{u'w'}`` represents differ,
-and the resolved flow loses energy at the rate
+**Horizontal mixing of ``w``.**
+The closure with two viscosities neglects the vertical velocity ``w'`` of horizontal eddies.
+This suits stratified flow, where the stratification limits the depth of these eddies.
+It does not suit convective clouds,
+where eddies smaller than ``\Delta x`` also have strong vertical velocities.
+At the edge of an updraft, such eddies exchange air between regions with different ``w``,
+and thus mix ``w`` like a scalar.
+The closure therefore mixes ``w`` too little there,
+although it mixes heat and water with ``D_h``.
 
-```math
-\nu_h |\boldsymbol{S}_h|^2 + \nu_v |\boldsymbol{S}_v|^2
-+ 2 (\nu_h - \nu_v) \left( S_{13} \, \partial_x w + S_{23} \, \partial_y w \right) .
-```
-
-The energy balance does not contain the last term, which can have either sign.
-At the edge of an updraft in a sheared wind,
-it can be negative and larger in magnitude than the sum of the other terms.
-The closure then adds kinetic energy to the resolved flow.
-
-In convective clouds, however, ``\nu_v`` would mix ``w`` too weakly in the horizontal.
-Eddies smaller than ``\Delta x`` have strong vertical velocities there,
-contrary to the assumption that horizontal eddies have no ``w'``,
-and ``\nu_v`` is usually much smaller than ``\nu_h`` on grids with ``\Delta x \gg \Delta z``.
-
-On grids with ``\Delta x > \Delta z``, two other models also mix ``w`` more strongly than ``\nu_v`` would.
+Two other models mix ``w`` more strongly on grids with ``\Delta x > \Delta z``.
 [SAM](https://github.com/E3SM-Project/E3SM/blob/v3.2.0/components/eam/src/physics/crm/sam/SGS_TKE/diffuse_mom3D.F90)
 multiplies ``S_{13}`` by a larger viscosity in the horizontal flux of ``w`` than in the vertical flux of ``u``.
 [MPAS-Atmosphere](https://github.com/MPAS-Dev/MPAS-Model/blob/v8.4.2/src/core_atmosphere/dynamics/mpas_atm_dissipation_models.F)
@@ -308,7 +294,9 @@ In both, the two fluxes that ``\overline{u'w'}`` represents differ.
 
 **Vertical flux of ``w``.**
 The closure with two viscosities uses ``\nu_v`` for ``\overline{w'w'}``.
-CM1 and the three-dimensional Smagorinsky option of WRF use the horizontal viscosity for it.
+[CM1](https://github.com/NCAR/CM1/blob/21.1/src/turb.F) and the three-dimensional Smagorinsky option of
+[WRF](https://github.com/wrf-model/WRF/blob/v4.8.1/dyn_em/module_diffusion_em.F)
+use the horizontal viscosity for it.
 CM1 accordingly has ``S_{33}`` in the horizontal norm,
 and WRF uses the norm of the full tensor for both viscosities.
 One viscosity for all three normal components has an advantage:
@@ -316,10 +304,12 @@ without their isotropic part, the three normal covariances must add up to zero.
 With ``\nu_v`` for ``S_{33}``, their sum is ``2 (\nu_h - \nu_v) S_{33}`` in nearly incompressible flow.
 
 **Closures in one direction only.**
-The value `"UV"` applies only the horizontal fluxes, including those of ``w``, with ``\nu_h``.
 The value `"W"` applies only the vertical fluxes, with ``\nu_v``.
+The value `"UV"` applies only the horizontal fluxes, and its only viscosity is ``\nu_h``.
+The horizontal fluxes of ``w`` therefore use ``\nu_h`` as well,
+although horizontal eddies have no ``w'`` in the closure with two viscosities.
 Either value includes ``\overline{u'w'}`` in only one of the two fluxes that it represents,
-so the resolved flow does not lose energy at the rate that the energy balance assumes.
+so the resolved flow does not lose energy at the rate ``P``.
 The closure can then add kinetic energy to the resolved flow,
 for example at the edge of an updraft in a sheared wind.
 
@@ -327,7 +317,7 @@ for example at the edge of an updraft in a sheared wind.
 Over terrain, the layers slope,
 so the flux through them also contains covariances without ``w'``.
 With `"UV_W"`, the closure uses ``\nu_v`` for these as well,
-which is another departure from its energy balance.
+so its energy balance is exact only over flat terrain.
 
 **Unstable air.**
 Where ``Ri < 0``, buoyancy produces eddies in addition to the shear,
@@ -467,6 +457,11 @@ nothing in the code couples the two: whether it runs alongside an LES closure is
 left to the configuration.
 The Smagorinsky and AMD configurations set `hyperdiff: ~`,
 because the closure already damps the grid scale.
+With `"UV_W"`, this does not hold for ``w``, because only the vertical eddies mix it.
+Without hyperdiffusion, ``w`` then has almost no horizontal damping at the grid scale.
+Check such a run for noise in ``w`` at the grid scale.
+Hyperdiffusion removes this noise,
+but it also weakens updrafts that are only a few grid points wide.
 See [Hyperdiffusion](hyperdiffusion.md).
 
 **Implicit vertical diffusion.** The vertical Smagorinsky–Lilly fluxes of

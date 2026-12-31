@@ -2796,7 +2796,7 @@ end
             y_max = L,
             nh_poly = 3,
         )
-        smag = CA.SmagorinskyLilly(; axes = :UVW)
+        smag = CA.SmagorinskyLilly(; axes = :UV_W)
         (; Y, p) = _build_sim(
             FT;
             grid = grid_box,
@@ -2830,7 +2830,7 @@ end
         CA.vertical_smagorinsky_lilly_explicit_tendency!(
             Yₜ_expl, Y, p, FT(0), smag,
         )
-        # Backward Euler differs from the operator by O(Δt ‖L‖) ≈ 2e-5 here.
+        # Backward Euler differs from the operator by O(Δt ‖L‖) ≈ 1e-6 here.
         Δt_s = FT(1e-4)
         Y_impl = copy(Y)
         CA.step_vertical_diffusion_and_surface!(Y_impl, p, FT(0), Δt_s)

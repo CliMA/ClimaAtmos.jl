@@ -141,25 +141,46 @@ function set_smagorinsky_lilly_precomputed_quantities!(Y, p, model)
 end
 set_smagorinsky_lilly_precomputed_quantities!(Y, p, ::Nothing) = nothing
 
+"""
+    smagorinsky_lilly_stress(ν_h, ν_v, S)
+
+Return the SGS momentum flux tensor `τ` [m²/s²] for the strain rate `S` [1/s] and two viscosities [m²/s].
+
+  - `S₁₁`, `S₂₂` and `S₁₂` are multiplied by `-2 ν_h`.
+  - `S₁₃`, `S₂₃` and `S₃₃` are multiplied by `-2 ν_v`.
+
+The tensor is symmetric.
+The vertical flux of `u` therefore equals the horizontal flux of `w`.
+"""
+@inline function smagorinsky_lilly_stress(ν_h, ν_v, S)
+    S_uv = Geometry.project(Geometry.UVAxis(), S, Geometry.UVAxis())
+    S_h = Geometry.project(Geometry.UVWAxis(), S_uv, Geometry.UVWAxis())
+    return -2 * (ν_h * S_h + ν_v * (S - S_h))
+end
+
 horizontal_smagorinsky_lilly_tendency!(Yₜ, Y, p, t, ::Nothing) = nothing
 
 """
     horizontal_smagorinsky_lilly_tendency!(Yₜ, Y, p, t, model)
 
-Add the horizontal Smagorinsky-Lilly subgrid-scale flux divergences to `Yₜ` in place;
-return `nothing`.
+Add the horizontal Smagorinsky-Lilly subgrid-scale flux divergences to `Yₜ`.
 
-Momentum receives `-∇ₕ·(ρ τ)/ρ` with the SGS momentum flux tensor `τ = -2 νₜ_h S`; total
-energy receives the divergence of the enthalpy flux
+Momentum receives `-∇ₕ·(ρ τ)/ρ` with the SGS momentum flux tensor `τ` (`smagorinsky_lilly_stress`).
+The horizontal fluxes of `w` in `τ` use the vertical viscosity `νₜ_v`.
+With the axes `:UV`, which have no vertical fluxes, they use `νₜ_h`.
+Total energy receives the divergence of the enthalpy flux
 `-ρ D_h [c_p ∇ₕT + ∇ₕΦ + (h_v + Φ) ∇ₕq_tot + (h_l - h_v) ∇ₕq_liq + (h_i - h_v) ∇ₕq_ice]`,
 where `c_p` is the heat capacity of the diffusing mixture
 (`add_sensible_heat_diffusionₕ!`) and `q_liq` and `q_ice` include rain and snow; its
 water terms are absent in dry configurations. Total water diffuses into `Yₜ.c.ρq_tot` and, for mass conservation,
 `Yₜ.c.ρ`; each cloud and precipitation species diffuses down its own gradient
 (`add_scalar_diffusionₕ!` with `precipitation = true`); and each passive grid-scale
-tracer `χ` receives `+∇ₕ·(ρ D_h ∇ₕχ)`. Reads `ᶜS`, `ᶠS`, `ᶜνₜ_h`,
-`ᶜD_h`, and `ᶜT` from `p.precomputed` (set by
-`set_smagorinsky_lilly_precomputed_quantities!`) and writes `p.scratch` scalar fields.
+tracer `χ` receives `+∇ₕ·(ρ D_h ∇ₕχ)`.
+
+Reads `ᶜT` and the fields `ᶜS`, `ᶠS`, `ᶜνₜ_h`, `ᶜνₜ_v` and `ᶜD_h` from `p.precomputed`
+(the latter set by `set_smagorinsky_lilly_precomputed_quantities!`).
+Overwrites `ᶜtemp_UVWxUVW`, `ᶠtemp_UVWxUVW`, `ᶠtemp_scalar`, `ᶜtemp_scalar`
+and `ᶜtemp_scalar_2` in `p.scratch`.
 
 This tendency is always applied explicitly. It is a no-op unless the model's axes include
 the horizontal directions (`is_smagorinsky_horizontal`); the `::Nothing` method is a
@@ -167,15 +188,17 @@ no-op. See also `vertical_smagorinsky_lilly_explicit_tendency!`.
 """
 function horizontal_smagorinsky_lilly_tendency!(Yₜ, Y, p, t, model::SmagorinskyLilly)
     is_smagorinsky_horizontal(model) || return nothing
-    (; ᶜS, ᶠS, ᶜνₜ_h, ᶜD_h) = p.precomputed
+    (; ᶜS, ᶠS, ᶜνₜ_h, ᶜνₜ_v, ᶜD_h) = p.precomputed
     (; ᶜtemp_UVWxUVW, ᶠtemp_UVWxUVW, ᶜtemp_scalar, ᶠtemp_scalar) = p.scratch
     ᶜρ = Y.c.ρ
     ᶠρ = @. ᶠtemp_scalar = ᶠinterp(ᶜρ)
 
-    # Subgrid-scale momentum flux tensor, `τ = -2 νₜ ∘ S`
-    ᶠνₜ_h = @. lazy(ᶠinterp(ᶜνₜ_h))
-    ᶜτ_smag = @. ᶜtemp_UVWxUVW = -2 * ᶜνₜ_h * ᶜS  # TODO: Lazify once we can mix lazy horizontal & vertical operations
-    ᶠτ_smag = @. ᶠtemp_UVWxUVW = -2 * ᶠνₜ_h * ᶠS
+    # Subgrid-scale momentum flux tensor
+    ᶜν_w = is_smagorinsky_vertical(model) ? ᶜνₜ_v : ᶜνₜ_h  # viscosity of the fluxes of `w`
+    # TODO: Lazify once we can mix lazy horizontal & vertical operations
+    ᶜτ_smag = @. ᶜtemp_UVWxUVW = smagorinsky_lilly_stress(ᶜνₜ_h, ᶜν_w, ᶜS)
+    ᶠτ_smag = @. ᶠtemp_UVWxUVW =
+        smagorinsky_lilly_stress(ᶠinterp(ᶜνₜ_h), ᶠinterp(ᶜν_w), ᶠS)
 
     # Apply to tendencies
     ## Horizontal momentum tendency
@@ -201,9 +224,10 @@ vertical_smagorinsky_lilly_explicit_tendency!(Yₜ, Y, p, t, ::Nothing) = nothin
 """
     vertical_smagorinsky_lilly_explicit_tendency!(Yₜ, Y, p, t, model)
 
-Add the explicit remainder of the vertical Smagorinsky-Lilly momentum stress
-`-∇ᵥ·(ρ τ)/ρ` (with `τ = -2 νₜ_v S`) that the column physics does not solve
-implicitly; return `nothing`.
+Add the explicit part of the vertical Smagorinsky-Lilly momentum tendency to `Yₜ`.
+
+This part is the remainder of `-∇ᵥ·(ρ τ)/ρ`, with `τ = -2 νₜ_v S`,
+that the column physics does not solve implicitly.
 
 Write the velocity gradient as `G = Gₕ + Gᵥ`, with `Gₕ` from horizontal and
 `Gᵥ` from vertical derivatives, and let `Gᵥʷ` be the vertical gradient of the
