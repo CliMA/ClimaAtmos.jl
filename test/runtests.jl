@@ -100,7 +100,10 @@ end
 # Dynamics (Split Column): Coupled column physics step
 # ============================================================================
 if TEST_GROUP in ("dynamics_split_col", "all")
-    @safetestset "Column physics step" begin @time include("prognostic_equations/column_physics_step_tests.jl") end
+    @safetestset "Column physics step (diffusion & updrafts)" begin @time include("prognostic_equations/column_physics_step_diffusion_tests.jl") end
+    @safetestset "Column physics step (EDMF terrain, momentum & dry)" begin @time include("prognostic_equations/column_physics_step_edmf_terrain_tests.jl") end
+    @safetestset "Column physics step (water repair & surface caps)" begin @time include("prognostic_equations/column_physics_step_water_repair_tests.jl") end
+    @safetestset "Column physics step (EDMF consistency & stability)" begin @time include("prognostic_equations/column_physics_step_stability_tests.jl") end
     @safetestset "Column physics Strang splitting and coupled updraft conversion" begin @time include("prognostic_equations/column_physics_strang_tests.jl") end
 end
 
