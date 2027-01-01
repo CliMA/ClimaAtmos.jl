@@ -74,6 +74,7 @@ if TEST_GROUP in ("dynamics", "all")
     @safetestset "Pure wave-core implicit solver" begin @time include("prognostic_equations/pure_wave_core_tests.jl") end
     @safetestset "Hyperdiffusion" begin @time include("prognostic_equations/hyperdiffusion_tests.jl") end
     @safetestset "Tendency computations" begin @time include("prognostic_equations/tendency_tests.jl") end
+    @safetestset "SEM quasimonotone limiter" begin @time include("prognostic_equations/quasimonotone_limiter_tests.jl") end
     @safetestset "Tracer/mass transport consistency" begin @time include("prognostic_equations/tracer_mass_consistency_tests.jl") end
     @safetestset "Post-step physics callback plumbing" begin @time include("prognostic_equations/post_step_hook_tests.jl") end
 

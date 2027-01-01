@@ -28,6 +28,44 @@ function generate_test_simulation(config)
     return (; Y = Y, p = p, params = p.params, simulation = simulation)
 end
 
+# The test simulation of a small periodic box with moist air at rest and 1-moment
+# microphysics. The pairs `options` replace or add configuration keys.
+function small_box_simulation(job_id, options...)
+    config = Dict{String, Any}(
+        "config" => "box",
+        "FLOAT_TYPE" => "Float64",
+        "initial_condition" => "DecayingProfile",
+        "microphysics_model" => "1M",
+        "hyperdiff" => nothing,
+        "x_max" => 8000.0,
+        "y_max" => 8000.0,
+        "z_max" => 4000.0,
+        "x_elem" => 4,
+        "y_elem" => 2,
+        "z_elem" => 4,
+        "z_stretch" => false,
+        "dt" => "10secs",
+        "t_end" => "10secs",
+        "output_default_diagnostics" => false,
+        options...,
+    )
+    return generate_test_simulation(CA.AtmosConfig(config; job_id))
+end
+
+# The state after one explicit stage of duration `dt`, which the timestepper forms from
+# the limited tendency, the limiters, the other explicit tendency, and the DSS.
+function explicit_stage(Y, p, dt)
+    t = zero(dt)
+    CA.set_precomputed_quantities!(Y, p, t)
+    (Yₜ, Yₜ_lim) = (zero(Y), zero(Y))
+    CA.remaining_tendency!(Yₜ, Yₜ_lim, Y, p, t)
+    U = @. Y + dt * Yₜ_lim
+    CA.limiters_func!(U, p, t, Y)
+    @. U += dt * Yₜ
+    CA.dss!(U, p, t)
+    return U
+end
+
 # A copy of the cache `p` whose `AtmosWater` has the models in `models`, given
 # by field name, in place of its own.
 function with_water_models(p; models...)

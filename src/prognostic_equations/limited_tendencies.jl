@@ -43,8 +43,12 @@ Two limiters may be active, in this order, each skipped when its entry in
     so the threshold is zero for every tracer it touches. Because `apply_limiter!`
     takes no species argument, the selection in
     `p.numerics.vertical_water_borrowing_species` is applied here, by filtering the
-    loop over tracers (see `_should_apply_limiter_to_tracer`). It operates on the
-    specific tracer `χ = ρχ/ρ` held in scratch, then writes `ρχ` back.
+    loop over tracers (see `_should_apply_limiter_to_tracer`). It operates on `ρχ/ρ` with the density `ρ`
+    of `ref_Y`, held in scratch, then writes `ρχ` back. The threshold is zero, so the density has
+    no effect on the result.
+
+Before the horizontal averaging, the density of `Y` can be negative at a node in a strong wind.
+The first limiter therefore uses its positive part.
 
 Whenever a limiter changes `ρq_tot`, the induced increment `Δ(ρq_tot)` is measured
 from the pre- and post-limited states and passed to
@@ -75,13 +79,14 @@ NVTX.@annotate function limiters_func!(Y, p, t, ref_Y)
         if hasproperty(Y.c, :ρq_tot)
             p.scratch.ᶜtemp_scalar_2 .= Y.c.ρq_tot
         end
+        ᶜρ⁺ = @. p.scratch.ᶜtemp_scalar_3 = max(Y.c.ρ, 0)
         for ρχ_name in filter(is_tracer_var, propertynames(Y.c))
             Limiters.compute_bounds!(
                 sem_quasimonotone_limiter,
                 ref_Y.c.:($ρχ_name),
                 ref_Y.c.ρ,
             )
-            Limiters.apply_limiter!(Y.c.:($ρχ_name), Y.c.ρ, sem_quasimonotone_limiter)
+            Limiters.apply_limiter!(Y.c.:($ρχ_name), ᶜρ⁺, sem_quasimonotone_limiter)
         end
         if hasproperty(Y.c, :ρq_tot)
             @. p.scratch.ᶜtemp_scalar_2 = Y.c.ρq_tot - p.scratch.ᶜtemp_scalar_2
@@ -90,7 +95,7 @@ NVTX.@annotate function limiters_func!(Y, p, t, ref_Y)
     end
 
     # Apply vertical water borrowing limiter if configured
-    # Our state stores ρχ (tracer density). Store χ in scratch, apply limiter, then write ρχ back.
+    # Our state stores ρχ (tracer density). Store ρχ/ρ in scratch, apply limiter, then write ρχ back.
     # When ρq_tot is limited, update ρ and ρe_tot for mass and energy consistency.
     if !isnothing(vertical_water_borrowing_limiter)
         if _should_apply_limiter_to_tracer(
@@ -104,9 +109,9 @@ NVTX.@annotate function limiters_func!(Y, p, t, ref_Y)
         for ρχ_name in filter(is_tracer_var, propertynames(Y.c))
             if _should_apply_limiter_to_tracer(ρχ_name, vertical_water_borrowing_species)
                 ρχ = getproperty(Y.c, ρχ_name)
-                ᶜχ .= specific.(ρχ, Y.c.ρ)
-                Limiters.apply_limiter!(ᶜχ, Y.c.ρ, vertical_water_borrowing_limiter)
-                ρχ .= ᶜχ .* Y.c.ρ
+                ᶜχ .= specific.(ρχ, ref_Y.c.ρ)
+                Limiters.apply_limiter!(ᶜχ, ref_Y.c.ρ, vertical_water_borrowing_limiter)
+                ρχ .= ᶜχ .* ref_Y.c.ρ
             end
         end
         if _should_apply_limiter_to_tracer(

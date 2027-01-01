@@ -64,7 +64,8 @@ accumulates, in order:
  4. `additional_tendency!` (sponges, forcings, parameterizations, EDMFX SGS terms).
 
 `Yₜ_lim` collects the tracer tendencies that are subject to the horizontal
-limiters (see `limiters_func!`); everything else accumulates into `Yₜ`. The
+limiters (see `limiters_func!`), and the horizontal mass-flux divergence if
+`limits_horizontal_transport(p.atmos)`; everything else accumulates into `Yₜ`. The
 implicitly treated vertical acoustic and advective terms live in
 `implicit_tendency!`; vertical diffusion, surface fluxes, and microphysics run
 in the column physics (`step_column_physics!`).
