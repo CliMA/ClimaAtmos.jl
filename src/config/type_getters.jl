@@ -95,8 +95,8 @@ Build the `AtmosNumerics` group from the numerics config keys.
 Reads the upwinding schemes (`grid_mean_upwinding` and `edmfx_upwinding`, each
 converted to a `Symbol`), the column-physics substep `dt_physics_substep` and
 optional microphysics substep `dt_microphysics_substep` (converted to seconds
-by `time_to_seconds`), the `apply_sem_quasimonotone_limiter`,
-`test_dycore_consistency`, and `reproducible_restart` switches, the
+by `time_to_seconds`), the limiter from `get_quasimonotone_limiter`, the
+`test_dycore_consistency` and `reproducible_restart` switches, the
 `column_water_repair` switch, the implicit wave-core `jacobian_algorithm`
 (`"manual_sparse"` or `"block_tridiagonal"`), and the hyperdiffusion model from
 `get_hyperdiffusion_model`.
@@ -122,9 +122,7 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
         raw_dt_micro isa Real ? FT(raw_dt_micro) :
         FT(time_to_seconds(raw_dt_micro))
 
-    limiter =
-        parsed_args["apply_sem_quasimonotone_limiter"] ? QuasiMonotoneLimiter() : nothing
-
+    limiter = get_quasimonotone_limiter(parsed_args)
     hyperdiff = get_hyperdiffusion_model(parsed_args, FT)
     column_water_repair = parsed_args["column_water_repair"]::Bool
     column_physics_splitting = parsed_args["column_physics_splitting"]
@@ -146,6 +144,24 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
     @info "numerics $(summary(numerics))"
 
     return numerics
+end
+
+"""
+    get_quasimonotone_limiter(parsed_args)
+
+Return the `QuasiMonotoneLimiter` of the configuration,
+or `nothing` without `apply_sem_quasimonotone_limiter`.
+"""
+function get_quasimonotone_limiter(parsed_args)
+    species = parsed_args["sem_quasimonotone_limiter_species"]
+    bounds = parsed_args["sem_quasimonotone_limiter_bounds"]
+    parsed_args["apply_sem_quasimonotone_limiter"] &&
+        return QuasiMonotoneLimiter(; species, bounds)
+    isnothing(species) && bounds == "neighborhood" || @warn(
+        "`sem_quasimonotone_limiter_species` and `sem_quasimonotone_limiter_bounds` have no \
+         effect without `apply_sem_quasimonotone_limiter: true`.",
+    )
+    return nothing
 end
 
 """
@@ -569,12 +585,8 @@ end
 """
     vertical_water_borrowing_species_from_config(config::AtmosConfig)
 
-Return the tuple of species `Symbol`s that vertical water borrowing may draw from, or
-`nothing` when `tracer_nonnegativity_method` is not a vertical-water-borrowing variant
-or `vertical_water_borrowing_species` is unset.
-
-The config value may be a single string or a list of strings; anything else raises an
-error.
+Return the config key `vertical_water_borrowing_species`,
+or `nothing` if `tracer_nonnegativity_method` is not a vertical-water-borrowing variant.
 """
 function vertical_water_borrowing_species_from_config(config::AtmosConfig)
     pa = config.parsed_args
@@ -584,18 +596,7 @@ function vertical_water_borrowing_species_from_config(config::AtmosConfig)
             method == "vertical_water_borrowing" ||
             startswith(method, "vertical_water_borrowing_")
         )
-    is_vwb || return nothing
-    species = get(pa, "vertical_water_borrowing_species", nothing)
-    isnothing(species) && return nothing
-    if species isa Vector
-        return tuple(Symbol.(species)...)
-    elseif species isa String
-        return (Symbol(species),)
-    else
-        error(
-            "vertical_water_borrowing_species must be a string or list of strings, got $(typeof(species))",
-        )
-    end
+    return is_vwb ? pa["vertical_water_borrowing_species"] : nothing
 end
 
 """

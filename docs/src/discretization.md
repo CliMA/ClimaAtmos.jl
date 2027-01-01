@@ -198,6 +198,27 @@ Any other tracer then changes by the same small fraction,
 for example by 0.1% in a stage of 10 s at an edge of 10 g/kg of total water in a wind of 10 m/s,
 with elements of 2 km.
 
+Two keys select what the limiter does:
+
+  - `sem_quasimonotone_limiter_species` names the tracers that it limits.
+    By default, it limits every grid-mean tracer.
+  - `sem_quasimonotone_limiter_bounds` selects the bounds.
+    `neighborhood`, the default, uses the extrema of ``\chi^0``.
+    These are the extrema of the nodal values,
+    so a maximum that moves from one node toward the next loses amplitude.
+    This choice does not run in a plane, because ClimaCore finds no neighbors there.
+    `nonnegative` uses the lower bound zero and no upper bound.
+    It does not clip maxima, so it keeps values that the transport creates above them.
+    The mass for the negative nodes comes from the nodes of the same element with positive values,
+    in proportion to their air mass, so a maximum in this element decreases.
+
+Use `nonnegative` if the strength of narrow maxima matters, because `neighborhood` weakens them.
+With `tracer_nonnegativity_method: elementwise_constraint`, the model also removes negative values
+within an element, but only those of the condensate masses and optionally of total water,
+and once per step, after the completion.
+With either choice of the bounds, the limiter does not run on several GPUs,
+because the limiter of ClimaCore holds MPI buffers that a GPU kernel does not accept.
+
 **Strong wind.**
 Before the completion, ``\rho^*`` can be negative.
 A node at the edge of an element represents only its part of the element.

@@ -1666,13 +1666,49 @@ function get_ρu₃qₜ_surface(flow::ShipwayHill2012VelocityProfile, thermo_par
 end
 
 """
-    QuasiMonotoneLimiter
+    QuasiMonotoneLimiter(; species = nothing, bounds = :neighborhood)
 
-Marker selecting ClimaCore's `QuasiMonotoneLimiter` for horizontal tracer
-transport, which clips element-wise tracer extrema to those of the upwind
-neighborhood. Selected by `apply_sem_quasimonotone_limiter: true`.
+Limiter of the horizontal transport of the grid-mean tracers `ρχ`.
+
+  - `species`: with `nothing`, the limiter acts on every tracer.
+    With a name or a list of names, such as `(:ρq_tot,)`, it acts only on these.
+  - `bounds`: with `:neighborhood`, `ρχ/ρ` stays within its extrema at the start of the step,
+    over the element and its neighbors.
+    With `:nonnegative`, only elements with negative values change.
+
+The fields hold `species` as `FieldName`s and `bounds` as a `Val`.
+See [Limiting the horizontal transport of tracers](@ref).
 """
-struct QuasiMonotoneLimiter end # For dispatching to use the ClimaCore QuasiMonotoneLimiter.
+struct QuasiMonotoneLimiter{S, B}
+    species::S
+    bounds::B
+end
+function QuasiMonotoneLimiter(; species = nothing, bounds = :neighborhood)
+    bounds_val = bounds isa Val ? bounds : Val(Symbol(bounds))
+    bounds_val isa Union{Val{:neighborhood}, Val{:nonnegative}} || error(
+        "`bounds` of the limiter must be `neighborhood` or `nonnegative`; got `$bounds`.",
+    )
+    return QuasiMonotoneLimiter(tracer_selection(species), bounds_val)
+end
+
+"""
+    tracer_selection(species)
+
+Return the tracers that `species` names as a `Tuple` of `FieldName`s, or `nothing` for every tracer.
+
+`species` is `nothing`, a `Symbol`, `String` or `FieldName`, or a list of these.
+"""
+tracer_selection(::Nothing) = nothing
+tracer_selection(name::Union{Symbol, AbstractString, MatrixFields.FieldName}) =
+    tracer_selection((name,))
+tracer_selection(names::Union{Tuple, AbstractVector}) =
+    map(tracer_name, Tuple(names))
+tracer_selection(species) = error(
+    "A selection of tracers must be `nothing`, a name, or a list of names; got `$species`.",
+)
+
+tracer_name(name::MatrixFields.FieldName) = name
+tracer_name(name) = MatrixFields.FieldName(Symbol(name))
 
 """
     ValTF
@@ -1786,12 +1822,11 @@ symbols or strings.
     Picard iteration). The end-of-step realized surface fluxes are set by the
     column physics during a step and by the surface-conditions update at
     restart load. Should be disabled for production runs.
-  - `limiter`: `nothing`, or `QuasiMonotoneLimiter` for horizontal tracer
-    transport.
+  - `limiter`: `nothing`, or a [`QuasiMonotoneLimiter`](@ref)
+    for the horizontal transport of the tracers.
   - `hyperdiff`: `nothing`, or a `Hyperdiffusion` model.
-  - `vertical_water_borrowing_species`: `nothing` (all tracers), `()` (none), or
-    a `Tuple` of `Symbol`s naming the tracers that the vertical water borrowing
-    limiter applies to.
+  - `vertical_water_borrowing_species`: tracers of the vertical water borrowing limiter,
+    as `nothing` (all tracers), `()` (none), or a `Tuple` of `FieldName`s.
   - `column_water_repair`: `Val{true}` (default) or `Val{false}` controlling
     `repair_column_water_conservatively!` and post-FCT downward nonnegativity
     borrowing in EDMF two-stream scalar commits.
@@ -1831,7 +1866,7 @@ struct AtmosNumerics{
     # Hyperdiffusion model: nothing or Hyperdiffusion()
     hyperdiff::HD
     # Tracers the vertical water borrowing limiter applies to:
-    # `nothing` (all tracers), `()` (none), or a Tuple of Symbols
+    # `nothing` (all tracers), `()` (none), or a Tuple of FieldNames
     vertical_water_borrowing_species::VWB
     # Enable conservative downward column water and EDMF FCT nonnegativity
     # repair (`Val{true}` or `Val{false}`)
@@ -1894,11 +1929,13 @@ Create an `AtmosNumerics`, converting the upwinding options and
     or one full-step call (`lie`) under moist `PrognosticEDMFX`.
   - `test_dycore_consistency = false`: Pass `true` to fill the cache with `NaN`s.
   - `reproducible_restart = false`: Pass `true` for reproducible restarts.
-  - `limiter = nothing`: Pass `QuasiMonotoneLimiter()` to limit horizontal tracer
-    transport.
+  - `limiter = nothing`: Pass a [`QuasiMonotoneLimiter`](@ref)
+    to limit the horizontal transport of the tracers.
   - `hyperdiff`: Hyperdiffusion model; defaults to a `Float32` `Hyperdiffusion`
     with the CAM-SE vorticity coefficient, `divergence_damping_factor = 5`, and
     `prandtl_number = 1.0`. Pass `nothing` to disable hyperdiffusion.
+  - `vertical_water_borrowing_species = nothing`: Tracers of the vertical water borrowing limiter,
+    as a name or a list of names; `nothing` selects all tracers.
   - `column_water_repair = true`: Enable conservative downward column water and
     EDMF FCT nonnegativity repair (`Bool` or `Val{true}`/`Val{false}`).
   - `column_physics_splitting = StrangColumnSplitting()`: Splitting schedule of
@@ -1990,7 +2027,7 @@ function AtmosNumerics(;
         reproducible_restart,
         limiter,
         hyperdiff,
-        vertical_water_borrowing_species,
+        tracer_selection(vertical_water_borrowing_species),
         parse_val_tf(column_water_repair),
         parse_splitting(column_physics_splitting),
         parse_jacobian(jacobian_algorithm),

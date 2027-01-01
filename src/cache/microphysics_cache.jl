@@ -102,16 +102,17 @@ function set_precipitation_velocities!(
 )
     (; ᶜwₗ, ᶜwᵢ, ᶜwᵣ, ᶜwₛ, ᶜcloud_fraction) = p.precomputed
     ᶜρ = Y.c.ρ
-    atmos = p.atmos
+    # The closure captures only the model that `velocity_mode` reads.
+    (; water) = p.atmos
     params = p.params
     cf_floor = CAP.sgs_cloud_sedimentation_cf_floor(params)
-    use_incloud = sedimentation_reads_cloud_fraction(atmos, params)
+    use_incloud = sedimentation_reads_cloud_fraction(p.atmos, params)
     cmc = CAP.microphysics_cloud_params(params)
     cmp = CAP.microphysics_1m_params(params)
 
     terminal_velocity_function(name, ρ, q) = terminal_velocity(
         microphysics_model,
-        velocity_mode(atmos, name),
+        velocity_mode(water, name),
         name,
         params,
         cmc,
@@ -119,7 +120,7 @@ function set_precipitation_velocities!(
         ρ,
         q,
     )
-    (; β_p, a_floor, shaft_placement) = precip_shaft_options(atmos, params)
+    (; β_p, a_floor, shaft_placement) = precip_shaft_options(p.atmos, params)
     shaft_terminal_velocity_function(name, ρ, q, a_p) =
         shaft_weighted_terminal_velocity(
             terminal_velocity_function, name, ρ, q, β_p, a_p, a_floor,
@@ -164,8 +165,7 @@ function set_precipitation_velocities!(
     (; ᶜwₗ, ᶜwᵢ, ᶜwᵣ, ᶜwₛ) = p.precomputed
     (; ᶜwₗʲs, ᶜwᵢʲs, ᶜwᵣʲs, ᶜwₛʲs, ᶜρʲs, ᶜcloud_fraction⁰) = p.precomputed
     (; ᶜT⁰, ᶜq_tot_nonneg⁰, ᶜq_liq⁰, ᶜq_ice⁰) = ᶜenv_thermo_fields(Y, p)
-    # `velocity_mode` reads the terminal velocity modes from the water model, so
-    # the loop does not capture the whole `p.atmos`, which is not a bits type.
+    # The closure captures only the model that `velocity_mode` reads.
     water = p.atmos.water
     params = p.params
     cf_floor = CAP.sgs_cloud_sedimentation_cf_floor(params)
