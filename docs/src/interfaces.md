@@ -47,6 +47,7 @@ take objects built by their own constructors (`Setups.*` and
 | Diagnostics | `DiagnosticsConfig(; default = ...)`    | `output_default_diagnostics:`            |
 |             | `DiagnosticsConfig(; additional = ...)` | `diagnostics:` block                     |
 | Checkpoints | `checkpoint_frequency = 3600`           | `dt_save_state_to_disk: "1hours"`        |
+| Callbacks   | `callbacks = (callback,)`               | `AtmosSimulation(config; callbacks)`     |
 
 `job_id` is not in [`default_config.yml`](https://github.com/CliMA/ClimaAtmos.jl/blob/main/config/default_configs/default_config.yml). In a script, it is an
 `AtmosSimulation` keyword argument; with a configuration file, pass it to

@@ -760,9 +760,11 @@ collection, and conservation checking. Graceful exit is always installed; the re
 conditional on their keyword arguments, on `checkpoint_frequency` being finite, or on the
 context being distributed.
 
-Together with `default_model_callbacks`, this is what `AtmosSimulation` installs when its
-`default_callbacks` keyword is `true`, which is the default. Setting `default_callbacks = false` *replaces* both sets with the user's `callbacks` tuple rather than adding to them,
-so a simulation configured that way has no checkpointing, NaN checks, or progress logging
+Together with `default_model_callbacks`, this is what `AtmosSimulation` installs
+when its `default_callbacks` keyword is `true`, which is the default.
+The user callbacks, given by its `callbacks` keyword, run after them.
+With `default_callbacks = false`, only the user callbacks run,
+so the simulation has no checkpoints, no check of the state, and no progress logging
 unless the user supplies them.
 
 # Arguments

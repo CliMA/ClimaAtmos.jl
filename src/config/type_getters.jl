@@ -665,16 +665,18 @@ function log_yaml_and_toml_manifests(config::AtmosConfig, output_dir, job_id)
 end
 
 """
-    get_simulation(config::AtmosConfig)
+    get_simulation(config::AtmosConfig; callbacks = ())
 
 Build an [`AtmosSimulation`](@ref) from a configuration.
 
-Resolves the parameters, setup, grid, and model from `config` (params → setup →
-grid → model) and forwards the time, output, restart, numerics, callback, and
-diagnostics keys to the `AtmosSimulation(model; ...)` keyword constructor.
-Config-driven runs are always verbose, and their parameter manifest and config
-snapshot are written into the resolved output directory by
-`log_yaml_and_toml_manifests`.
+Resolves the parameters, setup, grid, and model from `config`, in this order,
+and forwards the time, output, restart, numerics, callback, and diagnostics keys
+to the `AtmosSimulation(model; ...)` keyword constructor.
+The user callbacks, `callbacks`, run after the default callbacks.
+
+Config-driven runs are always verbose.
+Their parameter manifest and config snapshot are written
+into the resolved output directory by `log_yaml_and_toml_manifests`.
 
 # Examples
 
@@ -685,7 +687,7 @@ simulation = CA.get_simulation(config)
 CA.solve_atmos!(simulation)
 ```
 """
-function get_simulation(config::AtmosConfig)
+function get_simulation(config::AtmosConfig; callbacks = ())
     pa = config.parsed_args
     FT = eltype(config)
     job_id = config.job_id
@@ -709,6 +711,7 @@ function get_simulation(config::AtmosConfig)
         output_dir_style = pa["output_dir_style"],
         restart_file = pa["restart_file"],
         detect_restart_file = pa["detect_restart_file"],
+        callbacks,
         callback_kwargs = callback_kwargs_from_config(config),
         diagnostics = diagnostics_config_from_config(config),
         checkpoint_frequency = pa["dt_save_state_to_disk"],
