@@ -15,7 +15,8 @@ kinetic-energy-gradient, and geopotential-gradient forces on `uₕ`.
 
 Increments (all with a minus sign, i.e., flux divergences and gradients are sinks):
 
-  - `Yₜ.c.ρ`: horizontal mass-flux divergence `∇ₕ⋅(ρu)`.
+  - `Yₜ.c.ρ`: horizontal mass-flux divergence `∇ₕ⋅(ρu)`,
+    unless `limits_horizontal_transport(p.atmos)`.
   - `Yₜ.c.ρe_tot`: horizontal total-enthalpy-flux divergence `∇ₕ⋅(ρu h_tot)`.
   - `Yₜ.c.ρtke`: horizontal TKE-flux divergence, when the turbulence-convection model
     carries prognostic TKE.
@@ -44,6 +45,23 @@ NVTX.@annotate function horizontal_dynamics_tendency!(Yₜ, Y, p, t)
 end
 
 """
+    limits_horizontal_transport(atmos)
+
+Return whether the limiters act on the horizontal transport of the scalars.
+
+The horizontal mass-flux divergence `∇ₕ⋅(ρu)` and the horizontal Smagorinsky-Lilly diffusion
+of the scalars are then part of the limited tendency.
+
+It is `true` with a limiter that bounds `ρχ/ρ`,
+because `limiters_func!` then needs the density that the same mass fluxes transport.
+See the section "Limiting the horizontal transport of tracers"
+of the page "Discretization and Operators".
+"""
+limits_horizontal_transport(atmos) =
+    !isnothing(atmos.numerics.limiter) ||
+    atmos.numerics.limit_condensate_masses isa Val{true}
+
+"""
     horizontal_tracer_advection_tendency!(Yₜ, Y, p, t)
 
 Add the explicit horizontal advection tendencies for grid-mean tracers and for
@@ -51,6 +69,8 @@ EDMFX-subdomain tracers.
 
 Increments (with a minus sign on each flux divergence):
 
+  - `Yₜ.c.ρ`: horizontal mass-flux divergence `∇ₕ⋅(ρu)`,
+    if `limits_horizontal_transport(p.atmos)`.
   - Every grid-mean tracer `Yₜ.c.ρχ`: flux-form advection `∇ₕ⋅(ρu χ)` for all
     prognostic tracer variables in `Y.c` (identified by `gs_tracer_names`).
   - `Yₜ.c.sgsʲs.:(j).q_tot`, when `p.atmos.turbconv_model isa PrognosticEDMFX`:
@@ -103,12 +123,16 @@ NVTX.@annotate function horizontal_advection_tendency!(Yₜ, Yₜ_lim, Y, p, t)
     χ_names =
         isnothing(Yₜ_lim) || !(turbconv_model isa PrognosticEDMFX) ? () :
         (@name(q_tot), sgs_tracer_names(Y)...)
+    limit_ρ = Val(limits_horizontal_transport(p.atmos))
 
     DataLayouts.foreach_slab(
         Yₜc, Yₜ_limc, Y.c, ᶜu, ᶜuʲs, ᶜdynamics_inputs,
     ) do Yₜc, Yₜ_limc, Yc, ᶜu, ᶜuʲs, ᶜdynamics_inputs
         (ᶜu, ᶜuʲs, ᶜdynamics_inputs) = register_copy((ᶜu, ᶜuʲs, ᶜdynamics_inputs))
         ᶜρu = @. Yc.ρ * ᶜu
+        if limit_ρ isa Val{true} && Yₜ_limc !== ()
+            @. Yₜ_limc.ρ -= split_divₕ(ᶜρu, 1)
+        end
         MatrixFields.unrolled_foreach(ρχ_names) do ρχ_name
             @inline
             ᶜρχ = MatrixFields.get_field(Yc, ρχ_name)
@@ -120,7 +144,9 @@ NVTX.@annotate function horizontal_advection_tendency!(Yₜ, Yₜ_lim, Y, p, t)
         if ᶜdynamics_inputs !== ()
             (ᶜK, ᶜp, ᶜT, ᶜq_tot_nonneg, ᶜq_liq, ᶜq_ice, ᶜh_tot, ᶜΦ, ᶜf³) =
                 ᶜdynamics_inputs
-            @. Yₜc.ρ -= split_divₕ(ᶜρu, 1)
+            if limit_ρ isa Val{false}
+                @. Yₜc.ρ -= split_divₕ(ᶜρu, 1)
+            end
             ᶜh = register_copy(ᶜh_tot)
             ᶜdivₕρuh = @. split_divₕ(ᶜρu, ᶜh)
             @. Yₜc.ρe_tot -= ᶜdivₕρuh

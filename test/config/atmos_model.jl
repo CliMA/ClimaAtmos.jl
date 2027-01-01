@@ -204,6 +204,21 @@ end
     @test isbitstype(typeof(adapted))
     @test adapted.aerosol_names == ()
     @test adapted.time_varying_trace_gases == ()
+
+    # Tracer selections and options of the limiters
+    limited = make_model(;
+        microphysics_model = CA.NonEquilibriumMicrophysics1M(),
+        limiter = CA.QuasiMonotoneLimiter(; species = (:ρq_tot,), bounds = :nonnegative),
+        vertical_water_borrowing_species = (:ρq_tot,),
+    )
+    @test isbits(CA.physics_only(limited))
+    # A group that is rebuilt from its fields is the same.
+    (; numerics) = limited
+    limiter = CA.QuasiMonotoneLimiter(; numerics.limiter.species, numerics.limiter.bounds)
+    @test limiter === numerics.limiter
+    (; vertical_water_borrowing_species) = numerics
+    rebuilt = CA.AtmosNumerics(; limiter, vertical_water_borrowing_species)
+    @test rebuilt.vertical_water_borrowing_species === vertical_water_borrowing_species
 end
 
 @testset "Explicit kwarg wins over setup component (with warning)" begin

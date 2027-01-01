@@ -127,13 +127,16 @@ function set_smagorinsky_lilly_precomputed_quantities!(Y, p, model)
 end
 set_smagorinsky_lilly_precomputed_quantities!(Y, p, ::Nothing) = nothing
 
-horizontal_smagorinsky_lilly_tendency!(Yₜ, Y, p, t, ::Nothing) = nothing
+horizontal_smagorinsky_lilly_tendency!(Yₜ, Yₜ_lim, Y, p, t, ::Nothing) = nothing
 
 """
-    horizontal_smagorinsky_lilly_tendency!(Yₜ, Y, p, t, model)
+    horizontal_smagorinsky_lilly_tendency!(Yₜ, Yₜ_lim, Y, p, t, model)
 
 Add the horizontal Smagorinsky-Lilly subgrid-scale flux divergences to `Yₜ` in place;
 return `nothing`.
+
+If a limiter acts on the horizontal transport (`limits_horizontal_transport`),
+the divergences of the scalar fluxes go to the limited tendency `Yₜ_lim`.
 
 Momentum receives `-∇ₕ·(ρ τ)/ρ` with the SGS momentum flux tensor `τ = -2 νₜ_h S`; total
 energy receives the divergence of the enthalpy flux
@@ -151,7 +154,14 @@ This tendency is always applied explicitly. It is a no-op unless the model's axe
 the horizontal directions (`is_smagorinsky_horizontal`); the `::Nothing` method is a
 no-op. See also `vertical_smagorinsky_lilly_explicit_tendency!`.
 """
-function horizontal_smagorinsky_lilly_tendency!(Yₜ, Y, p, t, model::SmagorinskyLilly)
+function horizontal_smagorinsky_lilly_tendency!(
+    Yₜ,
+    Yₜ_lim,
+    Y,
+    p,
+    t,
+    model::SmagorinskyLilly,
+)
     is_smagorinsky_horizontal(model) || return nothing
     (; ᶜS, ᶠS, ᶜνₜ_h, ᶜD_h) = p.precomputed
     (; ᶜtemp_UVWxUVW, ᶠtemp_UVWxUVW, ᶜtemp_scalar, ᶠtemp_scalar) = p.scratch
@@ -172,7 +182,7 @@ function horizontal_smagorinsky_lilly_tendency!(Yₜ, Y, p, t, model::Smagorinsk
     ## Energy, water (precipitation included), and passive tracers
     ᶜρD_h = @. lazy(ᶜρ * ᶜD_h)
     add_scalar_diffusionₕ!(
-        Yₜ,
+        limits_horizontal_transport(p.atmos) ? Yₜ_lim : Yₜ,
         Y,
         p,
         ᶜρD_h,

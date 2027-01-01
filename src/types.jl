@@ -1666,13 +1666,49 @@ function get_ρu₃qₜ_surface(flow::ShipwayHill2012VelocityProfile, thermo_par
 end
 
 """
-    QuasiMonotoneLimiter
+    QuasiMonotoneLimiter(; species = nothing, bounds = :neighborhood)
 
-Marker selecting ClimaCore's `QuasiMonotoneLimiter` for horizontal tracer
-transport, which clips element-wise tracer extrema to those of the upwind
-neighborhood. Selected by `apply_sem_quasimonotone_limiter: true`.
+Limiter of the horizontal transport of the grid-mean tracers `ρχ`.
+
+  - `species`: with `nothing`, the limiter acts on every tracer.
+    With a name or a list of names, such as `(:ρq_tot,)`, it acts only on these.
+  - `bounds`: with `:neighborhood`, `ρχ/ρ` stays within its extrema at the start of the step,
+    over the element and its neighbors.
+    With `:nonnegative`, only elements with negative values change.
+
+The fields hold `species` as `FieldName`s and `bounds` as a `Val`.
+See [Limiting the horizontal transport of tracers](@ref).
 """
-struct QuasiMonotoneLimiter end # For dispatching to use the ClimaCore QuasiMonotoneLimiter.
+struct QuasiMonotoneLimiter{S, B}
+    species::S
+    bounds::B
+end
+function QuasiMonotoneLimiter(; species = nothing, bounds = :neighborhood)
+    bounds_val = bounds isa Val ? bounds : Val(Symbol(bounds))
+    bounds_val isa Union{Val{:neighborhood}, Val{:nonnegative}} || error(
+        "`bounds` of the limiter must be `neighborhood` or `nonnegative`; got `$bounds`.",
+    )
+    return QuasiMonotoneLimiter(tracer_selection(species), bounds_val)
+end
+
+"""
+    tracer_selection(species)
+
+Return the tracers that `species` names as a `Tuple` of `FieldName`s, or `nothing` for every tracer.
+
+`species` is `nothing`, a `Symbol`, `String` or `FieldName`, or a list of these.
+"""
+tracer_selection(::Nothing) = nothing
+tracer_selection(name::Union{Symbol, AbstractString, MatrixFields.FieldName}) =
+    tracer_selection((name,))
+tracer_selection(names::Union{Tuple, AbstractVector}) =
+    map(tracer_name, Tuple(names))
+tracer_selection(species) = error(
+    "A selection of tracers must be `nothing`, a name, or a list of names; got `$species`.",
+)
+
+tracer_name(name::MatrixFields.FieldName) = name
+tracer_name(name) = MatrixFields.FieldName(Symbol(name))
 
 """
     ValTF
@@ -1753,7 +1789,7 @@ struct StrangColumnSplitting <: ColumnPhysicsSplitting end
 Base.broadcastable(x::ColumnPhysicsSplitting) = tuple(x)
 
 """
-    AtmosNumerics{GM_UP, ED_UP, DT, DTM, LIM, HD, VWB, CWR, CPS, JAC}
+    AtmosNumerics{GM_UP, ED_UP, DT, DTM, LIM, LCM, HD, VWB, CWR, CPS, JAC}
 
 Numerical options of an `AtmosModel`: upwinding schemes, the column-physics
 substep, limiter, hyperdiffusion, and debugging switches.
@@ -1786,12 +1822,14 @@ symbols or strings.
     Picard iteration). The end-of-step realized surface fluxes are set by the
     column physics during a step and by the surface-conditions update at
     restart load. Should be disabled for production runs.
-  - `limiter`: `nothing`, or `QuasiMonotoneLimiter` for horizontal tracer
-    transport.
+  - `limiter`: `nothing`, or a [`QuasiMonotoneLimiter`](@ref)
+    for the horizontal transport of the tracers.
+  - `limit_condensate_masses`: `Val{true}` or `Val{false}` (default).
+    With `Val{true}`, `limit_condensate_masses!` limits the transport of the condensate masses,
+    and `limit_moment_ratios!` that of the numbers of droplets and raindrops.
   - `hyperdiff`: `nothing`, or a `Hyperdiffusion` model.
-  - `vertical_water_borrowing_species`: `nothing` (all tracers), `()` (none), or
-    a `Tuple` of `Symbol`s naming the tracers that the vertical water borrowing
-    limiter applies to.
+  - `vertical_water_borrowing_species`: tracers of the vertical water borrowing limiter,
+    as `nothing` (all tracers), `()` (none), or a `Tuple` of `FieldName`s.
   - `column_water_repair`: `Val{true}` (default) or `Val{false}` controlling
     `repair_column_water_conservatively!` and post-FCT downward nonnegativity
     borrowing in EDMF two-stream scalar commits.
@@ -1809,6 +1847,7 @@ struct AtmosNumerics{
     DT,
     DTM,
     LIM,
+    LCM <: ValTF,
     HD,
     VWB,
     CWR <: ValTF,
@@ -1828,10 +1867,12 @@ struct AtmosNumerics{
     # Whether the simulation is reproducible when restarting from a restart file
     reproducible_restart::Bool
     limiter::LIM
+    # Limit the horizontal transport of the condensate masses (`Val{true}` or `Val{false}`)
+    limit_condensate_masses::LCM
     # Hyperdiffusion model: nothing or Hyperdiffusion()
     hyperdiff::HD
     # Tracers the vertical water borrowing limiter applies to:
-    # `nothing` (all tracers), `()` (none), or a Tuple of Symbols
+    # `nothing` (all tracers), `()` (none), or a Tuple of FieldNames
     vertical_water_borrowing_species::VWB
     # Enable conservative downward column water and EDMF FCT nonnegativity
     # repair (`Val{true}` or `Val{false}`)
@@ -1854,6 +1895,7 @@ Base.broadcastable(x::AtmosNumerics) = tuple(x)
         test_dycore_consistency = false,
         reproducible_restart = false,
         limiter = nothing,
+        limit_condensate_masses = false,
         hyperdiff = Hyperdiffusion{Float32}(...),
         vertical_water_borrowing_species = nothing,
         column_water_repair = true,
@@ -1861,8 +1903,8 @@ Base.broadcastable(x::AtmosNumerics) = tuple(x)
         jacobian_algorithm = :block_tridiagonal,
     )
 
-Create an `AtmosNumerics`, converting the upwinding options and
-`column_water_repair` to `Val` types for compile-time dispatch.
+Create an `AtmosNumerics`, converting the upwinding options, `limit_condensate_masses`,
+and `column_water_repair` to `Val` types for compile-time dispatch.
 
 # Keyword Arguments
 
@@ -1894,11 +1936,16 @@ Create an `AtmosNumerics`, converting the upwinding options and
     or one full-step call (`lie`) under moist `PrognosticEDMFX`.
   - `test_dycore_consistency = false`: Pass `true` to fill the cache with `NaN`s.
   - `reproducible_restart = false`: Pass `true` for reproducible restarts.
-  - `limiter = nothing`: Pass `QuasiMonotoneLimiter()` to limit horizontal tracer
-    transport.
+  - `limiter = nothing`: Pass a [`QuasiMonotoneLimiter`](@ref)
+    to limit the horizontal transport of the tracers.
+  - `limit_condensate_masses = false`: Pass `true`
+    to limit the horizontal transport of the condensate masses without a change of phase,
+    and with 2-moment microphysics also that of the numbers of droplets and raindrops.
   - `hyperdiff`: Hyperdiffusion model; defaults to a `Float32` `Hyperdiffusion`
     with the CAM-SE vorticity coefficient, `divergence_damping_factor = 5`, and
     `prandtl_number = 1.0`. Pass `nothing` to disable hyperdiffusion.
+  - `vertical_water_borrowing_species = nothing`: Tracers of the vertical water borrowing limiter,
+    as a name or a list of names; `nothing` selects all tracers.
   - `column_water_repair = true`: Enable conservative downward column water and
     EDMF FCT nonnegativity repair (`Bool` or `Val{true}`/`Val{false}`).
   - `column_physics_splitting = StrangColumnSplitting()`: Splitting schedule of
@@ -1925,6 +1972,7 @@ function AtmosNumerics(;
     test_dycore_consistency = false,
     reproducible_restart = false,
     limiter = nothing,
+    limit_condensate_masses::Union{Bool, ValTF} = false,
     hyperdiff = Hyperdiffusion{Float32}(;
         ν₄_vorticity_coeff = 0.150 * 1.238,
         divergence_damping_factor = 5,
@@ -1989,8 +2037,9 @@ function AtmosNumerics(;
         test_dycore_consistency,
         reproducible_restart,
         limiter,
+        parse_val_tf(limit_condensate_masses),
         hyperdiff,
-        vertical_water_borrowing_species,
+        tracer_selection(vertical_water_borrowing_species),
         parse_val_tf(column_water_repair),
         parse_splitting(column_physics_splitting),
         parse_jacobian(jacobian_algorithm),
@@ -2784,7 +2833,7 @@ struct's docstring for the full list of admissible values.
     `surface_albedo`.
   - `AtmosNumerics`: the two `*_upwinding` options, `dt_physics_substep`,
     `dt_microphysics_substep`, `test_dycore_consistency`,
-    `reproducible_restart`, `limiter`, `hyperdiff`,
+    `reproducible_restart`, `limiter`, `limit_condensate_masses`, `hyperdiff`,
     `vertical_water_borrowing_species`, `column_water_repair`.
   - [`AtmosChem`](@ref): `chemistry_model`.
   - Ungrouped `AtmosModel` fields: `vertical_diffusion`, `prescribed_flow`,

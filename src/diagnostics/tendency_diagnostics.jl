@@ -92,7 +92,7 @@ function _hdiff_wrap!(Yₜ, Y, p, t)
     return Yₜ
 end
 
-_additional_wrap!(Yₜ, Y, p, t) = additional_tendency!(Yₜ, Y, p, t)
+_additional_wrap!(Yₜ, Y, p, t) = additional_tendency!(Yₜ, Yₜ, Y, p, t)
 
 const _ARK_PROCESSES = (
     iva = _iva_wrap!,
@@ -154,7 +154,9 @@ end
 
 # -- Field × process manifests ---------------------------------------------
 # Each entry lists the instantaneous ARK processes associated with that field
-# (`:exp_vadv` on `ρq_tot` is the prescribed-flow surface flux); every field
+# (`:exp_vadv` on `ρq_tot` is the prescribed-flow surface flux, and
+# `:hor_tracer_adv` on `ρ` is the horizontal mass-flux divergence if
+# `limits_horizontal_transport`, which is part of `:hor_dyn` otherwise); every field
 # also gets one diagnostic per realized operator (`REALIZED_OPERATORS`), which
 # close the budget of the step. For wave-core scalars (`ρe_tot`, `ρq_tot`,
 # condensate mass), `:ark` includes central vertical transport and `:vtrans`
@@ -164,7 +166,7 @@ end
 const _GRID_FIELDS = (
     (name = :ρ, short = "rho", units = "kg m^-3 s^-1",
         long = "air mass",
-        processes = (:iva, :hor_dyn, :hdiff, :additional)),
+        processes = (:iva, :hor_dyn, :hor_tracer_adv, :hdiff, :additional)),
     (name = :ρe_tot, short = "rhoe", units = "W m^-3",
         long = "total air energy",
         processes = (:iva, :hor_dyn, :hdiff, :additional)),

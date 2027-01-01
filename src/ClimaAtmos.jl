@@ -177,6 +177,8 @@ include(joinpath("cache", "tracer_cache.jl"))
 include(joinpath("cache", "cache.jl"))
 include(joinpath("cache", "eddy_diffusivity_coefficient.jl"))
 include(joinpath("prognostic_equations", "constrain_state.jl"))
+include(joinpath("prognostic_equations", "condensate_mass_limiter.jl"))
+include(joinpath("prognostic_equations", "moment_ratio_limiter.jl"))
 include(joinpath("prognostic_equations", "limited_tendencies.jl"))
 
 include(joinpath("cosp", "callbacks.jl"))

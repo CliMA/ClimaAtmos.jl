@@ -247,12 +247,12 @@ box_config_dict(; extra...) = bomex_edmfx_config_dict(;
     )
     Yₜ_on = similar(Y)
     Yₜ_on .= zero(eltype(Yₜ_on))
-    CA.additional_tendency!(Yₜ_on, Y, p, t)
+    CA.additional_tendency!(Yₜ_on, Yₜ_on, Y, p, t)
     p.precomputed.ᶜK_h_h .= 0
     p.precomputed.ᶜK_u_h .= 0
     Yₜ_off = similar(Y)
     Yₜ_off .= zero(eltype(Yₜ_off))
-    CA.additional_tendency!(Yₜ_off, Y, p, t)
+    CA.additional_tendency!(Yₜ_off, Yₜ_off, Y, p, t)
     ᶜwired = similar(Y.c.ρ)
     @. ᶜwired = Yₜ_on.c.ρe_tot - Yₜ_off.c.ρe_tot
     @test parent(ᶜwired) ≈ parent(Yₜ.c.ρe_tot) rtol = FT(1e-6)

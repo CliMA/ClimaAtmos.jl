@@ -161,6 +161,96 @@ untouched; only the completion changes, and the discrete conservation
 statements above carry over because the numerical flux is single-valued and
 antisymmetric across each interface.
 
+### Limiting the horizontal transport of tracers
+
+The split divergence conserves the mass of a tracer,
+but it does not keep the tracer within the range of the surrounding air.
+Beside a sharp gradient, such as the edge of a cloud,
+the transport leaves values above the maximum and below the minimum of the neighborhood.
+With `apply_sem_quasimonotone_limiter`,
+the limiter of [GubaOpt2014](@cite) (`QuasiMonotoneLimiter` in ClimaCore) removes these values.
+
+It acts in each explicit stage, before the completion ``\mathcal{P}``.
+In stage ``i``, the timestepper first adds only the limited tendencies ``T^{lim}``.
+With the superscript ``0`` for the state at the start of the step, this gives
+
+```math
+(\rho \chi)^* = (\rho \chi)^0 + \delta t \sum_j a_{ij} \, T^{lim}_{\rho \chi, j} ,
+\qquad
+\rho^* = \rho^0 + \delta t \sum_j a_{ij} \, T^{lim}_{\rho, j} .
+```
+
+At each node, the limiter then bounds ``\chi^* = (\rho \chi)^* / \rho^*``
+by the extrema of ``\chi^0`` over the element and its neighbors.
+It moves the mass that it clips to other nodes of the same element and level,
+so the integral of ``\rho \chi`` over each element and level is conserved.
+If the limiter changes total water, the density and the total energy change with it.
+The other tendencies follow after the limiter.
+
+``T^{lim}_{\rho \chi}`` contains the horizontal transport and the hyperdiffusion of the tracer,
+and ``T^{lim}_\rho`` contains the horizontal mass-flux divergence and the hyperdiffusion of total water.
+Both therefore contain the same mass fluxes, and the transport keeps a uniform ``\chi`` uniform.
+With ``\rho^0`` in place of ``\rho^*``, a uniform ``\chi`` would become ``\chi \rho^* / \rho^0``,
+and the limiter would change it wherever the horizontal flow converges or diverges.
+Both also contain the horizontal Smagorinsky–Lilly diffusion of the tracer and of total water,
+because this diffusion creates values outside the range of a field with sharp edges,
+as the transport does.
+The horizontal diffusion of the other closures and of the EDMF scheme is added after the limiter.
+
+If the limiter changes total water in an element, the density changes after ``\chi`` is limited.
+Any other tracer then changes by the same small fraction,
+for example by 0.1% in a stage of 10 s at an edge of 10 g/kg of total water in a wind of 10 m/s,
+with elements of 2 km.
+
+Two keys select what the limiter does:
+
+  - `sem_quasimonotone_limiter_species` names the tracers that it limits.
+    By default, it limits every grid-mean tracer.
+  - `sem_quasimonotone_limiter_bounds` selects the bounds.
+    `neighborhood`, the default, uses the extrema of ``\chi^0``.
+    These are the extrema of the nodal values,
+    so a maximum that moves from one node toward the next loses amplitude.
+    This choice does not run in a plane, because ClimaCore finds no neighbors there.
+    `nonnegative` uses the lower bound zero and no upper bound.
+    It does not clip maxima, so it keeps values that the transport creates above them.
+    The mass for the negative nodes comes from the nodes of the same element with positive values,
+    in proportion to their air mass, so a maximum in this element decreases.
+
+Use `nonnegative` if the strength of narrow maxima matters, because `neighborhood` weakens them.
+With `tracer_nonnegativity_method: elementwise_constraint`, the model also removes negative values
+within an element, but only those of the condensate masses and optionally of total water,
+and once per step, after the completion.
+With either choice of the bounds, the limiter does not run on several GPUs,
+because the limiter of ClimaCore holds MPI buffers that a GPU kernel does not accept.
+
+**Strong wind.**
+Before the completion, ``\rho^*`` can be negative.
+A node at the edge of an element represents only its part of the element.
+With four nodes per direction, this part is ``1/12`` of the element width ``\Delta x``,
+and ``\rho^*`` is positive if
+
+```math
+(|u| + |v|) \, \delta t < \frac{\Delta x}{12} .
+```
+
+This condition is for rectangular elements.
+For a sphere with `h_elem = 6` and a time step of 600 s,
+it gives about 230 m/s at the center of a face of the cubed sphere for a wind along the sides of the elements,
+and about 160 m/s for a diagonal wind.
+At the corners of the cube, near 35 degrees latitude, the elements are smaller and oblique,
+and the limit decreases to about 100 m/s.
+
+In a stronger wind, the limiters use ``\max(\rho^*, 0)``.
+A node without air then holds no tracer, and the other nodes of the element take its negative part.
+The mass of the tracer is still conserved, and no value becomes negative,
+but ``\chi`` can exceed its upper bound.
+At 1.5 times the limit, a uniform ``\chi`` changes by up to 20% in one step, and by more in later steps.
+
+**Condensate.**
+This limiter does not move the energy of condensate.
+If it clips condensate, the temperature therefore changes as in a change of phase.
+The [condensate mass limiter](microphysics.md#Condensate-mass-limiter) avoids this change.
+
 ## The vertical discretization: interpolating between centers and faces
 
 Staggering forces interpolation. The covariant vertical velocity ``u_3`` is

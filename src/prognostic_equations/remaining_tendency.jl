@@ -64,7 +64,9 @@ accumulates, in order:
  4. `additional_tendency!` (sponges, forcings, parameterizations, EDMFX SGS terms).
 
 `Yₜ_lim` collects the tracer tendencies that are subject to the horizontal
-limiters (see `limiters_func!`); everything else accumulates into `Yₜ`. The
+limiters (see `limiters_func!`). If `limits_horizontal_transport(p.atmos)`, it also collects
+the horizontal mass-flux divergence and the horizontal Smagorinsky-Lilly diffusion of the scalars.
+Everything else accumulates into `Yₜ`. The
 implicitly treated vertical acoustic and advective terms live in
 `implicit_tendency!`; vertical diffusion, surface fluxes, and microphysics run
 in the column physics (`step_column_physics!`).
@@ -94,7 +96,7 @@ function add_remaining_tendency!(Yₜ, Yₜ_lim, Y, p, t)
     horizontal_advection_tendency!(Yₜ, Yₜ_lim, Y, p, t)
     finish_hyperdiffusion_tendency!(Yₜ, Yₜ_lim, Y, p, t)
     explicit_vertical_advection_tendency!(Yₜ, Y, p, t)
-    additional_tendency!(Yₜ, Y, p, t)
+    additional_tendency!(Yₜ, Yₜ_lim, Y, p, t)
     return Yₜ
 end
 
@@ -115,10 +117,13 @@ function z_coordinate_fields(space::Spaces.AbstractSpace)
 end
 
 """
-    additional_tendency!(Yₜ, Y, p, t)
+    additional_tendency!(Yₜ, Yₜ_lim, Y, p, t)
 
 Aggregate the explicit physical-parameterization, forcing, and subgrid-scale
 tendencies into `Yₜ`.
+
+If `limits_horizontal_transport(p.atmos)`, the horizontal Smagorinsky-Lilly diffusion of the
+scalars goes to `Yₜ_lim`.
 
 Accumulates contributions from:
 
@@ -140,7 +145,7 @@ Vertical diffusion, surface fluxes, microphysics, and surface precipitation run
 in the column physics (`step_column_physics!`). Called from
 `remaining_tendency!`. Returns `nothing`.
 """
-NVTX.@annotate function additional_tendency!(Yₜ, Y, p, t)
+NVTX.@annotate function additional_tendency!(Yₜ, Yₜ_lim, Y, p, t)
 
     ᶜuₕ = Y.c.uₕ
     ᶜρ = Y.c.ρ
@@ -245,7 +250,7 @@ NVTX.@annotate function additional_tendency!(Yₜ, Y, p, t)
     surface_temp_tendency!(Yₜ, Y, p, t, p.atmos.surface.temperature)
 
     sl = p.atmos.smagorinsky_lilly
-    horizontal_smagorinsky_lilly_tendency!(Yₜ, Y, p, t, sl)
+    horizontal_smagorinsky_lilly_tendency!(Yₜ, Yₜ_lim, Y, p, t, sl)
     vertical_smagorinsky_lilly_explicit_tendency!(Yₜ, Y, p, t, sl)
 
     amd_tendency!(Yₜ, Y, p, t, p.atmos.amd_les)

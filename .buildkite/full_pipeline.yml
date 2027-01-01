@@ -602,6 +602,17 @@ steps:
         agents:
           slurm_gpus: 1
 
+      - label: ":crown: Limiters of the horizontal transport are GPU-compatible"
+        retry: *retry_policy
+        command:
+          - julia --color=yes --project=.buildkite test/prognostic_equations/quasimonotone_limiter_tests.jl
+          - julia --color=yes --project=.buildkite test/prognostic_equations/condensate_mass_limiter_tests.jl
+          - julia --color=yes --project=.buildkite test/prognostic_equations/moment_ratio_limiter_tests.jl
+        env:
+          CLIMACOMMS_DEVICE: "CUDA"
+        agents:
+          slurm_gpus: 1
+
       - label: ":crown: TRMM_LBA radiation is GPU-compatible"
         retry: *retry_policy
         command: >

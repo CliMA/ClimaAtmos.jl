@@ -24,9 +24,7 @@ function introduce_negatives!(field_array, fraction = 0.2, magnitude = 1e-7)
     FT = eltype(field_array)
     n_points = length(field_array)
     n_negative = max(1, round(Int, n_points * fraction))
-    for idx in (n_points - n_negative + 1):n_points
-        field_array[idx] = -FT(magnitude)
-    end
+    field_array[(n_points - n_negative + 1):n_points] .= -FT(magnitude)
     return sum(field_array)
 end
 
@@ -56,18 +54,39 @@ end
         end
     end
 
+    @testset "The density and the energy follow a change of total water" begin
+        (; Y, p) =
+            generate_test_simulation(create_vwb_config(["ρq_tot"], "vwb_density_test"))
+        FT = eltype(Y)
+        introduce_negatives!(parent(Y.c.ρq_tot), 0.2, 1e-3)
+        ref_Y = copy(Y)
+        CA.limiters_func!(Y, p, FT(0), ref_Y)
+        ᶜΔρq_tot = @. Y.c.ρq_tot - ref_Y.c.ρq_tot
+        ᶜΔρ = @. Y.c.ρ - ref_Y.c.ρ
+        @test maximum(ᶜΔρq_tot) >= FT(1e-3)
+        @test maximum(@. abs(ᶜΔρ - ᶜΔρq_tot)) <= 2 * eps(FT)
+        thp = CA.CAP.thermodynamics_params(p.params)
+        ᶜe_vap = @. CA.TD.internal_energy_vapor(thp, p.precomputed.ᶜT) + p.core.ᶜΦ
+        ᶜδρe_tot = @. abs(Y.c.ρe_tot - ref_Y.c.ρe_tot - ᶜΔρq_tot * ᶜe_vap)
+        @test maximum(ᶜδρe_tot) <= 4 * eps(FT) * maximum(@. abs(Y.c.ρe_tot))
+    end
+
+    @testset "A name that is not a tracer" begin
+        config = create_vwb_config(["q_tot"], "vwb_name_test")
+        @test_throws "vertical_water_borrowing_species" generate_test_simulation(config)
+    end
+
     @testset "Species filtering" begin
         config = create_vwb_config(["ρq_tot"], "vwb_species_test")
         (; Y, p) = generate_test_simulation(config)
         FT = eltype(Y)
         ref_Y = deepcopy(Y)
         introduce_negatives!(parent(Y.c.ρq_tot))
-        if hasproperty(Y.c, :ρq_lcl)
-            introduce_negatives!(parent(Y.c.ρq_lcl))
-        end
+        introduce_negatives!(parent(Y.c.ρq_lcl))
 
         CA.limiters_func!(Y, p, FT(0), ref_Y)
         @test minimum(parent(Y.c.ρq_tot)) >= FT(0)
+        @test minimum(parent(Y.c.ρq_lcl)) < 0
     end
 
     @testset "All tracers mode" begin

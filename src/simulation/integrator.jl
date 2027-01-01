@@ -194,7 +194,10 @@ function args_integrator(Y, p, tspan, ode_algo, callback,
                 ),
             )
         end
-        if !isnothing(atmos.numerics.limiter) && !iscolumn(axes(Y.c))
+        (; sem_quasimonotone_limiter, condensate_mass_limiter) = p.numerics
+        limits_transport =
+            !isnothing(sem_quasimonotone_limiter) || !isnothing(condensate_mass_limiter)
+        if limits_transport && !iscolumn(axes(Y.c))
             @warn "Rosenbrock algorithm `$(typeof(ode_algo))` does not apply \
                    horizontal tracer limiters (`lim!`); continuing without \
                    horizontal limiting."

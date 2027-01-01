@@ -154,7 +154,7 @@ end
 
     Yₜ = similar(Y)
     Yₜ .= zero(eltype(Yₜ))
-    CA.horizontal_smagorinsky_lilly_tendency!(Yₜ, Y, p, t, model)
+    CA.horizontal_smagorinsky_lilly_tendency!(Yₜ, Yₜ, Y, p, t, model)
     (; ᶜD_h) = p.precomputed
     ᶜflux_dse = @. CA.wdivₕ(Y.c.ρ * ᶜD_h * ᶜcp * CA.gradₕ(ᶜT)) +
        CA.wdivₕ(Y.c.ρ * ᶜD_h * CA.gradₕ(ᶜΦ))
