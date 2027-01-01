@@ -221,6 +221,7 @@ function build_cache(
         ) : (; col_integrated_precip_energy_tendency = (;))
 
     sem_quasimonotone_limiter = get_sem_quasimonotone_limiter(Y, atmos.numerics)
+    condensate_mass_limiter = get_condensate_mass_limiter(Y, atmos.numerics)
 
     nonneg_lim = atmos.water.tracer_nonnegativity_method
     tracer_nonnegativity_limiter = if nonneg_lim isa TracerNonnegativityElementConstraint
@@ -244,6 +245,7 @@ function build_cache(
 
     numerics = (;
         sem_quasimonotone_limiter,
+        condensate_mass_limiter,
         tracer_nonnegativity_limiter,
         vertical_water_borrowing_limiter,
         vertical_water_borrowing_species,

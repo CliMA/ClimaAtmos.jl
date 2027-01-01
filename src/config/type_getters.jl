@@ -96,7 +96,7 @@ Reads the upwinding schemes (`grid_mean_upwinding` and `edmfx_upwinding`, each
 converted to a `Symbol`), the column-physics substep `dt_physics_substep` and
 optional microphysics substep `dt_microphysics_substep` (converted to seconds
 by `time_to_seconds`), the limiter from `get_quasimonotone_limiter`, the
-`test_dycore_consistency` and `reproducible_restart` switches, the
+`apply_condensate_mass_limiter`, `test_dycore_consistency` and `reproducible_restart` switches, the
 `column_water_repair` switch, the implicit wave-core `jacobian_algorithm`
 (`"manual_sparse"` or `"block_tridiagonal"`), and the hyperdiffusion model from
 `get_hyperdiffusion_model`.
@@ -133,6 +133,7 @@ function get_numerics(parsed_args, FT; vertical_water_borrowing_species = nothin
         dt_physics_substep,
         dt_microphysics_substep,
         limiter,
+        limit_condensate_masses = parsed_args["apply_condensate_mass_limiter"]::Bool,
         test_dycore_consistency,
         reproducible_restart,
         hyperdiff,

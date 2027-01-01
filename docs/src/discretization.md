@@ -236,11 +236,16 @@ and about 160 m/s for a diagonal wind.
 At the corners of the cube, near 35 degrees latitude, the elements are smaller and oblique,
 and the limit decreases to about 100 m/s.
 
-In a stronger wind, the limiter uses ``\max(\rho^*, 0)``.
+In a stronger wind, the limiters use ``\max(\rho^*, 0)``.
 A node without air then holds no tracer, and the other nodes of the element take its negative part.
 The mass of the tracer is still conserved, and no value becomes negative,
 but ``\chi`` can exceed its upper bound.
 At 1.5 times the limit, a uniform ``\chi`` changes by up to 20% in one step, and by more in later steps.
+
+**Condensate.**
+This limiter does not move the energy of condensate.
+If it clips condensate, the temperature therefore changes as in a change of phase.
+The [condensate mass limiter](microphysics.md#Condensate-mass-limiter) avoids this change.
 
 ## The vertical discretization: interpolating between centers and faces
 

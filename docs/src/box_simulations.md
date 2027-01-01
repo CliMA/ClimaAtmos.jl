@@ -31,7 +31,7 @@ The surface is a uniform SST set at either `295`,`300`, or `305`, which can be a
 
     For reproducibility, make sure to set Random.seed() in the runscript. If a different grid is used than the one suggested by [Wing et. al. (2018)](https://doi.org/10.5194/gmd-11-793-2018), there will still be noise, but only in height levels below 520.0 meters.
 
-We use anisotropic explicit Smagorinsky turbulence, with a Smagorinsky parameter $c_{smag} = 0.2$ ([Smagorinsky (1963)](https://doi.org/10.1175/1520-0493(1963)091%3C0099:GCEWTP%3E2.3.CO;2)). The horizontal advection scheme used by CliMA does not preserve monotonicity so we must employ a technique to prevent the creation of negative tracers during horizontal advection. We recommend the `elementwise-constraint` option.
+We use anisotropic explicit Smagorinsky turbulence, with a Smagorinsky parameter $c_{smag} = 0.2$ ([Smagorinsky (1963)](https://doi.org/10.1175/1520-0493(1963)091%3C0099:GCEWTP%3E2.3.CO;2)). The horizontal advection scheme used by CliMA does not preserve monotonicity so we must employ a technique to prevent the creation of negative tracers during horizontal advection. We recommend the `elementwise_constraint` option of `tracer_nonnegativity_method`. To also limit the overshoot of condensate inside clouds, set [`apply_condensate_mass_limiter`](microphysics.md#Condensate-mass-limiter).
 
 ### RCEMIPII
 

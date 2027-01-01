@@ -449,6 +449,114 @@ species each one diffuses, and how the terms run in the post-ARK column step and
 explicit ARK stages are described in
 [Diffusion](diffusion.md).
 
+### Condensate mass limiter
+
+The horizontal transport of the spectral element method overshoots at the edges of clouds.
+It leaves more condensate in the cloud than any node had before, and negative condensate beside it.
+With `apply_condensate_mass_limiter`, `limiters_func!` limits the transport of each condensate mass
+of the 1-moment and 2-moment schemes: cloud liquid, cloud ice, rain and snow.
+As with the [quasimonotone limiter](@ref "Limiting the horizontal transport of tracers"),
+``q_c = \rho q_c / \rho`` stays within its extrema at the start of the step,
+over the element and its neighbors.
+
+If the quasimonotone limiter is also active, the condensate mass limiter acts first,
+because the overshoot of the condensate is also an overshoot of total water.
+The quasimonotone limiter then acts on total water and the other tracers,
+but not on the condensate masses and on the numbers of droplets and raindrops.
+Its `neighborhood` bounds still clip maxima of the vapor.
+
+**Clipping without a change of phase.**
+If a limiter changed ``\rho q_c`` alone,
+the vapor ``q_{vap} = q_{tot} - \sum q_c`` would change by the opposite amount.
+The core of a cloud would then evaporate condensate and cool in every step.
+This limiter therefore moves condensate between the nodes of an element and level
+as water that takes its energy with it:
+
+```math
+\Delta(\rho q_{tot}) = \Delta(\rho q_c), \qquad
+\Delta(\rho e_{tot}) = \Delta(\rho q_c) \, \varepsilon_c, \qquad
+\varepsilon_c = e_{int,c}(T) - e_{int,d}(T).
+```
+
+The density of a node does not change, so condensate takes the place of dry air of the same mass,
+and ``\varepsilon_c`` is its internal energy relative to dry air.
+Kinetic and potential energy per mass are the same for both.
+The pressure of the node changes by ``-R_d T \, \Delta(\rho q_c)``, about 8 Pa for 0.1 g/kg.
+
+  - A node that loses condensate loses ``\varepsilon_c`` at its own temperature, which therefore stays.
+  - A node that gains condensate gains the mean ``\varepsilon_c``
+    of the condensate that the other nodes lose.
+
+The vapor of each node stays.
+The integrals of ``\rho q_c``, ``\rho q_{tot}`` and ``\rho e_{tot}`` over each element and level
+are conserved to rounding.
+The limiter takes ``T`` from the cache, where it is the temperature before the transport of the stage.
+
+**Distribution of the clipped mass.**
+An excess goes to the nodes below their upper bound in proportion to ``\rho q_c``.
+A node without condensate thus receives none while another node of the element has room.
+A deficit comes from the nodes above their lower bound, in proportion to the mass above it.
+
+**Limitations.**
+
+  - The bounds are the extrema of the nodal values,
+    so a maximum that moves from one node toward the next loses amplitude.
+  - The limiter does not run in a plane, because ClimaCore does not find the neighbors of an element there.
+  - The limiter does not run on several GPUs,
+    because ClimaCore exchanges the bounds between processes only on CPUs.
+
+### Moment ratio limiter
+
+The 2-moment scheme describes droplets by a mass ``\rho q`` and a number ``\rho n``,
+and raindrops in the same way.
+The horizontal transport leaves negative numbers beside a cloud, as it leaves negative masses.
+The model later sets negative numbers to zero, which adds particles.
+In addition, the condensate mass limiter changes the masses without the numbers,
+so the number per mass can leave the range of the surrounding air.
+
+With `apply_condensate_mass_limiter`, `limiters_func!` therefore also limits the numbers,
+after the masses. For droplets and for raindrops, the number per mass
+
+```math
+r = \frac{\rho n}{\rho q}
+```
+
+stays within its extrema at the start of the step, over the element and its neighbors.
+Only nodes with condensate count for the extrema, and a negative ``r`` counts as zero.
+A node has condensate if ``\rho q`` in kg/m³ exceeds the machine epsilon of the number type,
+because a smaller mass can be a rounding error of the transport.
+The limiter does not change the masses,
+and it conserves the integral of ``\rho n`` over each element and level to rounding.
+
+**Distribution of the clipped number.**
+The clipped number goes to the nodes whose ratio is not at the bound, in proportion to ``\rho q``.
+If the mean ratio of an element lies outside the bounds, each of its nodes takes this mean.
+Two rules apply to nodes without condensate:
+
+  - A positive number stays.
+    Newly activated droplets have almost no mass,
+    and the limiter would otherwise move them into the cloud.
+    For the same reason, ``r`` has no upper limit other than its extrema.
+  - A negative number becomes zero, and the other nodes of the element lose the same number.
+
+After the limiters, a node at the edge of an element takes the mean of the adjacent elements.
+The ratio of two means lies between the ratios of the elements,
+so the bounds also hold after this step,
+unless an element has a number at the node, but no condensate.
+
+The order of the condensate mass limiter and the moment ratio limiter matters.
+Beside a cloud, the transport leaves negative masses, and the same excess of mass inside the cloud.
+If the numbers were limited first, the negative numbers would be taken from the droplets of the cloud,
+whose excess of mass stays, and these droplets would become larger in every step.
+
+**Limitations.**
+
+  - The limiter does not correct a mean particle mass outside the range of the scheme.
+    It only prevents that the transport creates a new extremum.
+  - Extrema of ``r`` that lie between the nodes lose amplitude, as those of ``q_c`` do.
+  - The limiter does not run on several GPUs,
+    because ClimaCore exchanges the bounds between processes only on CPUs.
+
 ### Non-negativity constraints
 
 Often, diffusion and the limiters described above are not enough to ensure
@@ -562,6 +670,8 @@ there the water species are written ``q_l^{cl}``, ``q_i^{cl}``, ``q_r``, ``q_s``
 | Kinetic energy of sedimenting water                        | [sweep_column_helpers.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/coupled_sweep/sweep_column_helpers.jl)                                                                                                                                        |
 | State-constraint hook                                      | [src/prognostic_equations/constrain_state.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/constrain_state.jl)                                                                                                                                                        |
 | Vapor-borrowing tendency fixer                             | [src/parameterized_tendencies/microphysics/moisture_fixers.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/parameterized_tendencies/microphysics/moisture_fixers.jl)                                                                                                                      |
+| Condensate mass limiter                                    | [src/prognostic_equations/condensate_mass_limiter.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/condensate_mass_limiter.jl)                                                                                                                                        |
+| Moment ratio limiter                                       | [src/prognostic_equations/moment_ratio_limiter.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/moment_ratio_limiter.jl)                                                                                                                                              |
 | Element and vertical-borrowing limiters                    | [src/prognostic_equations/limited_tendencies.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/limited_tendencies.jl)                                                                                                                                                  |
 | Tracer hyperdiffusion                                      | [src/prognostic_equations/hyperdiffusion.jl](https://github.com/CliMA/ClimaAtmos.jl/blob/main/src/prognostic_equations/hyperdiffusion.jl)                                                                                                                                                          |
 | Model types                                                | [`ClimaAtmos.EquilibriumMicrophysics0M`](@ref), [`ClimaAtmos.NonEquilibriumMicrophysics1M`](@ref), [`ClimaAtmos.NonEquilibriumMicrophysics2M`](@ref), [`ClimaAtmos.TracerNonnegativityMethod`](@ref)                                                                                               |

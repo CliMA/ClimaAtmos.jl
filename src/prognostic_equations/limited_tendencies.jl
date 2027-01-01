@@ -81,14 +81,21 @@ end
 
 Apply the configured tracer limiters to the prognostic state `Y` in place.
 
-Two limiters may be active, in this order, each skipped when its entry in
+Three limiters may be active, in this order, each skipped when its entry in
 `p.numerics` is `nothing`:
 
- 1. **SEM quasimonotone limiter** (`sem_quasimonotone_limiter`):
+ 1. **Condensate mass limiter** (`condensate_mass_limiter`):
+    bounds each condensate mass by its extrema over the element and its neighbors in `ref_Y`,
+    without a change of phase (`limit_condensate_masses!`).
+    With 2-moment microphysics, it then bounds the number per mass of droplets and raindrops
+    in the same way (`limit_moment_ratios!`).
+ 2. **SEM quasimonotone limiter** (`sem_quasimonotone_limiter`):
     applies spectral-element limiting to the tracers of `p.atmos.numerics.limiter.species`.
     With `:neighborhood`, it computes the bounds from the reference state `ref_Y`.
     With `:nonnegative`, `set_nonnegative_bounds!` set the bounds when the cache was built.
- 2. **Vertical mass borrowing limiter** (`vertical_water_borrowing_limiter`):
+    If the condensate mass limiter is active, this limiter does not act on the condensate masses
+    and on the numbers of droplets and raindrops.
+ 3. **Vertical mass borrowing limiter** (`vertical_water_borrowing_limiter`):
     enforces nonnegativity by borrowing mass from vertical neighbours. It is
     constructed in the cache as `Limiters.VerticalMassBorrowingLimiter((FT(0),))`,
     so the threshold is zero for every tracer it touches. Because `apply_limiter!`
@@ -99,10 +106,10 @@ Two limiters may be active, in this order, each skipped when its entry in
     no effect on the result.
 
 Before the horizontal averaging, the density of `Y` can be negative at a node in a strong wind.
-The first limiter therefore uses its positive part.
+The first two limiters therefore use its positive part.
 
-Whenever a limiter changes `ρq_tot`, the induced increment `Δ(ρq_tot)` is measured
-from the pre- and post-limited states and passed to
+Whenever the second or the third limiter changes `ρq_tot`, the induced increment
+`Δ(ρq_tot)` is measured from the pre- and post-limited states and passed to
 `enforce_mass_energy_consistency!`, which updates density and total energy; see the
 "Microphysics" page of the docs (`docs/src/microphysics.md`).
 
@@ -119,16 +126,28 @@ Returns `nothing`.
 NVTX.@annotate function limiters_func!(Y, p, t, ref_Y)
     (;
         sem_quasimonotone_limiter,
+        condensate_mass_limiter,
         vertical_water_borrowing_limiter,
         vertical_water_borrowing_species,
     ) =
         p.numerics
 
+    # Total water contains the overshoot of the condensate. This limiter moves both together,
+    # so the quasimonotone limiter, which follows, does not remove the overshoot a second time.
+    limit_condensate_masses!(Y, p, ref_Y, condensate_mass_limiter)
+    limit_moment_ratios!(Y, ref_Y, condensate_mass_limiter)
+
     # Apply general (SEM quasimonotone) limiter if configured.
     # When ρq_tot is limited, update ρ and ρe_tot for mass and energy consistency.
     if !isnothing(sem_quasimonotone_limiter)
         (; species, bounds) = p.atmos.numerics.limiter
-        ρχ_names = selected_tracer_names(Y, species)
+        condensate_names =
+            isnothing(condensate_mass_limiter) ? () :
+            (sedimenting_mass_names(Y)..., map(ratio -> ratio.moment, moment_ratios(Y))...)
+        ρχ_names = unrolled_filter(
+            name -> !(name in condensate_names),
+            selected_tracer_names(Y, species),
+        )
         if @name(ρq_tot) in ρχ_names
             p.scratch.ᶜtemp_scalar_2 .= Y.c.ρq_tot
         end

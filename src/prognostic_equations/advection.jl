@@ -54,7 +54,9 @@ because `limiters_func!` then needs the density that the same mass fluxes transp
 See the section "Limiting the horizontal transport of tracers"
 of the page "Discretization and Operators".
 """
-limits_horizontal_transport(atmos) = !isnothing(atmos.numerics.limiter)
+limits_horizontal_transport(atmos) =
+    !isnothing(atmos.numerics.limiter) ||
+    atmos.numerics.limit_condensate_masses isa Val{true}
 
 """
     horizontal_tracer_advection_tendency!(Yₜ, Y, p, t)

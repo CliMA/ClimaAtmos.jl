@@ -241,7 +241,7 @@ initial_perturbation_seed:
   help: "Integer seed of the sign pattern of `initial_temperature_perturbation` [`0` (default)]"
   value: 0
 apply_sem_quasimonotone_limiter:
-  help: "Limit the horizontal transport of the grid-mean tracers in each element and level [`false` (default), `true`]"
+  help: "Limit the horizontal transport of the grid-mean tracers in each element and level. If this clips condensate, the temperature changes as in a change of phase; `apply_condensate_mass_limiter` avoids this [`false` (default), `true`]"
   value: false
 sem_quasimonotone_limiter_species:
   help: "Tracers that `apply_sem_quasimonotone_limiter` limits: `~` (null, default) for all grid-mean tracers, or a name or a list of names, such as `[\"ρq_tot\", \"ρq_lcl\"]`, for only these"
@@ -249,6 +249,9 @@ sem_quasimonotone_limiter_species:
 sem_quasimonotone_limiter_bounds:
   help: "Bounds of `apply_sem_quasimonotone_limiter`: `neighborhood` (default) keeps each tracer per mass of air within its extrema over the element and its neighbors at the start of the step; `nonnegative` changes only negative values, with mass from the other nodes of the element"
   value: "neighborhood"
+apply_condensate_mass_limiter:
+  help: "Limit the horizontal transport of the condensate masses of 1-moment and 2-moment microphysics to their extrema over the element and its neighbors at the start of the step. The excess moves to other nodes of the element with its water and energy, so the limiter does not change the vapor of a node. With 2-moment microphysics, it then also limits the number per mass of droplets and raindrops in the same way. If `apply_sem_quasimonotone_limiter` is also active, the quasimonotone limiter does not act on these masses and numbers [`false` (default), `true`]"
+  value: false
 vertical_water_borrowing_species:
   help: "Tracers to which the vertical water borrowing limiter is applied when using `tracer_nonnegativity_method: vertical_water_borrowing`. A single threshold (0.0) applies uniformly to all selected tracers. Omitted or `~` (null): apply to all tracers (ρq_tot, ρq_lcl, ρq_rai, etc., as present). Empty list `[]`: apply to no tracers. Specific names: use a string (e.g. `ρq_tot`) or list of strings (e.g. `[\"ρq_tot\"]`, `[\"ρq_tot\", \"ρq_lcl\"]`) — only those tracers get the limiter; names must match the state (e.g. ρq_tot, ρq_lcl, ρq_rai, ρq_icl, ρq_sno)."
   value: ~
