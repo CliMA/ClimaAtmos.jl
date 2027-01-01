@@ -1,4 +1,3 @@
-rayleigh_sponge: false
 viscous_sponge: false
 dt: 20secs
 start_date: "20100701"
