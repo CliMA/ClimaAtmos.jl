@@ -113,9 +113,10 @@ appear there:
   - **NetCDF** (`.nc`) files hold the diagnostics: derived (and often
     interpolated) output variables such as temperature or precipitation. See
     [Computing and saving diagnostics](@ref) for how to configure them.
-  - **HDF5** (`.hdf5`) files hold full-resolution model-state checkpoints,
-    written when `checkpoint_frequency` is set. These are the files a
-    simulation reads to [restart](@ref "Restarting and Checkpointing").
+  - **HDF5** (`.hdf5`) files hold the full-resolution model state.
+    Checkpoints, `day<day>.<second>.hdf5`, are written when `checkpoint_frequency` is set,
+    and a simulation reads them to [restart](@ref "Restarting and Checkpointing").
+    The state of a crashed run has the prefix `crash_`, and is not for a restart.
 
 [Loading and Visualizing Output](visualizing_output.md) covers reading the
 NetCDF files with ClimaAnalysis.

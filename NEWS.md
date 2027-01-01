@@ -3,6 +3,20 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- [#5098](https://github.com/CliMA/ClimaAtmos.jl/pull/5098)
+  ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ]
+  After a crash, `detect_restart_file` now selects the last checkpoint before the crash.
+  Before, it could select the state of the crashed run.
+  - The state of a crashed run without MPI is now saved as `crash_day<day>.<second>.hdf5`,
+    not under the name of a checkpoint.
+    A script that reads this file must use the new name.
+  - The check of the state (`check_nan_every`) now stops the run on any non-finite value, not only on `NaN`.
+  - The state is now also checked before each checkpoint, even with `check_nan_every: 0`.
+
+  The output of an earlier version can still contain a crashed or non-finite state under the name of a checkpoint.
+  Delete such a file before a restart, or select an earlier checkpoint with `restart_file`.
+
+  Results do not change as long as the state is finite.
 - [#5084](https://github.com/CliMA/ClimaAtmos.jl/pull/5084)
   ![][badge-✨feature/enhancement] Added diagnostics of the cloud optics inputs
   of all-sky radiation: `cdncrad`, the in-cloud droplet number concentration

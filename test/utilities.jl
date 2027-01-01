@@ -138,6 +138,19 @@ end
     @test CA.time_from_filename("day10.43200.hdf5") == 10 * 86400.0 + 43200.0
 end
 
+@testset "auto_detect_restart_file compares the complete file name" begin
+    base_output_dir = mktempdir()
+    output_folder = mkpath(joinpath(base_output_dir, "output_0000"))
+    checkpoints = ("day0.100.hdf5", "day1.50.hdf5")
+    # State of a crashed run, and files left by an interrupted copy
+    other_files = ("crash_day2.0.hdf5", "day3.0.hdf5.part", ".day4.0.hdf5.Xa81bc")
+    foreach(f -> touch(joinpath(output_folder, f)), (checkpoints..., other_files...))
+    @test CA.auto_detect_restart_file(
+        CA.OutputPathGenerator.ActiveLinkStyle(),
+        base_output_dir,
+    ) == joinpath(output_folder, "day1.50.hdf5")
+end
+
 #####
 ##### Math utilities
 #####

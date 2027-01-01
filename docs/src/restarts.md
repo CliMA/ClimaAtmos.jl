@@ -73,15 +73,24 @@ Inside the file the state is stored under the name `Y`, alongside two attributes
 model configuration that a restart checks so a checkpoint cannot be loaded
 silently into a different model.
 
+Every checkpoint holds a finite state.
+`ClimaAtmos` checks the state before it writes a checkpoint,
+and stops the run if the state contains `NaN` or `Inf`.
+The state is also checked every `check_nan_every` time steps, 1024 by default.
+
+If a run without MPI crashes after its first step,
+`ClimaAtmos` writes the last state to `crash_day$day.$sec.hdf5`.
+Use this file to analyze the crash. Automatic detection ignores it.
+
 On restart, a new simulation is prepared as specified by the new configuration,
 but takes its state from the file. Non-prognostic variables are recomputed from
 that state.
 
-`ClimaAtmos` can detect the latest restart file automatically within a
-structured output directory generated with the `ActiveLinkStyle`. With
-`detect_restart_file` set, it scans previous output directories for the most
-recent file matching the expected restart-file name. If none is found, a new
-simulation starts.
+`ClimaAtmos` can detect the latest restart file automatically
+within a structured output directory generated with the `ActiveLinkStyle`.
+With `detect_restart_file` set, it scans previous output directories
+for the most recent file whose complete name has the form `day$day.$sec.hdf5`.
+If none is found, a new simulation starts.
 
 It is also possible to manually specify a restart file with the `restart_file`
 configuration option, which overrides any automatically detected file.
