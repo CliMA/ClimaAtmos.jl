@@ -92,7 +92,7 @@ function _hdiff_wrap!(Yₜ, Y, p, t)
     return Yₜ
 end
 
-_additional_wrap!(Yₜ, Y, p, t) = additional_tendency!(Yₜ, Y, p, t)
+_additional_wrap!(Yₜ, Y, p, t) = additional_tendency!(Yₜ, Yₜ, Y, p, t)
 
 const _ARK_PROCESSES = (
     iva = _iva_wrap!,

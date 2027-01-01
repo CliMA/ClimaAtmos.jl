@@ -134,6 +134,44 @@ end
     @test maximum(@. U.c.ρq_lcl / U.c.ρ) < 2e-3
 end
 
+# A band of cloud in a wind along the band, and the state after one explicit stage.
+# The shear of the wind gives a horizontal diffusivity, and the transport has no effect.
+function diffuse_cloud_band(job_id, limit)
+    (; Y, p) = small_box_simulation(
+        job_id,
+        "smagorinsky_lilly" => "UV_W",
+        "apply_condensate_mass_limiter" => limit,
+        "apply_sem_quasimonotone_limiter" => limit,
+    )
+    (; x) = Fields.coordinate_field(Y.c)
+    @. Y.c.uₕ = CA.C12(Geometry.UVVector(zero(x), 30 * sin(2 * π * x / 8000)))
+    @. Y.c.ρq_lcl = Y.c.ρ * 1e-3 * (abs(x - 4000) < 1100)
+    @. Y.c.ρq_tot = 10 * Y.c.ρq_lcl
+    U = explicit_stage(Y, p, 10.0)
+    (Yₜ, Yₜ_lim) = (zero(Y), zero(Y))
+    CA.remaining_tendency!(Yₜ, Yₜ_lim, Y, p, 0.0)
+    return (; Y, U, Yₜ = Yₜ .+ Yₜ_lim)
+end
+
+@testset "the limiters act on the horizontal Smagorinsky-Lilly diffusion" begin
+    free = diffuse_cloud_band("cloud_diffusion", false)
+    limited = diffuse_cloud_band("limited_cloud_diffusion", true)
+    for name in (:ρq_lcl, :ρq_tot)
+        ρχ₀ = getproperty(limited.Y.c, name)
+        ρχ = getproperty(limited.U.c, name)
+        @test minimum(getproperty(free.U.c, name)) < -1e-3 * maximum(ρχ₀)
+        @test minimum(ρχ) >= 0
+        @test sum(ρχ) ≈ sum(ρχ₀) rtol = 1e-12
+        @test maximum(@. abs(ρχ - ρχ₀)) > 1e-2 * maximum(ρχ₀)
+    end
+    # The sum of the limited and the other tendencies does not change
+    for name in (:ρ, :ρe_tot, :ρq_tot, :ρq_lcl)
+        ᶜx = getproperty(free.Yₜ.c, name)
+        ᶜΔx = getproperty(limited.Yₜ.c, name) .- ᶜx
+        @test maximum(abs, ᶜΔx) < 1e-12 * maximum(abs, ᶜx)
+    end
+end
+
 @testset "configurations without effect or support" begin
     @test_throws "does not support `config: plane`" condensate_box_simulation(
         "condensate_limiter_plane",

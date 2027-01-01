@@ -47,7 +47,10 @@ end
 """
     limits_horizontal_transport(atmos)
 
-Return whether the horizontal mass-flux divergence `∇ₕ⋅(ρu)` is part of the limited tendency.
+Return whether the limiters act on the horizontal transport of the scalars.
+
+The horizontal mass-flux divergence `∇ₕ⋅(ρu)` and the horizontal Smagorinsky-Lilly diffusion
+of the scalars are then part of the limited tendency.
 
 It is `true` with a limiter that bounds `ρχ/ρ`,
 because `limiters_func!` then needs the density that the same mass fluxes transport.

@@ -3,6 +3,26 @@ ClimaAtmos.jl Release Notes
 
 main
 ----
+- [#5097](https://github.com/CliMA/ClimaAtmos.jl/pull/5097)
+  ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ] ![][badge-✨feature/enhancement]
+  Limiters of the horizontal transport:
+  - **Correction:** `apply_sem_quasimonotone_limiter` now uses the horizontally transported density.
+    Before, it used the density at the start of the step,
+    and changed even a uniform tracer where the horizontal flow converges or diverges.
+    Runs with this key change.
+  - **Selection:** `sem_quasimonotone_limiter_species` names the tracers that it limits (all by default).
+    `sem_quasimonotone_limiter_bounds: nonnegative` removes only negative values,
+    whereas `neighborhood`, the default, also clips maxima.
+  - **Condensate:** the new key `apply_condensate_mass_limiter` keeps the condensate of 1-moment and 2-moment
+    microphysics within the range of the neighboring elements. It moves the excess with its water and energy,
+    so that it does not evaporate or condense water. With 2-moment microphysics, it also limits the numbers.
+  - **Diffusion:** both limiters also act on the horizontal Smagorinsky-Lilly diffusion.
+  - **Diagnostics:** in runs with either limiter, the horizontal mass-flux divergence is in the new diagnostic
+    `tn_rho_hortraceradv`, and no longer in `tn_rho_hordyn`.
+  - **Vertical water borrowing:** if `vertical_water_borrowing_species` contains `ρq_tot`,
+    the limiter now corrects the density and the total energy, as it did without this key.
+    1-moment runs without prognostic EDMF and with this key now compile for a GPU.
+    A name that is not a tracer of the model now raises an error.
 - [#5084](https://github.com/CliMA/ClimaAtmos.jl/pull/5084)
   ![][badge-✨feature/enhancement] Added diagnostics of the cloud optics inputs
   of all-sky radiation: `cdncrad`, the in-cloud droplet number concentration

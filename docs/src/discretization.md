@@ -192,6 +192,10 @@ and ``T^{lim}_\rho`` contains the horizontal mass-flux divergence and the hyperd
 Both therefore contain the same mass fluxes, and the transport keeps a uniform ``\chi`` uniform.
 With ``\rho^0`` in place of ``\rho^*``, a uniform ``\chi`` would become ``\chi \rho^* / \rho^0``,
 and the limiter would change it wherever the horizontal flow converges or diverges.
+Both also contain the horizontal Smagorinsky–Lilly diffusion of the tracer and of total water,
+because this diffusion creates values outside the range of a field with sharp edges,
+as the transport does.
+The horizontal diffusion of the other closures and of the EDMF scheme is added after the limiter.
 
 If the limiter changes total water in an element, the density changes after ``\chi`` is limited.
 Any other tracer then changes by the same small fraction,
