@@ -326,11 +326,17 @@ function precomputed_quantities(
         precipitation_quantities = (;)
     end
     if atmos.microphysics_model isa NonEquilibriumMicrophysics1M
+        # `ᶜP_sno_sh` is the snow flux of the protected convective precipitation
+        # shaft in the last microphysics step, for the diagnostic `psnsh`.
         precipitation_sgs_quantities = (;
             ᶜwₗʲs = similar(Y.c, NTuple{n, FT}),
             ᶜwᵢʲs = similar(Y.c, NTuple{n, FT}),
             ᶜwᵣʲs = similar(Y.c, NTuple{n, FT}),
             ᶜwₛʲs = similar(Y.c, NTuple{n, FT}),
+            (
+                atmos.turbconv_model isa PrognosticEDMFX ?
+                (; ᶜP_sno_sh = zeros(axes(Y.c))) : (;)
+            )...,
         )
     else
         precipitation_sgs_quantities = (;)

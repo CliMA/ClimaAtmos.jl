@@ -1,4 +1,4 @@
-507
+508
 
 # **README**
 #
@@ -32,6 +32,14 @@
 # 3) (optional) leave a link to the buildkite run that prompted this ref counter bump.
 
 #=
+508
+- 2026-12-31 (PR #5081): Export updraft rain and snow into protected
+  convective precipitation shafts in the coupled 1M `PrognosticEDMFX` sweep,
+  with saturation-referenced support, diluted liquid-cloud rain support,
+  connected snow-supply coherence, unresolved-plume scaling, and continuous
+  support-weighted handoff. Changes 1M `PrognosticEDMFX` runs; dry, 0M, 2M,
+  grid-mean 1M, and `DiagnosticEDMFX` runs are unchanged.
+
 507
 - 2026-12-27 (PR #5075): Hold ocean at sea level during the `EarthTopography`
   diffusion, using the coupler's land-sea mask.

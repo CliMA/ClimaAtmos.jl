@@ -128,6 +128,7 @@ function test_restart(test_dict; job_id, comms_ctx, more_ignore = Symbol[])
             :col_unrepaired_water_deficit,
             :surface_rain_flux,
             :surface_snow_flux,
+            :ᶜP_sno_sh,
             :ᶜwₗ,
             :ᶜwᵢ,
             :ᶜwᵣ,

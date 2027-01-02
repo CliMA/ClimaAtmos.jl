@@ -528,6 +528,130 @@ Droplet activation therefore occurs only in physically meaningful regions —
 typically near cloud base — even though the activation routine can be applied
 throughout the domain.
 
+### Protected convective precipitation shafts
+
+With `PrognosticEDMFX` and 1-moment microphysics, rain and snow from cloudy
+updrafts enter protected shafts (`coupled_sweep/precip_shaft_1m.jl`) that fall
+next to the updraft shielded from environment microphysics and join the
+environment below cloud. Their masses `Y.c.shaft_ρq_rai` and `Y.c.shaft_ρq_sno`
+are prognostic parts of ``\rho q_r`` and ``\rho q_s`` modified only by the
+microphysics step (limited to the cell's environment rain or snow). Setting both
+export timescales to zero skips the cloud-depth prepass and returns any resident
+shaft mass to the environment.
+
+**Cloud support and export gates.** From the projected updraft entry state
+(`set_connected_cloud_depth!`), let
+``q_\sigma = \min(q_{\mathrm{sat,l}}, q_{\mathrm{sat,i}})``
+(`shaft_saturation_reference`) and define
+
+```math
+C(q_x, q_v) = S\!\left(\frac{\max(q_x, 0)}{\eta_q q_\sigma}\right)
+S\!\left(\frac{q_v - (1 - \eta_h) q_\sigma}{\eta_h q_\sigma}\right),
+```
+
+with ``S(t) = 3 t^2 - 2 t^3`` on ``t \in [0, 1]``. The cloud support is
+``b = C(q_l^1 + q_i^1 + \max(q_s^1, 0), q_v^1)`` (`shaft_cloud_support`), and
+the diluted liquid-cloud rain-shaft support is
+
+```math
+b_r = C(q_l^1, q_v^1)\,
+S\!\left(\frac{R q_l^1}{R q_l^1 + \tau_{\mathrm{sh}} \sigma D_{\mathrm{env}}}\right),
+```
+
+where ``R`` is the draft radius (`plume_radius`; see
+[PROPHET: Closures](prophet_closures.md)),
+``\sigma = \sqrt{2 \max(\rho e_{\mathrm{tke}} / \rho, 0) / 3}``, and
+``D_{\mathrm{env}}`` is the pre-shaft isochoric liquid vapor demand
+(`isochoric_vapor_demand`). With ``\tau_{\mathrm{sh}} = 0`` and
+``\tau_{\mathrm{sno,sh}} > 0``, ``b_r = C(q_l^1, q_v^1)`` carries melted snow
+where ``q_l^1 > 0`` (otherwise melt enters the environment). Exported mass
+``\Delta m \propto \rho^1 a^1 q^1`` vanishes smoothly as ``a^1 \to 0``.
+
+The export gates are
+
+```math
+g_{\mathrm{rai}} = b_r f_\Delta,
+\qquad
+g_{\mathrm{sno}} = b\, A\, f_\Delta\, \chi,
+\qquad
+f_\Delta = \frac{1}{1 + (2R / \Delta_{\mathrm{eff}})^2},
+```
+
+where ``A = S((H_{\mathrm{cld}} / 2R - \Pi_{\mathrm{lo}}) / \Delta\Pi)``,
+``f_\Delta`` is the unresolved plume fraction (`shaft_unresolved_fraction`) at
+``\Delta_{\mathrm{eff}} = c_{\mathrm{op}} \Delta_h``, and
+``\chi_k = S(J_k / \max(J_k, J_k^-, G_k))`` is the snow-supply coherence
+(`connected_snow_supply_coherence!`) for upward flux
+``J_k = \rho_k^1 a_k^1 \max(w_k^1 - w_k^0, 0) q_{s,k}^1``, connected predecessor
+peak ``J_k^- = \max_{j < k} J_j \min_{j \le m < k} b_m``, and gravitational
+reference ``G_k = \rho_k^1 a_k^1 q_{s,k}^1 v_{s,k}``. The connected cloud depth
+is ``H_{\mathrm{cld},k} = \sum_j \Delta z_j \min_{m \in [k, j]} b_m``.
+
+**Export from the updraft.** Where ``b > 0`` or ``b_r > 0``, the fractions
+
+```math
+f_r = 1 - \exp\!\left(-g_{\mathrm{rai}}\,
+\frac{\Delta t}{\tau_{\mathrm{sh}}}\,
+\frac{v_r}{v_r + c_{w,\mathrm{sh}} w^{1+}}\right),
+\qquad
+f_s = 1 - \exp\!\left(-g_{\mathrm{sno}}\,
+\frac{\Delta t}{\tau_{\mathrm{sno,sh}}}\,
+\frac{v_s}{v_s + c_{w,\mathrm{sh}} w^{1+}}\right)
+```
+
+enter the shafts over ``\Delta t``, with ``w^{1+} = \max(w^1, 0)``. Multiplying
+by ``\chi`` makes snow export an active-updraft bandpass (suppressed in both
+decaying tops and strongly lofted cores, peaking near
+``w^{1+} / v_s \approx 0.906`` at ``\approx 0.512`` for ``J_k^- \le J_k``,
+``w^0 = 0``, ``c_{w,\mathrm{sh}} = 1``, and ``b = A = f_\Delta = 1``). Export
+removes mass and static energy at ``T^1`` (bounded by total updraft water),
+conserving dry air, cloud condensate, and passive tracers at fixed ``T^1``.
+
+**Shaft step.** Each shaft sediments exponentially over area
+``a_{\mathrm{sh}} = \min(\max(a^1, a_{p,\min}), 1)``
+(`sgs_precip_fraction_floor > 0`). Rain evaporates into shaft vapor
+``q_{\mathrm{sat}} - \varepsilon_{\mathrm{sh}} (q_{\mathrm{sat}} - q_v^0)``,
+capped at the isochoric environment saturation mass
+
+```math
+\Delta q_{\max} = \frac{q_{\mathrm{sat}} - q_v^0}
+{1 + (\Delta I / c_v^0)\, \partial q_{\mathrm{sat}} / \partial T}.
+```
+
+Snow sublimates identically over ice at or below freezing (with
+``\varepsilon_{\mathrm{sno,sh}}``) and melts into the rain shaft above
+freezing, capped at ``c_v^0 (T^0 - T_{\mathrm{freeze}}) / (I_l - I_i)``. Snow,
+rain, and environment microphysics update ``(T^0, q_v^0)`` sequentially.
+Resident shaft mass leaves ``q_r^0``, ``q_s^0``, and ``q_t^0`` before the SGS
+nodes are set; the grid-mean balance carries shaft precipitation enthalpy,
+potential energy, and kinetic energy at ``T^0``.
+
+**Below and outside the cloud.** At partial support ``b_p \in (0, 1)``, shafts
+release mass continuously at rate ``k_u = (1 - b_p) w / (b_p R)``
+(`shaft_unprotect_step`): local release joins ``q_r^0`` or ``q_s^0`` and inflow
+release joins the environment sedimentation inflow with flux-share blended fall
+speed (`shaft_blend_inflow_speed`), returning post-unprotect
+``x_{\mathrm{mean}}`` to the precipitation-fraction diagnostic. Where
+``b_p = 0`` or the draft is absent, shaft mass and inflow return directly to the
+environment.
+
+**Restarts and diagnostic.** Restart files store `shaft_ρq_rai` and
+`shaft_ρq_sno`. The diagnostic `psnsh` is the downward shaft snow flux through
+the bottom face of a cell in the last microphysics step [kg m⁻² s⁻¹].
+
+| Parameter                          | Symbol                            | Default | Units | Meaning                                                           |
+|:---------------------------------- |:--------------------------------- |:------- |:----- |:----------------------------------------------------------------- |
+| `edmf_rain_shaft_export_timescale` | ``\tau_{\mathrm{sh}}``            | `900`   | s     | Rain export and ``b_r`` dilution timescale (`0` = export off)     |
+| `edmf_rain_shaft_velocity_weight`  | ``c_{w,\mathrm{sh}}``             | `1`     | —     | Weight of the updraft velocity in the export rates                |
+| `edmf_rain_shaft_exposure`         | ``\varepsilon_{\mathrm{sh}}``     | `0.1`   | —     | Fraction of the environment saturation deficit in the rain shaft  |
+| `edmf_snow_shaft_export_timescale` | ``\tau_{\mathrm{sno,sh}}``        | `600`   | s     | Snow export timescale (`0` = off)                                 |
+| `edmf_snow_shaft_exposure`         | ``\varepsilon_{\mathrm{sno,sh}}`` | `0`     | —     | Fraction of the environment saturation deficit in the snow shaft  |
+| `edmf_snow_shaft_asp_lo`           | ``\Pi_{\mathrm{lo}}``             | `1`     | —     | Aspect ratio at which the snow export opens                       |
+| `edmf_snow_shaft_asp_width`        | ``\Delta\Pi``                     | `1`     | —     | Width of the aspect-ratio ramp (``> 0``)                          |
+| `edmf_precip_shaft_scale_c_op`     | ``c_{\mathrm{op}}``               | `1`     | —     | Ratio of the filter scale to the grid scale (``> 0``)             |
+| `edmf_precip_shaft_eta_q`          | ``\eta_q``                        | `0.01`  | —     | Condensate support width relative to ``q_\sigma`` (``> 0``)       |
+| `edmf_precip_shaft_eta_h`          | ``\eta_h``                        | `0.05`  | —     | Vapor-deficit support width relative to ``q_\sigma`` in ``(0,1)`` |
+
 ## Symbols
 
 | Symbol                            | Meaning                                                                                                   | Units         |

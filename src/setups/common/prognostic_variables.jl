@@ -187,7 +187,13 @@ identical state per updraft (see `uniform_subdomains`) holding the area
 density `ρa` [kg/m³] — the setup's total `draft_area` split evenly across the
 subdomains — the moist static energy `mse` [J/kg], `q_tot` [kg/kg], and, for a
 non-equilibrium microphysics model, the subdomain condensate, precipitation,
-and number concentrations.
+and number concentrations. With one-moment microphysics, `PrognosticEDMFX` also
+adds the rain and snow of the protected convective precipitation shafts,
+`shaft_ρq_rai` and `shaft_ρq_sno` [kg/m³], which start at zero. They are the
+parts of `ρq_rai` and `ρq_sno` that fall in the shafts
+(`step_edmfx_precip_shaft!`), and only the coupled microphysics sweep changes
+them: `gs_tracer_names` collects the transported tracers by the prefix `ρ`, so
+the prefix `shaft_` leaves these two without transport.
 """
 turbconv_center_variables(physical_state, local_geometry, params, ::Nothing, _, _) = (;)
 
@@ -237,6 +243,7 @@ function turbconv_center_variables(
                 chem_sgs...),
             turbconv_model,
         )
+        shaft = (; shaft_ρq_rai = zero(ρ), shaft_ρq_sno = zero(ρ))
     else  # NonEquilibriumMicrophysics2M
         sgsʲs = uniform_subdomains(
             (; ρa, mse, q_tot,
@@ -246,8 +253,9 @@ function turbconv_center_variables(
             ),
             turbconv_model,
         )
+        shaft = (;)
     end
-    return (; ρtke, sgsʲs)
+    return (; ρtke, sgsʲs, shaft...)
 end
 
 function turbconv_center_variables(
