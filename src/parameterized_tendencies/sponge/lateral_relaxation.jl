@@ -229,7 +229,7 @@ no-op when `lr` is `nothing`.
 The hyperdiffusion applies the weak Laplacian twice. The first one lacks the
 boundary integral on the boundary nodes, and the second one reads those values at
 the interior nodes of the elements along the boundary, whose tendencies are not
-zeroed by [`hold_lateral_boundary!`](@ref). Zero Laplacians on the boundary, with
+zeroed by `hold_lateral_boundary!`. Zero Laplacians on the boundary, with
 the state held there, close the fourth-order operator.
 """
 hold_hyperdiffusion_boundary!(p, ::Nothing) = nothing
