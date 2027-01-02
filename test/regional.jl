@@ -501,6 +501,12 @@ end
     @test from_era5 ==
           CA.LateralForcingWeatherModel(DateTime(2020, 1, 1, 6), 21600.0f0, true)
 
+    # The setup that reads the third boundary state, 12 hours after the start
+    setup = CA.lateral_setup(from_era5, 3)
+    @test setup.start_date == DateTime(2020, 1, 1, 18)
+    @test setup.use_full_pressure
+    @test iszero(setup.temperature_perturbation.amplitude)
+
     @test_throws "Set only one of" CA.lateral_forcing(
         options(; era5..., lateral_forcing_files = files), Float32,
     )

@@ -987,3 +987,77 @@ add_diagnostic_variable!(
     comments = "Concentration of passive gas tracer A in the first updraft",
     compute = compute_q_gas_Aup,
 )
+
+###
+# Convective mass flux (3d)
+###
+compute_mc(state, cache, time) =
+    compute_mc(state, cache, time, cache.atmos.turbconv_model)
+compute_mc(_, _, _, turbconv_model) = error_diagnostic_variable("mc", turbconv_model)
+
+function compute_mc(state, cache, _, ::PrognosticEDMFX)
+    ᶜρaʲ = (state.c.sgsʲs.:1).ρa
+    ᶜwʲ = compute_waup(state, cache, nothing)
+    return @. lazy(ᶜρaʲ * ᶜwʲ)
+end
+
+add_diagnostic_variable!(short_name = "mc", units = "kg m^-2 s^-1",
+    long_name = "Convective Mass Flux",
+    standard_name = "atmosphere_net_upward_convective_mass_flux",
+    comments = """
+    Upward mass flux of the first updraft per unit area of the grid cell: the
+    product of its density (`rhoaup`), area fraction (`arup`), and vertical
+    velocity (`waup`). The updraft is the only convective draft, so its flux is
+    the net convective mass flux.
+    """,
+    compute = compute_mc,
+)
+
+###
+# Convective entrainment mass rate (3d)
+###
+compute_mcentr(state, cache, time) =
+    compute_mcentr(state, cache, time, cache.atmos.turbconv_model)
+compute_mcentr(_, _, _, turbconv_model) =
+    error_diagnostic_variable("mcentr", turbconv_model)
+
+function compute_mcentr(state, cache, _, ::PrognosticEDMFX)
+    ᶜρaʲ = (state.c.sgsʲs.:1).ρa
+    ᶜentrʲ = compute_entr(state, cache, nothing)
+    return @. lazy(ᶜρaʲ * ᶜentrʲ)
+end
+
+add_diagnostic_variable!(short_name = "mcentr", units = "kg m^-3 s^-1",
+    long_name = "Convective Entrainment Mass Rate",
+    comments = """
+    Mass entrained into the first updraft per unit volume of the grid cell and
+    unit time: the product of its density (`rhoaup`), area fraction (`arup`),
+    and entrainment rate (`entr`), which excludes turbulent entrainment
+    (`turbentr`).
+    """,
+    compute = compute_mcentr,
+)
+
+###
+# Convective detrainment mass rate (3d)
+###
+compute_mcdetr(state, cache, time) =
+    compute_mcdetr(state, cache, time, cache.atmos.turbconv_model)
+compute_mcdetr(_, _, _, turbconv_model) =
+    error_diagnostic_variable("mcdetr", turbconv_model)
+
+function compute_mcdetr(state, cache, _, ::PrognosticEDMFX)
+    ᶜρaʲ = (state.c.sgsʲs.:1).ρa
+    ᶜdetrʲ = compute_detr(state, cache, nothing)
+    return @. lazy(ᶜρaʲ * ᶜdetrʲ)
+end
+
+add_diagnostic_variable!(short_name = "mcdetr", units = "kg m^-3 s^-1",
+    long_name = "Convective Detrainment Mass Rate",
+    comments = """
+    Mass detrained from the first updraft per unit volume of the grid cell and
+    unit time: the product of its density (`rhoaup`), area fraction (`arup`),
+    and detrainment rate (`detr`).
+    """,
+    compute = compute_mcdetr,
+)

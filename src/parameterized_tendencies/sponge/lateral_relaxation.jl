@@ -88,11 +88,22 @@ Overwrite `Y` with the `index`-th state of the lateral `forcing`, valid
 """
 load_lateral_state!(Y, forcing::LateralForcingFiles, index, thermo_params) =
     Setups.overwrite_from_file!(forcing.files[index], nothing, Y, thermo_params)
-function load_lateral_state!(Y, forcing::LateralForcingWeatherModel, index, thermo_params)
+load_lateral_state!(Y, forcing::LateralForcingWeatherModel, index, thermo_params) =
+    Setups.overwrite_initial_state!(lateral_setup(forcing, index), Y, thermo_params)
+
+"""
+    lateral_setup(forcing::LateralForcingWeatherModel, index)
+
+Return the `Setups.WeatherModel` that reads the `index`-th state of the lateral
+`forcing`. It carries no temperature perturbation: `initial_temperature_perturbation`
+applies to the initial state only. Called from `load_lateral_state!`.
+"""
+function lateral_setup(forcing::LateralForcingWeatherModel, index)
     (; start_date, interval, use_full_pressure) = forcing
     date = start_date + Dates.Second(round(Int, (index - 1) * interval))
-    setup = Setups.WeatherModel(date, use_full_pressure)
-    return Setups.overwrite_initial_state!(setup, Y, thermo_params)
+    return Setups.WeatherModel(
+        date, use_full_pressure, Setups.RademacherPerturbation(),
+    )
 end
 
 """

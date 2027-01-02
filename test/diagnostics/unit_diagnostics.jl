@@ -496,7 +496,8 @@ VALID_CASES = [
     cases(("rsdcs", "rsdscs", "rsucs", "rsutcs"), :allsky)...,
     cases(("rsuscs", "rldcs", "rldscs", "rlucs", "rlutcs"), :allsky)...,
     cases(("clt", "cltl"), :allsky)...,
-    cases(("reffclw", "reffcli", "od550aer", "odsc550aer"), :allsky)...,
+    cases(("reffclw", "reffcli", "swcldchi", "cdncrad"), :allsky)...,
+    cases(("od550aer", "odsc550aer"), :allsky)...,
 
     # ---------------------
     # edmfx_diagnostics.jl
@@ -528,6 +529,8 @@ VALID_CASES = [
     # GasPhaseChem + PrognosticEDMFX
     case("q_gas_A",   :chem_pedmfx),
     case("q_gas_Aup", :chem_pedmfx),
+    # PrognosticEDMFX mass flux and mass exchange rates
+    cases(("mc", "mcentr", "mcdetr"), (:m0_pedmfx, :m1_pedmfx))...,
 
     # ---------------------------------------------------------------------------
     # microphysics_diagnostics.jl
@@ -650,7 +653,7 @@ end
         end
     end
 
-    for name in ("lmixh", "edth", "evuh")
+    for name in ("lmixh", "edth", "evuh", "mc", "mcentr", "mcdetr", "swcldchi", "cdncrad")
         @testset "$name errors on dry model" begin
             @test_throws Exception compute_diag(getdiag(name), Y_dry, p_dry)
         end
@@ -660,6 +663,21 @@ end
             @test_throws Exception compute_diag(
                 getdiag(name), Y_0m_pedmfx, p_0m_pedmfx,
             )
+        end
+    end
+end
+
+@testset "Convective mass flux and exchange rates are products of draft fields" begin
+    Y = copy(Y_0m_pedmfx)
+    (Y.c.sgsʲs.:1).ρa .= FT(0.1) .* Y.c.ρ
+    parent((Y.f.sgsʲs.:1).u₃) .= FT(100)
+    draft_field(name) = field_data(compute_diag(getdiag(name), Y, p_0m_pedmfx))
+    ρa = draft_field("rhoaup") .* draft_field("arup")
+    for (name, factor_name) in (("mc", "waup"), ("mcentr", "entr"), ("mcdetr", "detr"))
+        @testset "$name" begin
+            product = draft_field(name)
+            @test any(!iszero, product)
+            @test product ≈ ρa .* draft_field(factor_name)
         end
     end
 end

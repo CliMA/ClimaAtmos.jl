@@ -14,6 +14,7 @@ import ClimaParams: @params
 import ..Parameters as CAP
 import ..geopotential
 import ..issphere
+import ..do_dss
 import ..C12, ..C3
 import ..background_p_and_T, ..background_u
 

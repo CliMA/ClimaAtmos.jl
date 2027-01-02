@@ -1,6 +1,7 @@
 """
     WeatherModel(start_date, era5_initial_condition_dir = nothing;
-                 use_full_pressure = false)
+                 use_full_pressure = false,
+                 temperature_perturbation = RademacherPerturbation())
 
 ERA5-derived initial condition for weather and forecast simulations.
 
@@ -20,15 +21,19 @@ then overwrites the whole prognostic state with ERA5 data located by
 
   - `use_full_pressure = false`: Whether to read the 3D pressure from the file
     instead of integrating it hydrostatically.
+  - `temperature_perturbation = RademacherPerturbation()`: Perturbation added to
+    the initial temperature; zero by default. See [`RademacherPerturbation`](@ref).
 
 # Fields
 
   - `start_date`: The parsed `DateTime`.
   - `use_full_pressure`: As above [-].
+  - `temperature_perturbation`: As above.
 """
 struct WeatherModel
     start_date::Dates.DateTime
     use_full_pressure::Bool
+    temperature_perturbation::RademacherPerturbation
 end
 
 const _ERA5_IC_DIR = Ref{Any}(nothing)
@@ -37,11 +42,13 @@ function WeatherModel(
     start_date::String,
     era5_initial_condition_dir = nothing;
     use_full_pressure::Bool = false,
+    temperature_perturbation = RademacherPerturbation(),
 )
     _ERA5_IC_DIR[] = era5_initial_condition_dir
     return WeatherModel(
         parse_date(start_date),
         use_full_pressure,
+        temperature_perturbation,
     )
 end
 
@@ -87,7 +94,7 @@ function overwrite_initial_state!(setup::WeatherModel, Y, thermo_params)
         # Standard path: delegate to shared overwrite infrastructure
         return overwrite_from_file!(
             file_path, extrapolation_bc, Y, thermo_params;
-            regridder_type, interpolation_method,
+            regridder_type, interpolation_method, setup.temperature_perturbation,
         )
     end
 
@@ -105,6 +112,7 @@ function overwrite_initial_state!(setup::WeatherModel, Y, thermo_params)
     ᶜT = SpaceVaryingInputs.SpaceVaryingInput(
         file_path, "t", center_space; svi_kwargs...,
     )
+    add_perturbation!(ᶜT, setup.temperature_perturbation)
     ᶜq_vap = SpaceVaryingInputs.SpaceVaryingInput(
         file_path, "q", center_space; svi_kwargs...,
     )

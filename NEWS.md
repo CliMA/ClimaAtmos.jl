@@ -19,6 +19,24 @@ main
   restarts work in ClimaAtmos; a coupled simulation cannot yet restart on a
   regional grid. See the "Running Regional Simulations" page of the
   documentation.
+- [#5084](https://github.com/CliMA/ClimaAtmos.jl/pull/5084)
+  ![][badge-✨feature/enhancement] Added diagnostics of the cloud optics inputs
+  of all-sky radiation: `cdncrad`, the in-cloud droplet number concentration
+  that sets the liquid effective radius, and `swcldchi`, the subgrid
+  inhomogeneity factor on the in-cloud water paths in the shortwave. Results
+  are bitwise unchanged.
+- [#5082](https://github.com/CliMA/ClimaAtmos.jl/pull/5082)
+  ![][badge-✨feature/enhancement] Added `initial_temperature_perturbation`
+  (amplitude `A` in K, default `0.0`) and `initial_perturbation_seed` (default
+  `0`), which add a reproducible random `±A` to the initial temperature of
+  file-based setups (`AMIPFromERA5`, `MoistFromFile`, `WeatherModel`). The
+  default leaves results bitwise unchanged.
+- [#5083](https://github.com/CliMA/ClimaAtmos.jl/pull/5083)
+  ![][badge-✨feature/enhancement] Added EDMF diagnostics for the first updraft:
+  the convective mass flux `mc` (the CMIP name) and the entrainment and
+  detrainment mass rates per unit volume, `mcentr` and `mcdetr`. The products
+  are formed before time averaging, so their time means include the covariance
+  of the factors.
 - [#5075](https://github.com/CliMA/ClimaAtmos.jl/pull/5075)
   ![][badge-🐛bugfix] ![][badge-🔥behavioralΔ] `EarthTopography` holds ocean
   at sea level during the topography diffusion, using the ETOPO-derived

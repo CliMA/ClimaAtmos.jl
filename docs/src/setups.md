@@ -159,9 +159,16 @@ ClimaAtmos.Setups.UpdraftTracerAdvection
 
 ### Data-driven cases
 
+`MoistFromFile`, `WeatherModel`, and `AMIPFromERA5` can add a
+[`RademacherPerturbation`](@ref ClimaAtmos.Setups.RademacherPerturbation) to the
+initial temperature, for example to generate an ensemble. The config keys
+`initial_temperature_perturbation` and `initial_perturbation_seed` set its
+amplitude in K and its seed.
+
 ```@docs
 ClimaAtmos.Setups.ForcingFromFile
 ClimaAtmos.Setups.MoistFromFile
 ClimaAtmos.Setups.WeatherModel
 ClimaAtmos.Setups.AMIPFromERA5
+ClimaAtmos.Setups.RademacherPerturbation
 ```

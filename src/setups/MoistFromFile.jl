@@ -1,5 +1,5 @@
 """
-    MoistFromFile(file_path)
+    MoistFromFile(file_path; temperature_perturbation = RademacherPerturbation())
 
 File-based initial condition that reads thermodynamic and kinematic state
 from a NetCDF file and regrids it onto the model grid.
@@ -8,9 +8,15 @@ Assigns NaN placeholders during pointwise construction, then overwrites
 the full prognostic state with data regridded from the given file via
 `overwrite_from_file!`.
 
+# Keyword Arguments
+
+  - `temperature_perturbation = RademacherPerturbation()`: Perturbation added to
+    the initial temperature; zero by default. See [`RademacherPerturbation`](@ref).
+
 # Fields
 
   - `file_path`: Path to the NetCDF file holding the initial condition.
+  - `temperature_perturbation`: As above.
 
 # Notes
 
@@ -26,7 +32,13 @@ The file is expected to carry:
 """
 struct MoistFromFile
     file_path::String
+    temperature_perturbation::RademacherPerturbation
 end
+
+MoistFromFile(
+    file_path::String;
+    temperature_perturbation = RademacherPerturbation(),
+) = MoistFromFile(file_path, temperature_perturbation)
 
 function center_initial_condition(setup::MoistFromFile, local_geometry, params)
     FT = eltype(params)
@@ -34,5 +46,11 @@ function center_initial_condition(setup::MoistFromFile, local_geometry, params)
 end
 
 function overwrite_initial_state!(setup::MoistFromFile, Y, thermo_params)
-    return overwrite_from_file!(setup.file_path, nothing, Y, thermo_params)
+    return overwrite_from_file!(
+        setup.file_path,
+        nothing,
+        Y,
+        thermo_params;
+        setup.temperature_perturbation,
+    )
 end

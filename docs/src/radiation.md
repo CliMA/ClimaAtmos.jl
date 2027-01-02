@@ -440,8 +440,10 @@ marks the clear-sky counterpart, available only in the `allskywithclear` mode.
 | Clear-sky longwave            | `rldcs`, `rldscs`     | `rlucs`, `rlutcs`           |
 
 Alongside the fluxes, `reffclw` and `reffcli` report the cloud liquid and ice
-effective radii the radiation actually used, `od550aer` and `odsc550aer` the
-aerosol optical depths, and `clt` and `cltl` the total cloud cover as seen by
+effective radii the radiation actually used, `cdncrad` the in-cloud droplet
+number concentration behind the liquid radius, `swcldchi` the shortwave
+inhomogeneity factor ``\chi``, `od550aer` and `odsc550aer` the aerosol optical
+depths, and `clt` and `cltl` the total cloud cover as seen by
 the shortwave and longwave McICA sampling respectively. Those last two are not
 the model's own cloud fraction: they are what the stochastic overlap sampling
 produced, and the shortwave and longwave values need not agree. Requesting any

@@ -39,6 +39,7 @@ if TEST_GROUP in ("infrastructure", "all")
     @safetestset "Surface albedo tests" begin @time include("surface_albedo.jl") end
     @safetestset "AtmosphericProfilesLibrary" begin @time include("atmospheric_profiles_library.jl") end
     @safetestset "Larcform1 setup" begin @time include("larcform1.jl") end
+    @safetestset "Initial temperature perturbation" begin @time include("initial_temperature_perturbation_tests.jl") end
 
     # Config tests
     @safetestset "SlabOcean SST warning" begin @time include("slab_ocean_warning.jl") end
@@ -53,6 +54,7 @@ end
 # ============================================================================
 if TEST_GROUP in ("diagnostics", "all")
     @safetestset "Diagnostics unit tests" begin @time include("diagnostics/unit_diagnostics.jl") end
+    @safetestset "Radiative cloud optics diagnostics" begin @time include("diagnostics/radiation_cloud_optics_diagnostics_tests.jl") end
     @safetestset "Realized tendency diagnostics" begin @time include("diagnostics/realized_tendency_tests.jl") end
     @safetestset "DiagnosticsConfig" begin @time include("diagnostics/diagnostics_config.jl") end
     @safetestset "COSP subcolumn tests" begin @time include("cosp/subcol_test.jl") end
